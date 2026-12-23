@@ -46,3 +46,18 @@ import Testing
         #expect(!PostDetailView.fillsScreen(post()))
     }
 }
+
+@MainActor
+@Test func aStripOfAPictureIsShownWholeAndAPhotoFillsItsTile() {
+    #expect(PostPhoto.isStrip(width: 1766, height: 462))
+    #expect(PostPhoto.isStrip(width: 400, height: 1200))
+    #expect(!PostPhoto.isStrip(width: 1600, height: 900))
+    #expect(!PostPhoto.isStrip(width: 900, height: 1600))
+    func shape(_ width: Int?, _ height: Int?) -> CGFloat {
+        PostTile.shape(of: PostMedia(kind: .photo, path: "a", size: 1, width: width, height: height))
+    }
+    #expect(shape(900, 1600) == 4.0 / 5)
+    #expect(shape(1000, 1000) == 1)
+    #expect(shape(2400, 600) == 3.0 / 2)
+    #expect(shape(nil, nil) == 4.0 / 5)
+}

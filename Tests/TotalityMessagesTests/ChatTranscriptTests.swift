@@ -30,6 +30,15 @@ import Testing
         #expect(!ChatTranscript.sameRun(second, nil, calendar: utc))
     }
 
+    @Test func aMessageAfterANoticeStillNamesItsSender() {
+        let notice = ChatMessage(
+            id: "before-joining", sender: "ana", body: LockedMessage.beforeYouJoined, isOwn: false,
+            time: midnightUTC, kind: .onceNotice(.beforeYouJoined), canReply: false
+        )
+        let first = message("See you at the trailhead", at: midnightUTC.addingTimeInterval(60))
+        #expect(!ChatTranscript.sameRun(notice, first, calendar: calendar(offset: 0)))
+    }
+
     private func calendar(offset: Int) -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: offset)!

@@ -198,6 +198,24 @@ public final class AIModel {
             await localEngine.unload()
         }
         await vault.close()
+        // Only once nothing more can be saved: the next account on this phone finds none of it.
+        undoTasks.values.forEach { $0.cancel() }
+        undoTasks.removeAll()
+        messages = []
+        schedules = AISchedules()
+        grants = AIAccessGrant.emptyGrants
+        notice = nil
+        requestedReminder = nil
+        pendingGrantChange = nil
+        failedRead = nil
+        permissionRequest = nil
+        bridge = nil
+    }
+
+    /// The Notifications page changed: reminders already planned follow the switch and quiet hours.
+    public func alertSwitchesChanged() async {
+        guard !closed, phase == .ready || phase == .thinking else { return }
+        await reminders?.replace(with: AIReminderPlanner.plan(schedules, now: clock()))
     }
 
     // MARK: Grants
@@ -394,7 +412,7 @@ public final class AIModel {
         if phase == .idle || phase == .loading { await load() }
         guard !closed, !Task.isCancelled, phase == .ready || phase == .thinking else { return }
         guard !accessIsPending else {
-            notice = "Ask access is paused while your settings are pending. Retry saving in Access."
+            notice = "Ask access is paused while your settings are pending. Try again in Access."
             return
         }
         stopThinking()
@@ -443,11 +461,20 @@ public final class AIModel {
         if phase == .thinking { phase = .ready }
     }
 
+    /// The module that one asked-for action changes, when Ask may read it but not suggest changes there.
+    private func readOnlyModule(for question: String) -> String? {
+        let instructions = AIIntentGuard.instructions(question)
+        guard instructions.count == 1, let module = AIStepResolver.changedModule(by: instructions[0].tool),
+              let grant = grants[module], grant.mode == .read, grant.supportsPropose else { return nil }
+        return grant.name
+    }
+
     private func runTurn(question: String, about: AIAskContext?, selected: AIAskContext?, summaryOnly: Bool,
                          scope: AIReadScope, proposeSet: Set<ModuleID>, readOnce: Bool, id: UUID,
                          now: Date, conversationID: UUID?) async {
         do {
             let reply: AIEngineReply
+            var sources: [AIContextItem] = []
             var ephemeral = about?.isEphemeral == true
             if scope.denial == nil, selected == nil, scope.modules.contains(.web), grants[.web]?.read == true,
                let search = AIWebSearch.request(in: question) {
@@ -460,10 +487,10 @@ public final class AIModel {
             if let denied = scope.denial {
                 reply = denied
             } else if let selected {
-                (reply, ephemeral) = try await Self.withinTimeLimit {
+                (reply, ephemeral, sources) = try await Self.withinTimeLimit {
                     try await self.answerAboutItem(selected, question: question, readOnce: readOnce,
                                                    propose: proposeSet, id: id, now: now)
-                } ?? (AIEngineReply(answer: Self.tooSlow), selected.isEphemeral)
+                } ?? (AIEngineReply(answer: Self.tooSlow), selected.isEphemeral, [])
             } else if bridge == nil, scope.modules.contains(.calendar),
                       AIFindTime.request(in: question, now: now, calendar: .current) != nil {
                 failedRead = PermissionRequest(module: .calendar, question: question, about: about,
@@ -472,6 +499,11 @@ public final class AIModel {
             } else if about == nil, scope.modules.isEmpty, AIReadScope.pointsAtSomething(question) {
                 // "What is this?" from Home: nothing is selected, so nothing is read.
                 reply = AIEngineReply(answer: "Open the thing you mean, then tap Ask there, and I’ll look at just that.")
+            } else if about == nil, let name = readOnlyModule(for: question) {
+                // Reading alone can't do what was asked, and answering with what's there would look like a mistake.
+                reply = AIEngineReply(answer: AIStepResolver.needsAct(name))
+            } else if about == nil, let place = AIIntentGuard.placeToDelete(question) {
+                reply = AIEngineReply(answer: "I can only delete events. Open \(place) to delete that.")
             } else {
                 var context: [ModuleID: [AIContextItem]] = [:]
                 if let bridge {
@@ -502,6 +534,7 @@ public final class AIModel {
                         }
                         guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
                         if !items.isEmpty {
+                            sources += items
                             context[module] = items
                             ephemeral = ephemeral || items.contains { $0.isEphemeral == true }
                             await recordRead(for: module, items: items, at: now)
@@ -536,6 +569,14 @@ public final class AIModel {
             }
             func reviewed(_ action: AIProposedAction) -> AIProposedAction {
                 var copy = action
+                let accounts = Set(sources.flatMap { item in
+                    (item.metadata["sourceAccounts"] ?? item.metadata["accountID"] ?? "").split(separator: ",").map(String.init)
+                })
+                if !accounts.isEmpty { copy.metadata["sourceAccounts"] = accounts.sorted().joined(separator: ",") }
+                if sources.contains(where: { $0.metadata["journal"] == "1" }) { copy.metadata["journal"] = "1" }
+                // Turning Read off for anything it came from stops it too.
+                let modules = Set(sources.map(\.module)).filter { grants[$0]?.read == true }.map(\.rawValue)
+                if !modules.isEmpty { copy.metadata["sourceModules"] = modules.sorted().joined(separator: ",") }
                 if copy.kind == .newEmail { copy.metadata["mailbox"] = bridge?.defaultMailbox }
                 return copy
             }
@@ -591,7 +632,7 @@ public final class AIModel {
     }
 
     private func answerAboutItem(_ selection: AIAskContext, question: String, readOnce: Bool, propose: Set<ModuleID>,
-                                 id: UUID, now: Date) async throws -> (AIEngineReply, Bool) {
+                                 id: UUID, now: Date) async throws -> (AIEngineReply, Bool, [AIContextItem]) {
         let module = selection.module
         guard turnID == id, !Task.isCancelled, let grant = grants[module], readOnce || grant.read else {
             throw CancellationError()
@@ -602,16 +643,16 @@ public final class AIModel {
         do {
             guard let fetched = try await bridge?.fetchItem(selection, access: access),
                   fetched.id == selection.id, fetched.module == module else {
-                return (AIEngineReply(answer: unavailable), selection.isEphemeral)
+                return (AIEngineReply(answer: unavailable), selection.isEphemeral, [])
             }
             guard !fetched.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AISourceBridgeError.unreadable
             }
             item = fetched
         } catch let error as AISourceBridgeError {
-            return (AIEngineReply(answer: error.localizedDescription), selection.isEphemeral)
+            return (AIEngineReply(answer: error.localizedDescription), selection.isEphemeral, [])
         } catch {
-            return (AIEngineReply(answer: unavailable), selection.isEphemeral)
+            return (AIEngineReply(answer: unavailable), selection.isEphemeral, [])
         }
         guard turnID == id, !Task.isCancelled, readOnce || grants[module]?.read == true else {
             throw CancellationError()
@@ -628,7 +669,7 @@ public final class AIModel {
         guard turnID == id, !Task.isCancelled else { throw CancellationError() }
         let reply = try await engine.answer(question: question, about: item, grantedRead: [module],
                                             grantedPropose: readOnce ? [] : propose, context: [:], now: now)
-        return (reply, selection.isEphemeral || item.isEphemeral == true)
+        return (reply, selection.isEphemeral || item.isEphemeral == true, [item])
     }
 
     public func approve(messageID: UUID, editedBody: String? = nil) async {
@@ -636,7 +677,9 @@ public final class AIModel {
               var proposal = messages[index].proposal,
               proposal.status == .pending, !approving.contains(proposal.id) else { return }
         guard mayApprove(proposal) else {
-            notice = "Allow proposals for this module before approving this action."
+            notice = grantedProposeModules.contains(proposal.module)
+                ? "Ask can’t read something this came from anymore. Turn it back on in Access, or ask again."
+                : "Allow proposals for this module before approving this action."
             return
         }
         guard let bridge else {
@@ -694,7 +737,7 @@ public final class AIModel {
             }
             var template = AIProposedAction(
                 kind: .sendMessage, module: .messages, title: "Send this message?", recipientOrTarget: action.recipientOrTarget,
-                subtitle: "Messages", body: body, metadata: ["chat": action.metadata["chat"] ?? ""])
+                subtitle: "Messages", body: body, metadata: action.metadata.filter { ["chat", "sourceAccounts", "sourceModules", "journal"].contains($0.key) })
             if action.module == .mail {
                 template = AIProposedAction(kind: .replyEmail, module: .mail, title: "Send this reply?",
                     recipientOrTarget: action.recipientEmail, subtitle: action.metadata["subject"],
@@ -763,9 +806,19 @@ public final class AIModel {
 
     private func mayApprove(_ action: AIProposedAction) -> Bool {
         guard grantedProposeModules.contains(action.module) else { return false }
-        guard action.module == .mail, let account = action.metadata["accountID"], account != "totality" else { return true }
-        guard let id = UUID(uuidString: account) else { return false }
-        return grants[.mail]?.allows(.outsideMailbox(id)) == true && outsideMailboxes.contains { $0.id == id }
+        if action.metadata["journal"] == "1", grants[.reader]?.allows(.journal) != true { return false }
+        for name in (action.metadata["sourceModules"] ?? "").split(separator: ",") {
+            guard let module = ModuleID(rawValue: String(name)), grants[module]?.read == true else { return false }
+        }
+        var accounts = (action.metadata["sourceAccounts"] ?? "").split(separator: ",").map(String.init)
+        if action.module == .mail, let account = action.metadata["accountID"] { accounts.append(account) }
+        for account in accounts {
+            guard grants[.mail]?.read == true else { return false }
+            if account == "totality" { continue }
+            guard let id = UUID(uuidString: account), grants[.mail]?.allows(.outsideMailbox(id)) == true,
+                  outsideMailboxes.contains(where: { $0.id == id }) else { return false }
+        }
+        return true
     }
 
     /// Turns due reviews into separate approval cards without sending on a timer.
@@ -794,9 +847,19 @@ public final class AIModel {
                 let proposal = AIProposedAction(kind: template.kind, module: template.module, title: template.title,
                     recipientOrTarget: template.recipientOrTarget, subtitle: template.subtitle,
                     body: template.body, metadata: metadata)
-                schedules.reviews[index].handledThrough = due
+                let card = AIMessage(role: .assistant, text: original, date: now, proposal: proposal).redactingSecrets()
+                messages.append(card)
+                do {
+                    try await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
+                } catch {
+                    messages.removeAll { $0.id == card.id }
+                    notice = "I couldn’t save the review. I’ll try again."
+                    break
+                }
+                guard !closed, let current = schedules.reviews.firstIndex(where: { $0.id == id }),
+                      messages.contains(where: { $0.id == card.id }) else { break }
+                schedules.reviews[current].handledThrough = due
                 changed = true
-                await appendMessage(AIMessage(role: .assistant, text: original, date: now, proposal: proposal), ephemeral: false)
                 await appendActivity(AIActivityEntry(
                     id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
                     module: proposal.module, kind: .proposed, what: "Scheduled review \(proposal.body.prefix(80))",
@@ -846,34 +909,63 @@ public final class AIModel {
             notice = "Allow Ask Totality to use Web before searching."
             return
         }
+        guard phase == .ready, !Task.isCancelled else { return }
+        guard !AISecretRedactor.containsSecret(query) else {
+            notice = "Remove the private information before searching."
+            return
+        }
+        let conversation = messages[index].conversationID
+        let id = UUID()
+        turnID = id
+        phase = .thinking
         search.query = query
         search.status = .searched
         messages[index].webSearch = search
+        let question = search.question
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.turnID == id { self.finishThinking() } }
+            await self.performSearch(messageID: messageID, conversation: conversation, query: query,
+                                     question: question, id: id, bridge: bridge)
+        }
+        currentTask = task
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    private func performSearch(messageID: UUID, conversation: UUID?, query: String, question: String,
+                               id: UUID, bridge: any AISourceBridge) async {
+        func active() -> Bool {
+            !closed && turnID == id && !Task.isCancelled && grants[.web]?.read == true
+                && messages.contains { $0.id == messageID }
+        }
         await persistMessages()
-        let conversation = messages[index].conversationID
+        guard active() else { return }
         let now = clock()
-        phase = .thinking
-        defer { if phase == .thinking { phase = .ready } }
         do {
             let results = try await bridge.webSearch(query).filter { $0.module == .web }
+            guard active() else { return }
             await appendActivity(AIActivityEntry(
                 date: now, moduleName: grants[.web]?.name ?? "Web", module: .web, kind: .read,
                 what: "Searched the web for “\(query.prefix(80))”", result: "\(results.count) results", outcome: .ok
             ))
+            guard active() else { return }
             guard !results.isEmpty else {
                 await appendMessage(AIMessage(role: .assistant, text: "The search found nothing for “\(query)”.", date: now,
                                               conversationID: conversation), ephemeral: false)
                 return
             }
             // Pages can't propose anything: they're answered from, never acted on.
-            let reply = try await engine.answer(question: search.question, about: nil, grantedRead: [.web], grantedPropose: [],
+            let reply = try await engine.answer(question: question, about: nil, grantedRead: [.web], grantedPropose: [],
                                                 context: [.web: results], now: now)
+            guard active() else { return }
             await appendMessage(AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
                                           sourcesRead: reply.readSummary), ephemeral: false)
         } catch {
+            guard active() else { return }
             if let current = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[current].webSearch?.status = .failed
                 await persistMessages()
+                guard active() else { return }
             }
             notice = error.localizedDescription
         }
@@ -895,7 +987,9 @@ public final class AIModel {
               var plan = messages[index].plan, plan.status == .pending, plan.isValid,
               !approving.contains(messageID) else { return }
         guard plan.steps.allSatisfy({ mayApprove($0) }) else {
-            notice = "Allow proposals for each module in this plan before approving it."
+            notice = plan.steps.allSatisfy({ grantedProposeModules.contains($0.module) })
+                ? "Ask can’t read something this came from anymore. Turn it back on in Access, or ask again."
+                : "Allow proposals for each module in this plan before approving it."
             return
         }
         guard let bridge else {
@@ -913,14 +1007,14 @@ public final class AIModel {
                 let execution = try await perform(step, editedBody: nil, bridge: bridge)
                 applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
             } catch {
-                let restored = await reverse(applied, in: plan, bridge: bridge)
+                let failures = await reverse(applied, in: plan, bridge: bridge)
                 plan.status = .failed
                 plan.followUps = []
-                plan.receipt = restored
+                plan.receipt = failures.isEmpty
                     ? "Nothing was changed. \(error.localizedDescription)"
-                    : "Some changes couldn't be put back. Check the modules in this plan. \(error.localizedDescription)"
+                    : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")). \(error.localizedDescription)"
                 await save(plan, messageID: messageID)
-                for step in plan.steps { await updateActivity(id: step.id, result: "Not applied", outcome: .declined) }
+                for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Not applied", outcome: failures.contains(step.id) ? .info : .declined) }
                 return
             }
         }
@@ -953,15 +1047,15 @@ public final class AIModel {
         defer { approving.remove(messageID) }
         undoTasks[messageID]?.cancel()
         undoTasks[messageID] = nil
-        let restored = await reverse(plan.applied, in: plan, bridge: bridge)
+        let failures = await reverse(plan.applied, in: plan, bridge: bridge)
         plan.status = .undone
         plan.undoUntil = nil
         let dropped = plan.followUps.count
         plan.followUps = []
-        plan.receipt = (restored ? "Undone. Nothing from this plan is left." : "Undone where possible. Check the modules in this plan.")
+        plan.receipt = (failures.isEmpty ? "Undone. Nothing from this plan is left." : "Couldn’t undo: \(plan.steps.filter { failures.contains($0.id) }.map(\.body).joined(separator: ", ")).")
             + (dropped > 0 ? " The \(dropped == 1 ? "message wasn't" : "messages weren't") drafted." : "")
         await save(plan, messageID: messageID)
-        for step in plan.steps { await updateActivity(id: step.id, result: "Undone", outcome: .declined) }
+        for step in plan.steps { await updateActivity(id: step.id, result: failures.contains(step.id) ? "Couldn’t undo" : "Undone", outcome: failures.contains(step.id) ? .info : .declined) }
     }
 
     public func declinePlan(messageID: UUID) async {
@@ -994,11 +1088,11 @@ public final class AIModel {
         }
     }
 
-    private func reverse(_ applied: [AIPlan.Applied], in plan: AIPlan, bridge: any AISourceBridge) async -> Bool {
-        var restored = true
+    private func reverse(_ applied: [AIPlan.Applied], in plan: AIPlan, bridge: any AISourceBridge) async -> Set<UUID> {
+        var failures = Set<UUID>()
         for item in applied.reversed() {
             guard let step = plan.steps.first(where: { $0.id == item.stepID }), let info = item.undo else {
-                restored = false
+                failures.insert(item.stepID)
                 continue
             }
             do {
@@ -1007,9 +1101,9 @@ public final class AIModel {
                 } else {
                     try await bridge.undo(step, info: info)
                 }
-            } catch { restored = false }
+            } catch { failures.insert(item.stepID) }
         }
-        return restored
+        return failures
     }
 
     private func save(_ plan: AIPlan, messageID: UUID) async {
@@ -1064,6 +1158,23 @@ public final class AIModel {
                 module: action.module, kind: .proposed, what: "\(action.title) \(action.body.prefix(80))",
                 result: "Waiting for you", outcome: .info))
         }
+    }
+
+    /// Leaves an item out of a waiting send, or puts it back. The last one can't be left out; Decline does that.
+    public func setPicked(_ itemID: String, _ picked: Bool, messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }), var proposal = messages[index].proposal,
+              proposal.kind == .sendPhotos, proposal.status == .pending, !approving.contains(proposal.id) else { return }
+        let offered = (proposal.metadata["offeredIDs"] ?? proposal.metadata["itemIDs"] ?? "").split(separator: ",").map(String.init)
+        var chosen = Set(proposal.itemIDs)
+        if picked { chosen.insert(itemID) } else { chosen.remove(itemID) }
+        let kept = offered.filter(chosen.contains)
+        guard !kept.isEmpty else { return }
+        proposal.metadata["offeredIDs"] = offered.joined(separator: ",")
+        proposal.metadata["itemIDs"] = kept.joined(separator: ",")
+        proposal.body = kept.count == 1 ? "1 photo" : "\(kept.count) photos"
+        proposal.title = "Send \(proposal.body)?"
+        messages[index].proposal = proposal
+        await persistMessages()
     }
 
     public func decline(messageID: UUID) async {

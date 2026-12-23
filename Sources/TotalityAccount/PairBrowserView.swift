@@ -34,7 +34,7 @@ struct PairBrowserScreen: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .navigationTitle("Pair a browser")
+        .pushedHeader("Pair a browser")
         .onDisappear { model.restart() }
     }
 
@@ -52,29 +52,16 @@ struct PairBrowserScreen: View {
     }
 
     private func confirm(label: String, code: String) -> some View {
-        let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s4) {
             GlassGroup {
-                AccountSectionLabel("Check before you approve")
+                SectionLabel("Check before you approve")
                     .padding(.top, Space.s2)
                 detail("Website", PairBrowserModel.website)
                 detail("Browser", label)
                 detail("Code on screen", code)
             }
             AccountButton(title: "Approve", isWorking: false) { Task { await model.approve() } }
-            Button {
-                model.decline()
-            } label: {
-                Text("It's not me")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s2)
-                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
-                    .neumorphic(.raised, in: Capsule())
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(SoftPress())
+            HeaderPill("It's not me", expands: true) { model.decline() }
         }
     }
 

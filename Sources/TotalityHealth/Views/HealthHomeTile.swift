@@ -94,7 +94,7 @@ public struct HealthHomeTile: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: 0) {
             Text(name).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s1 / 2) {
                 Text("\(Int(eaten.rounded()))").font(Typeface.tileRow).monospacedDigit().foregroundStyle(theme.textPrimary.color)
                 Text("/ \(Int(goal.rounded())) g").font(Typeface.tileDetail).monospacedDigit().foregroundStyle(theme.textSecondary.color)
             }

@@ -30,14 +30,9 @@ struct AlarmEditor: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: Space.s2) {
-                ModuleHeader(isNew ? "New alarm" : "Edit alarm", onBack: nil) {
+            VStack(spacing: 0) {
+                ModuleHeader(isNew ? "New alarm" : "Edit alarm", backTitle: "Cancel", onBack: { if hasLabelChanges { confirmsDiscard = true } else { onDone() } }) {
                     HeaderPill("Save", isProminent: true, action: save)
-                }
-                .overlay(alignment: .leading) {
-                    HeaderButton("Cancel", systemImage: "xmark") {
-                        if hasLabelChanges { confirmsDiscard = true } else { onDone() }
-                    }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
@@ -47,11 +42,7 @@ struct AlarmEditor: View {
                         if alarm.date == nil {
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s2) {
-                                    Text("Repeat")
-                                        .font(Typeface.tileLabel)
-                                        .tracking(Typeface.tileLabelTracking)
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(theme.textSecondary.color)
+                                    SectionLabel("Repeat")
                                     WeekdayPicker(days: $alarm.weekdays, calendar: model.calendar)
                                 }
                                 .padding(.vertical, Space.s2)
@@ -63,17 +54,15 @@ struct AlarmEditor: View {
                         }
                         if !isNew {
                             HeaderPill("Delete alarm…", expands: true) { confirmingDelete = true }
-                                .confirmationDialog("Delete this alarm?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                                    Button("Delete permanently", role: .destructive) {
-                                        Task { await model.deleteAlarm(alarm.id) }
-                                        onDone()
-                                    }
-                                    Button("Cancel", role: .cancel) {}
+                                .confirmsPermanentDelete("Delete this alarm?", isPresented: $confirmingDelete) {
+                                    Task { await model.deleteAlarm(alarm.id) }
+                                    onDone()
                                 }
                         }
                     }
                     .padding(Space.s4)
                 }
+                .topScrollFade()
             }
             .background(Backdrop())
             #if os(iOS)
@@ -86,16 +75,12 @@ struct AlarmEditor: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $editingTime) {
-            VStack(spacing: Space.s3) {
-                ModuleHeader("Alarm time", onBack: nil) {
-                    HeaderPill("Done", isProminent: true) { editingTime = false }
-                }
-                picker
-            }
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Backdrop())
-            .presentationDetents([.medium, .large])
+            picker
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .sheetHeader("Alarm time", onClose: { editingTime = false })
+                .background(Backdrop())
+            .halfSheet()
         }
         .sheet(isPresented: $editingBedtime) {
             BedtimeSheet(model: model, sleep: model.device.sleep) { editingBedtime = false }
@@ -112,7 +97,7 @@ struct AlarmEditor: View {
         return Button { editingTime = true } label: {
             VStack(spacing: Space.s2) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text(parts.time).font(Typeface.heroNumber).monospacedDigit()
+                    Text(parts.time).font(Typeface.heroNumber).monospacedDigit().lineLimit(1).minimumScaleFactor(0.4)
                     if !parts.suffix.isEmpty {
                         Text(parts.suffix.uppercased()).font(Typeface.title)
                     }
@@ -137,11 +122,11 @@ struct AlarmEditor: View {
         let bed = timeParts(hour: sleep.bedHour, minute: sleep.bedMinute, calendar: model.calendar)
         let bedtime = bed.suffix.isEmpty ? bed.time : "\(bed.time) \(bed.suffix)"
         return GlassGroup {
-            VStack(spacing: Space.s3) {
-                HStack {
+            VStack(spacing: Space.s1) {
+                HStack(spacing: Space.s2) {
                     Text("Label")
                     Spacer(minLength: Space.s2)
-                    TextField("Alarm name", text: $alarm.label)
+                    TextField("Alarm name", text: $alarm.label, prompt: .prompt("Alarm name"))
                         .multilineTextAlignment(.trailing)
                         .raisedField()
                         .accessibilityHint("Shown on your Lock Screen when the alarm rings")
@@ -167,11 +152,12 @@ struct AlarmEditor: View {
     }
 
     private func settingRow(_ label: String, value: String) -> some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             Text(label)
             Spacer(minLength: Space.s2)
             Text(value).foregroundStyle(Theme.current.textSecondary.color)
         }
+        .frame(minHeight: Metric.headerButton)
         .contentShape(Rectangle())
     }
 
@@ -182,10 +168,7 @@ struct AlarmEditor: View {
                 .itemCard()
         } else {
             DateTimeField("Time", selection: $time, displayedComponents: .hourAndMinute)
-                .labelsHidden()
-                #if os(iOS)
-                .datePickerStyle(.wheel)
-                #endif
+                .look(.wheel)
                 .frame(maxWidth: .infinity)
                 .itemCard()
         }
@@ -223,10 +206,7 @@ struct SoundPicker: View {
                     ForEach(ClockTone.allCases, id: \.self) { tone in row(tone.name, .tone(tone)) }
                 }
                 .itemCard()
-                Text("Chime, Pulse and Rise are made on this iPhone from plain tones, so they're free to use.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                Text("Your sounds").clockHeading().padding(.top, Space.s2)
+                SectionLabel("Your sounds").padding(.top, Space.s2)
                 if !model.ownSounds.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(model.ownSounds) { own in
@@ -249,7 +229,7 @@ struct SoundPicker: View {
             .padding(Space.s4)
         }
         .background(Backdrop())
-        .navigationTitle("Sound")
+        .pushedHeader("Sound")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
             guard case .success(let url) = result else { return }
             Task { await model.addSound(from: url, named: url.deletingPathExtension().lastPathComponent) }
@@ -261,7 +241,7 @@ struct SoundPicker: View {
         return Button {
             sound = choice
         } label: {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(name).foregroundStyle(theme.textPrimary.color)
                 Spacer()
                 if sound == choice {
@@ -308,9 +288,7 @@ struct BedtimeSheet: View {
                             .font(Typeface.title.weight(.bold))
                             .foregroundStyle(theme.textPrimary.color)
                     }
-                    .padding(Space.s4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .selectionWash(true, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+                    .itemCard()
                     VStack(spacing: Space.s3) {
                         DateTimeField("Bedtime", selection: $bed, displayedComponents: .hourAndMinute)
                         DateTimeField("Wake up", selection: $wake, displayedComponents: .hourAndMinute)
@@ -319,11 +297,11 @@ struct BedtimeSheet: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .itemCard()
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Wake-up days").clockHeading()
+                        SectionLabel("Wake-up days")
                         WeekdayPicker(days: $sleep.weekdays, calendar: model.calendar)
                     }
                     VStack(spacing: Space.s3) {
-                        Picker("Remind me before bed", selection: $sleep.remindMinutes) {
+                        PickerRow("Remind me before bed", selection: $sleep.remindMinutes) {
                             ForEach([0, 15, 30, 45, 60], id: \.self) { minutes in
                                 Text(minutes == 0 ? "At bedtime" : "\(minutes) min").tag(minutes)
                             }
@@ -331,7 +309,7 @@ struct BedtimeSheet: View {
                         NavigationLink {
                             SoundPicker(model: model, sound: $sleep.sound)
                         } label: {
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text("Wake-up sound").foregroundStyle(theme.textPrimary.color)
                                 Spacer()
                                 Text(model.soundName(sleep.sound)).foregroundStyle(theme.textSecondary.color)
@@ -351,18 +329,11 @@ struct BedtimeSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Bedtime")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let saved = updated
-                        Task { await model.save(saved) }
-                        onDone()
-                    }
+            .sheetHeader("Bedtime", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    let saved = updated
+                    Task { await model.save(saved) }
+                    onDone()
                 }
             }
         }
@@ -421,7 +392,7 @@ private struct AlarmSourceRow: View {
                                     .font(Typeface.callout.weight(.semibold))
                                     .foregroundStyle(theme.textPrimary.color)
                                     .lineLimit(2)
-                                Text("\(source.sourceModuleName) · tap to open")
+                                Text(source.sourceModuleName)
                                     .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
                                     .lineLimit(1)

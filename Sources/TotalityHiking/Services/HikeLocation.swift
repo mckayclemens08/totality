@@ -20,28 +20,34 @@ public protocol HikeLocating: AnyObject {
 
 #if canImport(CoreLocation)
 import CoreLocation
+import Observation
 
+/// Observable, so a page that said location was off says otherwise as soon as it's allowed in Settings.
 @MainActor
+@Observable
 public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
-    private var waitingForAccess: [CheckedContinuation<Void, Never>] = []
-    private var waitingForLocation: [CheckedContinuation<CLLocation?, Never>] = []
-    private var fixDeadline: Task<Void, Never>?
-    private var onFix: (@MainActor (GeoPoint, Double, Date) -> Void)?
+    @ObservationIgnored private let manager = CLLocationManager()
+    @ObservationIgnored private var waitingForAccess: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var waitingForLocation: [CheckedContinuation<CLLocation?, Never>] = []
+    @ObservationIgnored private var fixDeadline: Task<Void, Never>?
+    @ObservationIgnored private var onFix: (@MainActor (GeoPoint, Double, Date) -> Void)?
     #if os(iOS)
     /// Lets recording carry on with the screen locked, with "While Using" access only. iOS shows the
     /// location pill while it's held.
-    private var background: CLBackgroundActivitySession?
+    @ObservationIgnored private var background: CLBackgroundActivitySession?
     #endif
 
+    private var status: CLAuthorizationStatus
+
     public override init() {
+        status = manager.authorizationStatus
         super.init()
         manager.delegate = self
         manager.activityType = .fitness
     }
 
     public var access: HikeLocationAccess {
-        switch manager.authorizationStatus {
+        switch status {
         case .notDetermined: .notAsked
         case .denied, .restricted: .denied
         default: .allowed
@@ -117,7 +123,8 @@ public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManager
 
     public nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
-            guard self.manager.authorizationStatus != .notDetermined else { return }
+            status = self.manager.authorizationStatus
+            guard status != .notDetermined else { return }
             let waiting = waitingForAccess
             waitingForAccess = []
             waiting.forEach { $0.resume() }

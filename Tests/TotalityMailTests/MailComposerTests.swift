@@ -84,6 +84,25 @@ private actor CountingStore: MailStore {
         #expect(await store.sends.isEmpty)
     }
 
+    @Test("A message can't go out while a file is still being read")
+    func sendWaitsForAttachments() async throws {
+        let model = await ready(CountingStore(mailbox()))
+        let composer = MailComposer(draft: MailDraft(to: [dana], body: "Map attached."), model: model)
+        let gate = DispatchSemaphore(value: 0)
+        let attaching = Task {
+            await composer.attach(name: "map.pdf", mimeType: "application/pdf") { gate.wait(); return Data("map".utf8) }
+        }
+        while !composer.isAttaching { await Task.yield() }
+        #expect(!composer.canSend)
+        gate.signal()
+        await attaching.value
+        #expect(composer.canSend && composer.draft.attachments.map(\.name) == ["map.pdf"])
+
+        await composer.attach(name: "gone.pdf", mimeType: "application/pdf") { nil }
+        #expect(composer.canSend && composer.draft.attachments.count == 1)
+        #expect(composer.problem == "gone.pdf couldn't be read, so it wasn't attached.")
+    }
+
     @Test func selectedContactFieldsStartAnUnaddressedMailDraft() async {
         let store = CountingStore(mailbox())
         let model = await ready(store)

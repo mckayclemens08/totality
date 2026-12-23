@@ -3,18 +3,22 @@ import TotalityUI
 
 struct FocusCard: View {
     let model: ClockModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
         let session = model.focus.session
         VStack(spacing: Space.s3) {
-            HStack {
+            // One above the other at the sizes where the words would break.
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s2))
+            layout {
                 Text(session.phase == .focus ? "Focus · Deep work" : "Focus · Break")
                     .font(Typeface.tileLabel)
                     .tracking(Typeface.tileLabelTracking)
                     .textCase(.uppercase)
                     .foregroundStyle(theme.textSecondary.color)
-                Spacer(minLength: Space.s2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 GlassChip("Session \(session.number) of \(FocusSession.roundSize)")
             }
             TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -24,6 +28,8 @@ struct FocusCard: View {
                     Text(ClockMath.duration(remaining))
                         .font(Typeface.heroNumber)
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.4)
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityLabel("Time remaining")
                         .accessibilityValue(ClockMath.length(Int(remaining.rounded(.up))))

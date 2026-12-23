@@ -23,6 +23,9 @@ public struct HomeView: View {
     private let onOutbox: (() -> Void)?
     /// A group opened from its pill, shown in place of the greeting and tiles.
     private let groupScreen: AnyView?
+    /// Pulling down fetches what's new, on Home and on an open group.
+    private let onRefresh: (() async -> Void)?
+    private let onLeaveGroup: (() -> Void)?
     // Module names and sizes, never content.
     @AppStorage("home.layout") private var savedLayout = Data()
     @State private var isEditing = false
@@ -45,6 +48,8 @@ public struct HomeView: View {
         onLayoutChanged: ((Data) -> Void)? = nil,
         groupBar: AnyView? = nil,
         groupScreen: AnyView? = nil,
+        onRefresh: (() async -> Void)? = nil,
+        onLeaveGroup: (() -> Void)? = nil,
         onOutbox: (() -> Void)? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
@@ -62,6 +67,8 @@ public struct HomeView: View {
         self.groupBar = groupBar
         self.onOutbox = onOutbox
         self.groupScreen = groupScreen
+        self.onRefresh = onRefresh
+        self.onLeaveGroup = onLeaveGroup
         self.modules = modules
         self.glances = glances
         self.bigTile = bigTile
@@ -123,11 +130,14 @@ public struct HomeView: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        .padding(.top, Self.topBarHeight + Space.s4)
+                        .padding(.top, Space.s4)
                         .id(Self.topID)
                         // Room for the last tile to scroll clear of the pill bar.
                         .padding(.bottom, isEditing ? Space.s6 : HomePillBar.height + Space.s6)
                     }
+                    // Everything, the refresh spinner included, starts under the round buttons.
+                    .safeAreaPadding(.top, Self.topBarHeight)
+                    .refreshable { await onRefresh?() }
                     // Opening or closing a group starts at its pills, not partway down.
                     .onChange(of: groupScreen == nil) { scroller.scrollTo(Self.topID, anchor: .top) }
                     .modifier(ScrollOffsetWatcher { offset in
@@ -152,7 +162,13 @@ public struct HomeView: View {
                     .overlay(alignment: .bottom) {
                         if !isEditing {
                             HomePillBar(
-                                onHome: { withMotion(Motion.smooth) { scroller.scrollTo(Self.topID, anchor: .top) } },
+                                // Home again: out of an open group, or back to the top.
+                                onHome: {
+                                    withMotion(Motion.smooth) {
+                                        if groupScreen != nil { onLeaveGroup?() }
+                                        scroller.scrollTo(Self.topID, anchor: .top)
+                                    }
+                                },
                                 onSearch: onSearch,
                                 onAsk: onAsk,
                                 onAccount: onAccount,
@@ -184,33 +200,23 @@ public struct HomeView: View {
         }
     }
 
-    /// Today's date and a greeting, or while editing, how editing works.
-    @ViewBuilder
+    /// The greeting. It stays while Home is being edited, so nothing jumps.
     private var heading: some View {
-        if isEditing {
-            Text("Drag to move. Tap a tile to change its size.")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s1)
-        } else {
-            // The canvas's greeting: big Geist Serif, broken after its first word ("Good / afternoon").
-            TimelineView(.everyMinute) { context in
-                let title = HomeGreeting.title(at: context.date)
-                // Two tight lines, as on the canvas (line height about 1.0).
-                VStack(alignment: .leading, spacing: -Space.s3) {
-                    ForEach(title.split(separator: " ", maxSplits: 1).map(String.init), id: \.self) { line in
-                        Text(line)
-                    }
+        // The canvas's greeting: big Geist Serif, broken after its first word ("Good / afternoon").
+        TimelineView(.everyMinute) { context in
+            let title = HomeGreeting.title(at: context.date)
+            // Two tight lines, as on the canvas (line height about 1.0). Its left edge is the tiles' left edge.
+            VStack(alignment: .leading, spacing: -Space.s3) {
+                ForEach(title.split(separator: " ", maxSplits: 1).map(String.init), id: \.self) { line in
+                    Text(line)
                 }
-                    .font(Typeface.hero)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .ignore)
-                    .padding(.horizontal, Space.s1)
-                    .accessibilityLabel(HomeGreeting.title(at: context.date))
-                    .accessibilityAddTraits(.isHeader)
             }
+            .font(Typeface.hero)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -251,6 +257,8 @@ private struct DatePill: View {
             .padding(.horizontal, Space.s3)
             .padding(.vertical, Space.s1 + Space.s1 / 2)
             .neumorphic(.subtle, in: Capsule())
+            // It floats over the page beside the bell, so it can't grow past that row.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
@@ -314,6 +322,7 @@ struct HomePillBar: View {
             Image(systemName: systemImage)
                 .font(Typeface.body.weight(.medium))
                 .foregroundStyle(isCurrent ? theme.accentOn.color : theme.textPrimary.color)
+                .fixedIcon()
                 .frame(width: Metric.headerButton + Space.s3, height: Metric.headerButton)
                 .background {
                     if isCurrent { Capsule().fill(theme.accent.color) }

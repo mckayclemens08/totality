@@ -81,7 +81,7 @@ private struct WebDownloadRow: View {
                 Button(download.state == .running ? "Cancel" : "Delete") { model.remove(download) }
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
             }
             switch download.state {
             case .running:
@@ -97,13 +97,10 @@ private struct WebDownloadRow: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             case .finished:
-                HStack(spacing: Space.s5) {
-                    Button("Open in Reader") { Task { await model.openInReader(download) } }
-                    ShareLink("Share", item: download.file)
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Open in Reader") { Task { await model.openInReader(download) } }
+                    SharePill(item: download.file)
                 }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.accent.color)
-                .buttonStyle(.plain)
             }
         }
         .padding(Space.s4)

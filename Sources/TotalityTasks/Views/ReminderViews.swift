@@ -36,13 +36,7 @@ struct RemindersSheet: View {
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Reminders")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader("Reminders", close: "Done", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await model.refreshReminderAccess() }
@@ -63,8 +57,10 @@ struct RemindersSheet: View {
         let hasPlace = task.reminders.contains(where: \.isPlace)
         return VStack(alignment: .leading, spacing: Space.s3) {
             Text(task.displayTitle)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
             badges(task)
             if !access.timeWorks, !task.reminders.isEmpty {
                 OffNotice(
@@ -81,16 +77,15 @@ struct RemindersSheet: View {
                 )
             }
             if let until = task.snoozedUntil, until > model.now {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Label("Snoozed until " + until.formatted(date: .omitted, time: .shortened), systemImage: "moon.zzz")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                     Spacer()
-                    Button("Ring again now") { Task { await model.change(taskID) { $0.snoozedUntil = nil } } }
-                        .font(Typeface.callout)
+                    HeaderPill("Ring again now") { Task { await model.change(taskID) { $0.snoozedUntil = nil } } }
                 }
             }
-            GroupLabel("Reminder")
+            SectionLabel("Reminder")
             if !task.reminders.isEmpty {
                 VStack(spacing: 0) {
                     ForEach(task.reminders) { reminder in
@@ -100,16 +95,11 @@ struct RemindersSheet: View {
                 .padding(.horizontal, Space.s3)
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             }
-            HStack(spacing: Space.s2) {
+            SideBySide(spacing: Space.s2) {
                 addButton("At a time", systemImage: "clock") { editing = .time(nil) }
                 addButton("At a place", systemImage: "mappin.and.ellipse") { editing = .place(nil) }
             }
             if hasTime { NaggingCard(model: model, task: task) }
-            if !task.reminders.isEmpty, !access.timeWorks || (hasPlace && !access.placeWorks) {
-                Text("Tasks whose reminders can't ring show a small bell with a slash in your lists.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
         }
     }
 
@@ -150,9 +140,10 @@ struct RemindersSheet: View {
                 Image(systemName: "xmark")
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6, height: Space.s6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TextPress())
             .accessibilityLabel("Remove reminder")
         }
         .padding(.vertical, Space.s2)
@@ -213,6 +204,7 @@ struct IconTile: View {
         Image(systemName: systemImage)
             .font(Typeface.callout)
             .foregroundStyle(theme.accent.color)
+            .fixedIcon()
             .frame(width: Space.s6, height: Space.s6)
             .background(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).fill(theme.highlight.color))
             .accessibilityHidden(true)
@@ -248,7 +240,7 @@ struct OffNotice: View {
             .padding(.leading, Space.s6 + Space.s3)
             #endif
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
@@ -278,7 +270,7 @@ struct NaggingCard: View {
             }
             .tint(theme.accent.color)
             if let nagging {
-                GroupLabel("Remind again every")
+                SectionLabel("Remind again every")
                 FlowRow {
                     ForEach(Nagging.intervals, id: \.self) { minutes in
                         OptionPill(title: minutes == 60 ? "1 hour" : "\(minutes) min", isOn: nagging.everyMinutes == minutes) {
@@ -288,7 +280,7 @@ struct NaggingCard: View {
                         }
                     }
                 }
-                GroupLabel("Give up at")
+                SectionLabel("Give up at")
                 FlowRow {
                     giveUp("After 1 hour", .afterHours(1), nagging)
                     giveUp("After 3 hours", .afterHours(3), nagging)
@@ -404,7 +396,7 @@ struct TimeReminderSheet: View {
                             .multilineTextAlignment(.center)
                     }
                     bigTime(task)
-                    GroupLabel("Day")
+                    SectionLabel("Day")
                     FlowRow {
                         let today = model.today
                         OptionPill(title: "Today", isOn: offset == nil && day == today) { pick(today) }
@@ -417,13 +409,13 @@ struct TimeReminderSheet: View {
                     }
                     if pickingDay {
                         DateTimeField("Day", selection: dayBinding, in: model.today.start(in: calendar)..., displayedComponents: .date)
-                            .datePickerStyle(.graphical)
+                            .look(.month)
                             .environment(\.calendar, calendar)
                             .environment(\.timeZone, calendar.timeZone)
-                            .padding(Space.s3)
+                            .padding(Space.s4)
                             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
-                    GroupLabel("Time")
+                    SectionLabel("Time")
                     FlowRow {
                         ForEach(Self.times, id: \.self) { choice in
                             OptionPill(title: TaskText.time(choice, in: calendar), isOn: offset == nil && time == choice) {
@@ -431,29 +423,20 @@ struct TimeReminderSheet: View {
                                 offset = nil
                             }
                         }
+                        OptionPill(title: "Other time", isOn: pickingTime) {
+                            pickingTime.toggle()
+                            offset = nil
+                        }
                     }
-                    Button {
-                        pickingTime.toggle()
-                        offset = nil
-                    } label: {
-                        Label("Other time", systemImage: "clock")
-                            .font(Typeface.body.weight(.semibold))
-                            .foregroundStyle(theme.accent.color)
-                            .padding(Space.s1)
-                    }
-                    .buttonStyle(.plain)
                     if pickingTime {
                         DateTimeField("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
-                            #if os(iOS)
-                            .datePickerStyle(.wheel)
-                            #endif
-                            .labelsHidden()
+                            .look(.wheel)
                             .environment(\.calendar, calendar)
                             .environment(\.timeZone, calendar.timeZone)
                             .frame(maxWidth: .infinity)
                     }
                     if let task, let deadline = task.deadline {
-                        GroupLabel("Or before the deadline (" + TaskText.heading(deadline, today: model.today, in: calendar)
+                        SectionLabel("Or before the deadline (" + TaskText.heading(deadline, today: model.today, in: calendar)
                             + (task.deadlineTime.map { ", " + TaskText.time($0, in: calendar) } ?? "") + ")")
                         FlowRow {
                             ForEach(TaskReminder.DeadlineOffset.allCases, id: \.self) { choice in
@@ -478,20 +461,13 @@ struct TimeReminderSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Remind me")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        let kind: TaskReminder.Kind = offset.map { .beforeDeadline($0) } ?? .at(day, time)
-                        let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: kind)
-                        Task {
-                            await model.replaceReminder(taskID, saved)
-                            onDone()
-                        }
+            .sheetHeader("Remind me", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    let kind: TaskReminder.Kind = offset.map { .beforeDeadline($0) } ?? .at(day, time)
+                    let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: kind)
+                    Task {
+                        await model.replaceReminder(taskID, saved)
+                        onDone()
                     }
                 }
             }
@@ -522,6 +498,7 @@ struct TimeReminderSheet: View {
                 Text("Needs a deadline time").font(Typeface.body).foregroundStyle(theme.textSecondary.color)
             }
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
         .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
@@ -531,7 +508,7 @@ struct TimeReminderSheet: View {
     private func alreadySet(_ task: TaskItem) -> some View {
         let others = task.reminders.filter { !$0.isPlace && $0.id != reminder?.id }
         if !others.isEmpty {
-            GroupLabel("Already set")
+            SectionLabel("Already set")
             VStack(spacing: 0) {
                 ForEach(others) { other in
                     let (icon, text, kind) = RemindersSheet.describe(other, task: task, model: model)
@@ -614,11 +591,10 @@ struct PlaceReminderSheet: View {
                     } else if locator.denied {
                         OffNotice(title: "Location is off", text: "Arrival alerts need location access.", button: "Open Settings")
                     } else {
-                        Button("Use my location") {
+                        HeaderPill("Use my location", systemImage: "location") {
                             if locator.needsPermission { askingForLocation = true }
                             else { locator.locate() }
                         }
-                        .font(Typeface.callout)
                         if locator.failed {
                             Text("Couldn’t find your location.").foregroundStyle(theme.danger.color)
                         }
@@ -628,13 +604,15 @@ struct PlaceReminderSheet: View {
                     } label: {
                         HStack(spacing: Space.s3) {
                             IconTile(systemImage: "mappin.and.ellipse")
-                            Text(place?.name ?? "Pick a place")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Spacer()
-                            Text(place == nil ? "Search" : "Change")
-                                .font(Typeface.callout.weight(.regular))
-                                .foregroundStyle(theme.accent.color)
+                            SideBySide(alignment: .center, spacing: Space.s1) {
+                                Text(place?.name ?? "Pick a place")
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(place == nil ? "Search" : "Change")
+                                    .font(Typeface.callout.weight(.regular))
+                                    .foregroundStyle(theme.accent.color)
+                            }
                             Image(systemName: "chevron.right")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textTertiary.color)
@@ -646,12 +624,12 @@ struct PlaceReminderSheet: View {
                     .buttonStyle(.plain)
                     .disabled(locator.loading)
                     if let current = place {
-                        GroupLabel("Remind me when I'm")
-                        HStack(spacing: Space.s2) {
+                        SectionLabel("Remind me when I'm")
+                        FlowRow {
                             OptionPill(title: "Arriving", isOn: current.onArrival) { place?.onArrival = true }
                             OptionPill(title: "Leaving", isOn: !current.onArrival) { place?.onArrival = false }
                         }
-                        TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }))
+                        TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }), prompt: .prompt("Name"))
                             .font(Typeface.body)
                             .raisedField()
                         VStack(alignment: .leading, spacing: Space.s2) {
@@ -664,7 +642,7 @@ struct PlaceReminderSheet: View {
                             ), in: ReminderPlace.feetRange, step: 1)
                             .accessibilityLabel("Radius")
                             .accessibilityValue("\(current.radiusFeet.rounded().formatted()) feet")
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text("100 ft")
                                 Spacer()
                                 Text("1,000 ft")
@@ -672,30 +650,23 @@ struct PlaceReminderSheet: View {
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         }
-                        .padding(Space.s3)
+                        .padding(Space.s4)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add a place")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save place") {
-                        guard let place else { return }
-                        let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: .place(place))
-                        Task {
-                            await model.replaceReminder(taskID, saved)
-                            onDone()
-                        }
+            .sheetHeader("Add a place", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save place", isProminent: true) {
+                    guard let place else { return }
+                    let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: .place(place))
+                    Task {
+                        await model.replaceReminder(taskID, saved)
+                        onDone()
                     }
-                    .disabled(locator.loading || place?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
                 }
+                .disabled(locator.loading || place?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
             }
             .sheet(isPresented: $searching) {
                 PlaceSearch(saved: ReminderPlace.saved(in: model.tasks)) { found in
@@ -825,7 +796,7 @@ struct PlaceSearch: View {
                                 Text("\(place.radiusFeet.rounded().formatted()) ft")
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
-                            .padding(Space.s3)
+                            .padding(Space.s4)
                             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -854,7 +825,7 @@ struct PlaceSearch: View {
                                 }
                                 Spacer()
                             }
-                            .padding(Space.s3)
+                            .padding(Space.s4)
                             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -863,11 +834,7 @@ struct PlaceSearch: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Place")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .sheetHeader("Place", close: "Cancel", onClose: { dismiss() })
         }
         .tint(theme.accent.color)
         .task(id: query) {

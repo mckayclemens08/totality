@@ -15,9 +15,7 @@ struct WebSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s5) {
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Safe search")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Safe search")
                         FilterPills(SafeSearch.allCases, selection: Binding(
                             get: { SafeSearch(rawValue: safety) ?? .moderate },
                             set: { safety = $0.rawValue }
@@ -25,48 +23,36 @@ struct WebSettingsView: View {
                         .accessibilityLabel("Safe search")
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Ad and tracker blocking")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Ad and tracker blocking")
                         Text(WebCopy.blockingCredit)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
                         Link("easylist.to", destination: URL(string: "https://easylist.to")!)
                             .font(Typeface.callout)
+                            .underline()
                             .foregroundStyle(theme.accent.color)
                         ForEach(model.unblockedSites, id: \.self) { site in
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text("Off on \(site)")
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textPrimary.color)
-                                    .lineLimit(1)
                                 Spacer(minLength: 0)
-                                Button("Turn on") { model.setBlocking(true, for: site) }
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(theme.accent.color)
-                                    .buttonStyle(.plain)
+                                HeaderPill("Turn on") { model.setBlocking(true, for: site) }
                             }
                         }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Camera, microphone, and location")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Camera, microphone, and location")
                         Text(WebCopy.permissions)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Sign-ins and site data")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Sign-ins and site data")
                         Text("Sites keep you signed in in normal tabs. This data stays on this device and is protected by the device's own encryption, not by your Totality key.")
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
-                        Button(clearedSites ? "Cleared" : "Sign out of all sites") { clearingSites = true }
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
-                            .buttonStyle(.plain)
+                        HeaderPill(clearedSites ? "Cleared" : "Sign out of all sites", isDestructive: !clearedSites) { clearingSites = true }
                             .disabled(clearedSites)
                     }
                 }

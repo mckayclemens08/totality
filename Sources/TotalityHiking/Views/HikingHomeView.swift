@@ -57,14 +57,15 @@ public struct HikingHomeView: View {
         self.onClose = onClose
     }
 
-    public var body: some View {
+    /// The page and what it watches, apart from its sheets: in one piece the compiler gives up on it.
+    private var page: some View {
         VStack(spacing: 0) {
             header
             content
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
-        .overlay(alignment: .bottom) { undoBar }
+        .safeAreaInset(edge: .bottom, spacing: 0) { undoBar }
         .task {
             if model.phase == .loading { await model.load() }
             openRequested()
@@ -82,6 +83,10 @@ public struct HikingHomeView: View {
         .onChange(of: scenePhase) {
             if scenePhase == .active { monthDate = Date() }
         }
+        .onChange(of: model.locationAccess) { _, access in
+            guard access == .allowed, model.nearbyState == .noLocation else { return }
+            Task { await model.loadNearby() }
+        }
         .onChange(of: model.requestedItem) { openRequested() }
         .onChange(of: model.requestedHike, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
@@ -92,6 +97,10 @@ public struct HikingHomeView: View {
                 showsImporter = false
             }
         }
+    }
+
+    public var body: some View {
+        page
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.gpx, .xml]) { result in
             if !model.importsClosed, case .success(let url) = result { importing = ImportChoice(url: url) }
         }
@@ -217,7 +226,7 @@ public struct HikingHomeView: View {
 
     private var recordCard: some View {
         GlassGroup {
-            HStack(spacing: Space.s3) {
+            SideBySide(alignment: .center) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("RECORD")
                         .font(Typeface.tileLabel)
@@ -226,13 +235,12 @@ public struct HikingHomeView: View {
                         .font(Typeface.caption)
                 }
                 .foregroundStyle(Theme.current.textSecondary.color)
-                Spacer(minLength: Space.s2)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if model.recording != nil {
                     HeaderPill("View recording", systemImage: "record.circle", isProminent: true) { showsRecording = true }
                 } else {
-                    HeaderPill("Start", systemImage: "figure.hiking", isProminent: true) { model.startRecording() }
-                        .accessibilityLabel("Start recording a hike")
-                        .disabled(model.locationAccess == .denied)
+                    StartHikePill(model: model, title: "Start", systemImage: "figure.hiking") { model.startRecording() }
+                        .accessibilityLabel(model.locationAccess == .denied ? "Open Settings to allow location" : "Start recording a hike")
                 }
             }
         }
@@ -258,7 +266,7 @@ public struct HikingHomeView: View {
         case 1: "1 hike"
         default: "\(totals.hikes) hikes"
         }
-        return HStack(alignment: .top, spacing: Space.s3) {
+        return SideBySide {
             StatTile(month, value: units.monthlyDistance(totals.metres, locale: locale), detail: detail)
             StatTile("Climbed", value: units.height(totals.climb), detail: "this month")
         }
@@ -289,7 +297,7 @@ public struct HikingHomeView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 recordCard
-                    .padding(.top, Space.s3)
+                    .padding(.top, Space.s4)
                 monthlyStats
                 if model.unreadableHikes > 0 {
                     Text("Totals only include hikes that could be opened.")
@@ -297,7 +305,6 @@ public struct HikingHomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 FilterPills(Section.allCases, selection: $section) { $0.rawValue }
-                    .padding(.horizontal, -Space.s2)
                 ScreenTitle(title, subtitle: subtitle)
                 if let notice = model.notice {
                     Text(notice)
@@ -322,7 +329,7 @@ public struct HikingHomeView: View {
                 }
             }
             .padding(.horizontal, Space.s4)
-            .padding(.bottom, Space.s7)
+            .padding(.bottom, Space.s5)
         }
     }
 
@@ -339,9 +346,9 @@ public struct HikingHomeView: View {
         switch section {
         // With location off there's nothing to search around or refresh, so the line would mislead.
         case .nearby: model.nearbyState == .noLocation
-            ? nil : "Within \(model.units.distance(Double(OverpassTrails.radius))) · pull to refresh"
-        case .saved: "Kept on this iPhone for offline use"
-        case .hikes: "Sealed on this iPhone"
+            ? nil : "Within \(model.units.trimDistance(OverpassTrails.radius))"
+        case .saved: model.saved.isEmpty ? nil : "Kept on this iPhone for offline use"
+        case .hikes: model.hikes.isEmpty ? nil : "Encrypted on this iPhone"
         case .ranked: nil
         }
     }
@@ -354,30 +361,24 @@ public struct HikingHomeView: View {
         switch model.nearbyState {
         case .idle where model.nearby.isEmpty, .loading where model.nearby.isEmpty:
             if nearbyTakingLonger {
-                HikingMessage(systemImage: "map", title: "Nearby is taking longer",
-                              detail: "You can open Saved or Hikes while the search continues.")
+                HikingMessage(systemImage: "map", title: "Nearby is taking longer")
             } else {
                 loadingCards
             }
         case .noLocation where model.nearby.isEmpty:
-            HikingMessage(
-                systemImage: "location.slash", title: "Location is off for Totality",
-                detail: "Turn it on in Settings › Privacy & Security › Location Services to see trails nearby and record hikes. Your saved trails still open."
-            )
-            #if os(iOS)
-            if let settings = URL(string: UIApplication.openSettingsURLString) {
-                HeaderPill("Open Settings", systemImage: "gear") { UIApplication.shared.open(settings) }
+            EmptyCard("Location is off for Totality", systemImage: "location.slash", detail: "Trails nearby and recording need it.") {
+                StartHikePill(model: model, title: "Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
             }
-            #endif
         case .locationUnavailable where model.nearby.isEmpty:
-            HikingMessage(systemImage: "location.slash", title: "Couldn't find your location",
-                          detail: "Try again somewhere with a clearer view of the sky. Your saved trails and hikes still open.")
-            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
+            EmptyCard("Couldn’t find your location", systemImage: "location.slash", detail: "Try again with a clearer view of the sky.") {
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
+            }
         case .offline where model.nearby.isEmpty:
             ProblemCard("You're offline", systemImage: "wifi.slash", detail: "A connection is needed to find nearby trails. You can still open saved trails and hikes or record without a signal.")
         case .failed where model.nearby.isEmpty:
-            HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "The trail service is busy or didn’t answer.")
-            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
+            EmptyCard("Trails couldn’t load", systemImage: "exclamationmark.arrow.triangle.2.circlepath", detail: "The trail service is busy or didn’t answer.") {
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
+            }
         default:
             if model.nearbyState == .noLocation {
                 Label("Location is off. Showing the last trail list.", systemImage: "location.slash")
@@ -408,7 +409,7 @@ public struct HikingHomeView: View {
                         HeaderPill("Clear filters") { nearbyFilter = NearbyTrailFilter() }
                     }
                     if !model.saved.isEmpty {
-                        Text("Saved offline").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Saved offline")
                         ForEach(model.saved) { trail in trailRow(trail) }
                     }
                 }
@@ -451,7 +452,7 @@ public struct HikingHomeView: View {
                     if timed, let profile = trail.profile {
                         ElevationProfile(heights: profile, units: units)
                     }
-                    HStack(alignment: .firstTextBaseline) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                         Text(trail.name)
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
@@ -509,9 +510,9 @@ public struct HikingHomeView: View {
             groupChips
         }
         if model.saved.isEmpty {
-            HikingMessage(systemImage: "arrow.down.circle", title: "No saved trails", detail: "Open a trail and tap Save for offline, or import a GPX file. Its route and details stay on this iPhone, so it opens with no signal.")
+            HikingMessage(systemImage: "arrow.down.circle", title: "No saved trails")
         } else if shown.isEmpty, let group = model.group(named: selected) {
-            HikingMessage(systemImage: "folder", title: "Nothing in \(group.name) yet", detail: "Press and hold a saved trail and choose Move to group, or import a GPX file.")
+            HikingMessage(systemImage: "folder", title: "Nothing in \(group.name) yet")
         } else {
             ForEach(shown) { trail in
                 trailRow(trail)
@@ -582,13 +583,12 @@ public struct HikingHomeView: View {
         if model.hikes.isEmpty {
             EmptyCard(
                 "No hikes yet", systemImage: "figure.hiking",
-                detail: "Record a hike when you set off. Where you go stays on this iPhone."
+                detail: "The route you record stays on this iPhone."
             ) {
                 if model.recording != nil {
                     HeaderPill("View recording", isProminent: true) { showsRecording = true }
                 } else {
-                    HeaderPill("Start recording", isProminent: true) { model.startRecording() }
-                        .disabled(model.locationAccess == .denied)
+                    StartHikePill(model: model, title: "Start recording") { model.startRecording() }
                 }
             }
         } else {
@@ -625,18 +625,8 @@ public struct HikingHomeView: View {
     @ViewBuilder
     private var undoBar: some View {
         if let deleted = model.recentlyDeleted {
-            let theme = Theme.current
-            HStack {
-                Text("Deleted \(deleted.title)")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer()
-                Button("Undo") { model.undoDelete() }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-            }
-            .itemCard()
-            .padding(Space.s4)
+            UndoBar("Deleted “\(deleted.title)”", until: model.undoUntil) { model.undoDelete() }
+                .padding(Space.s4)
         }
     }
 }

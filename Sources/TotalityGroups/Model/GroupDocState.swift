@@ -103,6 +103,7 @@ public struct GroupDocRoomState: Equatable, Sendable {
     public var isComplete: Bool { replay.isComplete }
     public var isClosed: Bool { replay.isClosed }
     public var hasUnreadable: Bool { replay.hasUnreadable }
+    public var hasUncoveredGap: Bool { replay.hasUncoveredGap }
     public var comments: [GroupDocComment] { replay.comments }
     public var sanitizedHistory: SharedRoomHistory { replay.sanitizedHistory }
 

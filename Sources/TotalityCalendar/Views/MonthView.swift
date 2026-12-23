@@ -24,6 +24,7 @@ struct MonthView: View {
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s4)
         }
+        .topScrollFade()
         #endif
     }
 
@@ -36,7 +37,7 @@ struct MonthView: View {
         return VStack(spacing: Space.s1) {
             #if os(iOS)
             // The month's name and its week, as on the canvas; Today when another day is chosen.
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(model.title.uppercased())
                     .font(Typeface.tileLabel)
                     .tracking(Typeface.tileLabelTracking)
@@ -74,6 +75,8 @@ struct MonthView: View {
                 }
             }
         }
+        // Seven numbers to a row only fit up to here. The day's own list below grows all the way.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         // The month sits in a glass card, as on the canvas.
         .padding(Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -84,7 +87,7 @@ struct MonthView: View {
         if entries.isEmpty, model.unreadable == 0 {
             EmptyCard(
                 model.selectedDay == model.today ? "No events today" : "No events on this day",
-                systemImage: "calendar", detail: "New events and invites will show up here."
+                systemImage: "calendar"
             ) {
                 HeaderPill("New event", isProminent: true, action: onNew)
             }
@@ -121,7 +124,7 @@ extension MonthView {
     /// Under today: tomorrow, the free time left, and what's next after that, as the canvas's front shows.
     @ViewBuilder var front: some View {
         let theme = Theme.current
-        HStack(alignment: .top, spacing: Space.s3) {
+        SideBySide {
             tomorrowTile
             if let free = model.freeToday {
                 StatTile("Free today", value: Self.duration(free), detail: "between events")
@@ -193,7 +196,9 @@ private struct DayCell: View {
             Text("\(day.day)")
                 .font(isToday ? Typeface.headline : Typeface.body)
                 .foregroundStyle(isToday ? theme.accentOn.color : theme.textPrimary.color)
-                .frame(width: Space.s6, height: Space.s6)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(minWidth: Space.s6, minHeight: Space.s6)
                 .background {
                     if isToday {
                         Circle().fill(theme.accent.color)

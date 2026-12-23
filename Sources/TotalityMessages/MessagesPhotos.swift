@@ -40,14 +40,31 @@ public enum PhotoPrep {
         return OutgoingPhoto(data: data, thumbnail: thumb, width: width, height: height, thumbnailWidth: tw, thumbnailHeight: th)
     }
 
-    static func encode(_ source: CGImageSource, side: Int, quality: Double) throws -> (Data, Int, Int) {
-        let options: [CFString: Any] = [
+    /// A small copy to show on this device before it's sent.
+    static func picture(_ data: Data, side: Int) -> CGImage? {
+        CGImageSourceCreateWithData(data as CFData, nil).flatMap { small($0, side: side) }
+    }
+
+    /// Its width over its height, read without opening it.
+    static func ratio(_ data: Data) -> CGFloat? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = facts[kCGImagePropertyPixelWidth] as? CGFloat, width > 0,
+              let height = facts[kCGImagePropertyPixelHeight] as? CGFloat, height > 0 else { return nil }
+        return width / height
+    }
+
+    private static func small(_ source: CGImageSource, side: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: side,
             kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        ] as [CFString: Any] as CFDictionary)
+    }
+
+    static func encode(_ source: CGImageSource, side: Int, quality: Double) throws -> (Data, Int, Int) {
+        guard let decoded = small(source, side: side) else {
             throw MessagesError.failed("That photo couldn't be opened.")
         }
         let image = flattened(decoded)

@@ -12,6 +12,7 @@ public enum AccountError: Error, Equatable {
     case weakPassword
     case backupExists
     case rateLimited
+    case notChecked
     case offline
     case failed
     case passwordChangedSignOutFailed
@@ -26,9 +27,10 @@ extension AccountError {
         case .weakPassword: "Choose a harder password."
         case .backupExists: "Your account already has a recovery key."
         case .rateLimited: "Too many tries. Wait a while, then try again."
+        case .notChecked: "Couldn’t check that you’re a person. Update Totality, or try again."
         case .offline: "You're offline. Connect and try again."
         case .failed: "That didn't work. Try again."
-        case .passwordChangedSignOutFailed: "Your password was updated, but other devices couldn't be signed out. Try again from Account → Devices."
+        case .passwordChangedSignOutFailed: "Your password was updated, but sign-out couldn’t be confirmed on every other device. Try again from Account → Devices."
         }
     }
 }
@@ -85,6 +87,14 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     let client: SupabaseClient
     private let deviceStore: any KeyStore
     private let config: AccountConfig
+    /// A pass that says a person is here, or nothing where the check is off or can't be shown.
+    private let botCheck: @Sendable () async -> String? = {
+        #if os(iOS)
+        await BotCheck.pass()
+        #else
+        nil
+        #endif
+    }
 
     public init(config: AccountConfig, sessionStore: any KeyStore, deviceStore: any KeyStore) {
         self.deviceStore = deviceStore
@@ -137,13 +147,13 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     /// With confirmation off the server signs the new account straight in. No session means it didn't.
     public func signUp(username: Username, password: String) async throws {
         try await mapErrors {
-            let response = try await client.auth.signUp(email: username.address, password: password)
+            let response = try await client.auth.signUp(email: username.address, password: password, captchaToken: await botCheck())
             guard response.session != nil else { throw AccountError.failed }
         }
     }
 
     public func signIn(username: Username, password: String) async throws {
-        try await mapErrors { try await client.auth.signIn(email: username.address, password: password) }
+        try await mapErrors { try await client.auth.signIn(email: username.address, password: password, captchaToken: await botCheck()) }
     }
 
     public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
@@ -153,7 +163,7 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             }
             // Decision A9: require fresh re-authentication with the current password before changing it.
             // Passwords go only to the account server over HTTPS and are never stored or logged.
-            try await client.auth.signIn(email: name.address, password: currentPassword)
+            try await client.auth.signIn(email: name.address, password: currentPassword, captchaToken: await botCheck())
             _ = try await client.auth.update(user: UserAttributes(password: newPassword))
             if signOutOthers {
                 do {
@@ -601,6 +611,7 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             case .userAlreadyExists, .emailExists: return .usernameTaken
             case .weakPassword: return .weakPassword
             case .overRequestRateLimit: return .rateLimited
+            case .captchaFailed: return .notChecked
             default: return .failed
             }
         default:

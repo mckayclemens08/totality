@@ -34,10 +34,8 @@ public struct TasksGroupDocHost: GroupDocHosting, Sendable {
     public func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
         guard !replay.isVoided, !replay.isClosed else { return [] }
         let state = SharedListState.build(room: room, history: replay.sanitizedHistory)
-        guard state.isComplete, !state.isClosed, let post = state.snapshotPost() else {
-            return []
-        }
-        return [try post.encoded()]
+        guard state.isComplete, !state.isClosed else { return [] }
+        return try state.snapshotPosts()
     }
 
     public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
@@ -98,6 +96,7 @@ public struct TasksGroupDocHost: GroupDocHosting, Sendable {
 private struct TasksGroupDocView: View {
     let room: String
     let accessLevel: Int
+    let replay: GroupDocReplay
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
 
@@ -123,6 +122,7 @@ private struct TasksGroupDocView: View {
     ) {
         self.room = room
         self.accessLevel = accessLevel
+        self.replay = replay
         self.postMutation = postMutation
         self.postComment = postComment
         let built = SharedListState.build(room: room, history: replay.sanitizedHistory)
@@ -221,6 +221,19 @@ private struct TasksGroupDocView: View {
         .sheet(isPresented: $addingTask) {
             newTaskSheet
         }
+        .onChange(of: replay) { take(replay) }
+    }
+
+    /// Someone else changed the list while it's open.
+    private func take(_ replay: GroupDocReplay) {
+        guard !accessLost else { return }
+        let built = SharedListState.build(room: room, history: replay.sanitizedHistory)
+        list = built.list
+        tasks = built.liveTasks
+        comments = replay.comments
+        isComplete = built.isComplete
+        isClosed = built.isClosed || replay.isClosed
+        isVoided = replay.isVoided
     }
 
     private func taskRow(_ sharedTask: SharedTask) -> some View {
@@ -235,7 +248,7 @@ private struct TasksGroupDocView: View {
                         .font(Typeface.title)
                         .foregroundStyle(task.isCompleted ? theme.accent.color : theme.textSecondary.color)
                 }
-                .buttonStyle(SoftPress())
+                .buttonStyle(TextPress())
                 .disabled(isBusy)
                 .accessibilityLabel(task.isCompleted ? "Mark open" : "Mark done")
             } else {
@@ -266,7 +279,7 @@ private struct TasksGroupDocView: View {
                         .foregroundStyle(theme.textTertiary.color)
                         .padding(Space.s2)
                 }
-                .buttonStyle(SoftPress())
+                .buttonStyle(TextPress())
                 .disabled(isBusy)
                 .accessibilityLabel("Remove \(task.displayTitle)")
             }
@@ -291,21 +304,11 @@ private struct TasksGroupDocView: View {
             }
             .padding(Space.s4)
             .background(Backdrop())
-            .navigationTitle("New task")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { addingTask = false }
-                        .disabled(isBusy)
+            .sheetHeader("New task", close: "Cancel", isCloseDisabled: isBusy, onClose: { addingTask = false }) {
+                HeaderPill("Add", isProminent: true) {
+                    Task { await addTask() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        Task { await addTask() }
-                    }
-                    .disabled(isBusy || newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                .disabled(isBusy || newTaskTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .interactiveDismissDisabled(isBusy)

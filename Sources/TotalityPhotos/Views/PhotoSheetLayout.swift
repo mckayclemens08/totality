@@ -5,33 +5,32 @@ struct PhotoSheetLayout<Content: View>: View {
     let title: String
     let canDismiss: Bool
     let onClose: () -> Void
-    let onDone: () -> Void
+    /// Only for a sheet with something to save.
+    let onSave: (() -> Void)?
     let content: Content
 
     init(
         _ title: String,
         canDismiss: Bool = true,
         onClose: @escaping () -> Void,
-        onDone: @escaping () -> Void,
+        onSave: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.title = title
         self.canDismiss = canDismiss
         self.onClose = onClose
-        self.onDone = onDone
+        self.onSave = onSave
         self.content = content()
     }
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            ModuleHeader(title, onBack: nil) {
-                HeaderPill("Done", isProminent: true, action: onDone)
-                    .disabled(!canDismiss)
-            }
-            .overlay(alignment: .leading) {
-                HeaderButton("Close", systemImage: "xmark", action: onClose)
-                    .disabled(!canDismiss)
+        VStack(spacing: 0) {
+            ModuleHeader(title, backTitle: "Close", isBackDisabled: !canDismiss, onBack: onClose) {
+                if let onSave {
+                    HeaderPill("Save", isProminent: true, action: onSave)
+                        .disabled(!canDismiss)
+                }
             }
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
@@ -42,6 +41,7 @@ struct PhotoSheetLayout<Content: View>: View {
                 }
                 .padding(Space.s4)
             }
+            .topScrollFade()
         }
         .font(Typeface.body)
         .foregroundStyle(theme.textPrimary.color)

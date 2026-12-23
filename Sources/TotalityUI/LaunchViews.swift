@@ -74,8 +74,8 @@ struct BrandGlyph: Shape {
 /// The short branded screen while Totality restores the session and opens each module's saved content,
 /// so Home is filled in when it appears (owner, 2026-11-25). It never holds anyone longer than `limit`.
 public struct LaunchView: View {
-    /// The longest the launch screen stays up, even when a module is slow to open.
-    public static let limit = Duration.milliseconds(1500)
+    /// The longest the launch screen stays up, even when a module is slow to open: the 1 s launch target (B1).
+    public static let limit = Duration.seconds(1)
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = false

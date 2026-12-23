@@ -12,6 +12,8 @@ struct NoteEditor<ReaderActions: View>: View {
     let model: ReaderModel
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
+    /// The header every reading page has, for Read along.
+    let readingHeader: () -> AnyView
     @ViewBuilder let readerActions: () -> ReaderActions
 
     private struct Draft: Equatable {
@@ -41,7 +43,7 @@ struct NoteEditor<ReaderActions: View>: View {
     @State private var showsFind = false
     @State private var showsOutline = false
     @State private var showsSettings = false
-    @State private var goals = WritingGoals.load()
+    @State private var goals = WritingGoals(dailyTarget: 0, day: "", written: 0)
     @State private var references: [References.Summary] = []
     @State private var showsCite = false
     @State private var showsCrossRef = false
@@ -67,6 +69,7 @@ struct NoteEditor<ReaderActions: View>: View {
     @AppStorage("reader.writing.sourceMode") private var sourceMode = false
     @Environment(\.openURL) private var openURL
     @Environment(\.openMention) private var openMention
+    @Environment(\.dismiss) private var dismiss
 
     private var settings: Binding<WritingSettings> {
         Binding(
@@ -91,9 +94,9 @@ struct NoteEditor<ReaderActions: View>: View {
     }
 
     private var saveStatus: String {
-        if failed { return "Couldn't open note" }
+        if failed { return "Couldn't open doc" }
         if case .failed = editor.phase { return "Editor unavailable" }
-        if saved == nil || editor.phase == .starting { return "Opening note…" }
+        if saved == nil || editor.phase == .starting { return "Opening doc…" }
         if draft == saved { return "Saved" }
         return isSaving ? "Saving…" : "Unsaved changes"
     }
@@ -116,7 +119,7 @@ struct NoteEditor<ReaderActions: View>: View {
                 VStack(spacing: Space.s4) {
                     ReaderMessage(systemImage: "exclamationmark.triangle", title: "The writing page didn't start", detail: reason)
                     Button("Try again") { Task { await editor.retry() } }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextPress())
                         .font(Typeface.callout)
                         .foregroundStyle(theme.accent.color)
                         .padding(.bottom, Space.s6)
@@ -147,7 +150,7 @@ struct NoteEditor<ReaderActions: View>: View {
                 // words, so no stray "@name" (a citation key in a doc) is ever left behind.
                 if let openMention { Button("Open") { openMention(mention) } }
             } else {
-                TextField("Web address", text: $linkAddress)
+                TextField("Web address", text: $linkAddress, prompt: .prompt("Web address"))
                     .autocorrectionDisabled()
                 Button("Save") { editor.run("link", linkAddress) }
                 if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
@@ -160,16 +163,17 @@ struct NoteEditor<ReaderActions: View>: View {
         .onChange(of: editor.linkRequest) {
             if let address = editor.linkRequest { linkAddress = address }
         }
-        .toolbar {
-            if !readAlong {
-                ToolbarItem(placement: .principal) {
+        .pageHeader(onBack: { dismiss() }) {
+            if readAlong {
+                readingHeader()
+            } else {
+                PageBar(onBack: { dismiss() }) {
                     Text(saveStatus)
                         .font(Typeface.tileDetail)
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .lineLimit(1)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    HeaderMenu("More note actions", systemImage: "ellipsis") {
+                } trailing: {
+                    HeaderMenu("More doc actions", systemImage: "ellipsis") {
                         if saved != nil {
                             Section("Writing tools") {
                                 Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
@@ -205,9 +209,10 @@ struct NoteEditor<ReaderActions: View>: View {
                     if UIDevice.current.userInterfaceIdiom == .phone { showsOutline = false }
                     #endif
                 },
-                onFold: { heading in editor.run("fold", heading.from) }
+                onFold: { heading in editor.run("fold", heading.from) },
+                onClose: { showsOutline = false }
             )
-            .presentationDetents([.medium, .large])
+            .halfSheet()
             .inspectorColumnWidth(min: 220, ideal: 280, max: 360)
         }
     }
@@ -227,7 +232,7 @@ struct NoteEditor<ReaderActions: View>: View {
         .sheet(isPresented: $showsSettings) {
             WritingSettingsSheet(
                 settings: settings,
-                dailyTarget: Binding(get: { goals.dailyTarget }, set: { goals.dailyTarget = $0; goals.save() }),
+                dailyTarget: Binding(get: { goals.dailyTarget }, set: { goals.dailyTarget = $0; goals.save(to: model.goalDefaults) }),
                 style: Binding(get: { editor.style }, set: { editor.run("style", $0.rawValue) }),
                 docTarget: docTarget,
                 onDocTarget: { target in
@@ -321,13 +326,14 @@ struct NoteEditor<ReaderActions: View>: View {
             Task { await loadReferences(sendToPage: true) }
         }
         .task {
+            goals = WritingGoals.load(from: model.goalDefaults)
             editor.onOpen = { url in openURL(url) }
             editor.onWikiLink = { target, heading in
                 if !model.followWikiLink(target, heading: heading, from: item) { missingLink = target }
             }
             editor.onWordsWritten = { words in
                 goals.add(words)
-                goals.save()
+                goals.save(to: model.goalDefaults)
             }
             editor.onPlace = { cursor, scroll in
                 model.remember(.doc(scroll: scroll, cursor: cursor), for: item.id)
@@ -375,18 +381,27 @@ struct NoteEditor<ReaderActions: View>: View {
         }
         .onDisappear {
             Task {
-                await editor.flush()
-                await save()
+                await saveUntilKept()
                 if saved != nil { await model.snapshot(item.id) }
             }
         }
+    }
+
+    /// The page is going away, so a save that fails is tried again until it lands.
+    private func saveUntilKept() async {
+        await editor.flush()
+        for pause in LeavingSave.pauses {
+            if await save() { return }
+            try? await Task.sleep(for: pause)
+        }
+        await save()
     }
 
     private var writing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             if saved != nil {
-                TextField("Title", text: $title)
+                TextField("Title", text: $title, prompt: .prompt("Title"))
                     .font(Typeface.display)
                     .textFieldStyle(.plain)
                     .foregroundStyle(theme.textPrimary.color)
@@ -395,7 +410,7 @@ struct NoteEditor<ReaderActions: View>: View {
                 if !focus, editor.phase == .ready {
                     WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals, editedAt: version)
                 } else if let version {
-                    Text("Edited \(version.formatted(.relative(presentation: .named)))")
+                    Text("Edited \(version.ago())")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.horizontal, Space.s4)
@@ -415,6 +430,8 @@ struct NoteEditor<ReaderActions: View>: View {
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
+                // Over the page, which would cut the pills' shadow in a straight line.
+                .zIndex(1)
             }
             if articleDraft != nil {
                 Label {
@@ -422,6 +439,7 @@ struct NoteEditor<ReaderActions: View>: View {
                         .font(Typeface.tileLabel)
                         .tracking(Typeface.tileLabelTracking)
                         .textCase(.uppercase)
+                        .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "newspaper")
                         .font(Typeface.tileLabel)
@@ -445,9 +463,8 @@ struct NoteEditor<ReaderActions: View>: View {
             WritingEditorView(controller: editor, webView: editor.webView)
                 .overlay {
                     if saved == nil || editor.phase == .starting {
-                        ProgressView("Opening note")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
+                        ProgressView()
+                            .accessibilityLabel("Opening doc")
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Backdrop())
                     }
@@ -468,7 +485,7 @@ struct NoteEditor<ReaderActions: View>: View {
                     )
                 }
                 if saved != nil, focus {
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Spacer(minLength: 0)
                         Button {
                             settings.focus.wrappedValue = false
@@ -480,7 +497,7 @@ struct NoteEditor<ReaderActions: View>: View {
                                 .padding(.vertical, Space.s2)
                                 .neumorphic(.raised, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextPress())
                         .padding(.trailing, Space.s4)
                         .padding(.bottom, Space.s2)
                     }
@@ -504,6 +521,7 @@ struct NoteEditor<ReaderActions: View>: View {
                             onDocLink: { showsDocLink = true }
                         )
                     }
+                    .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s2)
                 }
             }
@@ -546,8 +564,10 @@ struct NoteEditor<ReaderActions: View>: View {
 
     /// One at a time, because a second save sent from the same version would look like a conflict.
     /// It loops so that anything typed while a save was running still lands.
-    private func save() async {
-        guard !isSaving, !isInsertingPhotos else { return }
+    /// True once everything typed is kept.
+    @discardableResult
+    private func save() async -> Bool {
+        guard !isSaving, !isInsertingPhotos else { return false }
         isSaving = true
         defer { isSaving = false }
         while let saved, let version, draft != saved {
@@ -565,11 +585,20 @@ struct NoteEditor<ReaderActions: View>: View {
                     let existing = Set(photos.map(\.id))
                     photos.append(contentsOf: stored.filter { !existing.contains($0.id) })
                 }
+                // Read before the check, so nothing waits between it and the new text going in.
+                let library = await loadReferences(sendToPage: false)
+                await editor.flush()
+                guard draft == current else {
+                    // Typed more while it merged. Keeping the old version makes the next turn merge those
+                    // words in as well, instead of the page being replaced under them.
+                    self.saved = current
+                    self.savedText = outgoingText
+                    continue
+                }
                 self.version = item.updatedAt
                 self.savedText = mergedText
                 if item.title != title { title = item.title }
                 if mergedText != editor.text {
-                    let library = await loadReferences(sendToPage: false)
                     editor.load(mergedText, settings: settings.wrappedValue, library: library, docs: model.docTitles, photos: photos)
                     self.saved = Draft(title: item.title, revision: editor.revision)
                 } else {
@@ -580,11 +609,12 @@ struct NoteEditor<ReaderActions: View>: View {
             case .keptAsCopy:
                 // The model opens the copy. Matching here stops this editor making another one.
                 self.saved = current
-                return
+                return true
             case nil:
-                return
+                return false
             }
         }
+        return true
     }
     private func executeCommand(_ command: WritingSlashCommand, fromSlash: Bool) {
         if command == .wikilink {
@@ -607,20 +637,7 @@ struct NoteEditor<ReaderActions: View>: View {
             editor.runSlash(command)
             return
         }
-        switch command {
-        case .h1: editor.run("heading", 1)
-        case .h2: editor.run("heading", 2)
-        case .h3: editor.run("heading", 3)
-        case .bullet: editor.run("bullet")
-        case .numbered: editor.run("numbered")
-        case .task: editor.run("task")
-        case .quote: editor.run("quote")
-        case .callout: editor.run("callout")
-        case .codeBlock: editor.run("codeBlock")
-        case .divider: editor.run("divider")
-        case .wikilink: showsDocLink = true
-        case .photo: break
-        }
+        editor.insert(command)
     }
 
     private func insertPickedPhotos(_ picked: [ChosenMedia]) async {
@@ -677,17 +694,90 @@ struct ConversionNotice: View {
     }
 }
 
+/// The writing bar for pages without a note's extra tools: journal entries, shared docs, group docs and wiki
+/// pages. It brings what its buttons open, so none of them can be left doing nothing.
+struct WritingBar: View {
+    let controller: WritingEditorController
+    var compact = false
+
+    @State private var showsCommands = false
+    @State private var linkAddress = ""
+    @Environment(\.openMention) private var openMention
+    @Environment(\.openURL) private var openURL
+
+    private var mention: Mention? { DocMentionLink.mention(at: controller.format.link) }
+
+    /// Photos and links to your own docs belong to private notes.
+    static let commands = WritingSlashCommand.allCases.filter { $0 != .photo && $0 != .wikilink }
+
+    var body: some View {
+        VStack(spacing: Space.s2) {
+            if controller.mention.active, !controller.slash.active, MentionText.typing("@" + controller.mention.query) != nil {
+                MentionPicker(query: controller.mention.query) { controller.insertMention($0) }
+                    .padding(.horizontal, Space.s4)
+            }
+            if controller.slash.active {
+                WritingSlashBar(query: controller.slash.query, commands: Self.commands) { controller.runSlash($0) } onDismiss: {
+                    controller.dismissSlash()
+                }
+            }
+            WritingFormatBar(controller: controller, compact: compact) { showsCommands = true }
+        }
+        .padding(.bottom, Space.s2)
+        .sheet(isPresented: $showsCommands) {
+            WritingCommandSheet(commands: Self.commands) { controller.insert($0) }
+        }
+        .alert(mention.map(DocMentionLink.heading) ?? "Link", isPresented: Binding(get: { controller.linkRequest != nil }, set: { if !$0 { controller.linkRequest = nil } })) {
+            if let mention {
+                if let openMention { Button("Open") { openMention(mention) } }
+            } else {
+                TextField("Web address", text: $linkAddress, prompt: .prompt("Web address"))
+                    .autocorrectionDisabled()
+                Button("Save") { controller.run("link", linkAddress) }
+                if let link = URL(string: controller.format.link), DocText.isOpenable(link) {
+                    Button("Open") { openURL(link) }
+                    Button("Remove", role: .destructive) { controller.run("link", "") }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: controller.linkRequest) {
+            if let address = controller.linkRequest { linkAddress = address }
+        }
+    }
+}
+
+extension WritingEditorController {
+    /// Puts a block at the cursor, for the kinds the page can make by itself.
+    func insert(_ command: WritingSlashCommand) {
+        switch command {
+        case .h1: run("heading", 1)
+        case .h2: run("heading", 2)
+        case .h3: run("heading", 3)
+        case .bullet: run("bullet")
+        case .numbered: run("numbered")
+        case .task: run("task")
+        case .quote: run("quote")
+        case .callout: run("callout")
+        case .codeBlock: run("codeBlock")
+        case .divider: run("divider")
+        case .wikilink, .photo: break
+        }
+    }
+}
+
 /// Headings, emphasis, lists, quotes, links and undo, always within reach: on iPhone it rides above the
 /// keyboard. With a keyboard the same commands have shortcuts: Command-B, I and K, Command-Option-0 to 3,
 /// Command-Shift-7, 8 and X, Command-Z and Command-Shift-Z, and Command-F and G for find.
 struct WritingFormatBar: View {
     let controller: WritingEditorController
-    var sourceMode: Binding<Bool> = .constant(false)
+    /// The tools only a private note has. A page without one leaves its button out.
+    var sourceMode: Binding<Bool>?
     var compact = false
-    var onCommands: () -> Void = {}
-    var onCite: () -> Void = {}
-    var onCrossRef: () -> Void = {}
-    var onDocLink: () -> Void = {}
+    let onCommands: () -> Void
+    var onCite: (() -> Void)?
+    var onCrossRef: (() -> Void)?
+    var onDocLink: (() -> Void)?
 
     var body: some View {
         let format = controller.format
@@ -712,11 +802,15 @@ struct WritingFormatBar: View {
                     iconButton("minus", label: "Divider", isOn: false) { controller.run("divider") }
                     iconButton("link", label: "Link", isOn: !format.link.isEmpty) { controller.linkRequest = format.link }
                     iconButton("textformat.superscript", label: "Footnote", isOn: false) { controller.run("footnote") }
-                    iconButton("quote.opening", label: "Cite", isOn: false, action: onCite)
-                    iconButton("arrow.turn.down.right", label: "Cross-reference", isOn: false, action: onCrossRef)
-                    iconButton("link.badge.plus", label: "Link to a doc", isOn: false, action: onDocLink)
-                    iconButton("doc.plaintext", label: "Markdown source", isOn: sourceMode.wrappedValue) {
-                        sourceMode.wrappedValue.toggle()
+                    if let onCite { iconButton("quote.opening", label: "Cite", isOn: false, action: onCite) }
+                    if let onCrossRef {
+                        iconButton("arrow.turn.down.right", label: "Cross-reference", isOn: false, action: onCrossRef)
+                    }
+                    if let onDocLink { iconButton("link.badge.plus", label: "Link to a doc", isOn: false, action: onDocLink) }
+                    if let sourceMode {
+                        iconButton("doc.plaintext", label: "Markdown source", isOn: sourceMode.wrappedValue) {
+                            sourceMode.wrappedValue.toggle()
+                        }
                     }
                     iconButton("arrow.uturn.backward", label: "Undo", isOn: false) { controller.run("undo") }
                     iconButton("arrow.uturn.forward", label: "Redo", isOn: false) { controller.run("redo") }
@@ -725,7 +819,14 @@ struct WritingFormatBar: View {
                     #endif
                 }
             }
-            .frame(maxWidth: compact ? Metric.headerButton * 4 : .infinity)
+            .frame(maxWidth: .infinity)
+            // Buttons fade out as they pass under Insert, rather than running into it.
+            .mask {
+                HStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Space.s5)
+                }
+            }
             Button(action: onCommands) {
                 Text("/ Insert")
                     .font(Typeface.callout.weight(.medium))
@@ -733,6 +834,7 @@ struct WritingFormatBar: View {
                     .padding(.horizontal, Space.s3 + Space.s1 / 2)
                     .frame(height: Space.s6 + Space.s1 + Space.s1 / 2)
                     .background(theme.accent.color, in: Capsule())
+                    .touchTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Insert block")
@@ -740,7 +842,10 @@ struct WritingFormatBar: View {
         .padding(.horizontal, Space.s2)
         .frame(height: Space.s7 + Space.s1 / 2)
         .neumorphic(.raised, in: Capsule())
-        .padding(.horizontal, Space.s4)
+        // One line over the page, so its letters stop growing before they're cut off.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        // The compact bar sits beside Listen, in a row with its own margins.
+        .padding(.horizontal, compact ? 0 : Space.s4)
         .disabled(controller.phase != .ready)
     }
 
@@ -764,6 +869,7 @@ struct WritingFormatBar: View {
                 .frame(width: compact ? Metric.headerButton : Space.s6 + Space.s2, height: Space.s6 + Space.s1 + Space.s1 / 2)
                 // On is a soft chip, never pressed in.
                 .background(isOn ? theme.textPrimary.color.opacity(Glass.chip) : .clear, in: Capsule())
+                .touchTarget(gap: 0)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -792,4 +898,9 @@ enum DocMentionLink {
               let url = URL(string: "totality-mention:" + link.dropFirst("totality:".count)) else { return nil }
         return Mention(url: url)
     }
+}
+
+/// How long to wait between tries when a page that's going away couldn't save.
+enum LeavingSave {
+    static let pauses: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60), .seconds(120)]
 }

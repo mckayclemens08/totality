@@ -15,19 +15,16 @@ struct WebTabsView: View {
                     }
                     .padding(Space.s4)
                 }
-                HStack(spacing: Space.s5) {
-                    Button("New tab") {
+                HStack(spacing: Space.s2) {
+                    HeaderPill("New tab", isProminent: true, expands: true) {
                         model.newTab()
                         onClose()
                     }
-                    Button("New private tab") {
+                    HeaderPill("New private tab", expands: true) {
                         model.newTab(isPrivate: true)
                         onClose()
                     }
                 }
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.accent.color)
-                .buttonStyle(.plain)
                 .padding(Space.s4)
             }
         }
@@ -44,6 +41,8 @@ struct WebTabsView: View {
                 HStack(spacing: Space.s3) {
                     Image(systemName: tab.isPrivate ? "eye.slash" : "globe")
                         .font(Typeface.body)
+                        .fixedIcon()
+                        .frame(width: Space.s5)
                         .foregroundStyle(isCurrent ? theme.accent.color : theme.textSecondary.color)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
@@ -71,6 +70,7 @@ struct WebTabsView: View {
                 Image(systemName: "xmark")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s7, height: Space.s7)
                     .contentShape(Rectangle())
             }

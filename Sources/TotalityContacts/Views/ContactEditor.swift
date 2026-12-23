@@ -57,9 +57,13 @@ struct ContactEditor: View {
                         field("Company", text: $card.company)
                     }
                     if isSuggested, let handle = card.handle {
-                        Text(handle)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
+                        section("Username") {
+                            Text(handle)
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .itemCard()
+                        }
                     }
                     if !isSuggested { phoneFields }
                     section("Email") {
@@ -71,39 +75,40 @@ struct ContactEditor: View {
                         TileButton("Add email", systemImage: "plus") { card.emails.append(.init(label: "Email", value: "")) }
                     }
                     if isSuggested {
-                        Text("Saved in Totality’s encrypted Contacts. Never written to iPhone Contacts.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
                         phoneFields
                     }
                     section("Address") {
                         ForEach($card.addresses) { $place in
                             VStack(alignment: .leading, spacing: Space.s2) {
-                                HStack {
-                                    TextField("Label", text: $place.label).raisedField()
+                                HStack(spacing: Space.s2) {
+                                    TextField("Label", text: $place.label, prompt: .prompt("Label")).raisedField()
                                     removeButton { card.addresses.removeAll { $0.id == place.id } }
                                 }
-                                TextField("Street", text: $place.street, axis: .vertical).raisedField()
-                                TextField("City", text: $place.city).raisedField()
+                                TextField("Street", text: $place.street, prompt: .prompt("Street"), axis: .vertical).raisedField()
+                                TextField("City", text: $place.city, prompt: .prompt("City")).raisedField()
                                 HStack(spacing: Space.s2) {
-                                    TextField("State", text: $place.region).raisedField()
-                                    TextField("Postcode", text: $place.postcode).raisedField()
+                                    TextField("State", text: $place.region, prompt: .prompt("State")).raisedField()
+                                    TextField("Postcode", text: $place.postcode, prompt: .prompt("Postcode")).raisedField()
                                 }
-                                TextField("Country", text: $place.country).raisedField()
+                                TextField("Country", text: $place.country, prompt: .prompt("Country")).raisedField()
                             }
                         }
                         TileButton("Add address", systemImage: "plus") { card.addresses.append(.init()) }
                     }
                     section("Birthday") {
-                        Toggle("Birthday", isOn: Binding(
-                            get: { hasBirthday },
-                            set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
-                        ))
+                        GlassGroup {
+                            VStack(spacing: Space.s3) {
+                                Toggle("Add a birthday", isOn: Binding(
+                                    get: { hasBirthday },
+                                    set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
+                                ))
+                                if hasBirthday {
+                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date)
+                                    Toggle("I know the year", isOn: $knowsYear)
+                                }
+                            }
                             .tint(theme.accent.color)
-                        if hasBirthday {
-                            Toggle("I know the year", isOn: $knowsYear)
-                                .tint(theme.accent.color)
-                            DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date)
+                            .padding(.vertical, Space.s1)
                         }
                     }
                     section("Labels") {
@@ -130,7 +135,7 @@ struct ContactEditor: View {
                             }
                         }
                         HStack(spacing: Space.s2) {
-                            TextField("New label, such as Family", text: $newLabel)
+                            TextField("New label, such as Family", text: $newLabel, prompt: .prompt("New label, such as Family"))
                                 .onSubmit(addLabel)
                                 .raisedField()
                             TileButton("Add", systemImage: "tag") { addLabel() }
@@ -138,10 +143,11 @@ struct ContactEditor: View {
                         }
                     }
                     section("Notes") {
-                        TextField("Your notes, such as what you talked about", text: $card.notes, axis: .vertical)
+                        TextField("Your notes, such as what you talked about", text: $card.notes, prompt: .prompt("Your notes, such as what you talked about"), axis: .vertical)
                             .lineLimit(3...10)
                             .raisedField(.block)
-                        Text("Notes stay in Totality. They're never written to iPhone Contacts.")
+                        Text(isSuggested ? "Saved in Totality’s encrypted Contacts. Never written to iPhone Contacts."
+                             : "Notes stay in Totality. They're never written to iPhone Contacts.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
@@ -149,22 +155,12 @@ struct ContactEditor: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(original == nil ? "New contact" : "Edit contact")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        if hasChanges { confirmingDiscard = true }
-                        else { onDone(nil) }
-                    }
-                    .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }
-                        .disabled(isSaving || isBlank || !duplicateCheckPassed)
-                }
+            .sheetHeader(original == nil ? "New contact" : "Edit contact", close: "Cancel", isCloseDisabled: isSaving, onClose: {
+                if hasChanges { confirmingDiscard = true }
+                else { onDone(nil) }
+            }) {
+                HeaderPill("Save", isProminent: true) { Task { await save() } }
+                    .disabled(isSaving || isBlank || !duplicateCheckPassed)
             }
             .photoChooser(isPresented: $choosingPhoto) { media in
                 if case .photo(let data, _)? = media.first, let safe = SafeAvatar.prepare(data) {
@@ -232,7 +228,7 @@ struct ContactEditor: View {
                 }
             }
             .foregroundStyle(Theme.current.textPrimary.color)
-            .padding(Space.s3)
+            .padding(Space.s4)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
         }
     }
@@ -312,26 +308,23 @@ struct ContactEditor: View {
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title)
-                .font(Typeface.tileLabel)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
+            SectionLabel(title)
             content()
         }
     }
 
     private func field(_ prompt: String, text: Binding<String>) -> some View {
-        TextField(prompt, text: text).raisedField()
+        TextField(prompt, text: text, prompt: .prompt(prompt)).raisedField()
     }
 
     enum Kind { case phone, email }
 
     private func labelled(_ label: Binding<String>, value: Binding<String>, prompt: String, kind: Kind, onRemove: @escaping () -> Void) -> some View {
         HStack(spacing: Space.s2) {
-            TextField("Label", text: label)
+            TextField("Label", text: label, prompt: .prompt("Label"))
                 .frame(width: Space.s8 + Space.s5)
                 .raisedField()
-            TextField(prompt, text: value)
+            TextField(prompt, text: value, prompt: .prompt(prompt))
                 #if os(iOS)
                 .keyboardType(kind == .phone ? .phonePad : .emailAddress)
                 .textInputAutocapitalization(.never)
@@ -347,10 +340,11 @@ struct ContactEditor: View {
             Image(systemName: "minus")
                 .font(Typeface.callout.weight(.semibold))
                 .foregroundStyle(Theme.current.danger.color)
+                .fixedIcon()
                 .frame(width: Space.s6 + Space.s1, height: Space.s6 + Space.s1)
                 .neumorphic(.subtle, in: Circle())
         }
-        .buttonStyle(SoftPress())
+        .buttonStyle(TextPress())
         .accessibilityLabel("Remove")
     }
 

@@ -161,6 +161,7 @@ struct MailActionBar: View {
             } label: {
                 Image(systemName: "ellipsis")
                     .font(Typeface.body.weight(.semibold))
+                    .fixedIcon()
                     .frame(width: Space.s7, height: Space.s7)
                     .contentShape(Rectangle())
             }
@@ -174,19 +175,14 @@ struct MailActionBar: View {
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
         .background(Backdrop())
-        .confirmationDialog(
-            conversations.count == 1 ? "Permanently delete this conversation?" : "Delete \(conversations.count) conversations permanently?",
-            isPresented: $confirmingDelete, titleVisibility: .visible
+        .confirmsPermanentDelete(
+            conversations.count == 1 ? "Delete this conversation permanently?" : "Delete \(conversations.count) conversations permanently?",
+            detail: OutsideWording.deletingForever(conversations.flatMap(\.messages)), isPresented: $confirmingDelete
         ) {
-            Button("Delete permanently", role: .destructive) {
-                Task {
-                    await model.deleteForever(conversations)
-                    onDone()
-                }
+            Task {
+                await model.deleteForever(conversations)
+                onDone()
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(OutsideWording.deletingForever(conversations.flatMap(\.messages)))
         }
     }
 
@@ -194,6 +190,7 @@ struct MailActionBar: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(Typeface.body)
+                .fixedIcon()
                 .frame(width: Space.s7, height: Space.s7)
                 .contentShape(Rectangle())
         }

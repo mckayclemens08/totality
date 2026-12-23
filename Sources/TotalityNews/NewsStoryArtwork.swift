@@ -16,7 +16,7 @@ private final class NewsStoryImageCache {
         "\(url.absoluteString)|\(maxPixel)" as NSString
     }
 
-    private static let session: URLSession = {
+    private nonisolated static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
         config.httpCookieStorage = nil
@@ -36,33 +36,35 @@ private final class NewsStoryImageCache {
         guard NewsNetwork.allows(url) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         req.setValue("TotalityNews/1.0", forHTTPHeaderField: "User-Agent")
-        guard let (bytes, response) = try? await Self.session.bytes(for: req),
+        guard let decoded = await Self.fetch(req, maxPixel: maxPixel) else { return nil }
+        cache.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height)
+        return decoded
+    }
+
+    /// Downloads and shrinks one picture off the main thread, stopping as soon as it passes 4 MB.
+    @concurrent private nonisolated static func fetch(_ request: URLRequest, maxPixel: Int) async -> CGImage? {
+        let limit = 4 * 1024 * 1024
+        guard let (bytes, response) = try? await session.bytes(for: request),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
-              http.expectedContentLength <= 4 * 1024 * 1024
+              http.expectedContentLength <= limit
         else { return nil }
         var data = Data()
         do {
             for try await byte in bytes {
-                guard data.count < 4 * 1024 * 1024 else { return nil }
+                guard data.count < limit else { return nil }
                 data.append(byte)
             }
         } catch {
             return nil
         }
-        let decoded: CGImage? = await Task.detached(priority: .utility) {
-            guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-            let opts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-            ]
-            return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
-        }.value
-        if let decoded {
-            cache.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height)
-        }
-        return decoded
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 
@@ -102,7 +104,7 @@ struct NewsStoryArtwork: View {
                     .foregroundStyle(theme.textPrimary.color)
             }
         }
-        .frame(width: featured ? nil : 86, height: featured ? (image == nil ? 0 : Space.s8 * 3) : 62)
+        .frame(width: featured ? nil : Metric.newsThumb.width, height: featured ? (image == nil ? 0 : Space.s8 * 3) : Metric.newsThumb.height)
         .frame(maxWidth: featured ? .infinity : nil)
         .clipped()
         .clipShape(.rect(cornerRadius: featured ? Radius.md : Radius.sm))

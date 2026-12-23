@@ -16,16 +16,21 @@ struct MessagesStateView: View {
 
     var body: some View {
         // The glass canvas's empty board (2026-12-02).
-        EmptyCard(title, systemImage: systemImage, detail: detail) {
-            if busy {
-                ProgressView()
-            }
-            if let action {
-                HeaderPill(action.label, isProminent: true, action: action.run)
+        Group {
+            if !busy, action == nil {
+                EmptyCard(title, systemImage: systemImage, detail: detail)
+            } else {
+                EmptyCard(title, systemImage: systemImage, detail: detail) {
+                    if busy {
+                        ProgressView()
+                    }
+                    if let action {
+                        HeaderPill(action.label, isProminent: true, action: action.run)
+                    }
+                }
             }
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .statePage()
     }
 }
 
@@ -57,6 +62,7 @@ struct Initial: View {
         Text(name.first.map { String($0).uppercased() } ?? "?")
             .font(Typeface.headline)
             .foregroundStyle(theme.textSecondary.color)
+            .fixedIcon()
             .frame(width: Space.s7, height: Space.s7)
             .neumorphic(.raised, in: Circle())
             .accessibilityHidden(true)

@@ -19,7 +19,6 @@ struct TimersView: View {
                             systemImage: "exclamationmark.triangle",
                             text: "Timers need iOS 26 to ring like alarms. On \(SystemAlarms.systemName) each ends with a notification, which the silent switch mutes."
                         )
-                        .padding(.horizontal, Space.s2)
                     }
                     if let first = timers.first {
                         BigTimer(model: model, timer: first, now: context.date)
@@ -29,7 +28,7 @@ struct TimersView: View {
                             .id(timer.id)
                         }
                     } else if finished == nil {
-                        ClockEmpty(title: "No timers running", detail: "Start one from a preset, or set your own.", button: "New timer") { newTimer = true }
+                        ClockEmpty(title: "No timers running", button: "New timer") { newTimer = true }
                     }
                     if let finished {
                         TimerRow(model: model, timer: finished, now: context.date)
@@ -38,14 +37,13 @@ struct TimersView: View {
                     presets
                     if model.ringsAsAlarm {
                         ClockNote(systemImage: "bell", text: "Timers ring through silent mode and Focus.")
-                            .padding(.horizontal, Space.s2)
-                    }
+                        }
                 }
                 .padding(Space.s4)
                 .padding(.bottom, Metric.addButton + Space.s5)
             }
         }
-        .addButton("New timer") { newTimer = true }
+        .addButton("New timer", isShown: !model.activeTimers(at: Date()).isEmpty) { newTimer = true }
         .sheet(isPresented: $newTimer) {
             LengthSheet(title: "New timer", action: "Start") { seconds, label in
                 newTimer = false
@@ -63,7 +61,7 @@ struct TimersView: View {
     private var presets: some View {
         let theme = Theme.current
         return VStack(spacing: Space.s2) {
-            Text("Presets").clockHeading()
+            SectionLabel("Presets")
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s3 - Space.s1 / 2), count: 4), spacing: Space.s3) {
                 ForEach(model.items.shownPresets) { preset in
                     Button {
@@ -209,7 +207,7 @@ struct LengthSheet: View {
                         wheel("Seconds", $seconds, 0..<60, "s")
                     }
                     .itemCard()
-                    TextField("Name, like Tea", text: $label)
+                    TextField("Name, like Tea", text: $label, prompt: .prompt("Name, like Tea"))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .raisedField()
@@ -217,19 +215,12 @@ struct LengthSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil, "") } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(action) { onDone(total, label) }.disabled(total == 0)
-                }
+            .sheetHeader(title, close: "Cancel", onClose: { onDone(nil, "") }) {
+                HeaderPill(action, isProminent: true) { onDone(total, label) }.disabled(total == 0)
             }
         }
         .tint(theme.accent.color)
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func wheel(_ name: String, _ value: Binding<Int>, _ range: Range<Int>, _ unit: String) -> some View {

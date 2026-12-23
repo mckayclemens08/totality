@@ -41,4 +41,43 @@ import TotalityCore
         await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.bookmarks().map(\.title) == ["Marigold ref"])
     }
+
+    @MainActor @Test func aClosedModelHoldsNothing() async throws {
+        let vault = WebVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let url = try #require(URL(string: "https://example.org/trail"))
+        try await vault.saveHistory([WebVisit(title: "Trail", url: url, date: Date())], for: "alice")
+        try await vault.save(WebBookmark(title: "Marigold ref", url: url))
+        let model = WebModel(client: nil, vault: vault)
+        await model.use(account: "alice")
+        #expect(model.history.count == 1 && model.bookmarks.count == 1)
+        await model.stopForKeyChange()
+        #expect(model.history.isEmpty && model.bookmarks.isEmpty && model.downloads.isEmpty && model.tabs.count == 1)
+    }
+
+    /// Leaving empties what's on screen, never what the account kept, and a page of theirs that reports in
+    /// late adds nothing to the next account's history.
+    @MainActor @Test func leavingKeepsTheSavedTabsAndNothingReachesTheNextAccount() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let url = try #require(URL(string: "https://example.org/trail"))
+        let tab = WebSavedTabs.Tab(id: UUID(), url: url, title: "Trail")
+        let vault = WebVault(store: store, rootKey: key)
+        try await vault.saveTabs(WebSavedTabs(tabs: [tab], current: tab.id), for: "alice")
+        let model = WebModel(client: nil, vault: vault)
+        await model.use(account: "alice")
+        model.newTab()
+        let left = model.tabs[0]
+        model.select(left)
+        let page = try #require(left.page)
+        await model.use(account: "bob")
+        page.onVisit?(url, "Trail")
+        #expect(model.history.isEmpty && model.tabs.count == 1 && model.tabs[0].address == nil)
+        await model.stopForKeyChange()
+        // Longer than the pause before tabs are saved.
+        try await Task.sleep(for: .seconds(1))
+        let again = WebVault(store: store, rootKey: key)
+        #expect(try await again.savedTabs(for: "alice").tabs.map(\.url) == [url])
+        #expect(try await again.savedTabs(for: "bob").tabs.isEmpty)
+        #expect(try await again.history(for: "bob").isEmpty)
+    }
 }

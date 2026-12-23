@@ -11,10 +11,12 @@ public struct AIHomeView: View {
     private let autoSummarize: Bool
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.askThumbnail) private var askThumbnail
 
     @State private var detent: PresentationDetent = .medium
     @State private var didSummarize = false
     @State private var conversation = UUID()
+    @FocusState private var isTyping: Bool
     @State private var prompt = ""
     @State private var showingAccess = false
     @State private var grantingRead = false
@@ -29,11 +31,17 @@ public struct AIHomeView: View {
     @State private var searchQuery = ""
     @State private var atBottom = true
     @State private var startedAtBottom = false
+    /// Brings a just-sent message all the way into view. A finger on the page stops it.
+    @State private var following: Task<Void, Never>?
+
+    /// Opened over another page, so it closes instead of going back.
+    private let isSheet: Bool
 
     public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
                 canUse: @escaping @MainActor () -> Bool = { true }, prompt: String = "",
-                onOpenActivitySource: ((SearchHit) -> Void)? = nil, onClose: (() -> Void)? = nil) {
+                onOpenActivitySource: ((SearchHit) -> Void)? = nil, isSheet: Bool = false, onClose: (() -> Void)? = nil) {
         self.model = model
+        self.isSheet = isSheet
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
         _prompt = State(initialValue: String(prompt.prefix(2000)))
         _detent = State(initialValue: about == nil ? .large : .medium)
@@ -88,16 +96,18 @@ public struct AIHomeView: View {
                                     if let missing = model.missingGrant(in: scopedConversation) {
                                         missingPermissionCard(for: missing)
                                     }
+                                    // The end of the chat. The notice and tools sit under it, so following a
+                                    // new answer never leaves the answer behind them.
+                                    Color.clear
+                                        .frame(height: Space.hairline)
+                                        .id(AIScroll.bottom)
+                                        .onAppear { atBottom = true }
+                                        .onDisappear { atBottom = false }
                                     if !model.localModelStatus.isReady {
                                         modelNoticeCard
                                     }
                                 }
                                 conversationTools
-                                Color.clear
-                                    .frame(height: Space.hairline)
-                                    .id(AIScroll.bottom)
-                                    .onAppear { atBottom = true }
-                                    .onDisappear { atBottom = false }
                             }
                             .padding(Space.s4)
                             .frame(minHeight: geo.size.height, alignment: .top)
@@ -105,6 +115,18 @@ public struct AIHomeView: View {
                         // A chat starts at its newest message; with no messages yet the page starts at the top,
                         // so the status pill doesn't sit over the welcome card (sim walkthrough 2026-12-14).
                         .defaultScrollAnchor(visibleMessages.isEmpty ? .top : .bottom)
+                        .bottomScrollFade()
+                        .topScrollFade()
+                        .onChange(of: model.missingGrant(in: scopedConversation)) { _, missing in
+                            // The card with its button comes after the message, so make room for all of it.
+                            guard missing != nil else { return }
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                withMotion(Motion.snappy) { proxy.scrollTo(AIScroll.bottom, anchor: .bottom) }
+                            }
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                        .simultaneousGesture(DragGesture(minimumDistance: Space.s2).onChanged { _ in following?.cancel() })
                         .task(id: model.requestedReview) {
                             guard scopedConversation == nil, let id = model.requestedReview else { return }
                             showingUpcoming = false
@@ -137,6 +159,15 @@ public struct AIHomeView: View {
                                 }
                             } else if AIScroll.follows(atBottom: atBottom, newestIsOwn: last.role == .user) {
                                 withMotion(Motion.snappy) { proxy.scrollTo(AIScroll.bottom, anchor: .bottom) }
+                                // A long chat only guesses the height of rows it hasn't drawn, so one jump can stop short.
+                                following?.cancel()
+                                following = Task {
+                                    for _ in 0..<4 {
+                                        try? await Task.sleep(for: .milliseconds(200))
+                                        guard !Task.isCancelled, !atBottom else { return }
+                                        proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                                    }
+                                }
                             }
                         }
                         .onChange(of: visibleMessages.last?.text) {
@@ -183,7 +214,7 @@ public struct AIHomeView: View {
                 Text(model.notice ?? "")
             }
         }
-        .presentationDetents(initialAbout == nil ? [.large] : [.medium, .large], selection: $detent)
+        .halfSheet(initialAbout != nil, selection: $detent)
         .edgeSwipeBack(onClose)
         .task {
             guard canUse() else { return }
@@ -195,12 +226,12 @@ public struct AIHomeView: View {
     }
 
     private var header: some View {
-        ModuleHeader("Ask Totality", backTitle: "Home", onBack: onClose) {
+        ModuleHeader("Ask Totality", backTitle: isSheet ? "Close" : "Home", onBack: onClose) {
             HeaderButton("Access settings", systemImage: "lock") { showingAccess = true }
         }
         .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s3)
-        .padding(.bottom, Metric.tileGap)
+        .headerTop()
+        .padding(.bottom, Space.s2)
     }
 
     private var privacyBanner: some View {
@@ -224,7 +255,7 @@ public struct AIHomeView: View {
             HeaderPill("Expand", systemImage: "arrow.up.left.and.arrow.down.right", expands: expands) { detent = .large }
         }
         if model.canRetryRead(in: scopedConversation) {
-            HeaderPill("Retry", systemImage: "arrow.clockwise", expands: expands) {
+            HeaderPill("Try again", systemImage: "arrow.clockwise", expands: expands) {
                 Task { if canUse() { await model.retryRead(in: scopedConversation) } }
             }
         }
@@ -298,8 +329,7 @@ public struct AIHomeView: View {
 
     private var readyEmptyState: some View {
         EmptyCard(
-            "No messages yet", systemImage: "bubble.left",
-            detail: "Ask about the modules you've allowed, get a summary, or draft a reply or task for approval."
+            "No messages yet", systemImage: "bubble.left"
         )
     }
 
@@ -372,7 +402,7 @@ public struct AIHomeView: View {
                 .tint(theme.textSecondary.color)
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: UnevenRoundedRectangle(
             topLeadingRadius: Radius.card, bottomLeadingRadius: Metric.tileBleed,
@@ -410,15 +440,31 @@ public struct AIHomeView: View {
                     .frame(minHeight: Space.s8 + Space.s6)
                     .raisedField(.block)
                     .accessibilityLabel("Edit proposal")
+                PlainEditorBar(text: $editedBody, mentions: false)
             } else {
                 Text(proposal.body)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if proposal.kind == .replyPost, let quote = proposal.metadata["quote"], !quote.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(proposal.recipientOrTarget ?? "").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    Text(quote).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(4)
+                }
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Replying to \(proposal.recipientOrTarget ?? ""): \(quote)")
+            }
+            if proposal.kind == .sendPhotos, model.grantedReadModules.contains(.photos) {
+                photoPicks(messageID: messageID, proposal: proposal)
+            }
             HStack(spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(proposal.title)
+                    if proposal.kind == .replyPost { Text("Not a new post") }
                     if let mailbox = proposal.metadata["mailbox"] {
                         Text("From \(mailbox)")
                     }
@@ -438,22 +484,15 @@ public struct AIHomeView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if proposal.status == .pending, !proposal.kind.needsItemID {
-                    Button {
+                if proposal.status == .pending, proposal.kind.isEditable {
+                    HeaderPill(isEditing ? "Cancel edit" : "Edit") {
                         if isEditing {
                             editingProposalID = nil
                         } else {
                             editedBody = proposal.body
                             editingProposalID = messageID
                         }
-                    } label: {
-                        Text(isEditing ? "Cancel edit" : "Edit")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(SoftPress())
                 }
             }
             if let reason = proposal.reason {
@@ -462,9 +501,8 @@ public struct AIHomeView: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if proposal.status == .pending, proposal.kind.isOutward {
-                Label(proposal.kind == .deleteCalendarEvent ? "Deletes when you approve. This can't be undone here."
-                      : "Sends when you approve. It can't be unsent.", systemImage: "exclamationmark.circle")
+            if proposal.status == .pending, let consequence = proposal.consequence {
+                Label(consequence, systemImage: proposal.kind == .sendPhotos ? "lock" : "exclamationmark.circle")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -489,9 +527,29 @@ public struct AIHomeView: View {
                 }
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    /// The photos a send covers. Tapping one leaves it out or puts it back.
+    private func photoPicks(messageID: UUID, proposal: AIProposedAction) -> some View {
+        let offered = (proposal.metadata["offeredIDs"] ?? proposal.metadata["itemIDs"] ?? "").split(separator: ",").map(String.init)
+        let chosen = Set(proposal.itemIDs)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 3), spacing: Space.s2) {
+            ForEach(Array(offered.enumerated()), id: \.element) { index, id in
+                let picked = chosen.contains(id)
+                Button {
+                    Task { await model.setPicked(id, !picked, messageID: messageID) }
+                } label: {
+                    AskPhotoPick(id: id, isPicked: picked, load: askThumbnail)
+                }
+                .buttonStyle(SoftPress())
+                .disabled(proposal.status != .pending || (picked && chosen.count == 1))
+                .accessibilityLabel("Photo \(index + 1) of \(offered.count)")
+                .accessibilityAddTraits(picked ? .isSelected : [])
+            }
+        }
     }
 
     /// Reversible steps approved together, then a receipt with a short Undo.
@@ -567,7 +625,7 @@ public struct AIHomeView: View {
                 EmptyView()
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
@@ -606,7 +664,7 @@ public struct AIHomeView: View {
                 }
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
@@ -705,7 +763,7 @@ public struct AIHomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
@@ -714,11 +772,13 @@ public struct AIHomeView: View {
     private func choiceCard(messageID: UUID, prompt: String?, choices: [AIProposedAction]) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(prompt ?? "Which one do you mean?")
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .textCase(.uppercase)
-                .foregroundStyle(theme.textSecondary.color)
+            if let prompt {
+                Text(prompt)
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .textCase(.uppercase)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             ForEach(choices) { choice in
                 Button {
                     Task { await model.choose(messageID: messageID, choiceID: choice.id) }
@@ -746,7 +806,7 @@ public struct AIHomeView: View {
                 .accessibilityHint("Drafts this for your approval")
             }
         }
-        .padding(Metric.tileGap)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
@@ -781,7 +841,7 @@ public struct AIHomeView: View {
             Text("\(name) is turned off")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("To help with \(name.lowercased()), it needs Read access on \(name).")
+            Text("To help with this, it needs Read access on \(name).")
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -854,13 +914,13 @@ public struct AIHomeView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
-                        HeaderPill("Retry download", isProminent: true) {
+                        HeaderPill("Try again", isProminent: true) {
                             Task { await model.downloadLocalModel() }
                         }
                         HeaderPill("Model details") { showingModel = true }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        HeaderPill("Retry download", isProminent: true, expands: true) {
+                        HeaderPill("Try again", isProminent: true, expands: true) {
                             Task { await model.downloadLocalModel() }
                         }
                         HeaderPill("Model details", expands: true) { showingModel = true }
@@ -870,7 +930,7 @@ public struct AIHomeView: View {
                 Text("Running in quick-summary mode")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                Text("Download \(model.preferredModel.name) (\(model.preferredModel.sizeLabel)) for full conversational answers offline on this device.")
+                Text("Download the on-device model for full conversational answers, offline.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -901,6 +961,7 @@ public struct AIHomeView: View {
                 .font(Typeface.tileRow)
                 .foregroundStyle(theme.textPrimary.color)
                 .raisedField()
+                .focused($isTyping)
                 .onSubmit { sendPrompt() }
             if dictation.isAvailable {
                 HeaderPill(dictation.isListening ? "Stop dictation" : "Start on-device dictation",
@@ -932,6 +993,8 @@ public struct AIHomeView: View {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if dictation.isListening { dictation.stop() }
         prompt = ""
+        // The answer and its buttons need the room the keyboard takes.
+        isTyping = false
         Task {
             guard canUse() else { return }
             await model.ask(text, about: initialAbout, conversationID: scopedConversation)

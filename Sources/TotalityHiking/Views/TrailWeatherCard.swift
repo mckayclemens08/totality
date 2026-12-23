@@ -21,7 +21,7 @@ struct TrailWeatherCard: View {
                     Text("\(value.currentConditions) · High \(value.day.high)° / Low \(value.day.low)°")
                         .font(Typeface.tileRow)
                 }
-                caption("From Weather · updated \(value.updatedAt.formatted(.relative(presentation: .named, unitsStyle: .abbreviated)))")
+                caption("From Weather · updated \(value.updatedAt.ago(unitsStyle: .abbreviated))")
             case .stale(let value):
                 let age = RelativeDateTimeFormatter().localizedString(for: value.updatedAt, relativeTo: now())
                 caption("\(value.day.place) forecast was updated \(age). Check weather to refresh.")

@@ -197,6 +197,11 @@ public enum SharedRoomError: Error, Equatable, Sendable {
     case notAllowed
     case failed(String)
 
+    /// Whoever made something shared can't come back with less than full control over it.
+    public static func creatorLeft(_ name: String) -> Self {
+        .failed("@\(name) made this, so they’d come back with full control of it. Share a copy with them instead.")
+    }
+
     public var message: String {
         switch self {
         case .unavailable(let reason): reason
@@ -307,6 +312,13 @@ public enum SharedRoomMarker {
     public static let groupChannel = RoomMarker(name: "Totality group channel", topic: "app.totality.groups.channel.v1", messageType: "app.totality.groups.channel")
     /// One of a group's docs or task lists: encrypted, with its title and content inside the room.
     public static let groupDoc = RoomMarker(name: "Totality group doc", topic: "app.totality.groups.doc.v1", messageType: "app.totality.groups.doc")
+    /// A post nobody should be alerted about: someone in a group became busy, free or started focusing.
+    public static func isBackground(type: String, body: String) -> Bool {
+        struct Post: Decodable { let kind: String }
+        return type == group.messageType
+            && (try? JSONDecoder().decode(Post.self, from: Data(body.utf8)))?.kind == "availability"
+    }
+
     /// Distinct inner msgtype for comments inside a group doc room.
     public static let groupDocComment = "app.totality.groups.doc.comment"
     public static let all = [tasks, social, reader, group, groupChannel, groupDoc]

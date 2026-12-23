@@ -6,14 +6,14 @@ import TotalityCore
 extension AIModel: SourceAnswering {
     public func answer(_ question: String, from sources: [AskSource],
                        progress: @escaping @MainActor (AskProgress) -> Void) async throws -> CitedAnswer {
-        let words = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = AISecretRedactor.redact(question).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, !sources.isEmpty else { throw SourceAnsweringError.nothingFound }
         progress(.starting)
         guard localModelStatus.isReady else {
             throw SourceAnsweringError.unavailable("Download Ask’s model in Ask Totality, then try again. Your question is saved.")
         }
         for (index, source) in sources.enumerated() {
-            progress(.reading(index: index + 1, count: sources.count, title: source.title))
+            progress(.reading(index: index + 1, count: sources.count, title: AISecretRedactor.redact(source.title)))
             await Task.yield()
             try Task.checkCancellation()
         }

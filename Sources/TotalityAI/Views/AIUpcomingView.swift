@@ -9,7 +9,9 @@ struct AIUpcomingView: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        VStack(spacing: 0) {
+            ModuleHeader("Upcoming", backTitle: "Close", onBack: onDone)
+            .headerPageInsets()
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if !model.needsReview.isEmpty {
@@ -23,7 +25,7 @@ struct AIUpcomingView: View {
                                     row(icon: "bell", title: proposal.recipientOrTarget ?? proposal.title,
                                         detail: message.text + " · " + String(proposal.body.prefix(80)), cancel: nil)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(SoftPress())
                             }
                         }
                     }
@@ -41,20 +43,15 @@ struct AIUpcomingView: View {
                         EmptyCard("Nothing scheduled", systemImage: "bell")
                     }
                 }
-                .padding(Space.s4)
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s4)
             }
-            .background(Backdrop())
-            .navigationTitle("Upcoming")
+            .topScrollFade()
             .onDisappear {
                 if model.requestedFollowUp != nil { model.requestedReminder = nil }
             }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
         }
+        .background(Backdrop().ignoresSafeArea())
         .presentationBackground { Backdrop() }
     }
 

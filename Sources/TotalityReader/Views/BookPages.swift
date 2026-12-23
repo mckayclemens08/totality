@@ -31,7 +31,7 @@ final class BookPageController: NSObject {
     /// Whether the pages turn to follow Listen. A swipe or scroll of the person's own stops it.
     var isFollowing = true
     var scrolls = false {
-        didSet { if scrolls != oldValue { setUp(atEnd: false) } }
+        didSet { if scrolls != oldValue { reflow() } }
     }
 
     /// A tap on words, with the place in Listen's text.
@@ -184,6 +184,31 @@ final class BookPageController: NSObject {
         }
     }
 
+    /// Sets the open chapter out again, for a new text size or a change between pages and scrolling, at the
+    /// place the person was.
+    func reflow() {
+        guard isSetUp else { return }
+        openProgress = pages > 1 ? Double(page - 1) / Double(pages - 1) : 0
+        setUp(atEnd: false)
+    }
+
+    /// After a part that didn't open.
+    func openAgain() {
+        phase = .starting
+        show(chapter: chapter)
+    }
+
+    /// The app went light or dark with the book open.
+    func recolour() {
+        #if os(iOS)
+        webView?.backgroundColor = Theme.current.bg.platformColor
+        webView?.scrollView.backgroundColor = Theme.current.bg.platformColor
+        #else
+        webView?.underPageBackgroundColor = Theme.current.bg.platformColor
+        #endif
+        reflow()
+    }
+
     func follow() {
         isFollowing = true
         mark(shown)
@@ -196,6 +221,7 @@ final class BookPageController: NSObject {
         highlightFailed = false
         var options: [String: Any] = [
             "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale, "colours": BookPage.colours,
+            "dark": ThemeStore.shared.isDark,
             "pad": Int(Space.s5), "atEnd": atEnd, "progress": openProgress,
         ]
         if let listen = current.listen {
@@ -352,6 +378,7 @@ private struct BookWebViewHost: UIViewRepresentable {
     }
 
     func updateUIView(_ container: UIView, context: Context) {
+        container.backgroundColor = Theme.current.bg.platformColor
         attach(to: container)
         (webView as? BookWebView)?.onAddToTasks = onAddToTasks
     }
@@ -415,6 +442,7 @@ struct BookPagesReader: View {
     @AppStorage(BookPage.scrollKey) private var scrolls = false
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private struct LoadKey: Equatable {
         let itemID: UUID
@@ -463,7 +491,13 @@ struct BookPagesReader: View {
             if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
             } else if case .failed(let reason) = controller.phase {
-                ReaderMessage(systemImage: "exclamationmark.triangle", title: "The pages didn't open", detail: reason)
+                VStack(spacing: Space.s3) {
+                    ReaderMessage(systemImage: "exclamationmark.triangle", title: "The pages didn't open", detail: reason)
+                    if controller.webView != nil {
+                        HeaderPill("Try again") { controller.openAgain() }
+                            .padding(.bottom, Space.s5)
+                    }
+                }
             } else {
                 BookWebViewHost(
                     webView: controller.webView,
@@ -512,6 +546,8 @@ struct BookPagesReader: View {
         .preference(key: ReaderSectionTitle.self, value: chapterName.isEmpty ? nil : chapterName)
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
+        .onChange(of: typeSize) { controller.reflow() }
+        .onChange(of: ThemeStore.shared.isDark) { controller.recolour() }
         .task(id: scriptKey) {
             guard readAlong, text != nil else {
                 if !readAlong { script = nil }
@@ -605,15 +641,9 @@ struct BookPagesReader: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Button("Text view") {
+            HeaderPill("Text view", isProminent: true) {
                 plainText = true
             }
-            .buttonStyle(SoftPress())
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accentOn.color)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
-            .background(Capsule().fill(theme.accent.color))
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)

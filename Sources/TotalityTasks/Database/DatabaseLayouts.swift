@@ -26,7 +26,6 @@ extension DatabaseDocView {
                         Text(group.key.map { personName($0, grouped: true) } ?? "No \(name.lowercased())")
                             .font(Typeface.tileLabel)
                             .foregroundStyle(Theme.current.textSecondary.color)
-                            .padding(.horizontal, Space.s1)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2), spacing: Space.s3)], spacing: Space.s3) {
                         ForEach(group.rows) { row in card(row, index: numbers[row.id] ?? 0) }
@@ -95,7 +94,7 @@ extension DatabaseDocView {
         let days = cal.range(of: .day, in: .month, for: start)?.count ?? 30
         let lead = (cal.component(.weekday, from: start) - cal.firstWeekday + 7) % 7
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(start.formatted(.dateTime.month(.wide).year()))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)

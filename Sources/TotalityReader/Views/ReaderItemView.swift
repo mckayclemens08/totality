@@ -26,6 +26,8 @@ struct ReaderItemView: View {
     /// More actions from whoever opened this, such as a Drive file's Edit and Import, so the header keeps
     /// one More menu.
     var extraActions: AnyView?
+    /// A line that stays under the header, such as where a Drive file is kept.
+    var banner: AnyView?
 
     @AppStorage(Self.readAlongKey) private var readAlong = false
     @AppStorage(BookPage.plainTextKey) private var plainText = false
@@ -36,6 +38,7 @@ struct ReaderItemView: View {
     @State private var readingSection: String?
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
+    @State private var sharingWithPeople = false
     @State private var remindDraft: RemindMeDraft?
     @State private var readingFocusID = UUID()
     @Environment(\.chatSharePresenter) private var chatSharePresenter
@@ -50,23 +53,17 @@ struct ReaderItemView: View {
         let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen, for: item.id)
         Group {
             if item.kind == .note {
-                NoteEditor(item: item, model: model, readAlong: along, onListen: openListen) { readerActions }
+                NoteEditor(item: item, model: model, readAlong: along, onListen: openListen, readingHeader: { header() }) { readerActions }
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along, onListen: openListen)
+                    .pageHeader(onBack: { dismiss() }) { header() }
             } else if isBook, !plainText {
                 BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen)
+                    .pageHeader(onBack: { dismiss() }) { header() }
             } else {
-                FileReader(item: item, model: model, readAlong: along, onListen: openListen)
+                FileReader(item: item, model: model, readAlong: along, onListen: openListen) { header($0) }
             }
         }
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        // No bar band: the page runs up under clear glass buttons, as on the canvas (2026-12-03).
-        .toolbarBackground(.hidden, for: .navigationBar)
-        // The round glass Back of the canvas, not the system's "‹ Reader" text (2026-12-04).
-        .navigationBarBackButtonHidden()
-        #endif
-        .edgeSwipeBack { dismiss() }
         .onChange(of: item.id, initial: true) { _, id in model.beginReading(id, token: readingFocusID) }
         .onDisappear { model.endReading(token: readingFocusID) }
         .task(id: item.id) {
@@ -77,6 +74,14 @@ struct ReaderItemView: View {
         }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
         .chatShareSheet(item: $chatShare)
+        .sheet(isPresented: $sharingWithPeople) {
+            if let shared = model.shared {
+                ShareDocSheet(model: model, shared: shared, target: .item(item)) { room in
+                    sharingWithPeople = false
+                    if let room { shared.requestedLinkedRoom = room }
+                }
+            }
+        }
         .task(id: preparingShare) {
             guard preparingShare else { return }
             do {
@@ -90,48 +95,29 @@ struct ReaderItemView: View {
         }
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
-        .toolbar {
-            ToolbarItem(placement: .navigation) {
-                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-            }
-            if item.kind != .note || along {
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: Space.hairline) {
-                        Text(item.displayTitle)
-                            .font(Typeface.tileRow.weight(.medium))
-                            .foregroundStyle(Theme.current.textPrimary.color)
-                            .lineLimit(1)
-                            .accessibilityAddTraits(.isHeader)
-                        HStack(spacing: Space.s1) {
-                            Text(readingSection ?? item.typeName)
-                                .lineLimit(1)
-                            if model.listen.current?.id == item.id {
-                                Text("·")
-                                    .accessibilityHidden(true)
-                                Text(model.listen.progress.formatted(.percent.precision(.fractionLength(0))))
-                                    .fixedSize()
-                            }
-                        }
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    HeaderMenu("More reading actions", systemImage: "ellipsis") { readerActions }
-                    .sheet(item: $remindDraft) { draft in
-                        RemindMeSheet(draft: draft) { remindDraft = nil }
-                    }
-                }
-                if item.kind != .note, item.mime != "application/pdf" {
-                    ToolbarItem(placement: .primaryAction) {
-                        HeaderButton("Text settings", systemImage: "textformat") {
-                            showingTypography = true
-                        }
-                    }
-                }
-            }
+        .sheet(item: $remindDraft) { draft in
+            RemindMeSheet(draft: draft) { remindDraft = nil }
         }
+    }
+
+    /// Back, what's open and where in it you are, and its buttons. `more` is what only one kind of page has.
+    private func header(_ more: AnyView? = nil) -> AnyView {
+        var place = readingSection ?? item.typeName
+        if model.listen.current?.id == item.id {
+            place += " · " + model.listen.progress.formatted(.percent.precision(.fractionLength(0)))
+        }
+        return AnyView(VStack(alignment: .leading, spacing: Space.s2) {
+            PageBar(onBack: { dismiss() }) {
+                PageBarTitle(item.displayTitle, detail: place)
+            } trailing: {
+                more
+                if item.kind != .note, item.mime != "application/pdf" {
+                    HeaderButton("Text settings", systemImage: "textformat") { showingTypography = true }
+                }
+                HeaderMenu("More reading actions", systemImage: "ellipsis") { readerActions }
+            }
+            banner
+        })
     }
 
     @ViewBuilder private var readerActions: some View {
@@ -147,9 +133,13 @@ struct ReaderItemView: View {
                 )
             }
         }
+        if item.kind == .note, item.journal == nil, let shared = model.shared, shared.isAvailable,
+           model.items.contains(where: { $0.id == item.id }) {
+            Button("Share…", systemImage: "person.badge.plus") { sharingWithPeople = true }
+        }
         if chatSharePresenter != nil, item.journal == nil, item.kind == .note || item.kind == .file,
            model.items.contains(where: { $0.id == item.id }) {
-            Button(preparingShare ? "Preparing preview…" : "Share to Messages…", systemImage: "bubble.left") {
+            Button(preparingShare ? "Preparing preview…" : "Send in a chat", systemImage: "bubble.left") {
                 preparingShare = true
             }
             .disabled(preparingShare)
@@ -193,7 +183,10 @@ private struct FileReader: View {
     let model: ReaderModel
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
+    /// The page's header, with this page's own buttons put in.
+    let header: (AnyView?) -> AnyView
 
+    @Environment(\.dismiss) private var dismiss
     @State private var document: ReadableDocument?
     /// What Listen reads, which isn't always what the document's paragraphs add up to.
     @State private var text: String?
@@ -300,19 +293,15 @@ private struct FileReader: View {
             key: ReaderSectionTitle.self,
             value: readAlong ? nil : chapters.first { $0.index == currentAnchorBlockID?.section }?.title
         )
-        .toolbar {
-            if chapters.count > 1 {
-                ToolbarItem(placement: .primaryAction) {
-                    HeaderMenu("Chapters", systemImage: "list.bullet") {
-                        ForEach(chapters, id: \.index) { chapter in
-                            Button(chapter.title) {
-                                target = chapter.index
-                                self.chapter = chapter.title
-                            }
-                        }
+        .pageHeader(onBack: { dismiss() }) {
+            header(chapters.count > 1 ? AnyView(HeaderMenu("Chapters", systemImage: "list.bullet") {
+                ForEach(chapters, id: \.index) { chapter in
+                    Button(chapter.title) {
+                        target = chapter.index
+                        self.chapter = chapter.title
                     }
                 }
-            }
+            }) : nil)
         }
         .task(id: item.id) {
             await load()

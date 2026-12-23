@@ -36,11 +36,7 @@ struct GroupExportView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Export group")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { close() } } }
+            .sheetHeader("Export group", close: "Done", onClose: { close() })
             .fileMover(isPresented: $saving, file: readyFile?.url) { result in
                 if case .success = result {
                     GroupsModel.removeUnsavedExports()
@@ -65,7 +61,6 @@ struct GroupExportView: View {
         Text(group.name)
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
-            .padding(.horizontal, Space.s1)
         switch phase {
         case .choosing:
             VStack(spacing: Space.s2) {
@@ -75,7 +70,6 @@ struct GroupExportView: View {
             warning
             HeaderPill("Create decrypted file", isProminent: true, expands: true) { start() }
                 .disabled(!includeDocs && !includeChat)
-            cancelButton("Cancel") { close() }
         case .preparing(let line, let fraction):
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text(line)
@@ -128,16 +122,7 @@ struct GroupExportView: View {
     }
 
     private var warning: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Not encrypted")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("This phone decrypts the file. Anyone with a copy can read it. Save it somewhere private.")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        ExportWarning("zip file", extra: "Anyone with a copy can read it.")
         .itemCard()
     }
 
@@ -163,10 +148,7 @@ struct GroupExportView: View {
     }
 
     private func cancelButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(Typeface.callout)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .frame(maxWidth: .infinity)
+        HeaderPill(title, expands: true, action: action)
     }
 
     private func count(_ n: Int, _ noun: String) -> String {

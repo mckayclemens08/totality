@@ -13,7 +13,7 @@ struct GroupCalendarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            if !group.channels.contains(where: { $0.kind == .calendar }) && !group.hasUnreadable {
+            if !group.channels.contains(where: { $0.kind == .calendar }) && !group.listingIncomplete {
                 if model.ownRole(in: group) == .owner {
                     HeaderPill("Set up the calendar", isProminent: true) { Task { await model.setUpCalendar(in: group) } }
                         .disabled(model.isWorking)
@@ -26,7 +26,7 @@ struct GroupCalendarView: View {
                     StateBanner("Some events couldn't be opened.", systemImage: "lock")
                 }
                 agenda(events)
-            } else if model.calendarFailures.contains(group.room) || group.hasUnreadable {
+            } else if model.calendarFailures.contains(group.room) || group.listingIncomplete {
                 EmptyCard("Calendar couldn't load", systemImage: "exclamationmark.circle") {
                     HeaderPill("Try again") { Task { await model.load() } }
                 }
@@ -69,26 +69,38 @@ struct GroupCalendarView: View {
             }.sorted { ($0.post.begins ?? .distantFuture) < ($1.post.begins ?? .distantFuture) }
             HStack(spacing: Space.s2) {
                 HeaderButton("Previous month", systemImage: "chevron.left") { move(-1) }
-                Text(month.formatted(.dateTime.month(.wide).year())).font(Typeface.title)
+                Text(month.formatted(.dateTime.month(.wide).year()))
+                    .font(Typeface.title)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                 HeaderButton("Next month", systemImage: "chevron.right") { move(1) }
                 Spacer()
                 if !items.isEmpty {
                     HeaderButton("New event", systemImage: "plus") { making = true }
                 }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                    FilterPill("All", isSelected: day == nil) { day = nil }
-                    ForEach(days, id: \.self) { number in
-                        if let date = calendar.date(byAdding: .day, value: number - 1, to: interval.start) {
-                            FilterPill(date.formatted(.dateTime.weekday(.abbreviated).day()), isSelected: day == date) {
-                                day = day == date ? nil : date
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            ScrollViewReader { strip in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        FilterPill("All", isSelected: day == nil) { day = nil }
+                        ForEach(days, id: \.self) { number in
+                            if let date = calendar.date(byAdding: .day, value: number - 1, to: interval.start) {
+                                FilterPill(date.formatted(.dateTime.weekday(.abbreviated).day()), isSelected: day == date) {
+                                    day = day == date ? nil : date
+                                }
+                                .id(number)
                             }
                         }
                     }
                 }
+                .scrollClipDisabled()
+                // This month opens at today, not at days that have gone by.
+                .onChange(of: month, initial: true) {
+                    guard calendar.isDate(month, equalTo: .now, toGranularity: .month) else { return }
+                    strip.scrollTo(calendar.component(.day, from: .now), anchor: .center)
+                }
             }
-            .scrollClipDisabled()
             if items.isEmpty {
                 EmptyCard("No events", systemImage: "calendar") {
                     HeaderPill("New event", isProminent: true) { making = true }
@@ -98,7 +110,7 @@ struct GroupCalendarView: View {
                 Button { opened = item } label: {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text(item.post.title ?? "").font(Typeface.headline)
-                        Text(item.when).font(Typeface.callout)
+                        Text(item.when).font(Typeface.caption)
                         if let place = item.post.place { Label(place, systemImage: "mappin") }
                         if item.post.askAnswers == true {
                             Text("\(item.count(.going)) going · \(item.count(.maybe)) maybe · \(item.count(.no)) no")
@@ -146,9 +158,9 @@ struct GroupEventDetail: View {
 
     var body: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Event", backTitle: "Calendar", onBack: { dismiss() }) { EmptyView() }
+            ModuleHeader("Event", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
             if let item = model.calendars[group.room]?.items[id] {
-                ScrollView {
+                PageScroll {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         Text(item.post.title ?? "").font(Typeface.title)
                         Label(item.when, systemImage: "calendar")
@@ -174,9 +186,9 @@ struct GroupEventDetail: View {
                             }
                         }
                         if item.author == model.ownUsername || model.ownRole(in: group)?.manages == true {
-                            HStack(spacing: Space.s3) {
+                            HStack(spacing: Space.s2) {
                                 HeaderPill("Edit") { editing = true }
-                                Button("Cancel event", role: .destructive) { cancelling = true }
+                                HeaderPill("Cancel event", isDestructive: true) { cancelling = true }
                             }
                         }
                         if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
@@ -185,6 +197,7 @@ struct GroupEventDetail: View {
                     .itemCard()
                     .disabled(sending)
                 }
+                .topScrollFade()
                 .sheet(isPresented: $editing) { GroupEventEditor(model: model, group: group, item: item) }
                 .confirmationDialog("Cancel this event?", isPresented: $cancelling, titleVisibility: .visible) {
                     Button("Cancel event", role: .destructive) { send(CalendarPost(kind: .cancel, id: id)) }
@@ -194,7 +207,7 @@ struct GroupEventDetail: View {
                 EmptyCard("Event unavailable", systemImage: "calendar") { HeaderPill("Back") { dismiss() } }
             }
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
     }

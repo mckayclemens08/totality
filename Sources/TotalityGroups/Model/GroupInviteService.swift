@@ -63,6 +63,16 @@ public enum GroupInviteServiceError: Error, Sendable, Equatable, LocalizedError 
 
     public static let unusableCodeMessage = "This invite link isn't working. Ask whoever sent it for a new one."
 
+    /// What to tell the person who makes or manages links, who has nobody to ask for a new one.
+    public static func managing(_ error: any Error, otherwise: String) -> String {
+        switch error as? GroupInviteServiceError {
+        // The app's own sentences have spaces; the server's codes don't.
+        case .failed(let said) where said.contains(" "): said
+        case nil, .failed, .unusableCode, .invalidResponse: otherwise
+        case let known?: known.errorDescription ?? otherwise
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .unusableCode:

@@ -17,6 +17,7 @@ import TotalityMusic
 import TotalityReader
 import TotalityTasks
 import TotalityWeather
+import UIKit
 
 /// App-level bridge handed to `TotalityAI` so modules remain strictly isolated from each other.
 /// Only invoked for modules with Read access, for one explicitly allowed item, or for proposals explicitly approved by the user.
@@ -143,11 +144,11 @@ final class AppAIToolBridge: AISourceBridge {
             if let reference = MailMessageReference(itemID: id) {
                 guard let message = mailbox.messageForAsk(reference), allowsMail(message, accounts: allowedAccounts) else { return nil }
                 guard !message.isUnreadable else { throw AISourceBridgeError.unreadable }
-                return mailSelection(message, id: id, title: message.subject, messages: [message])
+                return mailSelection(message, id: id, title: message.subject, messages: [message], access: access)
             }
             guard access.allowsListing(.mail), let uuid,
                   let thread = scopedMailbox(allowedAccounts).searchableConversations().first(where: { $0.id == uuid }) else { return nil }
-            return mailSelection(thread.latest, id: id, title: thread.subject, messages: thread.messages)
+            return mailSelection(thread.latest, id: id, title: thread.subject, messages: thread.messages, access: access)
         case .tasks:
             let linkedMailboxes = taskMailboxes(access)
             guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid }),
@@ -158,7 +159,7 @@ final class AppAIToolBridge: AISourceBridge {
                 task.completedAt == nil ? "Open" : "Completed",
                 task.notes
             ].compactMap { $0 }.filter { !$0.isEmpty }
-            return selection(id, module, task.title, body: details.joined(separator: "\n"),
+            return selection(id, module, task.title, body: details.joined(separator: "\n"), metadata: taskSources(task),
                              reference: SearchHit(module: module, itemID: id, title: task.title))
         case .reader:
             guard let uuid else { return nil }
@@ -176,7 +177,7 @@ final class AppAIToolBridge: AISourceBridge {
             let text: String
             do { text = try await reader.journalText(of: item.id) }
             catch { throw AISourceBridgeError.unreadable }
-            return selection(id, module, item.displayTitle, detail: item.typeName, body: text, date: item.updatedAt)
+            return selection(id, module, item.displayTitle, detail: item.typeName, body: text, date: item.updatedAt, metadata: ["journal": "1"])
         case .health:
             if id == Self.appleHealthToday { return try await appleHealthSelection(access) }
             return healthItems(id: id, limit: 1).first
@@ -191,7 +192,7 @@ final class AppAIToolBridge: AISourceBridge {
             guard message.decrypted else { throw AISourceBridgeError.unreadable }
             guard !message.viewOnce, !message.isOnceNotice, let body = message.copyableText else { throw AISourceBridgeError.notSupported }
             return selection(id, module, chat.title, detail: messages.people.name(ofMatrixID: message.sender),
-                             body: body, date: message.time,
+                             body: body, date: message.time, metadata: ["chat": chat.chatID],
                              reference: SearchHit(module: module, itemID: chat.chatID, title: chat.title))
         case .contacts:
             guard let uuid, let card = contacts.cards.first(where: { $0.id == uuid }) else { return nil }
@@ -232,8 +233,11 @@ final class AppAIToolBridge: AISourceBridge {
     private func selection(_ id: String, _ module: ModuleID, _ title: String, detail: String = "",
                            body: String, date: Date? = nil, metadata: [String: String] = [:],
                            reference: SearchHit? = nil) -> AIContextItem {
-        AIContextItem(id: id, module: module, title: title, detail: detail,
-                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(module == .reader || module == .weather ? 6000 : 4000)),
+        let limit = module == .reader || module == .weather ? 6000 : 4000
+        var metadata = metadata
+        if body.count > limit { metadata["partial"] = "1" }
+        return AIContextItem(id: id, module: module, title: title, detail: detail,
+                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit)),
                       date: date, metadata: metadata, reference: reference)
     }
 
@@ -244,6 +248,15 @@ final class AppAIToolBridge: AISourceBridge {
     private func allowsMail(_ message: MailMessage, accounts: Set<UUID>) -> Bool {
         guard let account = message.outsideAccount else { return true }
         return accounts.contains(account.id)
+    }
+
+    private func taskSources(_ task: TaskItem) -> [String: String] {
+        guard !task.mailOrigins.isEmpty else { return [:] }
+        let accounts = task.mailOrigins.map { origin in
+            if case .outsideMailbox(let id) = origin { return id.uuidString }
+            return "totality"
+        }
+        return ["sourceAccounts": accounts.sorted().joined(separator: ",")]
     }
 
     private func allowsTask(_ task: TaskItem, access: AIReadAccess, linkedMailboxes: Set<UUID>) -> Bool {
@@ -333,27 +346,45 @@ final class AppAIToolBridge: AISourceBridge {
         let text = post.body.isEmpty ? post.headline : post.body
         return selection(post.id.uuidString, .social, String(post.headline.prefix(120)),
                          detail: [post.displayName, social()?.feedsForAsk(post) ?? ""].joined(separator: " · "),
-                         body: ([text] + thread).joined(separator: "\n"), date: post.date)
+                         body: ([text] + thread).joined(separator: "\n"), date: post.date, metadata: postFacts(post))
     }
 
-    private func mailSelection(_ message: MailMessage, id: String, title: String, messages: [MailMessage]) -> AIContextItem {
+    /// Who wrote a post and whether anyone can read it, so a reply names both truthfully.
+    private func postFacts(_ post: SocialPost) -> [String: String] {
+        ["author": post.author, "name": post.displayName, "public": post.audience == .everyone || post.bluesky != nil ? "1" : "0"]
+    }
+
+    private func mailSelection(_ message: MailMessage, id: String, title: String, messages: [MailMessage], access: AIReadAccess) -> AIContextItem {
         let account = message.outsideAccount?.address ?? mail.current.mailbox.address
         let reply = MailDraft.reply(to: message, me: account)
         let email = reply.to.count == 1 ? reply.to[0].address : ""
         let unread = messages.filter { $0.marks.isUnread }.count
-        let lines = messages.reversed().prefix(12).map { item in
+        let ranked = access.ranked(Array(messages.reversed()), limit: messages.count) { item in
+            item.attachments.map(\.name).joined(separator: " ") + " " + (item.isUnreadable ? "" : item.body.text)
+        }
+        let filesOnly = access.question.localizedCaseInsensitiveContains("attachment")
+        let ordered = filesOnly ? ranked.filter { !$0.attachments.isEmpty } + ranked.filter { $0.attachments.isEmpty } : ranked
+        let lines = ordered.prefix(12).map { item in
             let files = item.attachments.map { "\($0.name) (\($0.mimeType), \($0.size) bytes)" }
             let header = "\(item.marks.isUnread ? "Unread" : "Read") · \(item.from.displayName) <\(item.from.address)> · \(item.date.formatted())"
             let text = item.isUnreadable ? "" : String(item.body.text.prefix(messages.count == 1 ? 3500 : 700))
             return ([header] + files + [text]).joined(separator: "\n")
         }
-        let metadata = ["sender": message.from.displayName, "senderEmail": message.from.address, "email": email, "mailbox": account,
+        let accounts = Set(messages.map { $0.outsideAccount?.id.uuidString ?? "totality" })
+        var metadata = ["sourceAccounts": accounts.sorted().joined(separator: ","), "sender": message.from.displayName, "senderEmail": message.from.address, "email": email, "mailbox": account,
                         "accountID": message.outsideAccount?.id.uuidString ?? "totality",
                         "messageID": message.id.uuidString, "threadID": message.conversationID.uuidString,
                         "unread": String(unread), "subject": reply.subject]
+        if messages.count > 12 || messages.contains(where: { !$0.isUnreadable && $0.body.text.count > (messages.count == 1 ? 3500 : 700) }) {
+            metadata["partial"] = "1"
+        }
         return selection(id, .mail, title, detail: "\(message.from.displayName) · \(account) · \(unread) unread",
                          body: lines.joined(separator: "\n\n"), date: message.date, metadata: metadata,
                          reference: SearchHit(module: .mail, itemID: id, title: title))
+    }
+
+    private func phoneLines(_ card: ContactCard) -> String {
+        card.phones.map { "\($0.label)\t\($0.value)" }.joined(separator: "\n")
     }
 
     private func contactSelection(_ card: ContactCard) -> AIContextItem {
@@ -364,7 +395,7 @@ final class AppAIToolBridge: AISourceBridge {
         lines.append(card.notes)
         return selection(card.id.uuidString, .contacts, card.shownName,
                          detail: card.emails.first?.value ?? card.phones.first?.value ?? "",
-                         body: lines.filter { !$0.isEmpty }.joined(separator: "\n"),
+                         body: lines.filter { !$0.isEmpty }.joined(separator: "\n"), metadata: ["phones": phoneLines(card)],
                          reference: SearchHit(module: .contacts, itemID: card.id.uuidString, title: card.shownName))
     }
 
@@ -452,6 +483,8 @@ final class AppAIToolBridge: AISourceBridge {
 
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
         guard access.allowsListing(module), !Task.isCancelled, limit > 0 else { return [] }
+        let direct = access.directTools
+        if !direct.isEmpty, let items = try directItems(for: module, tools: direct, access: access) { return items }
         switch module {
         case .calendar:
             guard calendar.phase == .ready else { throw AISourceBridgeError.unreadable }
@@ -461,8 +494,7 @@ final class AppAIToolBridge: AISourceBridge {
             var seen = Set<String>()
             var entries: [CalendarEntry] = []
             let now = Date()
-            let changingTime = access.question.lowercased().firstMatch(of: /\b(move|reschedule|postpone|push)\b/) != nil
-            let requested = changingTime ? nil : access.requestedDay(now: now, calendar: display)
+            let requested = access.requestedDay(now: now, calendar: display)
             let week = access.question.localizedCaseInsensitiveContains("week")
             let weekStart = week ? display.dateInterval(of: .weekOfYear, for: requested ?? now)?.start : nil
             let firstDay = CalendarDay(weekStart ?? requested ?? now, in: display)
@@ -508,7 +540,7 @@ final class AppAIToolBridge: AISourceBridge {
             let files = access.question.localizedCaseInsensitiveContains("attachment")
             // A follow-up deadline names the review, not the date of the email.
             let lower = access.question.lowercased()
-            let day = lower.contains("repl") || lower.contains("remind") ? nil : access.requestedDay(now: Date(), calendar: .current)
+            let day = lower.contains("repl") || lower.contains("remind") ? nil : access.requestedPastDay(now: Date(), calendar: .current)
             let threads = mailbox.searchableConversations().filter { thread in
                 thread.messages.contains { message in
                     (!unread || message.marks.isUnread) && (!files || !message.attachments.isEmpty) &&
@@ -520,13 +552,14 @@ final class AppAIToolBridge: AISourceBridge {
                     let names = item.attachments.map(\.name).joined(separator: " ")
                     return "\(item.from.displayName) \(item.from.address) \(item.date.formatted()) \(names) \(item.isUnreadable ? "" : item.body.text)"
                 }.joined(separator: " ")
-            }.map { mailSelection($0.latest, id: $0.id.uuidString, title: $0.subject, messages: $0.messages) }
+            }.map { mailSelection($0.latest, id: $0.id.uuidString, title: $0.subject, messages: $0.messages, access: access) }
         case .tasks:
             let linkedMailboxes = taskMailboxes(access)
             guard tasks.phase == .ready else { throw AISourceBridgeError.unreadable }
-            return tasks.tasks.lazy.filter {
+            let eligible = tasks.tasks.filter {
                 $0.completedAt == nil && self.allowsTask($0, access: access, linkedMailboxes: linkedMailboxes)
-            }.prefix(limit).map { task in
+            }
+            return access.ranked(eligible, limit: limit) { $0.title }.map { task in
                 let whenText = task.deadline.map { "\($0.month)/\($0.day)" }
                     ?? task.when.map { "\($0.month)/\($0.day)" }
                     ?? "Open"
@@ -537,6 +570,7 @@ final class AppAIToolBridge: AISourceBridge {
                     detail: whenText,
                     body: task.notes,
                     date: (task.deadline ?? task.when)?.start(in: .current),
+                    metadata: taskSources(task),
                     reference: SearchHit(module: .tasks, itemID: task.id.uuidString, title: task.title)
                 )
             }
@@ -559,7 +593,7 @@ final class AppAIToolBridge: AISourceBridge {
                 if item.kind == .journal {
                     guard access.allows(.journal),
                           let body = try? await reader.journalText(of: item.id), !body.isEmpty else { continue }
-                    result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: body, date: item.updatedAt))
+                    result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: body, date: item.updatedAt, metadata: ["journal": "1"]))
                 } else {
                     let passage = (try? await reader.askExcerpt(of: item)) ?? ""
                     let excerpt = [snippets[item.id] ?? "", passage].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -610,7 +644,7 @@ final class AppAIToolBridge: AISourceBridge {
             }
             return items
         case .player:
-            return music.catalog.tracks.prefix(limit).map(trackSelection)
+            return access.ranked(music.catalog.tracks, limit: limit) { $0.title + " " + $0.artist }.map(trackSelection)
         case .news:
             return news.headlinesForAsk(limit: limit).map { newsSelection($0, id: news.reference($0).id.uuidString) }
         case .social:
@@ -622,7 +656,7 @@ final class AppAIToolBridge: AISourceBridge {
                 selection($0.id.uuidString, .web, $0.displayTitle, detail: $0.url.host() ?? "", body: "")
             }
         case .clock:
-            guard clock.phase == .ready else { return [] }
+            guard clock.phase == .ready else { throw AISourceBridgeError.unreadable }
             // Names, not only counts, so Ask can answer "which cities do I have?" (walkthrough 2026-12-13
             // said "no saved cities" next to Denver and New York).
             let cities = clock.items.shownCities.map(\.name)
@@ -644,13 +678,13 @@ final class AppAIToolBridge: AISourceBridge {
         case .photos:
             let model = photos()
             guard model.phase == .ready else { throw AISourceBridgeError.unreadable }
-            let day = access.requestedDay(now: Date(), calendar: .current)
+            let day = access.requestedPastDay(now: Date(), calendar: .current)
             let candidates = model.items(in: .library).filter { item in
                 day.map { Calendar.current.isDate(item.date, inSameDayAs: $0) } ?? true
             }.map { photoSelection($0, in: model) }
             return access.ranked(candidates, limit: limit) { $0.title + " " + $0.body }
         case .calls:
-            guard contacts.phase == .ready else { return [] }
+            guard contacts.phase == .ready else { throw AISourceBridgeError.unreadable }
             let calls = contacts.calls.sorted { $0.startedAt > $1.startedAt }
             return access.ranked(calls, limit: limit) { $0.name }.map { call in
                 selection(call.id.uuidString, .calls, call.name, detail: call.direction.rawValue,
@@ -731,12 +765,17 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed(problem)
             }
             return AIExecution(result: "Approved · sent")
+        case .moveTasks, .shareDoc, .sendPhotos, .replyPost, .playNow, .toggleAlarm, .callPerson, .logFood, .setHealthGoal:
+            return try await performDirect(action, body: body)
         case .createTask:
-            // Quick add would read words like "tomorrow" or "#tag" in the title, so the day Ask resolved is set after.
-            let created = await tasks.add(body.replacingOccurrences(of: "\n", with: " "), in: .inbox)
-            guard let task = created.first else { throw AISourceBridgeError.failed("Tasks couldn't add that right now.") }
-            if let when = action.metadata["when"].flatMap(Double.init) {
-                await tasks.schedule(task.id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
+            let scheduled = action.metadata["when"].flatMap(Double.init).map { TaskDay(Date(timeIntervalSince1970: $0), in: .current) }
+            var list: TaskList?
+            if let id = action.metadata["listID"] {
+                list = tasks.lists.first { $0.id.uuidString == id }
+                guard list != nil else { throw AISourceBridgeError.failed("That list isn't in Tasks anymore.") }
+            }
+            guard let task = await tasks.addTask(title: body, list: list?.id, scheduled: scheduled) else {
+                throw AISourceBridgeError.failed("Tasks couldn't add that right now.")
             }
             return AIExecution(result: "Approved · added", undo: ["created": task.id.uuidString])
         case .completeTask, .rescheduleTask:
@@ -746,14 +785,16 @@ final class AppAIToolBridge: AISourceBridge {
             }
             if action.kind == .completeTask {
                 guard task.completedAt == nil else { return AIExecution(result: "Already done") }
-                await tasks.complete([id])
+                guard await tasks.completeForAsk(id) else { throw AISourceBridgeError.failed("Tasks couldn’t save that change.") }
                 return AIExecution(result: "Approved · done", undo: ["completed": id.uuidString])
             }
             guard let when = action.metadata["when"].flatMap(Double.init) else {
                 throw AISourceBridgeError.failed("This draft is incomplete.")
             }
             let snapshot = (try? JSONEncoder().encode(task)).flatMap { String(data: $0, encoding: .utf8) }
-            await tasks.schedule(id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
+            guard await tasks.scheduleForAsk(id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false)) else {
+                throw AISourceBridgeError.failed("Tasks couldn’t save that change.")
+            }
             return AIExecution(result: "Approved · rescheduled", undo: snapshot.map { ["task": $0] })
         case .createCalendarEvent:
             let start = action.metadata["when"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
@@ -768,7 +809,11 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("This draft is incomplete.")
             }
             let expected = action.metadata["from"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
-            guard let old = await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: when), expecting: expected) else {
+            guard let event = calendar.events.first(where: { $0.id == id }),
+                  event.title == body, action.metadata["from"] == String(event.start.timeIntervalSince1970),
+                  action.metadata["end"] == String(event.end.timeIntervalSince1970),
+                  action.metadata["revision"] == String(event.updatedAt.timeIntervalSince1970),
+                  let old = await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: when), expecting: expected) else {
                 throw AISourceBridgeError.failed("That event changed or can't be moved here. Repeating events and invites change in Calendar.")
             }
             return AIExecution(result: "Approved · moved",
@@ -810,10 +855,10 @@ final class AppAIToolBridge: AISourceBridge {
             }
             return AIExecution(result: "Approved · started", undo: ["timer": started.id.uuidString])
         case .queueTrack:
-            guard let id = action.metadata["itemID"].flatMap(UUID.init), music.playNextForAsk(id) else {
+            guard let id = action.metadata["itemID"].flatMap(UUID.init), let info = music.playNextForAsk(id) else {
                 throw AISourceBridgeError.failed("That track isn't in your Music library anymore.")
             }
-            return AIExecution(result: "Approved · playing next", undo: ["track": id.uuidString])
+            return AIExecution(result: "Approved · playing next", undo: info)
         case .draftPost:
             guard let audience = action.metadata["audience"].flatMap(Audience.init(rawValue:)), let social = social() else {
                 throw AISourceBridgeError.failed("Social isn't available right now.")
@@ -854,9 +899,11 @@ final class AppAIToolBridge: AISourceBridge {
         case .createTask:
             guard let id = info["created"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
             await tasks.delete(id)
+            guard !tasks.tasks.contains(where: { $0.id == id }) else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
         case .completeTask:
             guard let id = info["completed"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
             if tasks.tasks.first(where: { $0.id == id })?.isCompleted == true { await tasks.toggle(id) }
+            guard tasks.tasks.first(where: { $0.id == id })?.isCompleted == false else { throw AISourceBridgeError.failed("Tasks couldn’t undo completion.") }
         case .rescheduleTask:
             guard let data = info["task"]?.data(using: .utf8), let old = try? JSONDecoder().decode(TaskItem.self, from: data),
                   await tasks.change(old.id, { task in
@@ -879,24 +926,324 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't remove that note.")
             }
             await reader.delete(note)
+            guard !reader.items.contains(where: { $0.id == id }) else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
         case .setAlarm:
             guard let id = info["alarm"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
             await clock.deleteAlarm(id)
+            guard !clock.alarms.contains(where: { $0.id == id }) else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
         case .startTimer:
             guard let id = info["timer"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
             await clock.cancel(id)
+            guard !clock.timers.contains(where: { $0.id == id }) else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
         case .queueTrack:
-            guard let id = info["track"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
-            music.unqueueForAsk(id)
+            guard let id = action.metadata["itemID"].flatMap(UUID.init), music.unqueueForAsk(id, info: info) else {
+                throw AISourceBridgeError.failed("The queue changed or the track is already playing.")
+            }
         case .saveBookmark:
             guard let encoded = info["bookmark"], let data = Data(base64Encoded: encoded),
                   let saved = try? JSONDecoder().decode(WebBookmark.self, from: data),
                   saved.url.absoluteString == action.metadata["url"], try await web.undoBookmarkForAsk(saved) else {
                 throw AISourceBridgeError.failed("That bookmark changed or is no longer available.")
             }
-        case .findGroupTime, .requestGroupUpdate, .askGroupSources,
+        case .moveTasks, .playNow, .toggleAlarm, .logFood, .setHealthGoal:
+            try await undoDirect(action, info: info)
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources, .shareDoc, .sendPhotos, .replyPost, .callPerson,
              .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost, .scheduleReview, .watchReply:
             throw AISourceBridgeError.notSupported
         }
+    }
+}
+
+// MARK: - Steps recognised in the person's own words
+
+extension AppAIToolBridge {
+    /// Everything a direct step may name, such as every list or alarm rather than the closest few. `nil` leaves
+    /// the module to be read as usual. Nothing here reaches the model.
+    private func directItems(for module: ModuleID, tools: Set<String>, access: AIReadAccess) throws -> [AIContextItem]? {
+        switch module {
+        case .tasks where !tools.isDisjoint(with: ["add_to_list", "move_tasks"]):
+            guard tasks.phase == .ready else { throw AISourceBridgeError.unreadable }
+            let linked = taskMailboxes(access)
+            let lists = tasks.lists.filter { $0.kind != .smart }
+            let names = Dictionary(lists.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let items = tasks.tasks.filter { allowsTask($0, access: access, linkedMailboxes: linked) }.map { task in
+                var metadata = taskSources(task)
+                metadata["completed"] = task.isCompleted ? "1" : "0"
+                metadata["list"] = task.listID.flatMap { names[$0] } ?? "Inbox"
+                return selection(task.id.uuidString, .tasks, task.title, body: "", metadata: metadata)
+            }
+            return items + lists.map { selection($0.id.uuidString, .tasks, $0.name, detail: "List", body: "", metadata: ["isList": "1"]) }
+        case .reader where tools.contains("share_doc"):
+            guard reader.phase == .ready else { throw AISourceBridgeError.unreadable }
+            return reader.items.filter { $0.kind == .note && $0.journal == nil }
+                .map { selection($0.id.uuidString, .reader, $0.displayTitle, body: "", date: $0.updatedAt) }
+        case .photos where tools.contains("send_photos"):
+            let model = photos()
+            guard model.phase == .ready else { throw AISourceBridgeError.unreadable }
+            let day = access.requestedPastDay(now: Date(), calendar: .current)
+            let wantsVideo = access.question.localizedCaseInsensitiveContains("video")
+            let found = model.items(in: .library).filter { item in
+                (wantsVideo || !item.details.isVideo) && (day.map { Calendar.current.isDate(item.date, inSameDayAs: $0) } ?? true)
+            }.sorted { $0.date > $1.date }.map { photoSelection($0, in: model) }
+            return access.ranked(found, limit: 25) { $0.title + " " + $0.body }
+        case .messages where !tools.isDisjoint(with: ["send_photos", "share_doc"]):
+            guard messages.phase == .ready else { throw AISourceBridgeError.unreadable }
+            // Names only: this finds who the person means, and reads no message.
+            return messages.chats.filter { !$0.isGroup && !$0.isRequest }.compactMap { chat in
+                guard let person = chat.otherPerson, let handle = MessagesPeople.handle(of: person) else { return nil }
+                return selection(chat.id, .messages, messages.people.title(of: chat), body: "", metadata: ["handle": handle])
+            }
+        case .social where tools.contains("reply_post"):
+            guard let model = social() else { throw AISourceBridgeError.unreadable }
+            return model.headlinesForAsk(limit: 60).map { post in
+                selection(post.id.uuidString, .social, String((post.body.isEmpty ? post.headline : post.body).prefix(200)),
+                                 detail: post.displayName, body: "", date: post.date,
+                                 metadata: postFacts(post))
+            }
+        case .player where tools.contains("play_now"):
+            let playlists = music.catalog.playlists.filter { !$0.trackIDs.isEmpty }.map { playlist in
+                selection(playlist.id.uuidString, .player, playlist.name,
+                          detail: "Playlist · \(playlist.trackIDs.count) \(playlist.trackIDs.count == 1 ? "track" : "tracks")",
+                          body: "", metadata: ["playlist": "1"])
+            }
+            return playlists + music.catalog.tracks.map { track in
+                selection(track.id.uuidString, .player, track.title,
+                          detail: [track.artist, track.duration > 0 ? track.formattedDuration : ""].filter { !$0.isEmpty }.joined(separator: " · "),
+                          body: "\(track.artist) \(track.album)")
+            }
+        case .clock where !tools.isDisjoint(with: ["toggle_alarm", "start_preset"]):
+            guard clock.phase == .ready else { throw AISourceBridgeError.unreadable }
+            let alarms = clock.alarms.map { alarm in
+                let date = Calendar.current.date(bySettingHour: alarm.hour, minute: alarm.minute, second: 0, of: Date()) ?? Date()
+                return selection(alarm.id.uuidString, .clock, alarm.label, detail: date.formatted(date: .omitted, time: .shortened), body: "",
+                                 metadata: ["alarm": "1", "on": alarm.isOn ? "1" : "0",
+                                            "time": String(format: "%d:%02d", alarm.hour, alarm.minute)])
+            }
+            return alarms + clock.items.shownPresets.map { preset in
+                selection(preset.id.uuidString, .clock, preset.name, detail: ClockMath.duration(TimeInterval(preset.seconds)), body: "",
+                          metadata: ["preset": String(preset.seconds)])
+            }
+        case .contacts where !tools.isDisjoint(with: ["call_person", "suggest_calls"]):
+            guard contacts.phase == .ready else { throw AISourceBridgeError.unreadable }
+            let days = Dictionary(Birthdays.upcoming(contacts.cards, from: Date(), within: 7, in: .current).map { ($0.card.id, $0.daysAway) },
+                                  uniquingKeysWith: { first, _ in first })
+            return contacts.cards.filter { !$0.isDeleted }.map { card in
+                var metadata = ["phones": phoneLines(card)]
+                if let away = days[card.id] { metadata["birthdayIn"] = String(away) }
+                return selection(card.id.uuidString, .contacts, card.shownName, body: "", metadata: metadata)
+            }
+        case .health where !tools.isDisjoint(with: ["log_food", "set_goal"]):
+            guard health.phase == .ready else { throw AISourceBridgeError.unreadable }
+            let goals = health.goals
+            return [selection("goals", .health, "Daily goals", body: "", metadata: [
+                "protein": String(goals.protein), "carbs": String(goals.carbs), "fat": String(goals.fat),
+                "kcal": String(goals.kilocalories), "steps": String(goals.steps),
+            ])]
+        default:
+            return nil
+        }
+    }
+
+    private func performDirect(_ action: AIProposedAction, body: String) async throws -> AIExecution {
+        let itemID = action.metadata["itemID"].flatMap(UUID.init)
+        switch action.kind {
+        case .moveTasks:
+            let ids = action.itemIDs.compactMap(UUID.init)
+            let old = ids.compactMap { id in tasks.tasks.first { $0.id == id && $0.isAvailableToAsk } }
+            guard old.count == ids.count else { throw AISourceBridgeError.failed("Some of those tasks aren't available anymore.") }
+            let target = action.metadata["listID"] ?? ""
+            let destination: TaskDestination
+            if target == "inbox" {
+                destination = .bucket(.inbox)
+            } else if let list = tasks.lists.first(where: { $0.id.uuidString == target }) {
+                destination = .list(list.id)
+            } else {
+                throw AISourceBridgeError.failed("That list isn't in Tasks anymore.")
+            }
+            let snapshot = try JSONEncoder().encode(old).base64EncodedString()
+            await tasks.move(ids, to: destination)
+            let wanted = target == "inbox" ? nil : UUID(uuidString: target)
+            guard ids.allSatisfy({ id in tasks.tasks.first { $0.id == id }?.listID == wanted }) else {
+                // All or none: the ones that moved go back.
+                let missed = await putBack(old, moved: ids.compactMap { id in tasks.tasks.first { $0.id == id } })
+                throw AISourceBridgeError.failed(missed == 0 ? "Tasks couldn’t move them, so nothing was moved."
+                                                 : "Tasks couldn’t move them all, and \(missed) of \(old.count) couldn't be put back.")
+            }
+            let moved = try JSONEncoder().encode(tasks.tasks.filter { ids.contains($0.id) }).base64EncodedString()
+            return AIExecution(result: "Approved · moved", undo: ["tasks": snapshot, "moved": moved])
+        case .shareDoc:
+            guard let itemID, let item = reader.items.first(where: { $0.id == itemID && $0.kind == .note && $0.journal == nil }),
+                  item.displayTitle == body, let handle = action.metadata["handle"] else {
+                throw AISourceBridgeError.failed("That doc changed or isn't here anymore.")
+            }
+            let role: SharedRole = action.metadata["role"] == "edit" ? .editor : .viewer
+            guard await reader.share(item, with: [handle: role]) != nil else {
+                let problem = reader.notice
+                reader.notice = nil
+                throw AISourceBridgeError.failed(problem ?? "Reader couldn't share that doc.")
+            }
+            return AIExecution(result: "Approved · shared")
+        case .sendPhotos:
+            let model = photos()
+            let wanted = action.itemIDs.compactMap(UUID.init)
+            let library = model.items(in: .library)
+            let chosen = wanted.compactMap { id in library.first { $0.id == id } }
+            guard chosen.count == wanted.count, let handle = action.metadata["handle"] else {
+                throw AISourceBridgeError.failed("Some of those photos aren't here anymore.")
+            }
+            if let problem = await model.share(chosen, to: handle) {
+                // Some went, so approving the same card again would send those twice. It closes, saying which part didn't go.
+                let sent = model.lastShareSent
+                guard sent > 0 else { throw AISourceBridgeError.failed(problem) }
+                return AIExecution(result: "Approved · \(sent) of \(chosen.count) sent. \(problem)")
+            }
+            return AIExecution(result: "Approved · sent")
+        case .replyPost:
+            guard let itemID, let model = social(), let post = model.postForAsk(itemID),
+                  (post.audience == .everyone || post.bluesky != nil) == (action.metadata["public"] == "1") else {
+                throw AISourceBridgeError.failed("That post isn't available anymore.")
+            }
+            guard await model.comment(body, on: post, replyingTo: nil) else {
+                throw AISourceBridgeError.failed(model.notice ?? "Social couldn't post that reply.")
+            }
+            return AIExecution(result: "Approved · replied")
+        case .playNow:
+            guard let itemID, let info = await music.playForAsk(itemID, isPlaylist: action.metadata["playlist"] == "1") else {
+                throw AISourceBridgeError.failed("That isn't in your Music library anymore.")
+            }
+            if let problem = info["problem"] { throw AISourceBridgeError.failed(problem) }
+            return AIExecution(result: "Approved · playing", undo: info)
+        case .toggleAlarm:
+            let on = action.metadata["on"] == "1"
+            guard let itemID, clock.alarms.contains(where: { $0.id == itemID && $0.isOn != on }) else {
+                throw AISourceBridgeError.failed("That alarm changed. Check it in Clock.")
+            }
+            await clock.setOn(itemID, on)
+            guard clock.alarms.first(where: { $0.id == itemID })?.isOn == on else {
+                throw AISourceBridgeError.failed("Clock couldn’t change that alarm.")
+            }
+            return AIExecution(result: on ? "Approved · on" : "Approved · off", undo: ["alarm": itemID.uuidString, "on": on ? "0" : "1"])
+        case .callPerson:
+            guard let itemID, let card = contacts.cards.first(where: { $0.id == itemID }), card.phones.contains(where: { $0.value == body }) else {
+                throw AISourceBridgeError.failed("That number isn't on their card anymore.")
+            }
+            let plus = body.trimmingCharacters(in: .whitespaces).hasPrefix("+") ? "+" : ""
+            // An extension is dialled after a pause, never as more digits of the number.
+            let parts = body.split(maxSplits: 1) { "xe#".contains($0.lowercased()) }
+            let digits = ([parts.first.map { ContactSearch.digits(String($0)) }] + [parts.dropFirst().first.map { ContactSearch.digits(String($0)) }])
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ",")
+            guard let url = URL(string: "tel:\(plus)\(digits)"), await UIApplication.shared.open(url) else {
+                throw AISourceBridgeError.failed("This device can't make phone calls.")
+            }
+            return AIExecution(result: "Approved · call opened")
+        case .logFood:
+            guard let kilocalories = action.metadata["kcal"].flatMap(Double.init) else {
+                throw AISourceBridgeError.failed("This entry is incomplete.")
+            }
+            let date = Date()
+            let meal = action.metadata["meal"].flatMap(Meal.init(rawValue:)) ?? .around(date)
+            let serving = Serving(name: "serving", grams: 100)
+            let food = FoodItem.custom(
+                name: body, per100g: Nutrients(kilocalories: kilocalories, protein: action.metadata["protein"].flatMap(Double.init) ?? 0),
+                servings: [serving])
+            let before = Set(health.foodDay(for: date).entries.map(\.id))
+            await health.addFood(food, grams: 100, serving: serving, count: 1, meal: meal, on: date)
+            guard let entry = health.foodDay(for: date).entries.first(where: { !before.contains($0.id) }) else {
+                throw AISourceBridgeError.failed("Health couldn't save that.")
+            }
+            return AIExecution(result: "Approved · logged", undo: ["food": entry.id.uuidString, "day": String(date.timeIntervalSince1970)])
+        case .setHealthGoal:
+            guard let value = action.metadata["value"].flatMap(Double.init), let key = action.metadata["goal"] else {
+                throw AISourceBridgeError.failed("This goal is incomplete.")
+            }
+            let old = goal(key)
+            // The card showed the old number when it knew it; then it must still be that.
+            if let shown = action.metadata["from"].flatMap(Double.init), shown != old {
+                throw AISourceBridgeError.failed("That goal changed. Ask again.")
+            }
+            try await setGoal(key, to: value)
+            return AIExecution(result: "Approved · saved", undo: ["goal": key, "from": String(old), "to": String(goal(key))])
+        default:
+            throw AISourceBridgeError.notSupported
+        }
+    }
+
+    private func undoDirect(_ action: AIProposedAction, info: [String: String]) async throws {
+        switch action.kind {
+        case .moveTasks:
+            guard let data = info["tasks"].flatMap({ Data(base64Encoded: $0) }), let old = try? JSONDecoder().decode([TaskItem].self, from: data) else {
+                throw AISourceBridgeError.notSupported
+            }
+            let moved = info["moved"].flatMap { Data(base64Encoded: $0) }.flatMap { try? JSONDecoder().decode([TaskItem].self, from: $0) }
+            let missed = await putBack(old, moved: moved ?? [])
+            guard missed == 0 else { throw AISourceBridgeError.failed("\(missed) of \(old.count) couldn't be put back.") }
+        case .playNow:
+            guard music.undoPlayForAsk(info) else { throw AISourceBridgeError.failed("The queue changed, so it was left alone.") }
+        case .toggleAlarm:
+            guard let id = info["alarm"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            let on = info["on"] == "1"
+            await clock.setOn(id, on)
+            guard clock.alarms.first(where: { $0.id == id })?.isOn == on else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
+        case .logFood:
+            guard let id = info["food"].flatMap(UUID.init), let day = info["day"].flatMap(Double.init).map({ Date(timeIntervalSince1970: $0) }),
+                  let entry = health.foodDay(for: day).entries.first(where: { $0.id == id }) else {
+                throw AISourceBridgeError.failed("That entry isn't in Health anymore.")
+            }
+            await health.removeFood(entry, on: day)
+            guard !health.foodDay(for: day).entries.contains(where: { $0.id == id }) else { throw AISourceBridgeError.failed("Couldn’t undo that change.") }
+        case .setHealthGoal:
+            guard let key = info["goal"], let from = info["from"].flatMap(Double.init), info["to"].flatMap(Double.init) == goal(key) else {
+                throw AISourceBridgeError.failed("That goal changed since, so it was left alone.")
+            }
+            try await setGoal(key, to: from)
+        default:
+            throw AISourceBridgeError.notSupported
+        }
+    }
+
+    /// Puts tasks back where they were, and says how many couldn't be. Only what the move changed goes back, and
+    /// only where it hasn't been changed again since.
+    private func putBack(_ old: [TaskItem], moved: [TaskItem]) async -> Int {
+        var missed = 0
+        for task in old {
+            guard let after = moved.first(where: { $0.id == task.id }) else { missed += 1; continue }
+            let done = await tasks.change(task.id) { now in
+                func restore<Value: Equatable>(_ field: WritableKeyPath<TaskItem, Value>) {
+                    if now[keyPath: field] == after[keyPath: field] { now[keyPath: field] = task[keyPath: field] }
+                }
+                restore(\.listID)
+                restore(\.headingID)
+                restore(\.place)
+                restore(\.when)
+                restore(\.isEvening)
+                restore(\.time)
+            }
+            if !done { missed += 1 }
+        }
+        return missed
+    }
+
+    private func goal(_ key: String) -> Double {
+        let goals = health.goals
+        return switch key {
+        case "protein": goals.protein
+        case "carbs": goals.carbs
+        case "fat": goals.fat
+        case "steps": Double(goals.steps)
+        default: goals.kilocalories
+        }
+    }
+
+    private func setGoal(_ key: String, to value: Double) async throws {
+        var goals = health.goals
+        switch key {
+        case "protein": goals.protein = value
+        case "carbs": goals.carbs = value
+        case "fat": goals.fat = value
+        case "steps": goals.steps = Int(value)
+        default: goals.kilocalories = value
+        }
+        await health.setGoals(goals)
+        guard health.goals == goals.clamped else { throw AISourceBridgeError.failed("Health couldn’t save that goal.") }
     }
 }

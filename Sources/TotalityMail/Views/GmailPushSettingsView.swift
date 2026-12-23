@@ -18,11 +18,10 @@ struct GmailPushSettingsView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             if isOn {
-                Picker("Notifications show", selection: $showsDetails) {
+                PickerRow("Notifications show", selection: $showsDetails) {
                     Text("Sender and subject").tag(true)
                     Text("“New mail” only").tag(false)
                 }
-                .pickerStyle(.menu)
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textPrimary.color)
                 .onChange(of: showsDetails) { _, details in GmailPushSettings.shared.showsDetails = details }

@@ -55,6 +55,9 @@ import Testing
         retry.finish(target, attempted: [], failed: [], fetched: true)
         #expect(retry.pending.isEmpty)
         retry.record(revision("late", 40), room: "!room", own: true)
+        // A deleted edit is still known to have been one, after a restart too, so it never gets a row.
+        #expect(try MatrixEditStore(file: file, storeKey: key).wasEdit(.init("!room", "$A")))
+        #expect(!retry.wasEdit(target))
         #expect(retry.pending[target] == ["$late"])
         #expect(retry.resolve(target, original: original, sender: "@ana") == nil)
 

@@ -22,6 +22,9 @@ public struct Backdrop: View {
                 theme.bg.color
                 Backdrop.gradient(theme, size: screen)
                     .frame(width: screen.width, height: screen.height)
+                    // Without this iOS redraws the gradient to fit the visible part, so a page's list started
+                    // it again under the header and showed an edge there.
+                    .compositingGroup()
                     .offset(x: -frame.minX, y: -frame.minY)
             }
         }

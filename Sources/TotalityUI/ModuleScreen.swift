@@ -5,39 +5,199 @@ import SwiftUI
 // out as glass cards and small stat tiles on the backdrop.
 
 /// A module screen's header: back on the left, the title centred, the screen's actions on the right.
+/// A sheet closes instead of going back: name its button Close, Cancel or Done, and it's an ✕.
 public struct ModuleHeader<Trailing: View>: View {
     let title: String
     let onBack: (() -> Void)?
     let backTitle: String
+    let isBackDisabled: Bool
     let trailing: Trailing
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
-        _ title: String, backTitle: String = "Home", onBack: (() -> Void)?,
+        _ title: String, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
         self.backTitle = backTitle
+        self.isBackDisabled = isBackDisabled
         self.onBack = onBack
         self.trailing = trailing()
     }
 
     public var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
-                if let onBack {
-                    HeaderButton(backTitle, systemImage: "chevron.left", action: onBack)
+        if typeSize.isAccessibilitySize {
+            // The largest text sizes give the name its own lines, so it's never shrunk or cut off.
+            VStack(spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    back
+                    Spacer(minLength: 0)
+                    // Beside the back button there's room for its words up to here.
+                    trailing.dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
+                name.multilineTextAlignment(.center)
+            }
+        } else {
+            HStack(spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    back
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity)
+                name
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
+                HStack(spacing: Space.s2) {
+                    Spacer(minLength: 0)
+                    trailing
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .frame(minHeight: Metric.headerButton)
+        }
+    }
+
+    @ViewBuilder private var back: some View {
+        if let onBack {
+            HeaderButton(backTitle, systemImage: ["Close", "Cancel", "Done"].contains(backTitle) ? "xmark" : "chevron.left", action: onBack)
+                .disabled(isBackDisabled)
+        }
+    }
+
+    private var name: some View {
+        Text(title)
+            .font(Typeface.screenTitle)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension ModuleHeader where Trailing == EmptyView {
+    public init(_ title: String, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?) {
+        self.init(title, backTitle: backTitle, isBackDisabled: isBackDisabled, onBack: onBack) { EmptyView() }
+    }
+}
+
+extension EnvironmentValues {
+    /// Set by `halfSheet`: the system draws a grabber over the top of the sheet, so its header starts lower.
+    @Entry var isUnderGrabber = false
+}
+
+/// How far below the top of a page or sheet its header starts.
+private struct HeaderTop: ViewModifier {
+    @Environment(\.isUnderGrabber) private var isUnderGrabber
+
+    func body(content: Content) -> some View {
+        content.padding(.top, isUnderGrabber ? Space.s5 : Space.s2)
+    }
+}
+
+extension View {
+    /// The margins of a page or sheet that starts with a `ModuleHeader`, so every header sits at the same
+    /// height.
+    public func headerPageInsets() -> some View {
+        padding(.horizontal, Space.s4)
+            .modifier(HeaderTop())
+            .padding(.bottom, Space.s4)
+    }
+
+    /// A sheet that opens at half height and can be pulled up. Its header sits clear of the grabber.
+    public func halfSheet() -> some View {
+        environment(\.isUnderGrabber, true)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+    }
+
+    /// The same sheet for one that changes its own size, or opens full height when there's no page behind it
+    /// to look at.
+    public func halfSheet(_ isHalf: Bool, selection: Binding<PresentationDetent>) -> some View {
+        environment(\.isUnderGrabber, isHalf)
+            .presentationDetents(isHalf ? [.medium, .large] : [.large], selection: selection)
+            .presentationDragIndicator(isHalf ? .visible : .automatic)
+    }
+
+    /// The space above a header that isn't placed by `sheetHeader`.
+    public func headerTop() -> some View { modifier(HeaderTop()) }
+}
+
+extension View {
+    /// The one header every sheet has: ✕ on the left, what it is in the middle, and at most one action on the
+    /// right. Goes inside the sheet's `NavigationStack`, where the system's title bar would.
+    public func sheetHeader<Action: View>(
+        _ title: String, close: String = "Close", isCloseDisabled: Bool = false, onClose: @escaping () -> Void,
+        @ViewBuilder action: () -> Action
+    ) -> some View {
+        VStack(spacing: 0) {
+            ModuleHeader(title, backTitle: close, isBackDisabled: isCloseDisabled, onBack: onClose, trailing: action)
+                .padding(.horizontal, Space.s4)
+                .modifier(HeaderTop())
+                // Its buttons' shadows fall over what's under them, not behind it.
+                .zIndex(1)
+            frame(maxWidth: .infinity, maxHeight: .infinity)
+                // What scrolls under the header softens out instead of being cut off.
+                .overlay(alignment: .top) {
+                    Backdrop()
+                        .mask { LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom) }
+                        .frame(height: Space.s3)
+                }
+        }
+        .background(Backdrop())
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    public func sheetHeader(_ title: String, close: String = "Close", isCloseDisabled: Bool = false, onClose: @escaping () -> Void) -> some View {
+        sheetHeader(title, close: close, isCloseDisabled: isCloseDisabled, onClose: onClose) { EmptyView() }
+    }
+
+    /// The same header for a page pushed inside a sheet or a list: a chevron that goes back.
+    public func pushedHeader<Action: View>(
+        _ title: String, isBackDisabled: Bool = false, @ViewBuilder action: () -> Action
+    ) -> some View {
+        modifier(PushedHeader(title: title, isBackDisabled: isBackDisabled, action: action()))
+    }
+
+    public func pushedHeader(_ title: String, isBackDisabled: Bool = false) -> some View {
+        pushedHeader(title, isBackDisabled: isBackDisabled) { EmptyView() }
+    }
+}
+
+private struct PushedHeader<Action: View>: ViewModifier {
+    let title: String
+    let isBackDisabled: Bool
+    let action: Action
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content
+            .sheetHeader(title, close: "Back", isCloseDisabled: isBackDisabled, onClose: { dismiss() }) { action }
+            .edgeSwipeBack(isBackDisabled ? nil : { dismiss() })
+    }
+}
+
+/// The header of a page opened from a list, such as a doc or a file: Back, what's open in small type with a
+/// line under it, and the page's buttons. The name keeps to the middle however many buttons there are.
+public struct PageBar<Middle: View, Trailing: View>: View {
+    let onBack: () -> Void
+    let middle: Middle
+    let trailing: Trailing
+
+    public init(onBack: @escaping () -> Void, @ViewBuilder middle: () -> Middle, @ViewBuilder trailing: () -> Trailing) {
+        self.onBack = onBack
+        self.middle = middle()
+        self.trailing = trailing()
+    }
+
+    public var body: some View {
+        HStack(spacing: Space.s2) {
+            HStack(spacing: 0) {
+                HeaderButton("Back", systemImage: "chevron.left", action: onBack)
                 Spacer(minLength: 0)
             }
             .frame(maxWidth: .infinity)
-            Text(title)
-                .font(Typeface.screenTitle)
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .layoutPriority(1)
-                .accessibilityAddTraits(.isHeader)
+            middle.layoutPriority(1)
             HStack(spacing: Space.s2) {
                 Spacer(minLength: 0)
                 trailing
@@ -48,9 +208,47 @@ public struct ModuleHeader<Trailing: View>: View {
     }
 }
 
-extension ModuleHeader where Trailing == EmptyView {
-    public init(_ title: String, backTitle: String = "Home", onBack: (() -> Void)?) {
-        self.init(title, backTitle: backTitle, onBack: onBack) { EmptyView() }
+/// A page's name and one line about it, for the middle of a `PageBar`.
+public struct PageBarTitle: View {
+    let title: String
+    let detail: String?
+
+    public init(_ title: String, detail: String? = nil) {
+        self.title = title
+        self.detail = detail
+    }
+
+    public var body: some View {
+        VStack(spacing: Space.hairline) {
+            Text(title)
+                .font(Typeface.tileRow.weight(.medium))
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            if let detail {
+                Text(detail)
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    /// Puts a page's own header where the system's bar would be, at the height every module's header has.
+    /// Swiping from the left edge still goes back.
+    public func pageHeader(onBack: (() -> Void)?, @ViewBuilder _ header: () -> some View) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            header()
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+        }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+        .edgeSwipeBack(onBack)
     }
 }
 
@@ -84,11 +282,29 @@ public enum GlassGroupPosition: Sendable {
         }
     }
 
+    /// Where `item` falls in the whole list, for rows drawn without an index.
+    public init<Item: Identifiable>(_ item: Item, in items: [Item]) {
+        self = switch (items.first?.id == item.id, items.last?.id == item.id) {
+        case (true, true): .only
+        case (true, false): .first
+        case (false, true): .last
+        case (false, false): .middle
+        }
+    }
+
     var roundsTop: Bool { self == .only || self == .first }
     var roundsBottom: Bool { self == .only || self == .last }
 }
 
 extension View {
+    /// A `List` row with no card of its own, such as a heading or a line of status: it starts where the
+    /// cards around it start, not at the list's own margin.
+    public func bareListRow() -> some View {
+        listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+    }
+
     /// A `List` row's share of one glass card: the rows of a section join into a single card, rounded
     /// only at its top and bottom, with the light edge only on the outside.
     public func glassGroupRow(_ position: GlassGroupPosition) -> some View {
@@ -99,6 +315,50 @@ extension View {
                 top: position.roundsTop ? Space.s3 : Space.s1 + Space.s1 / 2, leading: Space.s4 * 2,
                 bottom: position.roundsBottom ? Space.s3 : Space.s1 + Space.s1 / 2, trailing: Space.s4 * 2
             ))
+    }
+}
+
+extension View {
+    /// A short sheet's content: it sits still while it fits, and scrolls once large text makes it taller
+    /// than the sheet.
+    public func fitsItsSheet() -> some View {
+        ScrollView { self }
+            .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// The name above a group of rows in a `List`. A row and not a section header, which would bring the
+/// system's own font and band.
+public struct ListHeading: View {
+    let title: String
+
+    public init(_ title: String) { self.title = title }
+
+    public var body: some View {
+        SectionLabel(title)
+            .padding(.top, Space.s3)
+            .padding(.bottom, Space.s1)
+            .bareListRow()
+    }
+}
+
+/// The line under a group of rows in a `List`.
+public struct ListNote: View {
+    let text: String
+    let systemImage: String?
+
+    public init(_ text: String, systemImage: String? = nil) {
+        self.text = text
+        self.systemImage = systemImage
+    }
+
+    public var body: some View {
+        Group {
+            if let systemImage { Label(text, systemImage: systemImage) } else { Text(text) }
+        }
+        .font(Typeface.caption)
+        .foregroundStyle(Theme.current.textSecondary.color)
+        .bareListRow()
     }
 }
 
@@ -156,6 +416,7 @@ public struct StatTile: View {
     let valueFont: Font
     let detail: String?
     let isCompact: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ label: String, value: String, detail: String? = nil, isNumber: Bool = true) {
         self.label = label
@@ -184,13 +445,13 @@ public struct StatTile: View {
             value
                 .font(valueFont)
                 .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 .minimumScaleFactor(0.6)
             if let detail {
                 Text(detail)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             }
         }
         .padding(isCompact ? Metric.tileGap : Space.s4)

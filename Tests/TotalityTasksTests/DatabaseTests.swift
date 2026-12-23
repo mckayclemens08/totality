@@ -184,12 +184,90 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         let rebuilt = DatabaseState.build(history: try history(posts))
         #expect(rebuilt.rows == state.rows)
 
+        // Someone who has read everything loses nothing when a copy stops after its first part, or was made
+        // before a later change; someone with a gap takes it.
+        let own = [DatabasePost(kind: .doc, docID: docID, schema: schema)] + state.rows.map { DatabasePost(kind: .dbRow, docID: docID, row: $0) }
+        #expect(DatabaseState.build(history: try history(own + posts.prefix(1))).rows == state.rows)
+        let gone = DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: state.rows[0].id)
+        #expect(DatabaseState.build(history: try history(own + [gone] + posts)).rows.count == 599)
+        let gapped = SharedRoomHistory(events: [.unreadable(id: "gone", sender: "ana", date: .now)] + (try history(posts)).events,
+                                       members: [], isEncrypted: true)
+        #expect(DatabaseState.build(history: gapped).rows == state.rows)
+        // Half a copy removes nothing, and once caught up, a copy made for someone else changes nothing.
+        let gap = SharedRoomEvent.unreadable(id: "gone", sender: "ana", date: .now)
+        let ownEvents = try history(own).events, copyEvents = try history(posts).events
+        func read(_ events: [SharedRoomEvent]) -> [DBRow] {
+            DatabaseState.build(history: SharedRoomHistory(events: events, members: [], isEncrypted: true)).rows
+        }
+        #expect(read(ownEvents + [gap, copyEvents[1]]).count == 600)
+        let added = DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 900, values: [:]))
+        let caughtUp = [gap] + copyEvents + (try history([added])).events.filter { if case .roles = $0 { false } else { true } }
+        #expect(read(caughtUp).count == 601)
+        #expect(read(caughtUp + copyEvents).count == 601)
+        // A button's change to a row deleted meanwhile doesn't bring it back.
+        var edit = DatabasePost(kind: .dbRows, docID: docID, rows: [state.rows[0]])
+        edit.editsOnly = true
+        #expect(DatabaseState.build(history: try history(own + [gone, edit])).rows.count == 599)
+
         var tooLong = DBRow(order: 1)
         for _ in 0..<(DBLimits.rowText / DBLimits.value + 1) { tooLong.values[UUID().uuidString] = String(repeating: "x", count: DBLimits.value) }
         #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: tooLong).encoded() }
         var dupes = schema
         dupes.properties[1].options = ["Done", "Done"]
         #expect(throws: (any Error).self) { try DatabasePost(kind: .dbSchema, docID: docID, schema: dupes).encoded() }
+    }
+
+    @Test func aCopysPartsMustAgreeHowManyThereAre() {
+        let id = UUID()
+        var tracker = CopyTracker()
+        #expect(tracker.take(CopyPart(id: id, part: 3, of: 3)) == .partial)
+        #expect(tracker.take(CopyPart(id: id, part: 1, of: 2)) == .partial)
+        #expect(tracker.take(CopyPart(id: id, part: 1, of: 3)) == .partial)
+        #expect(tracker.take(CopyPart(id: id, part: 2, of: 3)) == .whole)
+    }
+
+    @Test("A copy counts only once it's whole, whatever else is posted meanwhile")
+    func copiesArePutTogetherToOneSide() throws {
+        let schema = DBSchema(title: "T", properties: [title], views: [])
+        let rows = (0..<4).map { DBRow(order: Double($0), values: [title.id.uuidString: "Row \($0)"]) }
+        let gap = SharedRoomEvent.unreadable(id: "gone", sender: "ana", date: .now)
+        func copy(_ id: UUID, _ rows: [DBRow]) -> [DatabasePost] {
+            var one = DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: Array(rows.prefix(1)))
+            var two = DatabasePost(kind: .dbRows, docID: docID, rows: Array(rows.dropFirst()))
+            two.copied = true
+            one.copy = CopyPart(id: id, part: 1, of: 2)
+            two.copy = CopyPart(id: id, part: 2, of: 2)
+            return [one, two]
+        }
+        func read(_ posts: [DatabasePost]) throws -> DatabaseState {
+            DatabaseState.build(history: SharedRoomHistory(events: [gap] + (try history(posts)).events, members: [], isEncrypted: true))
+        }
+        let a = copy(UUID(), rows), b = copy(UUID(), rows)
+        // Someone who has only half of it has no database yet.
+        #expect(try !read([a[0]]).isComplete)
+        #expect(try read([a[0]]).rows.isEmpty)
+        // Two people answered at once, and one answer never finished.
+        #expect(try read([a[0], b[0], a[1]]).rows == rows)
+        // A button changed a row still on its way.
+        var changed = rows[2]
+        changed.values[title.id.uuidString] = "Changed"
+        var edit = DatabasePost(kind: .dbRows, docID: docID, rows: [changed])
+        edit.editsOnly = true
+        #expect(names(try read([a[0], edit, a[1]]).rows) == ["Row 0", "Row 1", "Changed", "Row 3"])
+
+        // At the limit, a row the copy no longer has makes room for the one that took its place.
+        let full = (0..<DBLimits.rows).map { DBRow(order: Double($0), values: [:]) }
+        let doc = DatabasePost(kind: .doc, docID: docID, schema: schema)
+        let all = stride(from: 0, to: full.count, by: 200).map { DatabasePost(kind: .dbRows, docID: docID, rows: Array(full[$0..<min($0 + 200, full.count)])) }
+        let next = Array(full.dropLast()) + [DBRow(order: 9000, values: [:])]
+        var newest = DatabaseState()
+        newest.docID = docID
+        newest.schema = schema
+        newest.rows = next
+        let copied = try history(newest.snapshot()).events.filter { if case .roles = $0 { false } else { true } }
+        let events = try history([doc] + all).events + [gap] + copied
+        let caughtUp = DatabaseState.build(history: SharedRoomHistory(events: events, members: [], isEncrypted: true))
+        #expect(caughtUp.rows.map(\.id) == next.map(\.id))
     }
 
     @Test func csvEscapesAndNeutralisesFormulas() throws {
@@ -461,6 +539,72 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         DatabaseAutomationHooks.shared.post = nil
     }
 
+    @Test func aScheduleDraftsOneRunAndSaysWhenItWasMissed() throws {
+        let (schema, _, status, base, store) = try setup()
+        let options = status.options, calendar = Calendar.current
+        var rule = base
+        rule.trigger = .schedule
+        rule.template = "{Summary}"
+        rule.schedule = DBSchedule(weekday: 2, hour: 8, minute: 0)
+        // Friday, December 18, 2026.
+        let friday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 12)))
+        let monday = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 8)))
+        #expect(rule.schedule?.next(after: friday) == monday)
+        let rows = [options[0], options[1], options[0]].enumerated().map {
+            DBRow(order: Double($0.offset), values: [status.id.uuidString: $0.element])
+        }
+        store.save(rule, rows: rows, now: friday)
+        store.observe(docID: rule.docID, rows: rows, properties: schema.properties, now: monday.addingTimeInterval(-60))
+        #expect(store.runs.isEmpty)
+        store.observe(docID: rule.docID, rows: rows, properties: schema.properties, now: monday.addingTimeInterval(2))
+        #expect(store.runs.count == 1 && store.runs.first?.missed == nil)
+        #expect(store.runs.first?.post == "2 \(options[0]) · 1 \(options[1])")
+        // Two weeks away: one run is offered, for the latest time, with the rows as they are now.
+        let later = monday.addingTimeInterval(15 * 86_400)
+        store.observe(docID: rule.docID, rows: Array(rows.prefix(1)), properties: schema.properties, now: later)
+        #expect(store.runs.count == 1 && store.runs.first?.post == "1 \(options[0])")
+        #expect(store.runs.first?.missed == rule.schedule?.latest(before: later))
+        #expect(store.scheduledRuns(for: rule.docID).count == 1)
+        store.decline(try #require(store.runs.first))
+        store.observe(docID: rule.docID, rows: rows, properties: schema.properties, now: later.addingTimeInterval(60))
+        #expect(store.scheduledRuns(for: rule.docID).isEmpty && store.runs.count == 1)
+    }
+
+    @Test func aScheduleTurnedBackOnDoesNotCountTimeItWasOff() throws {
+        let (schema, _, _, base, store) = try setup()
+        var rule = base
+        rule.trigger = .schedule
+        rule.schedule = DBSchedule(weekday: nil, hour: 8, minute: 0)
+        let start = Date()
+        store.save(rule, rows: [], now: start)
+        store.setEnabled(rule, false, now: start)
+        let later = start.addingTimeInterval(10 * 86_400)
+        store.observe(docID: rule.docID, rows: [], properties: schema.properties, now: later)
+        store.setEnabled(rule, true, now: later)
+        store.observe(docID: rule.docID, rows: [], properties: schema.properties, now: later.addingTimeInterval(1))
+        #expect(store.runs.isEmpty)
+    }
+
+    @Test func aButtonChangesOnlyItsRowsAndDraftsNothing() throws {
+        let (schema, _, status, base, store) = try setup()
+        var rule = base
+        rule.trigger = .button
+        rule.changeTo = status.options[0]
+        let done = DBRow(order: 1, values: [status.id.uuidString: rule.value])
+        let other = DBRow(order: 2, values: [status.id.uuidString: status.options[1]])
+        #expect(rule.buttonChanges([done, other]).map(\.id) == [done.id])
+        #expect(rule.buttonChanges([done, other]).first?.values[status.id.uuidString] == status.options[0])
+        store.save(rule, rows: [other])
+        store.observe(docID: rule.docID, rows: [done, other], properties: schema.properties)
+        #expect(store.runs.isEmpty)
+        #expect(base.buttonChanges([done]).isEmpty, "only a button changes rows")
+    }
+
+    @Test func rulesSavedBeforeSchedulesStillOpen() throws {
+        let old = #"{"id":"6F1E2B54-0B1C-4B7E-9E0E-0B4B5B1B7A10","name":"A","docID":"6F1E2B54-0B1C-4B7E-9E0E-0B4B5B1B7A11","property":"6F1E2B54-0B1C-4B7E-9E0E-0B4B5B1B7A12","value":"Done","channelRoom":"!c","channelName":"c","template":"x","enabled":true}"#
+        #expect(try JSONDecoder().decode(DBAutomation.self, from: Data(old.utf8)).trigger == .rowChange)
+    }
+
     @Test func rulesStayPerAccountAndEraseOnSignOut() throws {
         let (_, _, _, rule, store) = try setup()
         store.save(rule, rows: [])
@@ -470,6 +614,26 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         store.erase(owner: "owner-1")
         store.open(owner: "owner-1")
         #expect(store.rules.isEmpty)
+    }
+}
+
+@Suite struct DatabaseLayoutTests {
+    @Test func aBoardHasAColumnForEveryChoiceAndOneForRowsWithout() throws {
+        let schema = DBSchema.starter(title: "T")
+        let status = try #require(schema.properties.first { $0.kind == .select })
+        let rows = [DBRow(order: 1, values: [status.id.uuidString: status.options[1]]), DBRow(order: 2)]
+        let all = DatabaseQuery.board(rows, by: status, hidesEmpty: false)
+        #expect(all.map(\.key) == status.options.map(Optional.some) + [nil])
+        #expect(all[1].rows.map(\.id) == [rows[0].id] && all.last?.rows.map(\.id) == [rows[1].id])
+        #expect(DatabaseQuery.board(rows, by: status, hidesEmpty: true).count == 2)
+    }
+
+    @Test func aLayoutFromANewerVersionStillOpens() throws {
+        let view = DBView(name: "V", layout: .board)
+        let text = String(decoding: try JSONEncoder().encode(view), as: UTF8.self)
+        #expect(try JSONDecoder().decode(DBView.self, from: Data(text.utf8)).layout == .board)
+        let newer = text.replacingOccurrences(of: "\"board\"", with: "\"map\"")
+        #expect(try JSONDecoder().decode(DBView.self, from: Data(newer.utf8)).layout == .gallery)
     }
 }
 
@@ -535,4 +699,12 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(store.runs.filter { $0.status == .waiting }.count > DatabaseAutomations.historyLimit / 2)
         #expect(store.runs.filter { $0.status != .waiting }.count <= DatabaseAutomations.historyLimit)
     }
+}
+
+@MainActor @Test func deletingLastPersonalViewNeverSelectsAnEditorView() {
+    let shared = DBView(name: "Review queue")
+    let mine = DBView(name: "My rows")
+    #expect(DatabaseDocView.firstView(canEdit: false, shared: [shared], personal: []) == nil)
+    #expect(DatabaseDocView.firstView(canEdit: false, shared: [shared], personal: [mine]) == mine)
+    #expect(DatabaseDocView.firstView(canEdit: true, shared: [shared], personal: []) == shared)
 }

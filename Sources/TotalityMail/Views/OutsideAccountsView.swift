@@ -59,15 +59,7 @@ struct OutsideAccountsView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Outside accounts")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
-            }
+            .sheetHeader("Outside accounts", close: "Done", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await model.load() }
@@ -102,8 +94,7 @@ struct OutsideAccountsView: View {
                 Text("Your outside accounts couldn't be opened on this device.")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                Button("Try again") { Task { await model.load() } }
-                    .font(Typeface.callout)
+                HeaderPill("Try again") { Task { await model.load() } }
             }
         case .ready:
             if model.accounts.isEmpty {
@@ -144,13 +135,10 @@ struct OutsideAccountsView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow instant Gmail") {
+                HeaderPill("Allow instant Gmail") {
                     let signIn = webSignIn(webAuthenticationSession)
                     Task { await model.allowInstant(account, signingIn: signIn) }
                 }
-                .font(Typeface.callout)
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent.color)
                 .disabled(isBusy)
             }
             if !account.keepsInStep {
@@ -158,13 +146,10 @@ struct OutsideAccountsView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow changes") {
+                HeaderPill("Allow changes") {
                     let signIn = webSignIn(webAuthenticationSession)
                     Task { await model.allowChanges(account, signingIn: signIn) }
                 }
-                .font(Typeface.callout)
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent.color)
                 .disabled(isBusy)
             }
             Toggle(OutsideWording.sendSwitch, isOn: Binding(
@@ -181,16 +166,13 @@ struct OutsideAccountsView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Remove account", role: .destructive) {
+            HeaderPill("Remove account", isDestructive: true) {
                 Task {
                     removingAlsoEnds = await model.alsoEnds(account)
                     removing = account
                 }
             }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.danger.color)
-                .buttonStyle(.plain)
-                .disabled(isBusy)
+            .disabled(isBusy)
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,19 +242,10 @@ struct OutsideAddAccountView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add account")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: close).disabled(model.isAdding)
-                }
+            .sheetHeader("Add account", close: "Cancel", isCloseDisabled: model.isAdding, onClose: close) {
                 if !provider.signsInWithGoogle {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Add", action: add)
-                            .disabled(model.isAdding || address.isEmpty || password.isEmpty)
-                    }
+                    HeaderPill("Add", isProminent: true, action: add)
+                        .disabled(model.isAdding || address.isEmpty || password.isEmpty)
                 }
             }
         }
@@ -301,7 +274,7 @@ struct OutsideAddAccountView: View {
             Link(destination: page) {
                 Label("Make an app password", systemImage: "key")
                     .font(Typeface.callout)
-                    .padding(Space.s3)
+                    .padding(Space.s4)
                     .frame(maxWidth: .infinity)
             }
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
@@ -311,7 +284,7 @@ struct OutsideAddAccountView: View {
                 .font(Typeface.caption)
         }
         field {
-            TextField("Address", text: $address)
+            TextField("Address", text: $address, prompt: .prompt("Address"))
                 .textContentType(.emailAddress)
                 #if os(iOS)
                 .keyboardType(.emailAddress)
@@ -320,7 +293,7 @@ struct OutsideAddAccountView: View {
                 .autocorrectionDisabled()
         }
         field {
-            SecureField("App password", text: $password)
+            SecureField("App password", text: $password, prompt: .prompt("App password"))
                 .autocorrectionDisabled()
         }
     }

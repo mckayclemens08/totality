@@ -54,15 +54,17 @@ public final class MusicAudioPlayer {
     @ObservationIgnored private var streamEndObserver: NSObjectProtocol?
     @ObservationIgnored private var cachedArtworkData: Data?
     @ObservationIgnored private var cachedNowPlayingArtwork: MPMediaItemArtwork?
+    @ObservationIgnored private(set) var artworkDecode: Task<Void, Never>?
     var hasCachedNowPlayingArtwork: Bool { cachedNowPlayingArtwork != nil }
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var pendingStreamSeek: UUID?
     @ObservationIgnored private var listeningSample: ListeningSample?
-    let listeningHistory = DeviceListeningHistory()
+    let listeningHistory: DeviceListeningHistory
     public private(set) var artworkData: Data?
     @ObservationIgnored private var engineConfigured = false
 
-    public init() {
+    public init(defaults: UserDefaults = .standard) {
+        listeningHistory = DeviceListeningHistory(defaults: defaults)
         registerTransport()
     }
 
@@ -416,7 +418,20 @@ public final class MusicAudioPlayer {
         }
     }
 
+    /// iOS asks for the picture on a queue of its own, so the closure can't belong to the main actor.
+    private nonisolated static func nowPlayingArtwork(of cover: CGImage) -> MPMediaItemArtwork {
+        let size = CGSize(width: cover.width, height: cover.height)
+        #if canImport(UIKit)
+        let image = UIImage(cgImage: cover)
+        #else
+        let image = NSImage(cgImage: cover, size: size)
+        #endif
+        return MPMediaItemArtwork(boundsSize: size) { _ in image }
+    }
+
     private func clearArtworkCache() {
+        artworkDecode?.cancel()
+        artworkDecode = nil
         cachedArtworkData = nil
         cachedNowPlayingArtwork = nil
     }
@@ -429,15 +444,15 @@ public final class MusicAudioPlayer {
         #if canImport(UIKit) || canImport(AppKit)
         if data != cachedArtworkData {
             cachedArtworkData = data
-            #if canImport(UIKit)
-            cachedNowPlayingArtwork = UIImage(data: data).map { image in
-                MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            cachedNowPlayingArtwork = nil
+            artworkDecode?.cancel()
+            // Decoded once, off the main thread and no bigger than the lock screen shows, then published.
+            artworkDecode = Task { [weak self] in
+                let cover = await MusicCoverDecoder.thumbnail(data, pixels: 1024)
+                guard let self, !Task.isCancelled, cachedArtworkData == data, let cover else { return }
+                cachedNowPlayingArtwork = Self.nowPlayingArtwork(of: cover)
+                publishNowPlaying()
             }
-            #else
-            cachedNowPlayingArtwork = NSImage(data: data).map { image in
-                MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            }
-            #endif
         }
         return cachedNowPlayingArtwork
         #else

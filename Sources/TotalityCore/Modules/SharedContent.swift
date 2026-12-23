@@ -128,13 +128,11 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     /// Context under the exact payload, when the source provides a reviewed share.
     public let disclosure: String?
     public let roomLink: SharedRoomLink?
-    /// Sends `link` itself as the message, for something that lives outside Totality (a Bluesky post).
-    public let sendsLinkOnly: Bool
 
     public var id: UUID { ref.id }
 
     public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?, text: String? = nil,
-                disclosure: String? = nil, roomLink: SharedRoomLink? = nil, sendsLinkOnly: Bool = false) {
+                disclosure: String? = nil, roomLink: SharedRoomLink? = nil) {
         self.ref = ref
         self.author = author
         self.authorName = authorName
@@ -144,7 +142,6 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
         self.text = text
         self.disclosure = disclosure
         self.roomLink = roomLink
-        self.sendsLinkOnly = sendsLinkOnly && link != nil
     }
 
     public init(roomLink: SharedRoomLink, title: String) {
@@ -182,8 +179,7 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
 
     /// The text that goes in the message.
     public var messageText: String {
-        if sendsLinkOnly, let link { return link.absoluteString }
-        return roomLink?.messageText ?? text ?? SharedContentLink.text(for: ref, author: author)
+        roomLink?.messageText ?? text ?? SharedContentLink.text(for: ref, author: author)
     }
 }
 
@@ -276,7 +272,10 @@ public struct SharedCardContent: Equatable, Sendable {
 public struct SharedContentHooks: Sendable {
     public let resolve: @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState
     /// Changes when a rendered card needs to discard its preview and recheck access.
+    /// Read while the card draws, so it must come from observable objects, never another view's state.
     public let revision: @Sendable @MainActor () -> [UUID]
+    /// Changes when a card on screen should look for something newer, keeping what it shows meanwhile.
+    public let beat: @Sendable @MainActor () -> UUID?
     /// Opens the item in its own module, or returns the current placeholder if access could not be confirmed.
     public let open: @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState?
     /// Opens a person's profile, for a placeholder's View profile.
@@ -287,6 +286,7 @@ public struct SharedContentHooks: Sendable {
     public init(
         resolve: @escaping @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState,
         revision: @escaping @Sendable @MainActor () -> [UUID],
+        beat: @escaping @Sendable @MainActor () -> UUID? = { nil },
         open: @escaping @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState?,
         openAuthor: @escaping @Sendable @MainActor (String) -> Void,
         resolveRoom: @escaping @Sendable @MainActor (SharedRoomLink) async -> SharedCardState = { _ in .unavailable(author: nil) },
@@ -294,6 +294,7 @@ public struct SharedContentHooks: Sendable {
     ) {
         self.resolve = resolve
         self.revision = revision
+        self.beat = beat
         self.open = open
         self.openAuthor = openAuthor
         self.resolveRoom = resolveRoom

@@ -19,6 +19,8 @@ public struct MessagesHomeView: View {
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
     @State private var pendingCameraRecipients: [String] = []
+    /// Who they were when the camera opened.
+    @State private var pendingCameraPeople: [String: String] = [:]
     @State private var composePayload: OnceComposePayload?
     @State private var showingOnceLibrary = false
     @State private var makingGroup = false
@@ -26,8 +28,6 @@ public struct MessagesHomeView: View {
     @State private var showingBlocked = false
     @State private var fixingBackup = false
     @State private var showingPrivacy = false
-    @AppStorage(MessagesPreferences.shareReadAndTypingKey) private var shareReadAndTyping = true
-    @AppStorage(MessagesPreferences.newChatsDisappearKey) private var newChatsDisappear = Disappearing.off.rawValue
 
     private let onOpenAccount: (() -> Void)?
 
@@ -74,7 +74,7 @@ public struct MessagesHomeView: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraPicker(videoMaximumDuration: VideoPrep.onceLongest) { result in
+            CameraPicker(longestVideo: VideoPrep.onceLongest, place: VideoFiles.take) { result in
                 showingCamera = false
                 switch result {
                 case .photo(let data): composePayload = .photo(data: data)
@@ -101,6 +101,7 @@ public struct MessagesHomeView: View {
                 payload: payload,
                 messages: model,
                 recipients: pendingCameraRecipients,
+                people: pendingCameraPeople,
                 onSent: { sentChats in
                     composePayload = nil
                     pendingCameraRecipients = []
@@ -120,6 +121,7 @@ public struct MessagesHomeView: View {
                 payload: payload,
                 messages: model,
                 recipients: pendingCameraRecipients,
+                people: pendingCameraPeople,
                 onSent: { sentChats in
                     composePayload = nil
                     pendingCameraRecipients = []
@@ -151,7 +153,7 @@ public struct MessagesHomeView: View {
             BackupFixSheet(model: model) { fixingBackup = false }
         }
         .sheet(isPresented: $showingBlocked) {
-            BlockedView(model: model) { showingBlocked = false }
+            if let list = model.blockList { BlockedPeopleSheet(list) { showingBlocked = false } }
         }
         .sheet(isPresented: $showingPrivacy) {
             MessagePrivacyView(model: model) { showingPrivacy = false }
@@ -159,6 +161,7 @@ public struct MessagesHomeView: View {
         .task { await model.connect() }
         .onAppear(perform: openRequested)
         .onChange(of: model.requestedChat) { openRequested() }
+        .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
             guard model.notice != nil else { return }
             try? await Task.sleep(for: .seconds(5))
@@ -170,14 +173,12 @@ public struct MessagesHomeView: View {
         switch model.phase {
         case .idle, .loading:
             LoadingCard("Messages", status: "Getting your messages", detail: "Your messages here are end-to-end encrypted.")
-                .padding(Space.s4)
-                .frame(maxHeight: .infinity, alignment: .top)
+                .statePage()
         case .failed(let reason):
             ProblemCard("Messages couldn't open", systemImage: "exclamationmark.bubble", detail: reason) {
                 HeaderPill("Try again", isProminent: true) { Task { await model.connect() } }
             }
-            .padding(Space.s4)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .statePage()
         case .unavailable(let reason):
             MessagesStateView(systemImage: "bubble.left", title: "Messages isn't here yet", detail: reason)
         case .ready:
@@ -243,8 +244,11 @@ public struct MessagesHomeView: View {
                 if model.keys == .doesntOpen {
                     BackupPausedCard { fixingBackup = true }
                 } else if model.keys != .backedUp, let summary = model.keys.summary {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Banner(text: summary)
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Text(summary)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                         if model.keys == .needsRecoveryKey, let onOpenAccount {
                             // A raised pill, so it reads as something to tap rather than a heading.
                             HeaderPill("Set up your recovery key", systemImage: "key", action: onOpenAccount)
@@ -252,11 +256,13 @@ public struct MessagesHomeView: View {
                             HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }
                         if backupCheckFailed {
-                            HeaderPill("Retry history backup", systemImage: "arrow.clockwise") {
+                            HeaderPill("Try the history backup again", systemImage: "arrow.clockwise") {
                                 Task { await model.settleKeys() }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .itemCard()
                 }
                 if !composing {
                     RequestOffer(model: model)
@@ -278,7 +284,7 @@ public struct MessagesHomeView: View {
                         title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
                         detail: model.connection == .offline
                             ? "When you're back online, your conversations can load again."
-                            : "Start a conversation with someone’s Totality username.",
+                            : "",
                         action: .init(label: "New message") { composing = true }
                     )
                     .frame(minHeight: Space.s8 * 5)
@@ -289,7 +295,7 @@ public struct MessagesHomeView: View {
                         .padding(.top, Space.s4)
                 }
             }
-            .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+            .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
 
@@ -329,6 +335,7 @@ public struct MessagesHomeView: View {
 
             // Group names and photos aren't encrypted, so this says messages, not everything.
             Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
+                .labelStyle(.snug)
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textPrimary.color)
                 .padding(.horizontal, Space.s3)
@@ -388,11 +395,12 @@ public struct MessagesHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .padding(.bottom, Space.s2)
+        .padding(.bottom, Space.s1)
     }
 
     private func startCapture(to recipients: [String]) {
         pendingCameraRecipients = recipients
+        pendingCameraPeople = model.people(in: recipients)
         #if os(iOS)
         if CameraPicker.isAvailable {
             showingCamera = true
@@ -413,11 +421,18 @@ public struct MessagesHomeView: View {
             Divider()
             Button("Who can message me", systemImage: "person.crop.circle.badge.checkmark") { showingPrivacy = true }
             Button("Blocked people", systemImage: "hand.raised") { showingBlocked = true }
-            Toggle("Send read receipts and typing", isOn: $shareReadAndTyping)
-            Picker("New chats disappear", selection: $newChatsDisappear) {
-                ForEach(Disappearing.allCases) { Text($0.label).tag($0.rawValue) }
+            // Each person's own, so there's nothing to change until they're connected.
+            if model.userID != nil {
+                Toggle("Send read receipts and typing", isOn: Binding(
+                    get: { model.shareReadAndTyping }, set: { model.setShareReadAndTyping($0) }
+                ))
+                Picker("New chats disappear", selection: Binding(
+                    get: { model.newChatsDisappear }, set: { model.setNewChatsDisappear($0) }
+                )) {
+                    ForEach(Disappearing.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.menu)
             }
-            .pickerStyle(.menu)
             if model.keys == .backedUp {
                 Section {
                     Label("History backed up, this device verified", systemImage: "checkmark.shield")
@@ -448,6 +463,7 @@ private struct ChatRow: View {
                     Image(systemName: "megaphone.fill")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .fixedIcon()
                         .frame(width: Space.s7, height: Space.s7)
                         .neumorphic(.raised, in: Circle())
                         .accessibilityLabel("Broadcast channel")
@@ -495,11 +511,12 @@ private struct ChatRow: View {
                     Image(systemName: "camera")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)
+                        .fixedIcon()
                         .frame(width: Space.s6 + Metric.selectionOutline, height: Space.s6 + Metric.selectionOutline)
                         .background(theme.highlight.color, in: Circle())
                         .contentShape(Circle())
                 }
-                .buttonStyle(SoftPress())
+                .buttonStyle(TextPress())
                 .accessibilityLabel("Send open-once photo or video to \(title)")
             }
         }
@@ -521,7 +538,8 @@ private struct ChatRow: View {
                     .lineLimit(1)
             }
         } else {
-            Text(chat.lastLine ?? "No messages yet")
+            // An unread message can take a moment to be opened, so the chat is never called empty meanwhile.
+            Text(chat.lastLine ?? (chat.unread > 0 ? "New message" : "No messages yet"))
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(1)
@@ -569,20 +587,13 @@ private struct RequestRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            HStack(spacing: Space.s5) {
-                Button("Accept") { Task { await model.accept(request) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                Button("Delete") { Task { await model.decline(request) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                Button("Block") { confirmingBlock = true }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
+            HStack(spacing: Space.s2) {
+                HeaderPill("Accept", isProminent: true) { Task { await model.accept(request) } }
+                HeaderPill("Delete") { Task { await model.decline(request) } }
+                HeaderPill("Block", isDestructive: true) { confirmingBlock = true }
             }
-            .buttonStyle(.plain)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
         .confirmationDialog("Block @\(request.title)?", isPresented: $confirmingBlock, titleVisibility: .visible) {
@@ -598,9 +609,7 @@ private struct SectionTitle: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text)
-            .font(Typeface.headline)
-            .foregroundStyle(Theme.current.textSecondary.color)
+        SectionLabel(text)
             .padding(.top, Space.s2)
     }
 }
@@ -615,7 +624,7 @@ struct ChooseChatView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: Space.s3) {
-                    ForEach(model.chats.filter { !$0.isChannel }) { chat in
+                    ForEach(model.chats.filter { !$0.isChannel && !$0.isCrowded }.oncePerPerson { !$0.isEmptied }) { chat in
                         Button { onDone(chat.id) } label: { ChatRow(chat: chat, messages: model) }
                             .buttonStyle(.plain)
                     }
@@ -623,13 +632,7 @@ struct ChooseChatView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Send photo to")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-            }
+            .sheetHeader("Send photo to", close: "Cancel", onClose: { onDone(nil) })
         }
         .tint(theme.accent.color)
     }
@@ -649,35 +652,30 @@ struct NewGroupView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                UsernameField(
-                    people: model.people, text: $usernames, placeholder: "username, username", label: "Their usernames",
-                    multiple: true, autofocus: true
-                )
-                Text("Up to \(GroupMembers.limit) people, you included. Each of them gets a request to accept.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                GroupFields(name: $groupName, photo: $photo)
-                if let problem {
-                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                }
-                Spacer()
-            }
-            .padding(Space.s5)
-            .background(Backdrop())
-            .navigationTitle("New group")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button("Start", action: start)
-                            .disabled(usernames.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    UsernameField(
+                        people: model.people, text: $usernames, placeholder: "username, username", label: "Their usernames",
+                        multiple: true, autofocus: true
+                    )
+                    Text("Up to \(GroupMembers.limit) people, you included. Each of them gets a request to accept.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    GroupFields(name: $groupName, photo: $photo)
+                    if let problem {
+                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
+                }
+                .padding(Space.s4)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Backdrop())
+            .sheetHeader("New group", close: "Cancel", onClose: { onDone(nil) }) {
+                if working {
+                    ProgressView()
+                } else {
+                    HeaderPill("Start", isProminent: true, action: start)
+                        .disabled(usernames.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -698,48 +696,5 @@ struct NewGroupView: View {
                 model.notice = nil
             }
         }
-    }
-}
-
-/// The people you've blocked, each with Unblock.
-struct BlockedView: View {
-    let model: MessagesModel
-    let onDone: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s3) {
-                    if let notice = model.notice {
-                        Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                    }
-                    if model.blockedPeople.isEmpty {
-                        MessagesStateView(systemImage: "hand.raised", title: "No one is blocked", detail: "When you block someone, nothing more from them reaches you.")
-                    }
-                    ForEach(model.blockedPeople, id: \.self) { person in
-                        HStack {
-                            Text(MessagesUsername.display(person)).font(Typeface.body)
-                            Spacer()
-                            Button("Unblock") { Task { await model.unblock(person) } }
-                                .font(Typeface.callout)
-                        }
-                        .padding(Space.s3)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-                    }
-                }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .navigationTitle("Blocked people")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
-        }
-        .tint(theme.accent.color)
-        .task { await model.loadBlocked() }
     }
 }

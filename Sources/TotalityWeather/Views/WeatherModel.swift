@@ -98,6 +98,9 @@ public final class WeatherModel {
 
     // MARK: What shows
 
+    static let noLocationLine = "Your location couldn't be found. Try again in a minute."
+    private var cannotLocate = false
+
     /// Whether to show where the person is: they allowed it and didn't turn it off here.
     public var usesLocation: Bool {
         locationAccess == .allowed && (defaults.object(forKey: Self.useLocationKey) as? Bool ?? true)
@@ -239,6 +242,14 @@ public final class WeatherModel {
         await cache?.close()
         book = nil
         cache = nil
+        places = []
+        placesRecord = WeatherPlaces()
+        forecasts = [:]
+        here = nil
+        namedHere = nil
+        selected = nil
+        notice = nil
+        phase = .loading
     }
 
     /// The person pulled down: fetch every place now, however fresh.
@@ -261,23 +272,27 @@ public final class WeatherModel {
         var targets: [(key: String, name: String, coordinate: Coordinate, timeZone: String?)] = []
         var moved = false
         var sharedPlaceKey: String?
-        if usesLocation, let location, let found = await location.roughLocation() {
+        var found = usesLocation ? await location?.roughLocation() : nil
+        var foundName: String?
+        if usesLocation, let location, let place = found {
+            foundName = namedHere?.coordinate == place ? namedHere?.name : await location.name(of: place) ?? "Current location"
+        }
+        // Location was turned off while iOS was looking.
+        if !usesLocation { found = nil }
+        // Location is on, but iOS couldn't say where this is.
+        cannotLocate = usesLocation && found == nil
+        if let found, let name = foundName {
             // Where the person is moved: that one has to be fetched again.
             moved = here != found
-            let name: String
-            if let namedHere, namedHere.coordinate == found {
-                name = namedHere.name
-            } else {
-                name = await location.name(of: found) ?? "Current location"
-                namedHere = (found, name)
-            }
+            namedHere = (found, name)
             here = found
             if moved { calendarForecastRevision = UUID() }
             sharedPlaceKey = savedPlace(matching: name, near: found)?.id.uuidString
             targets.append((ForecastCache.here, name, found, nil))
         }
         targets += places.map { ($0.id.uuidString, $0.name, $0.coordinate, $0.timeZone) }
-        guard !targets.isEmpty else { return .done }
+        let missing = cannotLocate && shown.first.flatMap(forecast(for:)) == nil
+        guard !targets.isEmpty else { return missing ? .failed(Self.noLocationLine) : .done }
 
         // The current page reads a shared forecast from the saved city's own cache entry.
         let requests = sharedPlaceKey == nil ? targets : targets.filter { $0.key != ForecastCache.here }
@@ -287,12 +302,12 @@ public final class WeatherModel {
             return date.timeIntervalSince(cached.forecast.fetchedAt) >= Self.freshFor
                 || cached.name != target.name || cached.coordinate != target.coordinate.rough
         }
-        guard force || stale || moved else { return .done }
+        guard force || stale || moved else { return missing ? .failed(Self.noLocationLine) : .done }
 
         var results: [String: Result<Forecast, Error>] = [:]
         for batch in stride(from: 0, to: requests.count, by: Self.together).map({ Array(requests[$0..<min($0 + Self.together, requests.count)]) }) {
             await withTaskGroup(of: (String, Result<Forecast, Error>).self) { group in
-                for target in batch {
+                for target in batch where target.key != ForecastCache.here || usesLocation {
                     group.addTask { [service] in
                         do {
                             var forecast = try await service.forecast(at: target.coordinate)
@@ -311,7 +326,7 @@ public final class WeatherModel {
 
         var failures: [Error] = []
         var fresh: [(place: String, key: String, alert: WeatherAlert)] = []
-        for target in requests {
+        for target in requests where target.key != ForecastCache.here || usesLocation {
             switch results[target.key] {
             case .success(let forecast):
                 let cached = CachedForecast(name: target.name, forecast: forecast, coordinate: target.coordinate.rough)
@@ -324,10 +339,11 @@ public final class WeatherModel {
                 break
             }
         }
-        await cache?.keepOnly(Set(targets.map(\.key)))
+        // The last forecast for here is kept while iOS can't say where that is.
+        await cache?.keepOnly(Set(targets.map(\.key)).union(usesLocation ? [ForecastCache.here] : []))
         await announce(fresh, at: date)
 
-        guard !failures.isEmpty else { return .done }
+        guard !failures.isEmpty else { return missing ? .failed(Self.noLocationLine) : .done }
         if failures.contains(where: { ($0 as? WeatherError) == .offline }) { return .offline }
         return .failed("\(service.source.name) didn't answer. Try again in a minute.")
     }
@@ -336,7 +352,7 @@ public final class WeatherModel {
         guard alertsOn, let notices else { return }
         let choices = alertChoices(date)
         var seen = Set(defaults.stringArray(forKey: AnnouncedAlerts.defaultsKey) ?? [])
-        for item in alerts {
+        for item in alerts where item.key != ForecastCache.here || usesLocation {
             guard !AnnouncedAlerts.toAnnounce([(item.place, item.alert)], seen: seen, at: date, choices: choices).isEmpty else { continue }
             let mark = AnnouncedAlerts.mark(item.alert.id)
             let target = AnnouncedAlerts.target(place: item.key, alertID: item.alert.id)

@@ -34,88 +34,74 @@ struct VoicePickerSheet: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
                 SearchBox("Search voices", text: $query)
-                    .padding(.horizontal, Space.s4)
+                    .padding([.horizontal, .top], Space.s4)
 
                 if let status = preview.status {
                     Text(status)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if filteredVoices.isEmpty {
                     ReaderMessage(
                         systemImage: "waveform",
-                        title: "No matching voices",
-                        detail: "Try searching by voice name or language."
+                        title: "No matching voices"
                     )
                 } else {
                     List {
                         if !naturalVoices.isEmpty {
-                            Section {
-                                ForEach(naturalVoices) { option in
-                                    voiceRow(option, theme: theme)
-                                }
-                                if let notice = store.naturalFailureNotice {
-                                    HStack(spacing: Space.s2) {
-                                        Text(notice)
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(theme.textSecondary.color)
-                                        Spacer(minLength: 0)
-                                        if !store.isNaturalStorageFull {
-                                            Button("Try again") {
-                                                store.selectVoice(ListenVoiceOption.naturalID)
-                                                if listen.current != nil {
-                                                    listen.setSpeed(listen.speed)
-                                                }
-                                            }
-                                            .font(Typeface.caption.weight(.semibold))
-                                            .foregroundStyle(theme.accent.color)
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
-                                    .listRowBackground(theme.surface.color)
-                                }
-                            } header: {
-                                Text("Natural voice")
-                            } footer: {
-                                Text("Runs completely on this device. No audio or text leaves your device.")
+                            ListHeading("Natural voice")
+                            let count = naturalVoices.count + (store.naturalFailureNotice == nil ? 0 : 1)
+                            ForEach(Array(naturalVoices.enumerated()), id: \.element.id) { index, option in
+                                voiceRow(option, theme: theme)
+                                    .glassGroupRow(GlassGroupPosition(index: index, count: count))
                             }
+                            if let notice = store.naturalFailureNotice {
+                                HStack(spacing: Space.s2) {
+                                    Text(notice)
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                    Spacer(minLength: 0)
+                                    if !store.isNaturalStorageFull {
+                                        Button("Try again") {
+                                            store.selectVoice(ListenVoiceOption.naturalID)
+                                            if listen.current != nil {
+                                                listen.setSpeed(listen.speed)
+                                            }
+                                        }
+                                        .font(Typeface.caption.weight(.semibold))
+                                        .foregroundStyle(theme.accent.color)
+                                        .buttonStyle(TextPress())
+                                    }
+                                }
+                                .glassGroupRow(naturalVoices.isEmpty ? .only : .last)
+                            }
+                            ListNote("Runs completely on this device. No audio or text leaves your device.")
                         }
 
                         if !systemVoices.isEmpty {
-                            Section("Device voices") {
-                                ForEach(systemVoices) { option in
-                                    voiceRow(option, theme: theme)
-                                }
+                            ListHeading("Device voices")
+                            ForEach(systemVoices) { option in
+                                voiceRow(option, theme: theme)
+                                    .glassGroupRow(GlassGroupPosition(option, in: systemVoices))
                             }
                         }
                     }
-                    #if os(iOS)
-                    .listStyle(.insetGrouped)
-                    #else
-                    .listStyle(.inset)
-                    #endif
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
-            .padding(.top, Space.s3)
             .background(Backdrop())
-            .navigationTitle("Voices")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .sheetHeader("Voices", close: "Done", onClose: { dismiss() })
             .onDisappear { preview.stop() }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func voiceRow(_ option: ListenVoiceOption, theme: Theme) -> some View {
@@ -154,11 +140,11 @@ struct VoicePickerSheet: View {
                     .frame(width: Space.s6 + Space.s1, height: Space.s6 + Space.s1)
                     .neumorphic(.subtle, in: Circle())
                     .selectionWash(isPreviewing, in: Circle())
+                    .touchTarget()
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isPreviewing ? "Stop preview of \(option.name)" : "Preview \(option.name)")
         }
-        .listRowBackground(theme.surface.color)
     }
 
     private func select(_ option: ListenVoiceOption) {

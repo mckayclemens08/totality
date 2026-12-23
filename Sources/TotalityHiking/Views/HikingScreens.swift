@@ -15,7 +15,6 @@ struct TrailDetailView: View {
     @State private var showsBoard = false
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             ScrollView {
                 if let trail = model.trail(trailID) {
@@ -23,14 +22,12 @@ struct TrailDetailView: View {
                         .padding(Space.s4)
                         .task { await model.lookUpProfile(trail) }
                 } else {
-                    HikingMessage(systemImage: "map", title: "This trail isn't here any more", detail: "Pull down on Nearby for a fresh list.")
+                    HikingMessage(systemImage: "map", title: "This trail isn't here any more")
                 }
             }
             .background(Backdrop())
             .chatShareSheet(item: $chatShare)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
-            }
+            .sheetHeader("Trail", close: "Done", onClose: onClose)
         }
     }
 
@@ -54,7 +51,7 @@ struct TrailDetailView: View {
                 StatBox(value: trail.highest.map(units.height) ?? "–", label: "High point")
             }
             HikingCard("Elevation") {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Spacer()
                     DifficultyBadge(difficulty: trail.difficulty)
                 }
@@ -92,9 +89,7 @@ struct TrailDetailView: View {
                 Label("Saved on this iPhone. The route and details open with no signal.", systemImage: "checkmark.circle.fill")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.success.color)
-                Button("Remove from saved") { confirmsRemoval = true }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
+                HeaderPill("Remove from saved", expands: true, isDestructive: true) { confirmsRemoval = true }
                     .confirmationDialog(
                         "Remove “\(trail.name)” from saved trails?",
                         isPresented: $confirmsRemoval,
@@ -104,38 +99,20 @@ struct TrailDetailView: View {
                         Button("Cancel", role: .cancel) {}
                     }
             } else {
-                Button {
+                HeaderPill("Save for offline", systemImage: "arrow.down.circle", expands: true) {
                     Task { await model.save(trail) }
-                } label: {
-                    Label("Save for offline", systemImage: "arrow.down.circle")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .frame(maxWidth: .infinity)
-                        .padding(Space.s3)
-                        .neumorphic(.raised, in: Capsule())
                 }
-                .buttonStyle(SoftPress())
             }
-            Button {
+            StartHikePill(model: model, title: "Start this hike", expands: true) {
                 model.startRecording(on: trail)
                 onStart()
-            } label: {
-                Text("Start this hike")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.accentOn.color)
-                    .frame(maxWidth: .infinity)
-                    .padding(Space.s4)
-                    .background(Capsule().fill(theme.accent.color))
             }
-            .buttonStyle(SoftPress())
-            .disabled(model.recording != nil || model.locationAccess == .denied)
+            .disabled(model.recording != nil)
             if chatSharePresenter != nil {
-                HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) { chatShare = trail.messageShare }
+                HeaderPill("Send in a chat", systemImage: "bubble.left", expands: true) { chatShare = trail.messageShare }
             }
             if let url = trail.sourceURL {
-                Button("See it on OpenStreetMap") { openURL(url) }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.accent.color)
+                HeaderPill("See it on OpenStreetMap", systemImage: "arrow.up.right.square", expands: true) { openURL(url) }
             }
         }
     }
@@ -151,7 +128,7 @@ struct RecordingView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-                .padding(.horizontal, Space.s4 + Space.s1)
+                .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s1)
             if isFinishing {
                 ProgressView("Saving your hike…")
@@ -168,7 +145,7 @@ struct RecordingView: View {
                             Toggle(isOn: Binding(get: { model.recording?.includeOnBoards ?? false }, set: { model.setIncludeOnBoards($0) })) {
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     Text("Include on boards").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
-                                    Text(recording.includeOnBoards ? "Your time goes on boards. Your route stays sealed on this iPhone." : "Off for this hike. You can still track your personal best.")
+                                    Text(recording.includeOnBoards ? "Your time goes on boards. Your route stays encrypted on this iPhone." : "Off for this hike. You can still track your personal best.")
                                         .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                                 }
                             }
@@ -181,17 +158,14 @@ struct RecordingView: View {
                             .foregroundStyle(Theme.current.textSecondary.color)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                        Button("Discard this hike", role: .destructive) { confirmsDiscard = true }
-                            .font(Typeface.caption)
-                            .foregroundStyle(Theme.current.danger.color)
-                            .frame(minHeight: Metric.headerButton)
+                        HeaderPill("Discard this hike", isDestructive: true) { confirmsDiscard = true }
                     }
-                    .padding(.horizontal, Space.s4 + Space.s1)
+                    .padding(.horizontal, Space.s4)
                     .padding(.top, Metric.tileGap)
                     .padding(.bottom, Space.s5)
                 }
             } else {
-                HikingMessage(systemImage: "figure.hiking", title: "No hike in progress", detail: "Go back to Hiking and tap Record to start.")
+                HikingMessage(systemImage: "figure.hiking", title: "No hike in progress")
                     .padding(Space.s4)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -262,12 +236,12 @@ struct RecordingView: View {
         let metres = track.metres
         let pace = units.pace(seconds: track.movingSeconds, metres: metres)
         let paceValue = pace == "–" ? Text("\(Text("No pace yet").font(Typeface.tileRow))") : measurement(pace)
-        return Grid(horizontalSpacing: Space.s3, verticalSpacing: Space.s3) {
-            GridRow {
+        return VStack(spacing: Space.s3) {
+            SideBySide {
                 StatTile("Distance", compactValue: measurement(units.distance(metres)), emphasized: true)
                 StatTile("Time", compactValue: Text(HikeUnits.duration(track.movingSeconds)), emphasized: true)
             }
-            GridRow {
+            SideBySide {
                 StatTile("Climbed", compactValue: measurement(units.height(track.climb)))
                 StatTile("Pace", compactValue: paceValue)
             }
@@ -332,7 +306,9 @@ struct HikeDetailView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    ScreenTitle(current.title, subtitle: current.startedAt.formatted(date: .complete, time: .shortened))
+                    Text(current.startedAt.formatted(date: .complete, time: .shortened))
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                     RouteMap(lines: current.segments)
                         .frame(height: Space.s8 * 4)
                     HStack(spacing: Space.s3) {
@@ -349,7 +325,7 @@ struct HikeDetailView: View {
                         HikingCard("Elevation") { ElevationProfile(heights: GeoLine.sampled(current.points, count: 120).compactMap(\.elevation), units: units) }
                     }
                     if let time = current.boardTime { BoardTimeCard(time: time) }
-                    Label(current.boardTime?.status == .sent ? "Sealed on this iPhone with your key. Only its climb time was sent to boards." : "Sealed on this iPhone with your key. It isn't uploaded.", systemImage: "lock.fill")
+                    Label(current.boardTime?.status == .sent ? "Encrypted on this iPhone with your key. Only its climb time was sent to boards." : "Encrypted on this iPhone with your key. It isn't uploaded.", systemImage: "lock.fill")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     if model.onShare != nil {
@@ -365,12 +341,14 @@ struct HikeDetailView: View {
                                 .background(Capsule().fill(theme.accent.color))
                         }
                         .buttonStyle(SoftPress())
-                        Text("Opens a post for you to check first. The picture leaves off the first and last \(units.distance(model.shareTrim)), so it doesn't show where you started.")
+                        Text(HikingModel.sharedRoute(of: current, trim: model.shareTrim).isEmpty
+                            ? "Opens a post for you to check first."
+                            : "Opens a post for you to check first. The picture leaves off the first and last \(units.distance(model.shareTrim)), so it doesn't show where you started.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     if chatSharePresenter != nil, model.hikes.contains(where: { $0.id == current.id }) {
-                        HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) {
+                        HeaderPill("Send in a chat", systemImage: "bubble.left", expands: true) {
                             chatShare = current.messageShare(units: units)
                         }
                     }
@@ -378,23 +356,17 @@ struct HikeDetailView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("Rename", systemImage: "pencil") {
-                            newTitle = current.title
-                            renaming = true
-                        }
-                        Button("Export GPX", systemImage: "square.and.arrow.up") { exporting = true }
-                        Button("Delete", systemImage: "trash", role: .destructive) {
-                            model.delete(current)
-                            onClose()
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
+            .sheetHeader(current.title, close: "Done", onClose: onClose) {
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    Button("Rename", systemImage: "pencil") {
+                        newTitle = current.title
+                        renaming = true
                     }
-                    .accessibilityLabel("More")
+                    Button("Export GPX", systemImage: "square.and.arrow.up") { exporting = true }
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        model.delete(current)
+                        onClose()
+                    }
                 }
             }
             .sheet(isPresented: $exporting) {

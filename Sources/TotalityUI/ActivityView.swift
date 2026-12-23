@@ -4,6 +4,7 @@ import TotalityCore
 /// The in-app list of what's happened: Home's bell shows every module, Social's heart shows Social only.
 /// It reads `ActivityLog`, which the notifications hub fills on this phone.
 public struct ActivityView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// Nil is everything (the bell); a module is that module only (Social's heart).
     private let module: ModuleID?
     private let title: String
@@ -64,9 +65,12 @@ public struct ActivityView: View {
                     }
                 }
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                // The pills, and the list without them, bring some of the usual gap themselves.
+                .padding(.bottom, -Space.s1)
                 if filters.count > 2 {
                     FilterPills(filters, selection: $filter, title: name)
-                        .padding(.horizontal, Space.s2)
+                        .padding(.horizontal, Space.s4)
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Space.s3) {
@@ -76,21 +80,12 @@ public struct ActivityView: View {
                             } else {
                                 EmptyCard(
                                     filter == .all ? "All caught up" : "Nothing here",
-                                    systemImage: module == .social ? "heart" : "bell",
-                                    detail: module == .social
-                                        ? "Likes, comments, follows and mentions show up here."
-                                        : "Mentions, invites, reminders and what's shared with you show up here."
-                                ) { EmptyView() }
+                                    systemImage: module == .social ? "heart" : "bell"
+                                )
                             }
                         } else {
                             ForEach(ActivitySections.group(shown, now: Date()), id: \.title) { section in
-                                Text(section.title)
-                                    .font(Typeface.tileLabel)
-                                    .tracking(Typeface.tileLabelTracking)
-                                    .textCase(.uppercase)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                    .padding(.horizontal, Space.s2)
-                                    .accessibilityAddTraits(.isHeader)
+                                SectionLabel(section.title)
                                 GlassGroup {
                                     ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
                                         if index > 0 { Divider().overlay(theme.textPrimary.color.opacity(Glass.chip)) }
@@ -101,6 +96,7 @@ public struct ActivityView: View {
                         }
                     }
                     .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
                     .padding(.bottom, Space.s6)
                 }
                 .refreshable { await Self.refresh() }
@@ -135,6 +131,7 @@ public struct ActivityView: View {
     private func row(_ entry: ActivityLog.Entry) -> some View {
         let theme = Theme.current
         let symbol = ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell"
+        let text = entry.shownBody(showsPrivateText: NotificationHub.shared.preferences.showsPrivateText)
         return Button {
             log.markRead(entry.id)
             onOpen(entry)
@@ -143,30 +140,31 @@ public struct ActivityView: View {
                 Image(systemName: entry.isMention ? "at" : symbol)
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
+                    .fixedIcon()
                     .frame(width: Space.s5)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack(spacing: Space.s2) {
-                        if !entry.read {
-                            Circle().fill(theme.accent.color).frame(width: Space.s2, height: Space.s2)
-                                .accessibilityHidden(true)
-                        }
-                        Text(entry.title)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(2)
-                    }
-                    if !entry.body.isEmpty {
-                        Text(entry.body)
+                    Text(entry.title)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(typeSize.isAccessibilitySize ? 6 : 2)
+                    if !text.isEmpty {
+                        Text(text)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? 6 : 2)
                     }
                     Text(ActivitySections.when(entry.date, now: Date()) + (module == nil ? " · " + name(.module(entry.module)) : ""))
                         .font(Typeface.micro)
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 Spacer(minLength: 0)
+                // At the end of the row, so read and unread titles start at the same place.
+                Circle().fill(theme.accent.color)
+                    .frame(width: Space.s2, height: Space.s2)
+                    .padding(.top, Space.s1 * 1.5)
+                    .opacity(entry.read ? 0 : 1)
+                    .accessibilityHidden(true)
             }
             .multilineTextAlignment(.leading)
             .padding(.vertical, Space.s3)

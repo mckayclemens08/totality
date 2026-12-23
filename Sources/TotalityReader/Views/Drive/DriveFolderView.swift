@@ -65,7 +65,7 @@ struct DriveFolderView: View {
     var body: some View {
         content
             .background(Backdrop())
-            .navigationTitle(location.name)
+            .pushedHeader(location.name)
             .refreshable { await drive.refresh(location.folderID, account: location.account) }
             .task(id: needsConnecting || drive.signInUnreadable) {
                 guard !needsConnecting, !drive.signInUnreadable else { return }
@@ -99,26 +99,23 @@ struct DriveFolderView: View {
                     Label(problem.message, systemImage: "exclamationmark.triangle")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.danger.color)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .bareListRow()
                 }
                 if listing.entries.isEmpty {
-                    Text("This folder is empty in Google Drive.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                    EmptyCard("This folder is empty in Google Drive", systemImage: "folder")
+                        .bareListRow()
                 }
-                ForEach(listing.entries) { entry in
+                ForEach(Array(listing.entries.enumerated()), id: \.element.id) { index, entry in
                     row(entry)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .glassGroupRow(GlassGroupPosition(index: index, count: listing.entries.count))
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         } else if let problem {
-            ReaderMessage(systemImage: "exclamationmark.icloud", title: "This folder didn't open", detail: problem.message)
+            ReaderMessage(systemImage: "exclamationmark.icloud", title: "This folder didn't open", detail: problem.message) {
+                Task { await drive.refresh(location.folderID, account: location.account) }
+            }
         } else {
             ProgressView("Reading from Google Drive")
                 .font(Typeface.callout)
@@ -130,8 +127,7 @@ struct DriveFolderView: View {
         Label("\(DriveModel.label). \(location.account)", systemImage: "lock.open")
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .bareListRow()
     }
 
     @ViewBuilder private func row(_ entry: DriveEntry) -> some View {
@@ -155,6 +151,7 @@ struct DriveEntryRow: View {
         HStack(spacing: Space.s3) {
             Image(systemName: entry.systemImage)
                 .foregroundStyle(entry.isFolder ? theme.accent.color : theme.textSecondary.color)
+                .font(Typeface.body).fixedIcon()
                 .frame(width: Space.s5)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1) {
@@ -180,7 +177,8 @@ struct DriveLinksSection: View {
 
     var body: some View {
         let theme = Theme.current
-        ForEach(drive.links) { link in
+        let count = drive.links.count + drive.elsewhere.count
+        ForEach(Array(drive.links.enumerated()), id: \.element.id) { index, link in
             NavigationLink(value: ReaderRoute.drive(DriveLocation(account: link.account, folderID: link.folderID, name: link.name))) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     DriveLinkRow(link: link)
@@ -195,10 +193,9 @@ struct DriveLinksSection: View {
                     }
                 }
             }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .glassGroupRow(GlassGroupPosition(index: index, count: count))
         }
-        ForEach(drive.elsewhere) { link in
+        ForEach(Array(drive.elsewhere.enumerated()), id: \.element.id) { index, link in
             NavigationLink(value: ReaderRoute.drive(DriveLocation(account: link.account, folderID: link.folderID, name: link.name))) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     DriveLinkRow(link: link)
@@ -207,8 +204,7 @@ struct DriveLinksSection: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .glassGroupRow(GlassGroupPosition(index: drive.links.count + index, count: count))
         }
     }
 }

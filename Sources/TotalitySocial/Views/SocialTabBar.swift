@@ -89,6 +89,7 @@ private struct TabItem: View {
         Button(action: action) {
             Image(systemName: tab.systemImage)
                 .font(Typeface.headline)
+                .fixedIcon()
                 .frame(width: Metric.headerButton)
             .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
             .frame(minHeight: Metric.headerButton)
@@ -123,31 +124,17 @@ struct SavedPostsView: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         let shown = model.saved.filter(filter.includes)
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 ScreenTitle("Saved")
                 RefreshStatusLine(model.savedRefresher)
-                HStack(spacing: Space.s4) {
-                    ForEach(Filter.allCases, id: \.self) { option in
-                        Button { filter = option } label: {
-                            Text(option.rawValue)
-                                .font(Typeface.callout)
-                                .foregroundStyle(filter == option ? theme.textPrimary.color : theme.textTertiary.color)
-                                .frame(minHeight: Metric.headerButton)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(SoftPress())
-                        .accessibilityAddTraits(filter == option ? .isSelected : [])
-                    }
-                }
-                .padding(.leading, Space.s1)
+                WordTabs(Filter.allCases, selection: $filter) { $0.rawValue }
                 if !model.savedLoaded && model.saved.isEmpty {
                     LoadingGrid()
                 } else if shown.isEmpty {
                     EmptyFeed(systemImage: "bookmark", title: filter == .all ? "Nothing saved yet" : "No saved \(filter.rawValue.lowercased()) yet",
-                              detail: "Tap Save on a post to keep it here. Only you can see what you saved.")
+                              detail: "Only you can see what you saved.")
                         .frame(maxWidth: .infinity)
                 } else {
                     LazyVStack(spacing: Space.s5) {

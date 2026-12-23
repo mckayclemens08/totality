@@ -541,8 +541,7 @@ private struct SizeSwitch: View {
                     Text(size.letter)
                         .font(Typeface.caption.weight(.semibold))
                         .foregroundStyle(isChosen ? theme.accentOn.color : theme.textSecondary.color)
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
+                        .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                         .background {
                             if isChosen {
                                 RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).fill(theme.accent.color)

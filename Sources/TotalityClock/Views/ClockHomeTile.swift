@@ -16,16 +16,31 @@ public struct ClockHomeTile: View {
     }
 
     public var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            Group {
-                switch size {
-                case .small: small(context.date)
-                case .medium: medium(context.date)
-                case .large: large(context.date)
-                }
-            }
-            .tilePadding()
+        // Seconds only while something is counting them. An alarm and a city's time change on the minute.
+        if isCounting {
+            TimelineView(.periodic(from: .now, by: 1)) { context in tile(context.date) }
+        } else {
+            TimelineView(.everyMinute) { _ in tile(Date()) }
         }
+    }
+
+    private var isCounting: Bool {
+        switch size {
+        case .small: model.timers.contains { !$0.isPaused }
+        case .medium: false
+        case .large: model.timers.contains { !$0.isPaused } || model.stopwatch.isRunning
+        }
+    }
+
+    private func tile(_ now: Date) -> some View {
+        Group {
+            switch size {
+            case .small: small(now)
+            case .medium: medium(now)
+            case .large: large(now)
+            }
+        }
+        .tilePadding()
     }
 
     private func open(_ tab: ClockModel.Tab) {
@@ -70,12 +85,12 @@ public struct ClockHomeTile: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             TileHeader("World clock", systemImage: "globe")
             if cities.isEmpty {
-                Text("Add a city to see its time.")
+                Text("No cities yet")
                     .font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
             }
             TileList(cities) { city in
                 let parts = cityTime(city, at: now, calendar: model.calendar)
-                HStack {
+                HStack(spacing: Space.s2) {
                     Text(city.name).font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color).lineLimit(1)
                     Spacer(minLength: Space.s2)
                     Text("\(parts.time) \(parts.suffix)").font(Typeface.tileRow.weight(.semibold)).monospacedDigit()

@@ -82,6 +82,6 @@ public struct ArticleMarkdown: View {
                 text[run.range].link = nil
             }
         }
-        return Text(text)
+        return Text(text.underliningLinks())
     }
 }

@@ -20,16 +20,15 @@ struct ReportSheet: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
-                Text(comment != nil ? "Report comment" : post != nil ? "Report post" : "Report \(Handle.display(username))").font(Typeface.title)
-                Spacer()
-                HeaderButton("Close", systemImage: "xmark", action: onClose)
-            }
+            ModuleHeader(
+                comment != nil ? "Report comment" : post != nil ? "Report post" : "Report \(Handle.display(username))",
+                backTitle: "Close", onBack: onClose
+            )
             Text(post.map { $0.audience.isEncrypted } == true
                  ? "This post is end-to-end encrypted, so the moderator sees only who you reported and why, not the post."
                  : "Reports go to Totality's moderator. \(Handle.display(username)) isn't told who reported them.")
                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            ScrollView {
+            PageScroll {
                 VStack(spacing: Space.s2) {
                     if let backgroundKey {
                         Button {
@@ -59,8 +58,9 @@ struct ReportSheet: View {
                     }
                 }
             }
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
     }
 }
@@ -108,32 +108,49 @@ struct FollowRequestsView: View {
     let onClose: () -> Void
 
     var body: some View {
-        let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
-                Text("Follow requests").font(Typeface.title)
-                Spacer()
-                HeaderButton("Close", systemImage: "xmark", action: onClose)
-            }
+            ModuleHeader("Follow requests", backTitle: "Close", onBack: onClose)
             if model.followRequests.isEmpty {
-                EmptyFeed(systemImage: "person.crop.circle.badge.checkmark", title: "No requests", detail: "When someone asks to follow your private account, they show here.")
+                EmptyFeed(systemImage: "person.crop.circle.badge.checkmark", title: "No requests")
             }
-            ScrollView {
+            PageScroll {
                 VStack(spacing: Space.s2) {
                     ForEach(model.followRequests, id: \.self) { name in
-                        HStack(spacing: Space.s3) {
-                            PersonFace(photo: model.photos[name], name: name, diameter: Space.s6)
-                            Text(Handle.display(name)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                            Spacer()
-                            HeaderPill("Decline") { Task { await model.answerRequest(name, approve: false) } }
-                            HeaderPill("Approve", isProminent: true) { Task { await model.answerRequest(name, approve: true) } }
+                        // A name too long for the row gets its own, with the answers under it.
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Space.s3) {
+                                person(name).fixedSize()
+                                Spacer(minLength: 0)
+                                answers(name, expands: false)
+                            }
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                person(name)
+                                answers(name, expands: true)
+                            }
                         }
                         .itemCard()
                     }
                 }
             }
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
+        .task { await model.loadFollowRequests() }
+    }
+
+    private func person(_ name: String) -> some View {
+        HStack(spacing: Space.s3) {
+            PersonFace(photo: model.photos[name], name: name, diameter: Space.s6)
+            Text(Handle.display(name)).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color).lineLimit(1)
+        }
+        .frame(minHeight: Metric.headerButton)
+    }
+
+    private func answers(_ name: String, expands: Bool) -> some View {
+        HStack(spacing: Space.s2) {
+            HeaderPill("Decline", expands: expands) { Task { await model.answerRequest(name, approve: false) } }
+            HeaderPill("Approve", isProminent: true, expands: expands) { Task { await model.answerRequest(name, approve: true) } }
+        }
     }
 }

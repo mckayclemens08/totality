@@ -8,6 +8,8 @@ enum ChatTranscript {
 
     nonisolated static func sameRun(_ first: ChatMessage?, _ second: ChatMessage?, calendar: Calendar) -> Bool {
         guard let first, let second else { return false }
+        // A notice carries a sender, but it isn't one of their messages, so the next one still names them.
+        guard !first.isOnceNotice, !second.isOnceNotice else { return false }
         return first.sender == second.sender && first.isOwn == second.isOwn
             && !startsDay(second, after: first, calendar: calendar)
     }

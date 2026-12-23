@@ -22,6 +22,8 @@ struct AgentPost: Codable, Equatable, Sendable {
         case upReply
         case upDecline
         case upCancel
+        /// Busy, free, focusing or hidden, and when that ends. Never why.
+        case availability
     }
 
     struct Span: Codable, Equatable, Hashable, Sendable {
@@ -72,7 +74,8 @@ struct AgentPost: Codable, Equatable, Sendable {
         case .fbDecline, .fbCancel:
             return id != nil && busy == nil
         case .fbDone:
-            return id != nil && slot != nil && busy == nil
+            return id != nil && slot != nil && busy == nil && title.map { !$0.isEmpty && $0.count <= 120 } ?? true
+                && minutes.map { (1...43_200).contains($0) } ?? true
         case .upRequest:
             guard id != nil, let text, !text.isEmpty, text.count <= Self.maxQuestion,
                   start == nil, end != nil, title == nil, slot == nil,
@@ -84,6 +87,9 @@ struct AgentPost: Codable, Equatable, Sendable {
             return true
         case .upDecline, .upCancel:
             return id != nil && busy == nil && text == nil
+        case .availability:
+            return id == nil && title == nil && start == nil && minutes == nil && to == nil && busy == nil && slot == nil
+                && GroupAvailability(word: text, until: end) != nil && (end != nil) == (text != "hidden")
         }
     }
 
@@ -110,7 +116,7 @@ public struct UpdateJob: Identifiable, Equatable, Sendable {
     public let author: String
     public let created: Date
     public let question: String
-    public let to: [String]
+    public internal(set) var to: [String]
     /// Answers stop counting after this.
     public let due: Date
     public internal(set) var answers: [String: String] = [:]
@@ -131,13 +137,21 @@ public struct AgentJob: Identifiable, Equatable, Sendable {
     public let start: Date
     public let end: Date
     public let minutes: Int
-    public let to: [String]
+    public internal(set) var to: [String]
     /// Busy times each person shared, inside the window. The author's own, when they included it, is here too.
     public internal(set) var replies: [String: [DateInterval]] = [:]
     public internal(set) var declined: Set<String> = []
     public internal(set) var cancelled = false
     /// When the invite the author sent starts.
     public internal(set) var invited: Date?
+    /// The title and length on the invite, when its author changed them.
+    public internal(set) var inviteTitle: String?
+    public internal(set) var inviteMinutes: Int?
+
+    /// The time on the invite.
+    public var invitedSlot: DateInterval? {
+        invited.map { DateInterval(start: $0, duration: TimeInterval((inviteMinutes ?? minutes) * 60)) }
+    }
 
     public var window: DateInterval { DateInterval(start: start, end: end) }
 
@@ -155,6 +169,8 @@ public struct AgentBoard: Equatable, Sendable {
     public var enabled = false
     public var jobs: [UUID: AgentJob] = [:]
     public var updates: [UUID: UpdateJob] = [:]
+    /// The latest status each person shared.
+    public var statuses: [String: GroupAvailability] = [:]
 
     static func reading(_ history: SharedRoomHistory) -> AgentBoard {
         var board = AgentBoard()
@@ -178,8 +194,16 @@ public struct AgentBoard: Equatable, Sendable {
         case .agentsOn:
             enabled = true
         case .fbRequest:
-            guard let id = post.id, jobs[id] == nil, let title = post.title, let start = post.start, let end = post.end,
+            guard let id = post.id, updates[id] == nil, let title = post.title, let start = post.start, let end = post.end,
                   let minutes = post.minutes, let to = post.to, !to.contains(sender) else { return }
+            if var job = jobs[id] {
+                guard job.author == sender, job.isOpen(at: date), job.title == title, job.start == start,
+                      job.end == end, job.minutes == minutes, to.count == 1, let name = to.first,
+                      !job.to.contains(name), job.to.count < AgentPost.maxPeople else { return }
+                job.to.append(name)
+                jobs[id] = job
+                return
+            }
             enabled = true
             jobs[id] = AgentJob(id: id, author: sender, created: date, title: title, start: start, end: end,
                                 minutes: minutes, to: to)
@@ -201,13 +225,24 @@ public struct AgentBoard: Equatable, Sendable {
             jobs[id] = job
         case .fbDone:
             guard let id = post.id, var job = jobs[id], job.author == sender, !job.cancelled, job.invited == nil,
-                  let slot = post.slot, job.window.contains(slot) else { return }
+                  let slot = post.slot, post.title != nil || job.window.contains(slot) else { return }
+            // An invite can carry its own title, time and length: the author may edit the draft first.
             job.invited = slot
+            if let title = post.title { job.inviteTitle = title }
+            if let minutes = post.minutes { job.inviteMinutes = minutes }
             jobs[id] = job
         case .upRequest:
-            guard let id = post.id, updates[id] == nil, jobs[id] == nil, let question = post.text, let due = post.end,
+            guard let id = post.id, jobs[id] == nil, let question = post.text, let due = post.end,
                   due > date, due.timeIntervalSince(date) <= AgentPost.maxUpdateWindow,
                   let to = post.to, !to.contains(sender) else { return }
+            if var job = updates[id] {
+                guard job.author == sender, job.isOpen(at: date), job.question == question, job.due == due,
+                      to.count == 1, let name = to.first, !job.to.contains(name),
+                      job.to.count < AgentPost.maxPeople else { return }
+                job.to.append(name)
+                updates[id] = job
+                return
+            }
             enabled = true
             updates[id] = UpdateJob(id: id, author: sender, created: date, question: question, to: to, due: due)
         case .upReply, .upDecline:
@@ -219,6 +254,9 @@ public struct AgentBoard: Equatable, Sendable {
             guard let id = post.id, var job = updates[id], job.author == sender else { return }
             job.cancelled = true
             updates[id] = job
+        case .availability:
+            guard let status = GroupAvailability(word: post.text, until: post.end) else { return }
+            statuses[sender] = status
         }
     }
 }
@@ -323,6 +361,19 @@ public struct AgentGrant: Codable, Identifiable, Equatable, Sendable {
     public var id: String { group }
 }
 
+/// An invite as its author sent it, for this phone until the private message is read back.
+struct SentInvite: Codable, Equatable {
+    var start: Date
+    var title: String?
+    var minutes: Int?
+
+    func apply(to job: inout AgentJob?) {
+        job?.invited = start
+        if let title { job?.inviteTitle = title }
+        if let minutes { job?.inviteMinutes = minutes }
+    }
+}
+
 /// Grants and activity, kept on this phone only.
 struct AgentLocalStore {
     let defaults: UserDefaults?
@@ -358,13 +409,15 @@ struct AgentLocalStore {
         defaults?.set(try? JSONEncoder().encode(raw), forKey: privateRepliesKey)
     }
 
-    func privateInvites() -> [UUID: Date] {
-        guard let data = defaults?.data(forKey: privateInvitesKey),
-              let raw = try? JSONDecoder().decode([String: Date].self, from: data) else { return [:] }
+    func privateInvites() -> [UUID: SentInvite] {
+        guard let data = defaults?.data(forKey: privateInvitesKey) else { return [:] }
+        // Before edited invites were kept, only the start was saved.
+        guard let raw = (try? JSONDecoder().decode([String: SentInvite].self, from: data))
+                ?? (try? JSONDecoder().decode([String: Date].self, from: data))?.mapValues({ SentInvite(start: $0) }) else { return [:] }
         return Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
     }
 
-    func savePrivateInvites(_ invites: [UUID: Date]) {
+    func savePrivateInvites(_ invites: [UUID: SentInvite]) {
         let raw = Dictionary(uniqueKeysWithValues: invites.map { ($0.key.uuidString, $0.value) })
         defaults?.set(try? JSONEncoder().encode(raw), forKey: privateInvitesKey)
     }
@@ -375,6 +428,17 @@ struct AgentLocalStore {
 
     func savePendingDocRequests(_ rooms: Set<String>) {
         defaults?.set(Array(rooms).sorted(), forKey: pendingDocRequestsKey)
+    }
+
+    private var availabilityKey: String { "groups.availability.\(account)" }
+
+    func availability() -> [String: AvailabilitySharing] {
+        guard let data = defaults?.data(forKey: availabilityKey) else { return [:] }
+        return (try? JSONDecoder().decode([String: AvailabilitySharing].self, from: data)) ?? [:]
+    }
+
+    func saveAvailability(_ sharing: [String: AvailabilitySharing]) {
+        defaults?.set(try? JSONEncoder().encode(sharing), forKey: availabilityKey)
     }
 
     func grants() -> [AgentGrant] {

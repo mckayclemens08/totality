@@ -7,7 +7,8 @@ extension ReaderModel {
         do {
             journal = try await vault.journal()
             let today = try await vault.journalToday()
-            let text = (try? await vault.journalText(of: today.id)) ?? ""
+            // Nothing written yet reads as empty. Writing that's there but won't open isn't "0 words".
+            let text = try await vault.journalText(of: today.id)
             journalTodayWords = DocVersions.words(text)
             journalLoaded = true
         } catch {
@@ -30,9 +31,9 @@ extension ReaderModel {
 
     /// Saves from the journal's editor. A day that ended while the person was typing is refused, and
     /// what they typed is kept as a note under today, so nothing is lost.
-    func saveJournal(_ draft: ReaderItem, text: String, basedOn: Date) async -> NoteSave? {
+    func saveJournal(_ draft: ReaderItem, text: String, basedOn: Date, baseText: String? = nil) async -> NoteSave? {
         do {
-            let result = try await vault.saveJournal(draft, body: text, basedOn: basedOn)
+            let result = try await vault.saveJournal(draft, body: text, basedOn: basedOn, baseBody: baseText)
             await loadJournal()
             return result
         } catch ReaderError.journalClosed {
@@ -52,6 +53,8 @@ extension ReaderModel {
         return nil
     }
 
+    static let unreadableEntry = "*This entry couldn't be opened on this device.*"
+
     func journalItem(_ id: UUID) -> ReaderItem? {
         journal.entries.first { $0.id == id } ?? journal.notes.values.joined().first { $0.id == id }
     }
@@ -61,24 +64,36 @@ extension ReaderModel {
     }
 
     /// The journal, or the days from `first` to `last`, as one Markdown manuscript for export: each day
-    /// under its date, its notes after it with when they were added.
-    func journalManuscript(from first: String? = nil, to last: String? = nil) async -> String {
+    /// under its date, its notes after it with when they were added. `open` is the page being written, whose
+    /// newest words may not be saved yet. Writing that can't be read is named, never skipped.
+    func journalManuscript(from first: String? = nil, to last: String? = nil, open: (id: UUID, day: String?, text: String)? = nil) async -> String {
         var parts: [String] = []
-        let days = journal.days.sorted().filter { day in
+        var writtenDays = journal.days.union(journal.notes.keys)
+        if let open, !open.text.isEmpty, let day = open.day { writtenDays.insert(day) }
+        let days = writtenDays.sorted().filter { day in
             (first.map { day >= $0 } ?? true) && (last.map { day <= $0 } ?? true)
         }
         for day in days {
             var section = ["# \(JournalClock.heading(day))"]
-            if let entry = journal.entries.first(where: { $0.journal?.day == day }),
-               let text = try? await vault.journalText(of: entry.id), !text.isEmpty {
-                section.append(text)
+            // What's on the page wins, so words just erased don't come back from the kept entry.
+            if let open, open.day == day {
+                if !open.text.isEmpty { section.append(open.text) }
+            } else if let entry = journal.entries.first(where: { $0.journal?.day == day }) {
+                do {
+                    let text = try await vault.journalText(of: entry.id)
+                    if !text.isEmpty { section.append(text) }
+                } catch {
+                    section.append(Self.unreadableEntry)
+                }
             }
             for note in journal.notes[day] ?? [] {
-                guard let text = try? await vault.journalText(of: note.id), !text.isEmpty, let added = note.journal?.day else { continue }
+                guard let added = note.journal?.day else { continue }
+                let text = (try? await vault.journalText(of: note.id)) ?? Self.unreadableEntry
+                guard !text.isEmpty else { continue }
                 let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
                 section.append("> **Added \(JournalClock.short(added)):**\n>\n\(quoted)")
             }
-            parts.append(section.joined(separator: "\n\n"))
+            if section.count > 1 { parts.append(section.joined(separator: "\n\n")) }
         }
         return parts.joined(separator: "\n\n")
     }

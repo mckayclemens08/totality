@@ -16,14 +16,14 @@ enum AICitations {
             var paragraph = 0
             if let parts = source.parts {
                 for (paragraph, part) in parts.enumerated() {
-                    var text = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var text = AISecretRedactor.redact(part).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
                     if text.count > maxPassageCharacters { text = String(text.prefix(maxPassageCharacters)) + "…" }
                     result.append(AskPassage(source: index, paragraph: paragraph, heading: nil, text: text))
                 }
                 continue
             }
-            let blocks = source.text.replacingOccurrences(of: "\r\n", with: "\n")
+            let blocks = AISecretRedactor.redact(source.text).replacingOccurrences(of: "\r\n", with: "\n")
                 .components(separatedBy: "\n\n")
                 .flatMap { block -> [String] in
                     // A bullet list is one passage per bullet.
@@ -101,9 +101,16 @@ enum AICitations {
         question, write exactly: NOT FOUND
         """
         let numbered = passages.enumerated().map { index, passage in
-            "[\(index + 1)] (\(sources[passage.source].title)) \(passage.text)"
+            "[\(index + 1)] (\(AISecretRedactor.redact(sources[passage.source].title))) \(passage.text)"
         }.joined(separator: "\n")
-        return (system, "Passages:\n\(numbered)\n\nQuestion: \(question)")
+        return (system, "Passages:\n\(numbered)\n\nQuestion: \(AISecretRedactor.redact(question))")
+    }
+
+    private static func claims(_ text: String) -> Set<String> {
+        let lower = text.lowercased()
+        let values = lower.matches(of: /[+-]?\d+(?:[.,:\/-]\d+)*(?:st|nd|rd|th|%|am|pm)?|\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|today|tomorrow|yesterday|noon|midnight|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|hundred|thousand|million)\b/)
+        let dates = lower.matches(of: /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b|\b\d{1,2}(?::\d{2})? [ap]m\b/)
+        return Set((values + dates).map { String($0.0) })
     }
 
     /// Keeps lines that cite a passage that shares words with them. A line without a citation, or whose
@@ -111,14 +118,14 @@ enum AICitations {
     static func lines(from output: String, passages: [AskPassage]) -> [CitedAnswer.Line] {
         var result: [CitedAnswer.Line] = []
         for raw in output.split(separator: "\n") {
-            var line = raw.trimmingCharacters(in: .whitespaces)
+            var line = AISecretRedactor.redact(String(raw)).trimmingCharacters(in: .whitespaces)
             for prefix in ["- ", "* ", "• "] where line.hasPrefix(prefix) { line = String(line.dropFirst(prefix.count)) }
             guard let open = line.lastIndex(of: "["), let close = line.lastIndex(of: "]"), open < close,
-                  let number = Int(line[line.index(after: open)..<close]), passages.indices.contains(number - 1) else { continue }
+                  let number = Int(line[line.index(after: open)..<close]), number > 0, passages.indices.contains(number - 1) else { continue }
             let text = line[..<open].trimmingCharacters(in: .whitespaces.union(.punctuationCharacters.subtracting(CharacterSet(charactersIn: ".!?"))))
             guard !text.isEmpty else { continue }
             let passage = passages[number - 1]
-            guard !Set(terms(text)).isDisjoint(with: Set(terms(passage.text + " " + (passage.heading ?? "")))) else { continue }
+            guard claims(text).isSubset(of: claims(passage.text)), !Set(terms(text)).isDisjoint(with: Set(terms(passage.text + " " + (passage.heading ?? "")))) else { continue }
             result.append(CitedAnswer.Line(id: result.count, text: text, passage: passage))
             if result.count == maxLines { break }
         }

@@ -57,8 +57,7 @@ struct ReadAlongView: View {
             } else if page != nil, loadedKey?.itemID == item.id {
                 ReaderMessage(
                     systemImage: "text.line.first.and.arrowtriangle.forward",
-                    title: "Nothing to read along with",
-                    detail: "There's nothing to read aloud here yet."
+                    title: "Nothing to read along with"
                 )
             } else {
                 ProgressView("Getting text ready")

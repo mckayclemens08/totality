@@ -4,11 +4,12 @@ import TotalityUI
 /// Everything deleted in the last 30 days, here or on another device.
 struct ReaderTrashView: View {
     let model: ReaderModel
+    @Environment(\.dismiss) private var dismiss
     @State private var confirmingEmpty = false
     @State private var deleting: ReaderItem?
 
     /// Each device keeps its own Recently Deleted, so this can only speak for this one.
-    private static let reach = "It can't be brought back on this device. A copy in Recently Deleted on another device stays there until its 30 days are up."
+    private static let reach = "It can't be brought back on this device. A copy in Recently deleted on another device stays there until its 30 days are up."
 
     /// Rounds up, so something deleted just now shows the whole 30 days.
     static func left(_ entry: TrashedItem, now: Date = Date()) -> String {
@@ -21,18 +22,17 @@ struct ReaderTrashView: View {
         let theme = Theme.current
         Group {
             if model.trash.isEmpty {
-                ReaderMessage(systemImage: "trash", title: "Nothing here", detail: "Anything you delete stays here for 30 days, then it's gone for good.")
+                ReaderMessage(systemImage: "trash", title: "Nothing here")
             } else {
                 List {
                     Text("Items stay here for 30 days, then they're gone for good. A folder brings back what was inside it.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
+                        .padding(.bottom, Space.s3)
+                        .bareListRow()
                     ForEach(model.trash) { entry in
                         ReaderRow(item: entry.item, snippet: Self.left(entry))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .glassGroupRow(GlassGroupPosition(entry, in: model.trash))
                             .swipeActions(edge: .leading) {
                                 Button("Restore", systemImage: "arrow.uturn.backward") { restore(entry) }
                                     .tint(theme.accent.color)
@@ -51,15 +51,12 @@ struct ReaderTrashView: View {
             }
         }
         .background(Backdrop())
-        .navigationTitle("Recently Deleted")
-        .toolbar {
-            if !model.trash.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Empty", role: .destructive) { confirmingEmpty = true }
-                }
+        .pageHeader(onBack: { dismiss() }) {
+            ModuleHeader("Recently deleted", backTitle: "Back", onBack: { dismiss() }) {
+                if !model.trash.isEmpty { HeaderPill("Empty", isDestructive: true) { confirmingEmpty = true } }
             }
         }
-        .confirmationDialog("Permanently delete everything in Recently Deleted?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
+        .confirmationDialog("Permanently delete everything in Recently deleted?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
             Button("Delete permanently", role: .destructive) {
                 Task { await model.emptyTrash() }
             }

@@ -114,6 +114,12 @@ public final class RemindMe {
         updateAlerts(owner: leaving)
     }
 
+    /// Quiet hours changed: alerts already set follow them.
+    public func alertSwitchesChanged() {
+        guard phase == .ready, let owner else { return }
+        updateAlerts(owner: owner)
+    }
+
     /// Wipes this account's reminders from the phone, for account deletion or sign-out with erase.
     public func erase(owner: String) {
         try? FileManager.default.removeItem(at: file(for: owner))

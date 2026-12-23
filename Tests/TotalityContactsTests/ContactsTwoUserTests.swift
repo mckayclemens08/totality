@@ -15,7 +15,7 @@ import TotalityCore
         let sealed = try #require(try await a.sealedObject(card.id))
 
         // B's device is handed A's card, as a server could: it never opens it.
-        await #expect(throws: (any Error).self) { try await b.store(sealed, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealed, ifLocalHash: nil) }
         #expect(try await b.everything().cards.isEmpty)
 
         // B's own card, sent to A's device under A's ID, is refused, and A's card stays.
@@ -23,12 +23,12 @@ import TotalityCore
         try await b.save(theirs)
         let forged = try #require(try await b.sealedObject(theirs.id))
         let swapped = SealedObject(id: card.id, kind: .contact, meta: forged.meta, body: nil)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealed.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealed.hash) }
         #expect(try await a.card(card.id) == card)
 
         // Nor can a card pass for another kind.
         let relabelled = SealedObject(id: card.id, kind: .task, meta: sealed.meta, body: nil)
-        await #expect(throws: (any Error).self) { try await a.store(relabelled, ifLocalHash: sealed.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(relabelled, ifLocalHash: sealed.hash) }
     }
 
     @Test func aLinkHoldsOnlyTheHandle() async throws {

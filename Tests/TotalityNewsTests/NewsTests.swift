@@ -269,6 +269,10 @@ extension NewsTests {
         let gdelt = #"{"articles":[{"title":"With photo","url":"https://www.nytimes.com/2026/11/27/us/story.html","domain":"nytimes.com","seendate":"20261127T120000Z","socialimage":"https://static01.nyt.com/images/photo.jpg"}]}"#
         let discovered = try #require(NewsNetwork.discoveryArticles(Data(gdelt.utf8)).first)
         #expect(discovered.imageURL?.absoluteString == "https://static01.nyt.com/images/photo.jpg")
+        #expect(NewsNetwork.headline("Trump Says  Super Intelligence , Globalists Scream ... And People Shrug")
+            == "Trump Says Super Intelligence, Globalists Scream... And People Shrug")
+        #expect(NewsNetwork.headline("Shares fall 3 % : what now ?") == "Shares fall 3%: what now?")
+        #expect(NewsNetwork.headline("Node .NET 10 ships") == "Node .NET 10 ships")
 
         let nyt = try #require(NewsSource.publisher("https://nytimes.com"))
         let bbc = try #require(NewsSource.publisher("https://bbc.com"))

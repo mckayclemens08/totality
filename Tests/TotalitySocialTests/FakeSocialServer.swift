@@ -290,6 +290,9 @@ struct FakeSocial: SocialServer {
             } else { world.blocks[me]?.remove(person) }
         }
     }
+    func blockedPeople() async throws -> [String: UUID] {
+        world.lock.withLock { world.ids.filter { world.blocks[me, default: []].contains($0.value) } }
+    }
     func report(_ username: String, post: UUID?, comment: UUID?, reason: String) async throws {
         world.lock.withLock { world.reports.append((me, username, post, comment, reason)) }
     }

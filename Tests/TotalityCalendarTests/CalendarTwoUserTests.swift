@@ -38,4 +38,21 @@ import TotalityCore
         await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.list().events.map(\.title) == ["Marigold dentist"])
     }
+
+    @MainActor @Test func aClosedModelHoldsNothing() async throws {
+        let vault = CalendarVault(store: MemoryBlobs(), rootKey: try .generate())
+        try await vault.save(Dates.event(Dates.date(2026, 10, 15, 9)))
+        let model = CalendarModel(
+            vault: vault, devices: FakeDevices(), reminders: FakeReminders(), display: Dates.calendar(),
+            defaults: try #require(UserDefaults(suiteName: UUID().uuidString))
+        )
+        await model.load()
+        #expect(model.events.count == 1)
+        model.request(.day(CalendarDay(year: 2026, month: 10, day: 15)))
+        await model.stopForKeyChange()
+        #expect(model.events.isEmpty && model.unplanned.isEmpty && model.googleAccounts.isEmpty)
+        #expect(model.requestedHit == nil && model.phase == .loading)
+        await model.load()
+        #expect(model.events.isEmpty && model.phase == .loading)
+    }
 }

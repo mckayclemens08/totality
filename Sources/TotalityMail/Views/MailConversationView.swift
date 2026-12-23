@@ -55,16 +55,13 @@ struct MailConversationView: View {
                     .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(for: conversation) }
                     .edgeSwipeBack(isPushed ? onClose : nil)
                 }
-                .confirmationDialog("Permanently delete this conversation?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                    Button("Delete permanently", role: .destructive) {
-                        Task {
-                            await model.deleteForever([conversation])
-                            closeIfGone()
-                        }
+                .confirmsPermanentDelete(
+                    "Delete this conversation permanently?", detail: OutsideWording.deletingForever(conversation.messages), isPresented: $confirmingDelete
+                ) {
+                    Task {
+                        await model.deleteForever([conversation])
+                        closeIfGone()
                     }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(OutsideWording.deletingForever(conversation.messages))
                 }
                 .task(id: conversation.id) {
                     open.formUnion(conversation.messages.filter { $0.marks.isUnread || $0.id == conversation.latest.id }.map(\.id))

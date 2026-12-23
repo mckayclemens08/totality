@@ -33,21 +33,26 @@ enum WritingPage {
             "base-uri 'none'; form-action 'none'"
     }
 
-    /// Every value the stylesheet uses, from the design tokens.
-    static func variables(theme: Theme = .current) -> String {
+    /// The colours the stylesheet uses, which change while the page is open when the app goes light or dark.
+    static func colours(theme: Theme = .current) -> [String: String] {
         let colours: [(String, ColorToken)] = [
             ("bg", theme.bg), ("surface", theme.surface), ("sunken", theme.highlight),
             ("text", theme.textPrimary), ("text2", theme.textSecondary), ("text3", theme.textTertiary),
             ("accent", theme.accent), ("highlight", theme.highlight), ("highlight-strong", theme.highlightStrong),
             ("shadow-dark", theme.shadowDark),
         ]
+        return Dictionary(uniqueKeysWithValues: colours.map { ("--tl-\($0.0)", css($0.1)) })
+    }
+
+    /// Every value the stylesheet uses, from the design tokens.
+    static func variables(theme: Theme = .current) -> String {
         let sizes: [(String, CGFloat)] = [
             ("s1", Space.s1), ("s2", Space.s2), ("s3", Space.s3), ("s4", Space.s4),
             ("gutter", Space.s4), ("hairline", Space.hairline), ("radius-sm", Radius.sm),
             // The same reading width as the Reader's other pages.
             ("width", Space.s8 * 10), ("end-space", Space.s8 * 2),
         ]
-        let colourLines = colours.map { "--tl-\($0.0):\(css($0.1))" }
+        let colourLines = colours(theme: theme).map { "\($0.key):\($0.value)" }.sorted()
         let sizeLines = sizes.map { "--tl-\($0.0):\(Int($0.1))px" }
         // The type scale, shared with export.
         let number = { (value: CGFloat) in String(format: "%g", Double(value)) }

@@ -62,6 +62,7 @@ public struct ReaderMiniPlayer: View {
             Image(systemName: icon)
                 .font(Typeface.callout)
                 .foregroundStyle(enabled ? theme.textPrimary.color : theme.textTertiary.color)
+                .fixedIcon()
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .contentShape(Rectangle())
         }

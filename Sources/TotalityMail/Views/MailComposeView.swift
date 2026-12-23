@@ -186,9 +186,19 @@ struct MailComposeView: View {
                         }
                     }
                     .accessibilityLabel("Message")
+                PlainEditorBar(text: $composer.draft.body, mentions: true)
 
                 ForEach(composer.draft.attachments) { file in
                     attachmentRow(file)
+                }
+                if composer.isAttaching {
+                    HStack(spacing: Space.s2) {
+                        ProgressView()
+                        Text(composer.loadingFiles.count == 1 ? "Attaching \(composer.loadingFiles[0])" : "Attaching \(composer.loadingFiles.count) files")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .frame(minHeight: Metric.headerButton)
                 }
                 draftTools
 
@@ -334,7 +344,7 @@ struct MailComposeView: View {
                     Button("Cc/Bcc") { composer.showsCopies = true }
                         .font(Typeface.caption)
                         .foregroundStyle(theme.accent.color)
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextPress())
                 }
             }
             .padding(.vertical, Space.s1)
@@ -401,6 +411,7 @@ struct MailComposeView: View {
                 Image(systemName: "xmark.circle")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6, height: Space.s6)
                     .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                     .contentShape(Rectangle())
@@ -442,12 +453,12 @@ struct MailComposeView: View {
     }
 
     @ViewBuilder private var fileAndPhotoTools: some View {
-        TileButton("Attach a file", systemImage: "paperclip") { importing = true }
-        TileButton("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+        TileButton(AttachSource.photos.title, systemImage: AttachSource.photos.systemImage) { choosingPhotos = true }
+        TileButton(AttachSource.files.title, systemImage: AttachSource.files.systemImage) { importing = true }
     }
 
     private var readerTool: some View {
-        TileButton("Reader", systemImage: "book") { choosingReader = true }
+        TileButton(AttachSource.reader.title, systemImage: AttachSource.reader.systemImage) { choosingReader = true }
     }
 
     private var discardTool: some View {
@@ -456,14 +467,15 @@ struct MailComposeView: View {
 
     private func attach(_ urls: [URL]) {
         for url in urls {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else {
-                composer.problem = "\(url.lastPathComponent) couldn't be read, so it wasn't attached."
-                continue
-            }
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            composer.attach(name: url.lastPathComponent, mimeType: mime, data: data)
+            // Off the main thread: a file can be large, or still coming down from iCloud.
+            Task {
+                await composer.attach(name: url.lastPathComponent, mimeType: mime) {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url)
+                }
+            }
         }
     }
 
@@ -493,20 +505,8 @@ struct MailComposeView: View {
     @ViewBuilder private var sendingBar: some View {
         let theme = Theme.current
         switch composer.phase {
-        case .holding:
-            HStack(spacing: Space.s3) {
-                Text("Sending in a few seconds")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                Button("Undo") { composer.undoSend() }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
-            }
-            .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s3)
-            .neumorphic(.raised, in: Capsule())
+        case .holding(let until):
+            UndoBar("Sending", until: until) { composer.undoSend() }
             .padding(Space.s4)
             .transition(Motion.isReduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         case .sending:
@@ -644,7 +644,7 @@ struct MailSendOutcomeView: View {
                     Button("Back to the draft", systemImage: "square.and.pencil", action: onKeepWriting)
                         .font(Typeface.callout)
                         .foregroundStyle(theme.accent.color)
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextPress())
                         .padding(.top, Space.s2)
                 }
             }

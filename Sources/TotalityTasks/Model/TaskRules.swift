@@ -40,17 +40,6 @@ public enum TaskBucket: String, CaseIterable, Sendable, Identifiable, Hashable {
         case .logbook: "Nothing done yet"
         }
     }
-
-    public var emptyDetail: String {
-        switch self {
-        case .inbox: "Anything you capture without a place lands here. Tap + to add one."
-        case .today: "Take it easy, or pull something from Anytime."
-        case .upcoming: "Tasks with a date and your calendar's events show here, day by day."
-        case .anytime: "Tasks with no date that you mean to get to show here."
-        case .someday: "Park an idea here and it stays out of sight until you look for it."
-        case .logbook: "Everything you finish shows here by day, and anything can come back."
-        }
-    }
 }
 
 /// Today's optional parts.

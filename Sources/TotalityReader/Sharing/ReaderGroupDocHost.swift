@@ -220,6 +220,7 @@ private struct ReaderGroupDocView: View {
     let blocks: SyncedBlockLookup?
     let publishing: PublishingContext?
     let accessLevel: Int
+    let replay: GroupDocReplay
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
 
@@ -231,6 +232,8 @@ private struct ReaderGroupDocView: View {
     @State private var accessLost = false
     @State private var showingComments = false
     @State private var editor = WritingEditorController()
+    /// Someone else's change came while something here was unsaved, so the page doesn't show it yet.
+    @State private var theirChangesWait = false
     @State private var baseProse: [SharedBlock]?
     @State private var savedRevision = 0
     @State private var isSaving = false
@@ -261,6 +264,7 @@ private struct ReaderGroupDocView: View {
         self.blocks = blocks
         self.publishing = publishing
         self.accessLevel = accessLevel
+        self.replay = replay
         self.postMutation = postMutation
         self.postComment = postComment
         let built = SharedDocState.build(room: room, history: replay.sanitizedHistory)
@@ -415,13 +419,11 @@ private struct ReaderGroupDocView: View {
                             if baseProse == nil || editor.phase == .starting {
                                 ProgressView()
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Backdrop())
                             }
                         }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    WritingFormatBar(controller: editor, onCite: {}, onCrossRef: {}, onDocLink: {})
-                        .background(Backdrop())
+                    WritingBar(controller: editor)
                 }
             } else {
                 ScrollView {
@@ -440,7 +442,7 @@ private struct ReaderGroupDocView: View {
                                 SharedBlockText(text: block.text)
                             }
                         }
-                        commentsSection
+                        commentsSection(titled: true)
                     }
                     .padding(Space.s4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -480,11 +482,13 @@ private struct ReaderGroupDocView: View {
         .task {
             await openEditorIfNeeded()
         }
+        .task(id: replay) { await take(replay) }
         .task(id: editor.revision) {
             guard canEdit, baseProse != nil, editor.revision != savedRevision else { return }
             try? await Task.sleep(for: Self.savePause)
             guard !Task.isCancelled else { return }
-            await saveBlocks()
+            // On its own, so typing on doesn't stop a save that's under way.
+            await Task { await saveBlocks() }.value
         }
         .onDisappear {
             GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
@@ -498,46 +502,43 @@ private struct ReaderGroupDocView: View {
         let modeText = canEdit
             ? (isSaving ? "Saving…" : (editor.revision == savedRevision ? "Saved" : "Editing"))
             : (canComment ? "Can comment" : "View only")
-        return HStack(spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s2) {
             Label(modeText, systemImage: "lock")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
-            if canEdit {
-                HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { Task { await openPicker() } }
-            }
-            if publishing != nil, docState.docID != nil, !docState.isClosed, !isVoided, !accessLost {
-                HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
-            }
-            if canEdit {
-                HeaderPill(
-                    comments.isEmpty ? "Comments" : "Comments (\(comments.count))",
-                    systemImage: "bubble.left"
-                ) {
-                    showingComments = true
+            // Three buttons don't fit side by side on any iPhone, so the row slides.
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    if canEdit {
+                        HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { Task { await openPicker() } }
+                    }
+                    if publishing != nil, docState.docID != nil, !docState.isClosed, !isVoided, !accessLost {
+                        HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
+                    }
+                    if canEdit {
+                        HeaderPill(
+                            comments.isEmpty ? "Comments" : "Comments (\(comments.count))",
+                            systemImage: "bubble.left"
+                        ) {
+                            showingComments = true
+                        }
+                    }
                 }
             }
+            .scrollClipDisabled()
         }
     }
 
     private var commentsSheet: some View {
         NavigationStack {
             ScrollView {
-                commentsSection
+                commentsSection(titled: false)
                     .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Comments")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { showingComments = false }
-                }
-            }
+            .sheetHeader("Comments", close: "Done", onClose: { showingComments = false })
         }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private var attachmentStrip: some View {
@@ -548,10 +549,10 @@ private struct ReaderGroupDocView: View {
         }
     }
 
-    private var commentsSection: some View {
+    private func commentsSection(titled: Bool) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
-            if !comments.isEmpty || canComment {
+            if titled, !comments.isEmpty || canComment {
                 Text("Comments")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
@@ -601,6 +602,47 @@ private struct ReaderGroupDocView: View {
         savedRevision = editor.revision
     }
 
+    /// Someone else changed the doc while it's open. With nothing unsaved here, the editor takes the new text;
+    /// otherwise the next save sends only the paragraphs changed here.
+    private func take(_ replay: GroupDocReplay) async {
+        guard !accessLost else { return }
+        comments = replay.comments
+        isVoided = replay.isVoided
+        let built = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard built != docState else { return }
+        // A title typed here and not posted yet stays; otherwise the room's wins.
+        if title == postedTitle { title = built.title }
+        postedTitle = built.title
+        titleRev = max(titleRev, built.titleRev)
+        docState = built
+        guard canEdit, docState.isComplete else { return }
+        guard baseProse != nil else { return await openEditorIfNeeded() }
+        await editor.flush()
+        guard !Task.isCancelled, !isSaving, editor.revision == savedRevision else {
+            // Shown once what's being typed here has been sent.
+            theirChangesWait = true
+            return
+        }
+        await show(visibleProseBlocks)
+    }
+
+    /// Puts the doc as the room has it on the page. Only when nothing here is unsaved.
+    private func show(_ prose: [SharedBlock]) async {
+        theirChangesWait = false
+        guard prose != baseProse else { return }
+        let text = DocBlocks.join(prose.map(\.text))
+        if text != editor.text {
+            guard let taken = await editor.takeTheirs(text) else {
+                theirChangesWait = true
+                return
+            }
+            savedRevision = taken
+        } else {
+            savedRevision = editor.revision
+        }
+        baseProse = prose
+    }
+
     private func flushAll() async {
         await editor.flush()
         await saveBlocks()
@@ -635,33 +677,46 @@ private struct ReaderGroupDocView: View {
         }
     }
 
+    /// Saves until nothing typed is left, so words typed during a save, even just before leaving, go out too.
     private func saveBlocks() async {
-        guard canEdit, !isSaving, let docID = docState.docID, let currentBase = baseProse else { return }
-        guard editor.revision != savedRevision else { return }
+        guard !isSaving else { return }
         isSaving = true
         defer { isSaving = false }
+        while canEdit, baseProse != nil, editor.revision != savedRevision {
+            guard await saveOnce() else { return }
+        }
+    }
+
+    /// Whether what was typed when it started is now in the room.
+    private func saveOnce() async -> Bool {
+        guard let docID = docState.docID, let currentBase = baseProse else { return false }
         let revision = editor.revision
         let text = editor.text
         let proseMap = Dictionary(uniqueKeysWithValues: visibleProseBlocks.map { ($0.id, $0) })
         let changed = DocBlocks.changes(from: currentBase, to: text, current: proseMap)
         guard !changed.isEmpty else {
             savedRevision = revision
-            return
+            if theirChangesWait, editor.revision == revision { await show(visibleProseBlocks) }
+            return true
         }
         do {
             errorMessage = nil
             let first = SharedDocPost(kind: .blocks, docID: docID)
             guard let payloads = try SharedDocPost.chunked(changed, first: first, rest: .blocks) else {
                 errorMessage = "That paragraph is too long to send."
-                return
+                return false
             }
             for payload in payloads {
                 try await postMutation(payload)
             }
             // Advance local base so repeated saves produce incremental diffs cleanly.
-            let nextBlocks = updatedBlocks(current: currentBase, changes: changed)
+            let nextBlocks = DocBlocks.applying(changed, to: currentBase)
             baseProse = nextBlocks
             savedRevision = revision
+            if theirChangesWait, editor.revision == revision {
+                await show(DocBlocks.applying(changed, to: visibleProseBlocks))
+            }
+            return true
         } catch SharedRoomError.notAllowed {
             wipeLocalStateForAccessLoss()
         } catch {
@@ -671,16 +726,7 @@ private struct ReaderGroupDocView: View {
                 errorMessage = error.localizedDescription
             }
         }
-    }
-
-    private func updatedBlocks(current: [SharedBlock], changes: [SharedBlock]) -> [SharedBlock] {
-        var map = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0) })
-        for block in changes {
-            map[block.id] = block
-        }
-        return map.values
-            .filter { !$0.deleted }
-            .sorted { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+        return false
     }
 
     private func sendComment() async {
@@ -756,15 +802,7 @@ private struct GroupDocAttachmentCard: View {
                 if busy {
                     ProgressView()
                 } else if let exportedURL {
-                    ShareLink(item: exportedURL) {
-                        Label("Save", systemImage: "square.and.arrow.up")
-                            .font(Typeface.callout.weight(.semibold))
-                            .foregroundStyle(theme.accentOn.color)
-                            .padding(.horizontal, Space.s3)
-                            .padding(.vertical, Space.s2)
-                            .background(theme.accent.color, in: Capsule())
-                    }
-                    .buttonStyle(SoftPress())
+                    SharePill("Save", item: exportedURL, isProminent: true)
                 } else if downloadBlob != nil {
                     HeaderPill("Open", isProminent: true) {
                         startPrepareDecryptedFile()

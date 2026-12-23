@@ -113,17 +113,17 @@ public enum MailWording {
 
     public static let imagesOff = "Images from the internet are off, because senders use them to see when and where you opened a message."
 
-    public static func empty(_ place: MailPlace) -> (title: String, detail: String) {
+    public static func empty(_ place: MailPlace) -> (title: String, detail: String?) {
         switch place {
-        case .folder(.inbox): ("Nothing in your Inbox", "New mail lands here.")
-        case .starred: ("Nothing starred", "Star a conversation to keep it close.")
+        case .folder(.inbox): ("Nothing in your Inbox", nil)
+        case .starred: ("Nothing starred", nil)
         case .folder(.sent): ("Nothing sent", "Mail you send keeps a sealed copy here.")
-        case .folder(.drafts): ("No drafts", "Anything you start writing waits here.")
-        case .folder(.archive): ("Nothing archived", "Archived mail stays here, out of your Inbox.")
-        case .folder(.spam): ("No spam", "Mail that looks like spam lands here.")
+        case .folder(.drafts): ("No drafts", nil)
+        case .folder(.archive): ("Nothing archived", nil)
+        case .folder(.spam): ("No spam", nil)
         case .folder(.trash): ("Trash is empty", "Mail you delete stays here for 30 days, then it's gone for good.")
-        case .folder(.own): ("Nothing in this folder", "Move a conversation here to keep it.")
-        case .outside: ("Nothing here", "Mail from the last 90 days with this tab or label shows here.")
+        case .folder(.own): ("Nothing in this folder", nil)
+        case .outside: ("Nothing here", "Only mail from the last 90 days shows here.")
         }
     }
 }

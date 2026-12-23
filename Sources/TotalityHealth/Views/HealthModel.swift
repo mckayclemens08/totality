@@ -279,6 +279,12 @@ public final class HealthModel {
         activities = []
         await book?.close()
         await vault?.close()
+        contents = HealthContents()
+        settings = HealthSettings()
+        day = nil
+        weighIns = []
+        restEnds = nil
+        notice = nil
     }
 
     /// Saves one item, saying so if it fails. True when it was kept.

@@ -31,6 +31,7 @@ public struct EmptyCard<Actions: View>: View {
             Image(systemName: systemImage)
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
+                .fixedIcon()
                 .frame(width: Space.s8, height: Space.s8)
                 .background(theme.textPrimary.color.opacity(Glass.chip), in: Circle())
                 .accessibilityHidden(true)

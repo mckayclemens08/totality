@@ -12,6 +12,8 @@ struct TaskRow: View {
     var onSchedule: (ScheduleTarget) -> Void = { _ in }
     /// Off inside the task's own project or area, where its name would only repeat the title.
     var showsList = true
+    /// On where the page itself doesn't say which day, such as a project.
+    var showsDay = false
     /// False inside a list, where the rows share one glass card.
     var hasOwnCard = true
     @Environment(\.taskSelection) private var selection
@@ -23,21 +25,23 @@ struct TaskRow: View {
             TaskEditor(model: model, task: task, scrolls: false, onBack: onTap, onSchedule: onSchedule)
         } else {
             let isDone = model.isDone(task.id)
-            HStack(alignment: .top, spacing: Space.s2) {
+            // The tick and the grip sit on the title's first line, however tall the row grows.
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                 if isSelecting {
                     SelectionMark(isOn: selection?.ids.contains(task.id) ?? false)
                         .frame(width: Space.s6, height: Space.s6)
-                        .padding(.top, Space.s2)
+                        .onFirstLine()
                 } else {
                     TickBox(isDone: isDone, title: task.displayTitle) {
                         Task { await model.toggle(task.id) }
                     }
-                    .padding(.top, Space.s2)
+                    .onFirstLine()
                 }
                 summary(isDone: isDone)
             }
-            .padding(.leading, Space.s1)
-            .padding(.trailing, Space.s4)
+            // The tick's own touch area is a little wider than its ring. A shared card already has its margins.
+            .padding(.leading, hasOwnCard ? Space.s3 : -Space.s1)
+            .padding(.trailing, hasOwnCard ? Space.s4 : 0)
             .background {
                 if hasOwnCard {
                     Color.clear.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
@@ -87,9 +91,10 @@ struct TaskRow: View {
             }
             if !isSelecting, !isDone, bucket != .logbook, let selection {
                 DragGrip(id: task.id, title: task.displayTitle, selection: selection)
+                    .onFirstLine()
             }
         }
-        .padding(.vertical, Space.s3)
+        .padding(.vertical, Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -107,7 +112,7 @@ struct TaskRow: View {
     private var quietLine: Text? {
         let theme = Theme.current
         let listName = showsList ? model.list(task.listID)?.displayName : nil
-        guard let line = [listName, model.quietLine(for: task, in: bucket)].compactMap({ $0 }).joined(separator: " · ").nilIfEmpty
+        guard let line = [listName, model.quietLine(for: task, in: showsDay && bucket != .logbook ? .anytime : bucket)].compactMap({ $0 }).joined(separator: " · ").nilIfEmpty
         else { return nil }
         let isNear = TaskRules.deadlineIsNear(task, today: model.today, in: model.calendar)
         let parts = line.components(separatedBy: " · ")
@@ -196,6 +201,7 @@ struct SelectionMark: View {
             .font(Typeface.micro.weight(.bold))
             .foregroundStyle(theme.accentOn.color)
             .opacity(isOn ? 1 : 0)
+            .fixedIcon()
             .frame(width: Metric.choiceMark, height: Metric.choiceMark)
             .background { if isOn { Circle().fill(theme.accent.color) } }
             .neumorphic(.subtle, in: Circle())
@@ -214,8 +220,9 @@ struct DragGrip: View {
         Image(systemName: "line.3.horizontal")
             .font(Typeface.callout)
             .foregroundStyle(Theme.current.textTertiary.color)
+            .fixedIcon()
             .frame(width: Space.s6, height: Space.s6)
-            .contentShape(Rectangle())
+            .touchTarget()
             .onDrag {
                 selection.dragging = id
                 return NSItemProvider(object: id.uuidString as NSString)

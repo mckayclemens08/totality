@@ -220,3 +220,97 @@ extension ReminderTests {
         #expect(model.takeRequestedTask() == nil && model.requestedTask == nil && model.notice != nil)
     }
 }
+
+private final class PendingAlerts: NotificationCenterBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [String: UNNotificationRequest] = [:]
+    var onRead: (@MainActor @Sendable () -> Void)?
+    var onAdd: (@MainActor @Sendable () -> Void)?
+    var ids: [String] { lock.withLock { held.keys.sorted() } }
+    func content(_ id: String) -> UNNotificationContent? { lock.withLock { held[id]?.content } }
+
+    func pendingRequests() async -> [PendingNotificationInfo] {
+        let all = lock.withLock { Array(held.values) }
+        if let hook = lock.withLock({ defer { onRead = nil }; return onRead }) { await MainActor.run { hook() } }
+        return all.map {
+            PendingNotificationInfo(
+                identifier: $0.identifier, owner: NotificationTarget(userInfo: $0.content.userInfo)?.owner,
+                session: $0.content.userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] as? String
+            )
+        }
+    }
+    func removePending(identifiers: [String]) { lock.withLock { for id in identifiers { held[id] = nil } } }
+    func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
+        lock.withLock {
+            guard held[identifier]?.content.userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] as? String == expectedSession else { return }
+            held[identifier] = nil
+        }
+    }
+    func isAuthorized() async -> Bool { true }
+    func add(_ request: UNNotificationRequest) async throws {
+        lock.withLock { held[request.identifier] = request }
+        if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) { await MainActor.run { hook() } }
+    }
+}
+
+extension ReminderTests {
+    @MainActor private func hub() -> NotificationHub {
+        let defaults = UserDefaults(suiteName: "tasks.reminders." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), clearDelivered: {})
+        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        return hub
+    }
+
+    private func planned(_ title: String, at date: Date) -> PlannedTaskNotification {
+        let id = UUID()
+        return PlannedTaskNotification(id: TaskReminderPlanner.notificationID(id, date), taskID: id, fireDate: date, title: title, body: "")
+    }
+
+    @Test("A refresh that outlasts a sign-out sets nothing for the next account")
+    @MainActor func remindersBelongToWhoeverIsSignedIn() async {
+        let hub = hub()
+        let soon = Date().addingTimeInterval(600)
+        let alerts = PendingAlerts()
+        hub.activate(owner: "ben")
+        let bens = planned("Ben's", at: soon)
+        #expect(await SystemTaskReminders.schedule([bens], owner: "ben", backend: alerts, hub: { hub }))
+        #expect(alerts.ids == [bens.id])
+
+        hub.activate(owner: "ana")
+        alerts.onRead = { hub.activate(owner: "ben") }
+        #expect(await !SystemTaskReminders.schedule([planned("Ana's", at: soon)], owner: "ana", backend: alerts, hub: { hub }))
+        #expect(alerts.ids == [bens.id])
+
+        hub.activate(owner: "ana")
+        let empty = PendingAlerts()
+        empty.onAdd = { hub.resetAccount() }
+        #expect(await !SystemTaskReminders.schedule([planned("Ana's", at: soon), planned("Another", at: soon)], owner: "ana", backend: empty, hub: { hub }))
+        #expect(empty.ids.isEmpty)
+
+        // Signing out clears whatever is left.
+        #expect(await SystemTaskReminders.schedule([], owner: nil, backend: alerts, hub: { hub }))
+        #expect(alerts.ids.isEmpty)
+    }
+
+    @Test("Quiet hours silence a task's reminder, as they do an event's")
+    @MainActor func quietHoursApply() async throws {
+        let hub = hub()
+        hub.activate(owner: "ana")
+        let soon = Date().addingTimeInterval(600)
+        let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: soon)
+        let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
+        let alerts = PendingAlerts()
+        let item = planned("Call the dentist", at: soon)
+        _ = await SystemTaskReminders.schedule([item], owner: "ana", backend: alerts, hub: { hub })
+        #expect(try #require(alerts.content(item.id)).sound != nil)
+        hub.preferences.quietHoursOn = true
+        hub.preferences.quietStart = minute
+        hub.preferences.quietEnd = (minute + 5) % (24 * 60)
+        _ = await SystemTaskReminders.schedule([item], owner: "ana", backend: alerts, hub: { hub })
+        let quiet = try #require(alerts.content(item.id))
+        #expect(quiet.sound == nil && quiet.interruptionLevel == .passive)
+        hub.preferences.set(.tasks, on: false)
+        _ = await SystemTaskReminders.schedule([item], owner: "ana", backend: alerts, hub: { hub })
+        #expect(alerts.ids.isEmpty)
+    }
+}

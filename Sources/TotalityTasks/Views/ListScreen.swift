@@ -37,7 +37,6 @@ struct ListScreen: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         Group {
             if let list = model.list(listID) {
                 VStack(spacing: 0) {
@@ -86,17 +85,21 @@ struct ListScreen: View {
 
     private func header(_ list: TaskList) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                HeaderButton("Back", systemImage: "chevron.left", action: onBack)
-                Spacer(minLength: 0)
+            // A project's name sits beside its progress, below.
+            ModuleHeader(list.kind == .project ? "" : list.displayName, backTitle: "Back", onBack: onBack) {
                 HeaderMenu("More", systemImage: "ellipsis") { menu(list) }
             }
-            .frame(minHeight: Metric.headerButton)
-            switch list.kind {
-            case .project: projectTitle(list)
-            case .area: areaTitle(list)
-            case .smart: ScreenTitle(list.displayName, subtitle: rulesSummary(list))
+            .padding(.bottom, Space.s1)
+            Group {
+                switch list.kind {
+                case .project: projectTitle(list)
+                case .area: areaTitle(list)
+                case .smart: subtitle(rulesSummary(list))
+                }
             }
+            // The selection header covers only part of this, so it steps aside and the rows stay put.
+            .opacity(selection?.isOn ?? false ? 0 : 1)
+            .accessibilityHidden(selection?.isOn ?? false)
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
@@ -188,7 +191,7 @@ struct ListScreen: View {
         let finished = projects.filter { $0.status == .finished }.count
         let active = projects.filter { $0.status == .active }.count
         return VStack(alignment: .leading, spacing: Space.s3) {
-            ScreenTitle(area.displayName, subtitle: [
+            subtitle([
                 active == 1 ? "1 project" : "\(active) projects",
                 loose == 1 ? "1 loose task" : "\(loose) loose tasks",
             ].joined(separator: " · "))
@@ -201,6 +204,14 @@ struct ListScreen: View {
             }
             .padding(.vertical, Space.s1)
         }
+    }
+
+    private func subtitle(_ text: String) -> some View {
+        Text(text)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
     }
 
     private func rulesSummary(_ list: TaskList) -> String {
@@ -358,13 +369,13 @@ struct HeadingRow: View {
                     Image(systemName: "ellipsis")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .fixedIcon()
                         .frame(width: Space.s6, height: Space.s6)
-                        .contentShape(Rectangle())
+                        .touchTarget()
                 }
                 .accessibilityLabel("\(title) options")
             }
         }
-        .padding(.horizontal, Space.s1)
         .padding(.top, Space.s4)
     }
 }
@@ -429,23 +440,7 @@ struct EmptyProject: View {
         let theme = Theme.current
         let inbox = Array(model.tasks(in: .inbox).prefix(3))
         VStack(spacing: Space.s4) {
-            VStack(spacing: Space.s2) {
-                Image(systemName: "circle.dashed")
-                    .font(Typeface.display)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: Space.s8, height: Space.s8)
-                    .neumorphic(.subtle, in: Circle())
-                    .padding(.bottom, Space.s2)
-                    .accessibilityHidden(true)
-                Text("No tasks yet")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("Add the first step, or drag tasks in from Inbox or Anytime.")
-                    .font(Typeface.callout.weight(.regular))
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-            }
-            HStack(spacing: Space.s2) {
+            EmptyCard("No tasks yet", systemImage: "circle.dashed") {
                 HeaderPill("New task", systemImage: "plus", isProminent: true, action: onAdd)
                 HeaderPill("Add a heading", systemImage: "text.badge.plus", action: onHeading)
             }
@@ -491,17 +486,10 @@ struct EmptyArea: View {
     let onTask: () -> Void
 
     var body: some View {
-        VStack(spacing: Space.s3) {
-            Text("Nothing here yet. Start a project, or add a task that belongs to this area.")
-                .font(Typeface.callout.weight(.regular))
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .multilineTextAlignment(.center)
-            HStack(spacing: Space.s2) {
-                HeaderPill("New project", systemImage: "circle", isProminent: true, action: onProject)
-                HeaderPill("New task", systemImage: "plus", action: onTask)
-            }
+        EmptyCard("Nothing here yet", systemImage: "square.stack") {
+            HeaderPill("New project", systemImage: "circle", isProminent: true, action: onProject)
+            HeaderPill("New task", systemImage: "plus", action: onTask)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, Space.s6)
+        .padding(.vertical, Space.s5)
     }
 }

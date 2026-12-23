@@ -187,7 +187,7 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
         #expect(DocVersions.thinned(weekly, now: now).count == DocVersions.mostKept)
     }
 
-    @Test("Versions are sealed, move with the key, stay through Recently Deleted, and go with the doc")
+    @Test("Versions are sealed, move with the key, stay through Recently deleted, and go with the doc")
     func lifecycle() async throws {
         let store = MemoryBlobStore()
         let vault = try newVault(store: store)

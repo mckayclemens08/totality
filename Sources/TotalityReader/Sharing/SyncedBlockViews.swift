@@ -158,17 +158,10 @@ struct SyncedBlockDetail: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(info.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            .sheetHeader(info.name, close: "Done", onClose: { dismiss() }) {
                 if info.canEdit {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(isBusy ? "Saving…" : "Save") { Task { await save() } }
-                            .disabled(isBusy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == info.text)
-                    }
+                    HeaderPill(isBusy ? "Saving…" : "Save", isProminent: true) { Task { await save() } }
+                        .disabled(isBusy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == info.text)
                 }
             }
             .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -299,17 +292,10 @@ struct SyncedBlockPicker: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(making ? "Make synced block" : "Insert synced block")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            .sheetHeader(making ? "Make synced block" : "Insert synced block", close: "Cancel", onClose: { dismiss() }) {
                 if making {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(isBusy ? "Making…" : "Make") { Task { await make() } }
-                            .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                    HeaderPill(isBusy ? "Creating…" : "Create", isProminent: true) { Task { await make() } }
+                        .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .task { blocks = await lookup?()?.syncedBlocks(near: docRoom) ?? [] }

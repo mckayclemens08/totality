@@ -45,8 +45,8 @@ public struct QuickAddView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     TextField(
-                        addShared == nil ? "New task, like “call home tomorrow 6pm”" : "Title",
-                        text: $text, axis: addShared == nil ? .vertical : .horizontal
+                        "Title", text: $text,
+                        prompt: .prompt(addShared == nil ? "New task, like “call home tomorrow 6pm”" : "Title"), axis: addShared == nil ? .vertical : .horizontal
                     )
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
@@ -76,21 +76,11 @@ public struct QuickAddView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("New task")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(added > 0 && !hasText ? "Done" : "Cancel") {
-                        if hasText { confirmingDiscard = true } else { onDone() }
-                    }
-                    .disabled(isAddingShared)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(addShared == nil && parsed.count > 1 ? "Add \(parsed.count)" : "Add") { Task { await add(keepOpen: false) } }
-                        .disabled(addShared == nil ? parsed.isEmpty : !hasText || isAddingShared)
-                }
+            .sheetHeader("New task", close: added > 0 && !hasText ? "Done" : "Cancel", isCloseDisabled: isAddingShared, onClose: {
+                if hasText { confirmingDiscard = true } else { onDone() }
+            }) {
+                HeaderPill(addShared == nil && parsed.count > 1 ? "Add \(parsed.count)" : "Add", isProminent: true) { Task { await add(keepOpen: false) } }
+                    .disabled(addShared == nil ? parsed.isEmpty : !hasText || isAddingShared)
             }
             .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
                 Button("Discard draft", role: .destructive, action: onDone)

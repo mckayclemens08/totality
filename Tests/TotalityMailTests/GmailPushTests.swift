@@ -31,22 +31,26 @@ private func defaults() -> UserDefaults {
 }
 
 @Suite struct GmailPushTests {
-    @Test func notifiesOnlyNewUnreadGmailInTheInbox() {
+    @Test func notifiesNewUnreadMailInTheInboxFromEveryAccount() {
         let old = message("Invoice 2041", at: now.addingTimeInterval(-3600))
         let before = mailbox([old])
         let fresh = message("Kitchen drawings")
+        let fromICloud = message("From iCloud", account: icloud, at: now.addingTimeInterval(-1))
+        let own = message("Totality mail", account: nil, at: now.addingTimeInterval(-2))
         let after = mailbox([
-            old, fresh,
+            old, fresh, fromICloud, own,
+            message("Older mail still downloading", at: now.addingTimeInterval(-7200)),
             message("Read already", marks: MailMarks(isUnread: false)),
             message("Archived", marks: MailMarks(folder: .archive, isUnread: true)),
-            message("From iCloud", account: icloud),
-            message("Totality mail", account: nil),
         ])
         let notes = NewMailNote.notes(before: before, after: after, details: true)
-        #expect(notes == [NewMailNote(
+        #expect(notes.first == NewMailNote(
             id: fresh.id, title: "Rosa Delgado", subtitle: "New email \u{00B7} Gmail", body: "Kitchen drawings",
             conversationID: fresh.conversationID, account: gmail.id
-        )])
+        ))
+        #expect(notes.map(\.id) == [fresh.id, fromICloud.id, own.id])
+        #expect(notes.map(\.subtitle).suffix(2) == ["New email \u{00B7} iCloud", "New email \u{00B7} Totality"])
+        #expect(notes.last?.account == NewMailNote.totalityAccount)
     }
 
     @Test func newMailOnlySaysWhichAccount() {

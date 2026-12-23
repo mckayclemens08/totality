@@ -25,6 +25,11 @@ public protocol AlarmScheduling: Sendable {
     func cancelTimer(_ id: UUID) async
     /// The bedtime reminder, always a notification: it's a nudge, not an alarm. Nil clears it.
     func bedtimeReminder(_ sleep: SleepSchedule?) async
+    /// Cancels alarms and timers set on this device that aren't in `ids`, such as another account's, and
+    /// says which of `ids` iOS still holds. One that's ringing now is left for the person to stop.
+    func keepOnly(_ ids: Set<UUID>) async -> Set<UUID>
+    /// Cancels everything the Clock has set on this device: alarms, timers, bedtime and focus.
+    func cancelEverything() async
 }
 
 public enum AlarmSchedulingError: Error, Equatable {

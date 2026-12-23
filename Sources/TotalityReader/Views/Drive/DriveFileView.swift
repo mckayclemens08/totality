@@ -32,22 +32,30 @@ struct DriveFileView: View {
     @State private var importing = false
     @State private var notice: String?
 
+    private var place: some View {
+        Label(DriveModel.label, systemImage: "lock.open")
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     var body: some View {
-        let theme = Theme.current
         Group {
             switch phase {
             case .loading:
                 ProgressView(route.entry.size.map { $0 > 2_000_000 } == true ? "Downloading from Google Drive" : "Opening")
                     .font(Typeface.callout)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .modifier(DrivePageHeader(title: route.entry.name, place: place))
             case .failed(let message):
                 ReaderMessage(systemImage: "exclamationmark.icloud", title: "This file didn't open", detail: message)
+                    .modifier(DrivePageHeader(title: route.entry.name, place: place))
             case .ready(let item, let file):
                 if item.mime?.hasPrefix("image/") == true {
                     DriveImage(data: file.data)
-                        .navigationTitle(item.displayTitle)
+                        .modifier(DrivePageHeader(title: item.displayTitle, place: place))
                 } else {
-                    ReaderItemView(item: item, model: model, extraActions: AnyView(driveActions(file)))
+                    ReaderItemView(item: item, model: model, extraActions: AnyView(driveActions(file)), banner: AnyView(place))
                         .environment(\.askTotality, nil)
                         // A saved change is a new version, so the viewer reads it again.
                         .id(file.version ?? "")
@@ -55,15 +63,6 @@ struct DriveFileView: View {
             }
         }
         .background(Backdrop())
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Label(DriveModel.label, systemImage: "lock.open")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s1)
-                .background(Backdrop())
-        }
         .sheet(isPresented: $editing) {
             if case .ready(_, let file) = phase, let drive = model.drive {
                 DriveTextEditor(file: file, drive: drive) { saved in
@@ -140,6 +139,22 @@ struct DriveFileView: View {
     }
 }
 
+/// The header of a Drive file that isn't open as a page of its own: still loading, not opened, or a picture.
+private struct DrivePageHeader<Place: View>: ViewModifier {
+    let title: String
+    let place: Place
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        content.pageHeader(onBack: { dismiss() }) {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                PageBar(onBack: { dismiss() }) { PageBarTitle(title) } trailing: { EmptyView() }
+                place
+            }
+        }
+    }
+}
+
 /// Changes a Drive text or Markdown file in the writing editor, and saves it back as a new Drive revision.
 /// If Drive's copy changed meanwhile, it stops and asks: keep both, or use this version.
 private struct DriveTextEditor: View {
@@ -153,21 +168,27 @@ private struct DriveTextEditor: View {
     @State private var isSaving = false
     @State private var conflict = false
     @State private var failure: String?
+    @State private var discarding = false
+    /// Drive's newest version saved from here, when typing went on while it uploaded.
+    @State private var latest: DriveOpenedFile?
 
     private var hasChanges: Bool {
-        loadedRevision.map { editor.revision != $0 } ?? false
+        loadedRevision.map { editor.revision != $0 || editor.hasPendingTyping } ?? false
     }
 
     var body: some View {
         NavigationStack {
             page
-                .toolbar { toolbar }
                 .confirmationDialog("This file changed in Google Drive", isPresented: $conflict, titleVisibility: .visible) {
                     Button("Keep Both") { Task { await keepBoth() } }
                     Button("Use Mine", role: .destructive) { Task { await save(overwrite: true) } }
                     Button("Cancel", role: .cancel) {}
                 } message: {
                     Text("Someone changed it after you opened it. Keep Both saves your version as a new file beside it. Use Mine replaces Drive's version with yours, and Drive keeps the old one in its version history.")
+                }
+                .confirmationDialog("Discard your changes?", isPresented: $discarding, titleVisibility: .visible) {
+                    Button("Discard Changes", role: .destructive) { dismiss() }
+                    Button("Keep Editing", role: .cancel) {}
                 }
                 .alert("Not saved", isPresented: failureShown) {
                     Button("OK", role: .cancel) { failure = nil }
@@ -206,24 +227,16 @@ private struct DriveTextEditor: View {
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s1)
             }
-            .navigationTitle(file.entry.name)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-    }
-
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel") { dismiss() }
-        }
-        ToolbarItem(placement: .confirmationAction) {
-            if isSaving {
-                ProgressView()
-            } else {
-                Button("Save") { Task { await save(overwrite: false) } }
-                    .disabled(!hasChanges)
+            .sheetHeader(file.entry.name, close: "Cancel", isCloseDisabled: isSaving, onClose: {
+                if hasChanges { discarding = true } else { dismiss() }
+            }) {
+                if isSaving {
+                    ProgressView()
+                } else {
+                    HeaderPill("Save", isProminent: true) { Task { await save(overwrite: false) } }
+                        .disabled(!hasChanges)
+                }
             }
-        }
     }
 
     private var failureShown: Binding<Bool> {
@@ -234,10 +247,18 @@ private struct DriveTextEditor: View {
         isSaving = true
         defer { isSaving = false }
         await editor.flush()
-        switch await drive.save(editor.text, over: file, overwrite: overwrite) {
+        let sent = editor.revision
+        switch await drive.save(editor.text, over: latest ?? file, overwrite: overwrite) {
         case .saved(let saved):
             onSaved(saved)
-            dismiss()
+            await editor.flush()
+            if editor.revision == sent {
+                dismiss()
+            } else {
+                // Typed more while it uploaded: stay open, with those words still to save.
+                latest = saved
+                loadedRevision = sent
+            }
         case .changedInDrive:
             conflict = true
         case .failed(let message):
@@ -249,8 +270,14 @@ private struct DriveTextEditor: View {
         isSaving = true
         defer { isSaving = false }
         await editor.flush()
-        if await drive.saveCopy(editor.text, of: file) != nil {
-            dismiss()
+        let sent = editor.revision
+        if let copy = await drive.saveCopy(editor.text, of: file) {
+            await editor.flush()
+            if editor.revision == sent {
+                dismiss()
+            } else {
+                failure = "\(copy) was saved without what you typed while it uploaded. Save again to keep that too."
+            }
         } else {
             failure = drive.problem ?? "Your copy wasn't saved to Google Drive."
             drive.problem = nil
@@ -258,28 +285,17 @@ private struct DriveTextEditor: View {
     }
 }
 
-/// A picture from Drive, fitted to the screen.
+/// A picture from Drive, fitted to the screen. It's decoded off the main thread, sharp enough to zoom.
 private struct DriveImage: View {
+    @Environment(\.dismiss) private var dismiss
     let data: Data
 
     var body: some View {
-        if let image {
-            ScrollView([.horizontal, .vertical]) {
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .accessibilityHidden(true)
+        Zoomable(onClose: { dismiss() }) {
+            DownsampledImage(data: data, maxPixels: 3072) {
+                ReaderMessage(systemImage: "photo", title: "This picture didn't open", detail: "It may be damaged, or in a format this device can't show.")
             }
-        } else {
-            ReaderMessage(systemImage: "photo", title: "This picture didn't open", detail: "It may be damaged, or in a format this device can't show.")
         }
-    }
-
-    private var image: Image? {
-        #if canImport(UIKit)
-        UIImage(data: data).map { Image(uiImage: $0) }
-        #else
-        NSImage(data: data).map { Image(nsImage: $0) }
-        #endif
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

@@ -17,6 +17,23 @@ struct SharedCardPresentation<Key: Equatable> {
         guard key == current else { return }
         loaded = (key, state)
     }
+
+    /// Access can change while a card loads, and nothing need redraw the chat when it does. So an answer from
+    /// before the change is thrown away and asked for again, rather than leaving the card loading for good.
+    @MainActor
+    static func settle(
+        _ key: Key, current: @MainActor () -> Key, load: @MainActor () async -> SharedCardState
+    ) async -> (key: Key, state: SharedCardState)? {
+        var key = key
+        for _ in 0..<5 {
+            let state = await load()
+            guard !Task.isCancelled else { return nil }
+            let now = current()
+            if now == key { return (key, state) }
+            key = now
+        }
+        return (key, .failed)
+    }
 }
 
 /// The message carries IDs. The owning module supplies the live preview under this person's current access.
@@ -35,14 +52,18 @@ struct SharedContentBubble: View {
         let active: Bool
     }
 
+    private struct Look: Equatable {
+        let access: LoadID
+        let beat: UUID?
+    }
+
     var body: some View {
         let theme = Theme.current
         let loadID = currentLoadID
         return Group {
             switch loadID.active ? presentation.visible(for: loadID) : nil {
             case nil:
-                if let link = shared.roomLink { ProgressView("Loading shared \(link.kind.noun)…") }
-                else { skeleton }
+                skeleton
             case .card(let content)?:
                 Button { open(loadID) } label: { card(content) }
                     .disabled(opening != nil)
@@ -78,19 +99,26 @@ struct SharedContentBubble: View {
             }
         }
         .frame(maxWidth: Space.s8 * 4)
-        .task(id: loadID) {
-            opening?.cancel()
-            opening = nil
-            presentation.clear()
-            guard loadID.active else { return }
-            let result: SharedCardState
-            if let link = shared.roomLink {
-                result = await hooks?.resolveRoom(link) ?? .unavailable(author: nil)
-            } else {
-                result = await hooks?.resolve(shared.ref, shared.author) ?? .unavailable(author: shared.author)
+        .task(id: Look(access: loadID, beat: hooks?.beat())) {
+            // Looking again under the same access keeps the card, and an opening one, as it is.
+            let isShown = loadID.active && presentation.visible(for: loadID) != nil
+            if !isShown {
+                opening?.cancel()
+                opening = nil
+                presentation.clear()
             }
-            guard !Task.isCancelled else { return }
-            presentation.show(result, for: loadID, current: currentLoadID)
+            guard loadID.active else { return }
+            let settled = await SharedCardPresentation.settle(loadID, current: { currentLoadID }) {
+                if let link = shared.roomLink {
+                    await hooks?.resolveRoom(link) ?? .unavailable(author: nil)
+                } else {
+                    await hooks?.resolve(shared.ref, shared.author) ?? .unavailable(author: shared.author)
+                }
+            }
+            guard let settled else { return }
+            // A moment offline takes nothing away.
+            if isShown, case .failed = settled.state { return }
+            presentation.show(settled.state, for: settled.key, current: currentLoadID)
         }
         .onDisappear {
             opening?.cancel()
@@ -131,7 +159,7 @@ struct SharedContentBubble: View {
             if let excerpt = content.excerpt {
                 Text(excerpt).font(Typeface.caption).lineLimit(2)
             }
-            Text("\(content.status) · Tap to open")
+            Text(content.status)
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
         }
@@ -162,7 +190,7 @@ struct SharedContentBubble: View {
                 OpenedImage(data: data)
                     .scaledToFill()
                     .frame(maxWidth: .infinity)
-                    .frame(height: 110)
+                    .frame(height: Metric.sharedPreview)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     .accessibilityHidden(true)
             }
@@ -189,6 +217,7 @@ struct SharedContentBubble: View {
             Image(systemName: systemImage)
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textSecondary.color)
+                .fixedIcon()
                 .frame(width: Space.s7, height: Space.s7)
                 .neumorphic(.raised, in: Circle())
                 .accessibilityHidden(true)
@@ -212,13 +241,16 @@ struct SharedContentBubble: View {
     private var skeleton: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(width: 120, height: 10)
-            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(height: 90)
-            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(height: 10)
-            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(width: 150, height: 10)
+            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(width: Metric.choiceCell, height: Space.s2)
+            if shared.roomLink == nil {
+                RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(height: Metric.sharedPreview)
+            }
+            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(height: Space.s2)
+            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.textTertiary.color.opacity(0.25)).frame(width: Metric.albumCell, height: Space.s2)
         }
         .padding(Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        .accessibilityLabel("Loading the shared post")
+        .accessibilityElement()
+        .accessibilityLabel("Loading the shared \(shared.roomLink?.kind.noun ?? "post")")
     }
 }

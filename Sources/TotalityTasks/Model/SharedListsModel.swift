@@ -26,6 +26,17 @@ public final class SharedListsModel {
     @ObservationIgnored public var directory: (any ProfileDirectory)?
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var refreshing = false
+    /// Asked to refresh while already refreshing: it goes round once more.
+    @ObservationIgnored private var refreshAgain = false
+    /// How often this device has asked for a copy in each room. A phone nobody can answer stops asking.
+    @ObservationIgnored private var asked: [String: Int] = [:]
+    private static let askLimit = 3
+    /// Counts reads, so one that began earlier never replaces what a later one showed.
+    @ObservationIgnored private var readCount = 0
+    @ObservationIgnored private var shownRead: [String: Int] = [:]
+    /// Rooms with posts from others still to read.
+    @ObservationIgnored private var changed: Set<String> = []
+    @ObservationIgnored private var catchingUp: Task<Void, Never>?
 
     public init(rooms: (any SharedRooms)?, now: @escaping @Sendable () -> Date = { Date() }) {
         self.rooms = rooms
@@ -73,6 +84,7 @@ public final class SharedListsModel {
         guard state.list != nil else { throw SharedRoomError.failed("The shared list hasn’t arrived yet.") }
         if opening {
             own = member.username
+            _ = mayShow(startRead(), of: link.room)
             if let index = lists.firstIndex(where: { $0.room == link.room }) { lists[index] = state }
             else { lists.append(state) }
         }
@@ -83,7 +95,18 @@ public final class SharedListsModel {
 
     /// Reads invites and every shared list's room again.
     public func refresh() async {
-        guard let rooms, !refreshing else { return }
+        if refreshing {
+            refreshAgain = true
+            return
+        }
+        repeat {
+            refreshAgain = false
+            await readAll()
+        } while refreshAgain
+    }
+
+    private func readAll() async {
+        guard let rooms else { return }
         if let reason = rooms.unavailableReason {
             phase = .unavailable(reason)
             return
@@ -97,32 +120,47 @@ public final class SharedListsModel {
             lists = []
             invites = []
             profiles = [:]
+            asked = [:]
+            changed = []
+            shownRead = [:]
             notice = nil
         }
         own = now
         do {
             invites = try await rooms.invites()
-            var loaded: [SharedListState] = []
+            var loaded: [(state: SharedListState, read: Int)] = []
+            let started = readCount
             for room in try await rooms.rooms() {
                 do {
-                    let state = SharedListState.build(room: room, history: try await rooms.history(of: room))
+                    let began = startRead()
+                    let state = try await read(room, rooms: rooms)
                     if state.isClosed {
                         // The owner deleted it for everyone, so it leaves this person's Tasks too.
                         try? await rooms.leave(room)
                         continue
                     }
-                    loaded.append(state)
+                    loaded.append((state, began))
                 } catch SharedRoomError.notEncrypted {
                     // Never shown: the label says end-to-end encrypted, so a room that isn't is left.
                     try? await rooms.leave(room)
                 }
             }
-            lists = loaded.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+            // A list read again while the others loaded stays as it is, and one left meanwhile stays gone.
+            var shown = loaded.compactMap { mayShow($0.read, of: $0.state.room) ? $0.state : list($0.state.room) }
+            // One made or accepted meanwhile wasn't in the rooms this started from.
+            let known = Set(shown.map(\.room))
+            let added = lists.filter { shownRead[$0.room, default: 0] > started && !known.contains($0.room) }
+            shown += added
+            lists = shown.sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
             phase = .ready
             await loadProfiles()
         } catch let error as SharedRoomError {
             if case .unavailable(let reason) = error { phase = .unavailable(reason) } else { show(error) }
         } catch {
+            if error.isStop {
+                if phase == .loading { phase = .idle }
+                return
+            }
             notice = "Shared lists couldn't be read. Pull down to try again."
             if phase == .loading { phase = .ready }
         }
@@ -137,19 +175,95 @@ public final class SharedListsModel {
         profiles.merge(found) { _, new in new }
     }
 
+    private func startRead() -> Int {
+        readCount += 1
+        return readCount
+    }
+
+    /// Whether a read that began as number `read` may be shown: not when a later one already is.
+    private func mayShow(_ read: Int, of room: String) -> Bool {
+        guard shownRead[room, default: 0] <= read else { return false }
+        shownRead[room] = read
+        return true
+    }
+
+    private func forget(_ room: String) {
+        shownRead[room] = .max
+        lists.removeAll { $0.room == room }
+    }
+
+    /// Reads a room, then answers or makes an ask for the list if someone still can't open its first posts.
+    private func read(_ room: String, rooms: any SharedRooms) async throws -> SharedListState {
+        let state = SharedListState.build(room: room, history: try await rooms.history(of: room))
+        guard !state.isClosed, let own else { return state }
+        if state.isComplete, !state.hasGap {
+            asked[room] = nil
+            guard state.member(own)?.role.canEdit == true, !state.waitingForCopy.subtracting([own]).isEmpty else { return state }
+            guard (try? await sendCopy(of: state, rooms: rooms)) != nil else { return state }
+        } else {
+            guard state.hasGap, state.members.contains(where: { $0.username != own && !$0.isInvited }),
+                  !state.waitingForCopy.contains(own), asked[room, default: 0] < Self.askLimit else { return state }
+            asked[room, default: 0] += 1
+            do {
+                try await rooms.post(try SharedPost(kind: .askForCopy).encoded(), to: room)
+            } catch {
+                asked[room, default: 1] -= 1
+                return state
+            }
+        }
+        return SharedListState.build(room: room, history: try await rooms.history(of: room))
+    }
+
+    /// Matrix gives someone asked in later the room's key only from the next post on, never the earlier
+    /// ones, so the whole list goes again for them.
+    private func sendCopy(of state: SharedListState, rooms: any SharedRooms) async throws {
+        for post in try state.snapshotPosts() { try await rooms.post(post, to: state.room) }
+    }
+
+    /// Someone posted in a shared room: if it's one of these lists, it's read again shortly, once for a
+    /// burst of posts.
+    public func posted(in room: String) {
+        guard phase == .ready, list(room) != nil else { return }
+        changed.insert(room)
+        guard catchingUp == nil else { return }
+        catchingUp = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            await self?.catchUp()
+        }
+    }
+
+    private func catchUp() async {
+        let account = own
+        while let room = changed.popFirst(), own == account {
+            let began = startRead()
+            guard let rooms, let state = try? await read(room, rooms: rooms), own == account, mayShow(began, of: room),
+                  let index = lists.firstIndex(where: { $0.room == room }) else { continue }
+            if state.isClosed {
+                try? await rooms.leave(room)
+                forget(room)
+            } else {
+                lists[index] = state
+            }
+        }
+        catchingUp = nil
+    }
+
     private func reload(_ room: String) async {
         guard let rooms else { return }
         do {
-            let state = SharedListState.build(room: room, history: try await rooms.history(of: room))
+            let began = startRead()
+            let state = try await read(room, rooms: rooms)
+            guard mayShow(began, of: room) else { return }
             if let index = lists.firstIndex(where: { $0.room == room }) { lists[index] = state } else { lists.append(state) }
         } catch let error as SharedRoomError {
             show(error)
         } catch {
-            notice = "That list couldn't be read. Pull down to try again."
+            if !error.isStop { notice = "That list couldn't be read. Pull down to try again." }
         }
     }
 
     private func show(_ error: any Error) {
+        if error.isStop { return }
         notice = (error as? SharedRoomError)?.message ?? "That didn't go through. Try again."
     }
 
@@ -179,7 +293,8 @@ public final class SharedListsModel {
         }
         let invitees = people.filter { $0.key != own && $0.value != .owner }
         do {
-            // Nobody is invited until everything is in, so no one joins a half-made list.
+            // Nobody is invited until everything is in, so no one joins a half-made list. They can't open what
+            // came before their invitation, so the list goes once more after it.
             let room = try await rooms.create(inviting: [:])
             var shared = list
             shared.areaID = nil
@@ -196,6 +311,7 @@ public final class SharedListsModel {
                 try await rooms.invite(person, as: role, to: room)
             }
             await reload(room)
+            if !invitees.isEmpty, let state = self.list(room), state.isComplete { try? await sendCopy(of: state, rooms: rooms) }
             return room
         } catch {
             show(error)
@@ -206,10 +322,14 @@ public final class SharedListsModel {
     public func invite(_ username: String, as role: SharedRole, to room: String) async -> Bool {
         let handle = Self.handle(username)
         guard !handle.isEmpty, handle != own else { return false }
-        return await perform(room) { try await $0.invite(handle, as: role, to: room) }
+        return await perform(room) { rooms in
+            try await rooms.invite(handle, as: role, to: room)
+            if let state = self.list(room), state.isComplete { try? await self.sendCopy(of: state, rooms: rooms) }
+        }
     }
 
     public func accept(_ invite: SharedRoomInvite) async {
+        shownRead[invite.room] = nil
         guard await perform(invite.room, { try await $0.accept(invite.room) }) else { return }
         invites.removeAll { $0.room == invite.room }
     }
@@ -232,12 +352,14 @@ public final class SharedListsModel {
 
     /// Leaves a list. The owner must hand it over first, so a list is never left without one.
     public func leave(_ room: String) async -> Bool {
-        if let list = list(room), list.owner?.username == own, list.members.contains(where: { !$0.isInvited && $0.username != own }) {
+        let others = list(room)?.members.filter { !$0.isInvited && $0.username != own } ?? []
+        // Whoever made the list stays an owner after handing it over, so what counts is whether another is there.
+        if isOwner(room), !others.isEmpty, !others.contains(where: { $0.role == .owner }) {
             notice = "Make someone who can edit the owner first, or delete the list for everyone."
             return false
         }
         guard await perform(nil, { try await $0.leave(room) }) else { return false }
-        lists.removeAll { $0.room == room }
+        forget(room)
         return true
     }
 
@@ -247,8 +369,13 @@ public final class SharedListsModel {
             notice = "Only someone who can edit can become the owner."
             return false
         }
-        guard await perform(room, { try await $0.setRole(.owner, for: username, in: room) }) else { return false }
-        return await leave(room)
+        // The server has taken the new owner by the time this returns, whether or not this phone has heard back.
+        guard await perform(nil, { rooms in
+            try await rooms.setRole(.owner, for: username, in: room)
+            try await rooms.leave(room)
+        }) else { return false }
+        forget(room)
+        return true
     }
 
     /// Owner only: everyone's copy goes, then the room is emptied and left.
@@ -264,7 +391,7 @@ public final class SharedListsModel {
             }
             try await rooms.leave(room)
         }
-        if done { lists.removeAll { $0.room == room } }
+        if done { forget(room) }
         return done
     }
 

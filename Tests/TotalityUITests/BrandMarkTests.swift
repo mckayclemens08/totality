@@ -14,7 +14,7 @@ import Testing
 
     @Test("The launch screen never holds anyone longer than about a second and a half")
     func launchLimit() {
-        #expect(LaunchView.limit <= .milliseconds(1500))
+        #expect(LaunchView.limit <= .seconds(1))
         #expect(LaunchView.limit > .zero)
     }
 }

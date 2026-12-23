@@ -13,18 +13,15 @@ public struct AIModelView: View {
 
     public var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        VStack(spacing: 0) {
+            ModuleHeader("Model and privacy", backTitle: "Close", onBack: onDone)
+            .headerPageInsets()
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Where Ask Totality thinks, and who can see what it reads.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-
                     optionCard(
                         title: "On this iPhone",
                         subtitle: "\(model.preferredModel.name) · \(model.preferredModel.sizeLabel) download. Runs offline without Apple Intelligence.",
-                        detail: "Inference runs on this device.",
+                        detail: "Everything stays on this device.",
                         isSelected: true,
                         theme: theme
                     ) {
@@ -47,19 +44,13 @@ public struct AIModelView: View {
                         theme: theme
                     ) { EmptyView() }
                 }
-                .padding(Space.s4)
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s4)
             }
-            .background(Backdrop())
-            .navigationTitle("Model and privacy")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
-            }
+            .topScrollFade()
         }
+        .background(Backdrop().ignoresSafeArea())
+        .presentationBackground { Backdrop() }
         .tint(theme.accent.color)
     }
 
@@ -82,6 +73,7 @@ public struct AIModelView: View {
                         Image(systemName: "checkmark")
                             .font(Typeface.micro.weight(.heavy))
                             .foregroundStyle(theme.accentOn.color)
+                            .fixedIcon()
                             .frame(width: Metric.choiceMark, height: Metric.choiceMark)
                             .background(Circle().fill(theme.accent.color))
                     } else {
@@ -154,7 +146,7 @@ public struct AIModelView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
                 .fixedSize(horizontal: false, vertical: true)
-            downloadButton("Retry download")
+            downloadButton("Try again")
         }
     }
 

@@ -54,6 +54,16 @@ public enum HealthReminders {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 })
     }
 
+    /// The Notifications page changed: a goal switched off doesn't ring tonight. One switched on is planned
+    /// the next time Health looks at the day.
+    @MainActor
+    public static func alertSwitchesChanged(
+        hub: NotificationHub = .shared, backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared
+    ) {
+        let off = NotificationHub.healthGoalKinds.filter { !hub.allows($0) || !hub.preferences.isOn(.health) }
+        backend.removePending(identifiers: off.map { prefix + $0.key })
+    }
+
     /// Soonest eligible Health reminders within the remaining notification slot budget.
     static func eligible(_ planned: [Planned], room: Int, allowed: (String) -> Bool) -> [Planned] {
         guard room > 0 else { return [] }
@@ -77,6 +87,7 @@ public enum HealthReminders {
         let candidates = eligible(planned, room: room) { key in
             NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false
         }
+        await PendingAlertBudget.makeRoom(for: candidates.count, prefix: prefix, backend: backend)
         for item in candidates {
             let id = prefix + item.key
             guard owner == hub.owner, hub.accountRevision == revision, hub.preferences.isOn(.health),
@@ -88,6 +99,8 @@ public enum HealthReminders {
             if hub.preferences.isQuiet(at: item.at) { content.interruptionLevel = .passive }
             else { content.sound = .default }
             content.threadIdentifier = "health.goals"
+            content.subtitle = NotificationWording.subtitle(for: .health)
+            content.categoryIdentifier = PlannedAlert.category(for: [])
             var userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
             userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = revision.uuidString
             content.userInfo = userInfo

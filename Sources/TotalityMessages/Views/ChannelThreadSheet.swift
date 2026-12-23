@@ -10,12 +10,13 @@ struct ThreadDestination: Identifiable {
 
 struct ThreadLabel: View {
     let activity: ThreadActivity
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: Space.s1) {
+        SideBySide(alignment: .center, spacing: Space.s1) {
             Label(activity.label, systemImage: "bubble.left.and.bubble.right")
             if let latest = activity.latest {
-                Text("·")
+                if !typeSize.isAccessibilitySize { Text("·") }
                 if Calendar.current.isDateInToday(latest) {
                     Text(latest, style: .time)
                 } else {
@@ -51,14 +52,10 @@ struct ChannelThreadSheet: View {
                 ChatView(model: focused, messages: messages, onOpenAccount: onOpenAccount, searchEvent: searchEvent, onGone: { dismiss() })
             } else {
                 VStack(spacing: Space.s4) {
-                    HStack {
-                        Text(root == nil ? "Threads" : "Thread").font(Typeface.tileRow.weight(.semibold))
-                        Spacer()
-                        HeaderPill("Close") { dismiss() }
-                    }
+                    ModuleHeader(root == nil ? "Threads" : "Thread", backTitle: "Close", onBack: { dismiss() })
                     if failed {
                         Banner(text: root == nil ? "Couldn’t load threads." : "Couldn’t open thread.")
-                        HeaderPill("Retry") { attempt += 1 }
+                        HeaderPill("Try again") { attempt += 1 }
                     } else if let page, root == nil, channel.loaded {
                         rows(channel.threads(in: page.roots))
                         if page.more != nil {
@@ -73,11 +70,11 @@ struct ChannelThreadSheet: View {
                     }
                     Spacer()
                 }
-                .padding(Space.s4)
+                .headerPageInsets()
                 .foregroundStyle(Theme.current.textPrimary.color)
             }
         }
-        .background(Backdrop())
+        .background(Backdrop().ignoresSafeArea())
         .task(id: attempt) {
             guard !closed else { return }
             failed = false
@@ -110,9 +107,9 @@ struct ChannelThreadSheet: View {
 
     @ViewBuilder private func rows(_ threads: [ChatMessage]) -> some View {
         if threads.isEmpty && page?.more == nil {
-            Label("No threads yet", systemImage: "bubble.left.and.bubble.right").font(Typeface.body)
+            EmptyCard("No threads yet", systemImage: "bubble.left.and.bubble.right")
         } else {
-            ScrollView {
+            PageScroll {
                 LazyVStack(spacing: Space.s3) {
                     ForEach(threads) { message in
                         GlassGroup {

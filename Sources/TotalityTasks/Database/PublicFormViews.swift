@@ -66,11 +66,7 @@ struct PublicFormSheet: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle("Public link")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .sheetHeader("Public link", close: "Done", onClose: { dismiss() })
             .confirmationDialog("Turn off the public link?", isPresented: $confirmingOff, titleVisibility: .visible) {
                 Button("Turn off", role: .destructive) { Task { await turnOff() } }
             } message: {
@@ -129,11 +125,11 @@ struct PublicFormSheet: View {
                 }
             }
             if !unfit.isEmpty { unfitList }
-            if form.accepting {
+            if form.accepting && !questions.isEmpty {
                 HeaderPill(status.accepting ? "Pause" : "Resume", systemImage: status.accepting ? "pause" : "play", expands: true) {
                     Task { await setAccepting(!status.accepting) }
                 }
-            } else if status.accepting {
+            } else if status.accepting && !questions.isEmpty {
                 HeaderPill("Pause", systemImage: "pause", expands: true) { Task { await setAccepting(false) } }
             }
             HeaderPill("Turn off public link", systemImage: "eye.slash", expands: true) { confirmingOff = true }
@@ -200,7 +196,7 @@ struct PublicFormSheet: View {
                     if current.accepting { try await service.pauseForm(form.id) }
                 } else {
                     try await service.updateForm(form.id, title: title, groupName: group, questions: questions,
-                                                 accepting: current.accepting && form.accepting)
+                                                 accepting: current.shouldAccept(formOpen: form.accepting))
                 }
                 status = try await service.form(form.id)
             }

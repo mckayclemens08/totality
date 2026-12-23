@@ -220,7 +220,7 @@ import TotalityUI
         }.padding(Space.s4).padding(.top, Space.s5), name: "tasks-fields.png", to: directory, height: 1000)
 
         // The undo bar.
-        try write(UndoBar(title: "Submit MUN registration", onUndo: {}, onDismiss: {}).padding(Space.s4).padding(.top, Space.s5),
+        try write(UndoBar("Submit MUN registration", onUndo: {}, onDismiss: {}).padding(Space.s4).padding(.top, Space.s5),
                   name: "tasks-undo.png", to: directory, height: 140)
 
         try tiles(model, prefix: "tasks-tile", to: directory)

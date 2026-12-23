@@ -61,47 +61,38 @@ struct NewChannelView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                TextField("Channel name", text: $name)
-                    .textFieldStyle(.plain)
-                    .font(Typeface.body)
-                    .raisedField()
-                    .accessibilityLabel("Channel name")
-                UsernameField(
-                    people: model.people, text: $admins, placeholder: "admins who can post too (optional)",
-                    label: "Admin usernames", multiple: true, followersOnly: true
-                )
-                Text(ChannelInviteRule.line)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    TextField("Channel name", text: $name, prompt: .prompt("Channel name"))
+                        .textFieldStyle(.plain)
+                        .font(Typeface.body)
+                        .raisedField()
+                        .accessibilityLabel("Channel name")
+                    UsernameField(
+                        people: model.people, text: $admins, placeholder: "admins (optional)",
+                        label: "Admin usernames", multiple: true, followersOnly: true
+                    )
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text(ChannelLabels.encrypted)
+                        Text(ChannelLabels.nameNotEncrypted)
+                        Text(ChannelLabels.followersVisible)
+                    }
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                Group {
-                    Text(ChannelLabels.encrypted)
-                    Text(ChannelLabels.nameNotEncrypted)
-                    Text(ChannelLabels.inviteOnly)
-                    Text("Up to \(ChannelLimits.maxMembers) people. \(ChannelLabels.followersVisible)")
-                }
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                if let problem {
-                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                }
-                Spacer()
-            }
-            .padding(Space.s5)
-            .background(Backdrop())
-            .navigationTitle("New channel")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button("Create", action: start)
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let problem {
+                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
+                }
+                .padding(Space.s4)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Backdrop())
+            .sheetHeader("New channel", close: "Cancel", onClose: { onDone(nil) }) {
+                if working {
+                    ProgressView()
+                } else {
+                    HeaderPill("Create", isProminent: true, action: start)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
@@ -142,34 +133,29 @@ struct InviteToChannelView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                UsernameField(
-                    people: model.people, text: $usernames, placeholder: "username, username",
-                    label: "Usernames to invite", multiple: true, autofocus: true, followersOnly: !isGroup
-                )
-                Text(summary)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if let problem {
-                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                }
-                Spacer()
-            }
-            .padding(Space.s5)
-            .background(Backdrop())
-            .navigationTitle(isGroup ? "Add people" : "Invite followers")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button(isGroup ? "Add" : "Invite", action: invite)
-                            .disabled(usernames.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    UsernameField(
+                        people: model.people, text: $usernames, placeholder: "username, username",
+                        label: "Usernames to invite", multiple: true, autofocus: true, followersOnly: !isGroup
+                    )
+                    Text(summary)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    if let problem {
+                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
+                }
+                .padding(Space.s4)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .background(Backdrop())
+            .sheetHeader(isGroup ? "Add people" : "Invite followers", close: "Cancel", onClose: onDone) {
+                if working {
+                    ProgressView()
+                } else {
+                    HeaderPill(isGroup ? "Add" : "Invite", isProminent: true, action: invite)
+                        .disabled(usernames.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }

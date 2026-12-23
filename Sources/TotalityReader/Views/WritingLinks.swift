@@ -28,19 +28,19 @@ struct DocLinkPicker: View {
     var body: some View {
         let theme = Theme.current
         let duplicates = duplicateKeys
+        let shown = self.shown
         NavigationStack {
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
                 if linkable.isEmpty {
                     ReaderMessage(
                         systemImage: "doc.text",
-                        title: "No other docs yet",
-                        detail: "Give another doc a title and it can be linked from here. You can also type [[ and a title, and the doc is made when you follow the link."
+                        title: "No other titled docs yet"
                     )
                 } else {
                     SearchBox("Doc title", text: $query)
-                        .padding(.horizontal, Space.s4)
+                        .padding([.horizontal, .top], Space.s4)
                     if shown.isEmpty {
-                        ReaderMessage(systemImage: "magnifyingglass", title: "No matches", detail: "No doc's title matches that.")
+                        ReaderMessage(systemImage: "magnifyingglass", title: "No matches")
                     } else {
                         List(shown) { doc in
                             let isDuplicate = duplicates.contains(WikiLinks.titleKey(doc.title))
@@ -69,22 +69,16 @@ struct DocLinkPicker: View {
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
                             }
-                            .listRowBackground(Backdrop())
+                            .glassGroupRow(GlassGroupPosition(doc, in: shown))
                         }
+                        .contentMargins(.top, Space.s4, for: .scrollContent)
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
                     }
                 }
             }
-            .padding(.top, Space.s3)
             .background(Backdrop())
-            .navigationTitle("Link to a doc")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+            .sheetHeader("Link to a doc", close: "Cancel", onClose: { dismiss() })
         }
     }
 
@@ -132,13 +126,13 @@ struct BacklinksSheet: View {
                 case .loaded(let links) where links.isEmpty && siblings.isEmpty:
                     ReaderMessage(
                         systemImage: "link",
-                        title: "Nothing links here yet",
-                        detail: "Type [[\(item.displayTitle)]] in another doc, or use Link to a doc in its format bar, and it shows up here."
+                        title: "Nothing links here yet"
                     )
                 case .loaded(let links):
                     List {
                         if !siblings.isEmpty {
-                            Section {
+                            Group {
+                                ListHeading("Same-titled docs")
                                 ForEach(siblings) { sibling in
                                     Button {
                                         model.linkedItem = sibling.id
@@ -153,23 +147,21 @@ struct BacklinksSheet: View {
                                                 .foregroundStyle(theme.textSecondary.color)
                                         }
                                     }
-                                    .listRowBackground(theme.surface.color)
+                                    .glassGroupRow(GlassGroupPosition(sibling, in: siblings))
                                 }
-                            } header: {
-                                Text("Same-titled docs")
-                            } footer: {
-                                Text("Links resolve to a doc in the same folder first, then the newest.")
+                                ListNote("Links resolve to a doc in the same folder first, then the newest.")
                             }
                         }
                         if links.isEmpty {
-                            Section {
+                            Group {
                                 Text("Nothing links to this copy yet.")
                                     .font(Typeface.callout)
                                     .foregroundStyle(theme.textSecondary.color)
-                                    .listRowBackground(Backdrop())
+                                    .bareListRow()
                             }
                         } else {
-                            Section(siblings.isEmpty ? "" : "Linked from") {
+                            Group {
+                                if !siblings.isEmpty { ListHeading("Linked from") }
                                 ForEach(links) { link in
                                     Button {
                                         model.linkedItem = link.item.id
@@ -177,25 +169,19 @@ struct BacklinksSheet: View {
                                     } label: {
                                         BacklinkRow(link: link)
                                     }
-                                    .listRowBackground(Backdrop())
+                                    .glassGroupRow(GlassGroupPosition(link, in: links))
                                 }
                             }
                         }
                     }
+                    .contentMargins(.top, siblings.isEmpty ? (links.isEmpty ? Space.s3 : Space.s4) : 0, for: .scrollContent)
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Linked from")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Tags", systemImage: "number") { showsTags = true }
-                }
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            .sheetHeader("Linked from", close: "Done", onClose: { dismiss() }) {
+                HeaderPill("Tags", systemImage: "number") { showsTags = true }
             }
             .sheet(isPresented: $showsTags) {
                 TagBrowserSheet(model: model, currentItem: item)
@@ -257,17 +243,16 @@ struct TagBrowserSheet: View {
                 case .loaded(let all) where all.isEmpty:
                     ReaderMessage(
                         systemImage: "number",
-                        title: "No tags yet",
-                        detail: "Write #tags inside any doc, such as #draft or #research, and they appear here."
+                        title: "No tags yet"
                     )
                 case .loaded(let all):
                     let shown = filteredTags(all)
                     let active = shown.first { $0.key == selectedTagKey } ?? shown.first
-                    VStack(spacing: Space.s3) {
+                    VStack(spacing: 0) {
                         SearchBox("Filter tags", text: $query)
-                            .padding(.horizontal, Space.s4)
+                            .padding([.horizontal, .top], Space.s4)
                         if shown.isEmpty {
-                            ReaderMessage(systemImage: "magnifyingglass", title: "No matching tags", detail: "Try another tag name.")
+                            ReaderMessage(systemImage: "magnifyingglass", title: "No matching tags")
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: Space.s2) {
@@ -294,6 +279,7 @@ struct TagBrowserSheet: View {
                                 }
                                 .padding(.horizontal, Space.s4)
                                 .padding(.vertical, Space.s1)
+                                .padding(.top, Space.s2)
                             }
                             if let active {
                                 let duplicates = WikiLinks.duplicateTitleKeys(in: active.items)
@@ -330,24 +316,18 @@ struct TagBrowserSheet: View {
                                                 .foregroundStyle(theme.textSecondary.color)
                                         }
                                     }
-                                    .listRowBackground(Backdrop())
+                                    .glassGroupRow(GlassGroupPosition(doc, in: active.items))
                                 }
+                                .contentMargins(.top, Space.s3, for: .scrollContent)
                                 .listStyle(.plain)
                                 .scrollContentBackground(.hidden)
                             }
                         }
                     }
-                    .padding(.top, Space.s3)
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Tags")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .sheetHeader("Tags", close: "Done", onClose: { dismiss() })
         }
         .task {
             do {
@@ -386,7 +366,6 @@ struct VersionHistorySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             Group {
                 switch phase {
@@ -403,42 +382,30 @@ struct VersionHistorySheet: View {
                     ReaderMessage(
                         systemImage: "clock.arrow.circlepath",
                         title: "No earlier versions yet",
-                        detail: "A version is kept each time you stop writing for a moment, and when you close the doc. They're sealed, and stay on this device."
+                        detail: "Versions are sealed, and stay on this device."
                     )
                 case .loaded(let versions):
                     List {
-                        Section {
-                            ForEach(versions) { version in
-                                NavigationLink {
-                                    VersionView(item: item, version: version, model: model) {
-                                        await onRestored()
-                                        dismiss()
-                                    }
-                                } label: {
-                                    VersionRow(version: version, current: item)
+                        ForEach(versions) { version in
+                            NavigationLink {
+                                VersionView(item: item, version: version, model: model) {
+                                    await onRestored()
+                                    dismiss()
                                 }
-                                .listRowBackground(theme.surface.color)
+                            } label: {
+                                VersionRow(version: version, current: item)
                             }
-                        } footer: {
-                            Text("Versions are sealed and kept on this device. Recent ones are all here. Further back, fewer are kept.")
+                            .glassGroupRow(GlassGroupPosition(version, in: versions))
                         }
+                        ListNote("Versions are sealed and kept on this device. Recent ones are all here. Further back, fewer are kept.")
                     }
-                    #if os(iOS)
-                    .listStyle(.insetGrouped)
-                    #else
-                    .listStyle(.inset)
-                    #endif
+                    .contentMargins(.top, Space.s4, for: .scrollContent)
+                    .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Version history")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .sheetHeader("Version history", close: "Done", onClose: { dismiss() })
         }
         .task {
             do {
@@ -529,12 +496,9 @@ private struct VersionView: View {
             }
         }
         .background(Backdrop())
-        .navigationTitle(version.savedAt.formatted(date: .abbreviated, time: .shortened))
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Restore") { confirming = true }
-                    .disabled(text == nil || restoring)
-            }
+        .pushedHeader(version.savedAt.formatted(date: .abbreviated, time: .shortened)) {
+            HeaderPill("Restore", isProminent: true) { confirming = true }
+                .disabled(text == nil || restoring)
         }
         .confirmationDialog("Restore this version?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Restore") {

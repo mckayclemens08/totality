@@ -41,10 +41,7 @@ public struct NotificationsSettingsView: View {
                 }
 
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    Text("Alerts by module")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityAddTraits(.isHeader)
+                    SectionLabel("Alerts by module")
                     ForEach(modules, id: \.self) { module in
                         moduleCard(module)
                     }
@@ -52,9 +49,7 @@ public struct NotificationsSettingsView: View {
 
                 if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
                     VStack(alignment: .leading, spacing: Space.s3) {
-                        Text("Calendar reminder defaults")
-                            .font(Typeface.headline)
-                            .accessibilityAddTraits(.isHeader)
+                        SectionLabel("Calendar reminder defaults")
                         calendarDefaults
                     }
                 }
@@ -98,7 +93,7 @@ public struct NotificationsSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .navigationTitle("Notifications")
+        .pushedHeader("Notifications")
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -158,7 +153,7 @@ public struct NotificationsSettingsView: View {
         let theme = Theme.current
         defaultAlerts("Default alerts \u{B7} timed events", list: $hub.preferences.calendarAlerts.timed, allDay: false)
         defaultAlerts("Default alerts \u{B7} all-day events", list: $hub.preferences.calendarAlerts.allDay, allDay: true)
-        group("All-day alerts") {
+        group("All-day alerts", isPart: true) {
             DateTimeField("All-day alerts ring at", selection: allDayTime, displayedComponents: .hourAndMinute)
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
@@ -188,7 +183,7 @@ public struct NotificationsSettingsView: View {
     private func defaultAlerts(_ title: String, list: Binding<[Int]>, allDay: Bool) -> some View {
         let theme = Theme.current
         let hour = AlertOffset.clock(hub.preferences.calendarAlerts.allDayMinute)
-        return group(title) {
+        return group(title, isPart: true) {
             if list.wrappedValue.isEmpty {
                 VStack(alignment: .leading, spacing: Space.hairline * 2) {
                     Text("None")
@@ -203,7 +198,7 @@ public struct NotificationsSettingsView: View {
                 .frame(minHeight: Metric.headerButton, alignment: .leading)
             }
             ForEach(AlertOffset.sorted(list.wrappedValue), id: \.self) { minutes in
-                HStack {
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: Space.hairline * 2) {
                         Text(AlertOffset.name(minutes, allDay: allDay))
                             .font(Typeface.body)
@@ -257,7 +252,7 @@ public struct NotificationsSettingsView: View {
                 .foregroundStyle(theme.textSecondary.color)
             Group {
                 if permission == .notDetermined {
-                    Button("Allow notifications") {
+                    HeaderPill("Allow notifications", isProminent: true) {
                         Task {
                             await hub.askPermission()
                             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
@@ -266,13 +261,10 @@ public struct NotificationsSettingsView: View {
                     }
                 } else {
                     #if canImport(UIKit)
-                    Button("Open Settings", action: openSystemSettings)
+                    HeaderPill("Open Settings", action: openSystemSettings)
                     #endif
                 }
             }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accent.color)
-            .frame(minHeight: Metric.headerButton)
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -287,13 +279,16 @@ public struct NotificationsSettingsView: View {
     }
     #endif
 
-    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title)
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .padding(.horizontal, Space.s1)
-                .accessibilityAddTraits(.isHeader)
+    private func group<Content: View>(_ title: String, isPart: Bool = false, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            if isPart {
+                Text(title)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                SectionLabel(title)
+            }
             VStack(alignment: .leading, spacing: 0) { content() }
                 .padding(.vertical, Space.s1)
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
@@ -307,7 +302,7 @@ public struct NotificationsSettingsView: View {
                 Text(title)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                if let detail {
+                if let detail, !detail.isEmpty {
                     Text(detail)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)

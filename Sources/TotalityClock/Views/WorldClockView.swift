@@ -13,7 +13,7 @@ struct WorldClockView: View {
             ClockRowScroll(request: requestedRow) {
                 VStack(spacing: Space.s3) {
                     if cities.isEmpty {
-                        ClockEmpty(title: "No cities yet", detail: "Add a city to see its time.", button: "Add a city") { adding = true }
+                        ClockEmpty(title: "No cities yet", button: "Add a city") { adding = true }
                     }
                     ForEach(cities) { city in
                         CityRow(city: city, now: context.date, calendar: model.calendar, isSelected: requestedRow?.row == city.id)
@@ -37,15 +37,14 @@ struct WorldClockView: View {
                             }
                     }
                     if !cities.isEmpty {
-                        ClockNote(systemImage: "lock", text: "Your cities are encrypted on this iPhone before they sync. Daylight saving comes from the iPhone's own time zone data.")
-                            .padding(.horizontal, Space.s2)
+                        ClockNote(systemImage: "lock", text: "Your cities are encrypted on this iPhone before they sync.")
                     }
                 }
                 .padding(Space.s4)
-                .padding(.bottom, Metric.addButton + Space.s5)
+                .padding(.bottom, cities.isEmpty ? Space.s4 : Metric.addButton + Space.s5)
             }
         }
-        .addButton("Add a city") { adding = true }
+        .addButton("Add a city", isShown: !cities.isEmpty) { adding = true }
         .sheet(isPresented: $adding) {
             CityPicker { choice in
                 adding = false
@@ -83,15 +82,7 @@ private struct CityRow: View {
             }
             .foregroundStyle(theme.textPrimary.color)
         }
-        .padding(.horizontal, Space.s2)
-        .padding(.vertical, Space.s3)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.textPrimary.color.opacity(0.08))
-                .frame(height: Space.hairline)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
-        }
+        .itemCard()
         .selectionWash(isSelected, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -105,11 +96,12 @@ struct CityPicker: View {
 
     var body: some View {
         let theme = Theme.current
+        let found = CityList.search(query)
         NavigationStack {
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
                 SearchBox("City or region", text: $query)
-                    .padding(.horizontal, Space.s4)
-                List(CityList.search(query)) { choice in
+                    .padding([.horizontal, .top], Space.s4)
+                List(found) { choice in
                     Button {
                         onDone(choice)
                     } label: {
@@ -118,20 +110,14 @@ struct CityPicker: View {
                             Text(choice.region).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         }
                     }
-                    .listRowBackground(Backdrop())
+                    .glassGroupRow(GlassGroupPosition(choice, in: found))
                 }
+                .contentMargins(.top, Space.s4, for: .scrollContent)
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
-            .padding(.top, Space.s2)
             .background(Backdrop())
-            .navigationTitle("Add a city")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-            }
+            .sheetHeader("Add a city", close: "Cancel", onClose: { onDone(nil) })
         }
         .tint(theme.accent.color)
     }

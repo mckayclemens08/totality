@@ -74,7 +74,7 @@ extension SocialModel {
         if let post = try await server.post(ref.id), post.audience == .everyone {
             found = post
         } else if let privatePosts {
-            let following = Set(try await server.followed(by: viewer).map { $0.lowercased() })
+            let following = Set(try await everyoneFollowed(by: viewer).map { $0.username.lowercased() })
             found = try await privatePosts.sharedPost(ref.id, author: author, viewer: viewer, following: following) { owner in
                 let friends = try await server.friends()
                 return friends.contains { $0.lowercased() == owner }

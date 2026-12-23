@@ -16,6 +16,10 @@ public struct PlacesSheet: View {
     @State private var searchProblem: String?
     @State private var searching = false
 
+    #if os(iOS)
+    @State private var editMode = EditMode.inactive
+    #endif
+
     public init(model: WeatherModel, onPick: ((UUID) -> Void)? = nil, onDone: @escaping () -> Void) {
         self.model = model
         self.onPick = onPick
@@ -29,25 +33,24 @@ public struct PlacesSheet: View {
                 if onPick != nil {
                     Section {
                         if model.phase == .loading {
-                            ProgressView("Loading places…").listRowBackground(Color.clear)
+                            ProgressView("Loading places…").bareListRow()
                         } else if model.places.isEmpty {
                             Text(model.phase == .failed ? "Saved places couldn’t open." : "No saved places")
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .bareListRow()
                         } else {
                             placeRows
                         }
                     }
                 } else {
                     Section {
-                        SearchBox("Search for a city", text: $query)
+                        SearchBox("Search for a city", text: $query).padding(.bottom, Space.s3).bareListRow()
                         if let searchProblem {
                             Text(searchProblem)
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.danger.color)
-                                .listRowBackground(Color.clear)
+                                .bareListRow()
                         }
                         ForEach(found) { place in
                             Button {
@@ -58,16 +61,14 @@ public struct PlacesSheet: View {
                                 PlaceRow(name: place.name, detail: place.region, systemImage: "plus.circle")
                             }
                             .buttonStyle(SoftPress())
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .glassGroupRow(GlassGroupPosition(place, in: found))
                         }
                     }
                     if query.isEmpty {
                         Section {
                             if model.usesLocation {
                                 PlaceRow(name: "Current location", detail: model.forecasts[ForecastCache.here]?.name, systemImage: "location.fill")
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
+                                    .glassGroupRow(model.places.isEmpty ? .only : .first)
                                     .swipeActions {
                                         Button("Stop using location") { model.stopUsingLocation() }
                                     }
@@ -78,8 +79,7 @@ public struct PlacesSheet: View {
                                     PlaceRow(name: "Use my location", detail: "Asked only while you use the app", systemImage: "location")
                                 }
                                 .buttonStyle(SoftPress())
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .glassGroupRow(model.places.isEmpty ? .only : .first)
                             }
                             placeRows
                                 .onMove { from, to in Task { await model.move(fromOffsets: from, toOffset: to) } }
@@ -91,21 +91,26 @@ public struct PlacesSheet: View {
                             Text("Your places are end-to-end encrypted and follow you to your other devices.")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
+                                .bareListRow()
                         }
                     }
                 }
             }
+            .contentMargins(.top, Space.s3, for: .scrollContent)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle(onPick == nil ? "Places" : "Choose a place")
-            .toolbar {
+            #if os(iOS)
+            .environment(\.editMode, $editMode)
+            #endif
+            .sheetHeader(onPick == nil ? "Places" : "Choose a place", close: "Done", onClose: onDone) {
                 #if os(iOS)
-                if onPick == nil { ToolbarItem(placement: .topBarLeading) { EditButton() } }
+                if onPick == nil, model.places.count > 1 {
+                    HeaderPill(editMode == .active ? "Done" : "Edit") {
+                        withMotion(Motion.snappy) { editMode = editMode == .active ? .inactive : .active }
+                    }
+                }
                 #endif
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
             }
             .task(id: query) { if onPick == nil { await search() } }
         }
@@ -124,9 +129,15 @@ public struct PlacesSheet: View {
                 PlaceRow(name: place.name, detail: summary(place), systemImage: nil)
             }
             .buttonStyle(SoftPress())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
+            .glassGroupRow(position(of: place))
         }
+    }
+
+    /// The location row above the places, when it shows, is the card's first row.
+    private func position(of place: WeatherPlace) -> GlassGroupPosition {
+        let hasLocationRow = onPick == nil && query.isEmpty && (model.usesLocation || model.locationAccess != .denied)
+        let index = model.places.firstIndex { $0.id == place.id } ?? 0
+        return GlassGroupPosition(index: index + (hasLocationRow ? 1 : 0), count: model.places.count + (hasLocationRow ? 1 : 0))
     }
 
     private func summary(_ place: WeatherPlace) -> String {
@@ -168,6 +179,7 @@ struct PlaceRow: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .foregroundStyle(theme.accent.color)
+                    .font(Typeface.body).fixedIcon()
                     .frame(width: Space.s5)
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -182,7 +194,7 @@ struct PlaceRow: View {
             }
             Spacer(minLength: 0)
         }
-        .itemCard()
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 }
@@ -197,36 +209,26 @@ struct WeatherSettingsSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Temperature")
-                            .font(Typeface.tileLabel)
-                            .foregroundStyle(theme.textSecondary.color)
-                        FilterPills(WeatherUnits.Temperature.allCases, selection: $model.units.temperature) { $0.symbol }
-                        Text("Wind")
-                            .font(Typeface.tileLabel)
-                            .foregroundStyle(theme.textSecondary.color)
-                        FilterPills(WeatherUnits.Speed.allCases, selection: $model.units.speed) { $0.symbol }
+                    GlassGroup {
+                        VStack(spacing: Space.s2) {
+                            ChoiceRow("Temperature", WeatherUnits.Temperature.allCases, selection: $model.units.temperature) { $0.symbol }
+                            ChoiceRow("Wind", WeatherUnits.Speed.allCases, selection: $model.units.speed) { $0.symbol }
+                        }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Toggle("Severe weather alerts", isOn: Binding(get: { model.alertsOn }, set: { on in Task { await model.setAlerts(on) } }))
                             .font(Typeface.body)
                             .tint(theme.accent.color)
                             .raisedField()
-                        Text("When Weather refreshes on this iPhone and finds a new severe or extreme alert for one of your places, it lets you know. It's made on the iPhone, so no server learns your places. Alerts come from the National Weather Service, in the US only.")
+                        Text("From the National Weather Service, in the US only. Your iPhone checks for them itself, so Totality’s server never learns your places.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    Text("Units start from your region and stay on this iPhone.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Weather settings")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader("Weather settings", close: "Done", onClose: onDone)
         }
     }
 }
@@ -250,7 +252,7 @@ struct DaySheet: View {
                             .font(Typeface.title)
                             .foregroundStyle(theme.accent.color)
                         VStack(alignment: .leading, spacing: 0) {
-                            Text(day.condition.name)
+                            Text("\(day.condition.name) in \(place)")
                                 .font(Typeface.headline)
                                 .foregroundStyle(theme.textPrimary.color)
                             Text("H \(units.temp(day.high))  L \(units.temp(day.low))\(day.chance >= 10 ? " · \(Int(day.chance.rounded()))% chance of rain or snow" : "")")
@@ -273,6 +275,7 @@ struct DaySheet: View {
                                         .frame(width: Space.s7, alignment: .leading)
                                     Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
                                         .foregroundStyle(hour.condition.isWet ? theme.accent.color : theme.textSecondary.color)
+                                        .font(Typeface.body).fixedIcon()
                                         .frame(width: Space.s5)
                                     Text(hour.condition.name)
                                         .font(Typeface.callout)
@@ -304,13 +307,7 @@ struct DaySheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("\(place), \(WeatherClock.longDay(day.date, in: zone))")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader(WeatherClock.sheetDay(day.date, in: zone), close: "Done", onClose: onDone)
         }
     }
 }
@@ -345,13 +342,7 @@ struct AlertSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Backdrop())
-            .navigationTitle(alert.event)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader(alert.event, close: "Done", onClose: onDone)
         }
     }
 }
@@ -380,6 +371,18 @@ struct PlacesMapSheet: View {
         return pins
     }
 
+    #if canImport(MapKit)
+    /// One place alone would open at street level, so it opens at about the size of a county. Several fit
+    /// themselves.
+    private var startingView: MapCameraPosition {
+        guard pins.count == 1, let pin = pins.first else { return .automatic }
+        return .region(MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude),
+            latitudinalMeters: 80_000, longitudinalMeters: 80_000
+        ))
+    }
+    #endif
+
     private func label(_ key: String) -> String {
         model.forecasts[key].map { model.units.temp($0.forecast.now.temperature) } ?? "–"
     }
@@ -389,15 +392,14 @@ struct PlacesMapSheet: View {
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s3) {
                 if pins.isEmpty {
-                    Text("Add a place or turn on your current location to see a forecast.")
-                        .foregroundStyle(theme.textSecondary.color)
+                    EmptyCard("No places yet", systemImage: "mappin.and.ellipse")
                 }
                 ForEach(pins) { pin in
                     Button {
                         model.selected = pin.key
                         onDone()
                     } label: {
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             Text(pin.name)
                             Spacer(minLength: Space.s2)
                             Text(pin.label).monospacedDigit()
@@ -419,7 +421,7 @@ struct PlacesMapSheet: View {
             Group {
                 #if canImport(MapKit)
                 if showsMap, !pins.isEmpty {
-                    Map {
+                    Map(initialPosition: startingView) {
                         ForEach(pins) { pin in
                             Annotation(pin.name, coordinate: CLLocationCoordinate2D(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)) {
                                 Button {
@@ -451,19 +453,15 @@ struct PlacesMapSheet: View {
                 if !pins.isEmpty {
                     FilterPills([true, false], selection: $showsMap) { $0 ? "Map" : "Places" }
                     .accessibilityLabel("Forecast view")
-                    .padding(Space.s1)
+                    .padding(.horizontal, Space.s4)
+                    // The pills add the rest of the usual gap themselves.
+                    .padding(.top, Space.s2)
                     .background(Backdrop())
                 }
             }
             #endif
             .background(Backdrop())
-            .navigationTitle("Forecast places")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader("Forecast places", close: "Done", onClose: onDone)
         }
     }
 }

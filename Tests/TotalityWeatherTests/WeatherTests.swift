@@ -408,6 +408,28 @@ import TotalityCore
         #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 pm"])
     }
 
+    @Test func aPhoneThatCannotFindItselfSaysSo() async throws {
+        let location = FakeLocation(access: .allowed)
+        let model = try model(location: location)
+        await model.load()
+        await model.refresher.refresh(.pulled)
+        #expect(model.current?.isHere == true && model.problemLine == WeatherModel.noLocationLine)
+        location.spot = provo.coordinate
+        await model.refresher.refresh(.pulled)
+        #expect(model.problemLine == nil && model.current.flatMap(model.forecast) != nil)
+    }
+
+    /// Turning location off reaches a refresh that's already looking.
+    @Test func turningLocationOffStopsARefreshUnderWay() async throws {
+        let source = FakeSource(forecast: sampleForecast())
+        let location = FakeLocation(access: .allowed, spot: provo.coordinate)
+        let model = try model(location: location, source: source)
+        location.whileNaming = { model.stopUsingLocation() }
+        await model.load()
+        await model.refresher.refresh(.pulled)
+        #expect(source.asked.isEmpty && model.shown.isEmpty && model.calendarLocation.coordinate == nil)
+    }
+
     @Test func currentLocationAndSavedCityShareOneForecast() async throws {
         let source = FakeSource(forecast: sampleForecast())
         let location = FakeLocation(access: .allowed, spot: Coordinate(latitude: 40.25, longitude: -111.65))

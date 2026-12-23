@@ -53,7 +53,7 @@ public struct ReaderHomeTile: View {
     private var small: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TileHeader(model.homeIsListening ? "Listening" : "Reader", systemImage: "book", isTinted: true)
+            TileHeader(model.homeIsListening ? "Listening" : "Reader", systemImage: "book", isTinted: model.homeIsListening)
             if let front = model.frontOfShelf {
                 HStack(alignment: .top, spacing: Metric.tileItemGap) {
                     ShelfMark(entry: front, model: model, width: Space.s7 - Space.s1)
@@ -85,7 +85,7 @@ public struct ReaderHomeTile: View {
     private var medium: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
-            TileHeader(header, systemImage: "book", isTinted: true)
+            TileHeader(header, systemImage: "book", isTinted: model.homeIsListening)
             if let front = model.frontOfShelf {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(front.title)
@@ -115,7 +115,7 @@ public struct ReaderHomeTile: View {
         // One recent list, Drive folders included, so the rows run to the bottom edge.
         let rest = Array(model.homeList(depth: Self.mostRows + 1).filter { $0.id != front?.id }.prefix(Self.mostRows))
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TileHeader(header, systemImage: "book", isTinted: true)
+            TileHeader(header, systemImage: "book", isTinted: model.homeIsListening)
             if let front {
                 HStack(alignment: .top, spacing: Space.s3) {
                     ShelfMark(entry: front, model: model, width: Space.s8 + Space.s4 + Space.s1)
@@ -219,12 +219,12 @@ private struct ListenBars: View {
     var body: some View {
         let theme = Theme.current
         let heard = Int((min(max(progress, 0), 1) * Double(Self.heights.count)).rounded())
-        HStack(spacing: Space.s1 - 1) {
+        HStack(spacing: Space.s1 - Space.hairline) {
             ForEach(Array(Self.heights.enumerated()), id: \.offset) { index, height in
                 Capsule()
                     .fill(theme.accent.color)
                     .opacity(index < heard ? 1 : Self.unheard)
-                    .frame(width: Space.s1 - 1, height: height * Space.s1 / 4)
+                    .frame(width: Space.s1 - Space.hairline, height: height * Space.s1 / 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -261,6 +261,7 @@ private struct ReaderTileListen: View {
                 Image(systemName: playing ? "pause.fill" : "play.fill")
                     .font(Typeface.caption.weight(.bold))
                     .foregroundStyle(theme.accentOn.color)
+                    .fixedIcon()
                     .frame(width: diameter, height: diameter)
                     .background(Circle().fill(theme.accent.color))
                 if showsLabel {

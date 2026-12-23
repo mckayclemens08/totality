@@ -37,7 +37,7 @@ public struct StorageQuota: Codable, Equatable, Sendable {
     }
 
     public static func bytes(_ count: Int) -> String {
-        Int64(count).formatted(ByteCountFormatStyle(style: .file))
+        Int64(count).formatted(ByteCountFormatStyle(style: .file, spellsOutZero: false))
     }
 }
 

@@ -97,14 +97,14 @@ public final class SyncModel {
     public var summary: String? {
         guard isAvailable else { return nil }
         if status == .syncing { return "Syncing." }
-        var text = lastSynced.map { "Last synced \($0.formatted(.relative(presentation: .named)))." } ?? "This device hasn't finished a sync yet."
+        var text = lastSynced.map { "Last synced \($0.ago())." } ?? "This device hasn't finished a sync yet."
         if status == .failed, (lastReport?.failed ?? 0) == 0 {
             text += " The last sync didn't finish. Your content is safe here, and it will try again."
         }
         if let lastReport {
             if lastReport.failed > 0 {
                 if let lastRun, lastRun != lastSynced {
-                    text += " Last tried \(lastRun.formatted(.relative(presentation: .named)))."
+                    text += " Last tried \(lastRun.ago())."
                 }
                 let items = lastReport.failed == 1 ? "1 item" : "\(lastReport.failed) items"
                 text += " \(items) didn't sync. They're safe here and will be tried again."

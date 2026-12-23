@@ -10,6 +10,9 @@ extension MessagesModel: RoomMuting {
         if muteAccount == account { mutedChats = store.all }
     }
 
+    /// Chats silenced by a group's own switch rather than one by one.
+    var chatsMutedByGroup: Set<String> { Set(muteStore.map { Array($0.origins.keys) } ?? []) }
+
     public func isRoomMuted(_ room: String) -> Bool { mutedChats.contains(room) }
 
     public func setRoomMuted(_ room: String, muted: Bool) async {

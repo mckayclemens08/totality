@@ -7,6 +7,7 @@ import ContactsUI
 
 /// One person in the list: face, name and the quiet line, as on the canvas.
 struct ContactRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let card: ContactCard
     let summary: (text: String, isLink: Bool)
 
@@ -18,12 +19,12 @@ struct ContactRow: View {
                 Text(card.shownName)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 if !summary.text.isEmpty {
                     Text(summary.text)
                         .font(Typeface.caption.weight(summary.isLink ? .semibold : .regular))
                         .foregroundStyle(summary.isLink ? theme.accent.color : theme.textSecondary.color)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -194,9 +195,10 @@ struct NoticeLine: View {
                 Image(systemName: "xmark")
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6, height: Space.s6)
             }
-            .buttonStyle(SoftPress())
+            .buttonStyle(TextPress())
             .accessibilityLabel("Dismiss")
         }
     }
@@ -206,10 +208,11 @@ struct NoticeLine: View {
 /// ciphertext (rule 5).
 struct PrivacyLine: View {
     var body: some View {
-        Label("Your contacts are end-to-end encrypted. Your call history is sealed on this iPhone and never uploaded.", systemImage: "lock")
+        Label("Your contacts are end-to-end encrypted. Your call history is encrypted on this iPhone and never uploaded.", systemImage: "lock")
+            .labelStyle(.snug)
             .font(Typeface.micro)
             .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s2)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -3,6 +3,14 @@ import Testing
 @testable import TotalityCore
 
 struct PublishingTests {
+    @Test func restoringQuestionsOnlyReopensAnAutomaticPause() {
+        let manual = PublicFormStatus(slug: "club/rsvp", accepting: false, mine: true, waiting: 0)
+        let automatic = PublicFormStatus(slug: "club/rsvp", accepting: false, mine: true, waiting: 0, pausedForQuestions: true)
+        #expect(!manual.shouldAccept(formOpen: true))
+        #expect(automatic.shouldAccept(formOpen: true))
+        #expect(!automatic.shouldAccept(formOpen: false))
+    }
+
     @Test func slugsFollowTheServerRule() {
         #expect(Publishing.slug(group: "Kiln Club", name: "Field notes: Week 2!") == "kiln-club/field-notes-week-2")
         #expect(Publishing.slug(group: "Café Øresund", name: "Été") == "cafe-resund/ete")

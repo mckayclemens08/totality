@@ -7,7 +7,6 @@ import TotalityUI
 public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
-    @State private var answering = false
     @State private var joiningWithLink = false
     @State private var incomingLinkInput: String?
     @State private var explaining: String?
@@ -87,7 +86,7 @@ public struct GroupPillRow: View {
                 }
                 if !model.invites.isEmpty {
                     FilterPill(model.invites.count == 1 ? "1 invite" : "\(model.invites.count) invites", isSelected: false) {
-                        answering = true
+                        model.answeringInvites = true
                     }
                 }
                 switch model.phase {
@@ -122,14 +121,15 @@ public struct GroupPillRow: View {
                 }
                 .accessibilityLabel("Add group")
             }
-            .padding(Space.s2)
+            // Room for the pills' shadows above and below only, so the first one starts where the tiles do.
+            .padding(.vertical, Space.s2)
         }
         .scrollClipDisabled()
         // Names, channels, unread counts and invites change in rooms Home doesn't watch one by one, so it
-        // looks again every half minute while it's showing.
+        // looks again every minute while it's showing.
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: AppRefresh.every)
                 if !Task.isCancelled, model.phase != .loading { await model.load() }
             }
         }
@@ -139,9 +139,13 @@ public struct GroupPillRow: View {
         } message: {
             Text(explaining ?? "")
         }
-        .sheet(isPresented: $answering) {
-            GroupInvitesView(model: model) { answering = false }
-                .presentationDetents([.medium, .large])
+        .sheet(isPresented: Binding(get: { model.answeringInvites }, set: { model.answeringInvites = $0 })) {
+            GroupInvitesView(model: model) { model.answeringInvites = false }
+                .halfSheet()
+                // Answering the last one closes the sheet.
+                .onChange(of: model.invites.isEmpty && model.joining == nil) { _, answered in
+                    if answered { model.answeringInvites = false }
+                }
         }
         .onChange(of: model.groups.map(\.room)) { _, rooms in
             // A group you left or were removed from goes back to Home.
@@ -185,9 +189,9 @@ struct GroupInvitesView: View {
                             let linkInvite = model.verifiedLinkInvites[invite]
                             let verifiedRole = model.inviteRoles[invite]
                             let partial = model.pendingChannels.contains(invite)
-                            let verified = verifiedRole != nil || linkInvite != nil
+                            let verified = model.confirmedInvites.contains(invite)
                             let failed = partial || model.failedJoins.contains(invite) || !verified
-                            VStack(spacing: Space.s3) {
+                            VStack(alignment: .leading, spacing: Space.s3) {
                                 if let linkInvite {
                                     Text("You're invited to \(linkInvite.groupName).")
                                         .font(Typeface.headline)
@@ -196,8 +200,8 @@ struct GroupInvitesView: View {
                                         Text("@\(sender)").font(Typeface.callout)
                                     }
                                     Text(invite.room).font(Typeface.caption).textSelection(.enabled)
-                                } else if let handle = invite.inviter, let role = verifiedRole {
-                                    Text("@\(handle) invited you · \(role.name)")
+                                } else if let handle = invite.inviter {
+                                    Text("@\(handle) invited you" + (verifiedRole.map { " · \($0.name)" } ?? ""))
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
                                 }
@@ -226,7 +230,7 @@ struct GroupInvitesView: View {
                                     }
                                 }
                             }
-                            .multilineTextAlignment(.center)
+                            .multilineTextAlignment(.leading)
                             .disabled(model.isWorking || model.refreshing)
                             .itemCard()
                         }
@@ -235,11 +239,7 @@ struct GroupInvitesView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Group invites")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) } }
+            .sheetHeader("Group invites", close: "Done", onClose: onDone)
         }
     }
 }

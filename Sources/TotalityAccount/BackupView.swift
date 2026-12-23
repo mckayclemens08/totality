@@ -31,8 +31,7 @@ struct BackupView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Backdrop())
-        .navigationTitle("Recovery key")
-        .navigationBarBackButtonHidden(model.phase == .working)
+        .pushedHeader("Recovery key", isBackDisabled: model.phase == .working)
         .interactiveDismissDisabled(isMidCeremony)
         .task { await model.load() }
         .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil; copyFailed = false }
@@ -75,15 +74,14 @@ struct BackupView: View {
         case .showingKey(let key):
             AccountDetail(text: "Save this now, in a password manager and on paper. Don't rely on a screenshot or your Notes.")
             VStack(alignment: .leading, spacing: Space.s2) {
-                AccountSectionLabel("Recovery key")
+                SectionLabel("Recovery key")
                 Text(key)
                     .font(Typeface.code)
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .opacity(keyOpacity)
             }
             .itemCard()
-            Button("Copy for 2 minutes") { copyFailed = !RecoveryKeyClipboard.copy(key) }
-                .font(Typeface.callout)
+            HeaderPill("Copy for 2 minutes", expands: true) { copyFailed = !RecoveryKeyClipboard.copy(key) }
             if copyFailed {
                 Text("Couldn't copy your recovery key securely.")
                     .font(Typeface.caption)
@@ -91,14 +89,12 @@ struct BackupView: View {
             }
             warning
             AccountButton(title: "I've saved it", isWorking: false) { model.continueToConfirm() }
-            Button("Cancel") { model.cancel() }
-                .font(Typeface.callout)
+            HeaderPill("Cancel", expands: true) { model.cancel() }
         case .confirmingKey:
             AccountDetail(text: "Enter your recovery key to prove you saved it. Nothing is stored until this matches.")
             keyField
             AccountButton(title: "Finish", isWorking: false) { Task { await model.confirm(typed) } }
-            Button("Show the key again") { model.showKeyAgain() }
-                .font(Typeface.callout)
+            HeaderPill("Show the key again", expands: true) { model.showKeyAgain() }
         case .working:
             ProgressView("Working. Keep Totality open.")
                 .font(Typeface.callout)
@@ -114,8 +110,7 @@ struct BackupView: View {
             AccountDetail(text: "This device already has encrypted content on it. Is it yours?")
             AccountDetail(text: "If it's someone else's, say no and sign in with their account instead. It's tied to this account only when you finish setting up.")
             AccountButton(title: "Yes, it's mine", isWorking: false) { Task { await model.confirmOwnership() } }
-            Button("No, it isn't") { model.declineOwnership() }
-                .font(Typeface.callout)
+            HeaderPill("No, it isn't", expands: true) { model.declineOwnership() }
         case .otherAccount:
             AccountDetail(text: "The encrypted content on this device belongs to a different account, so a recovery key can't be set up here. Sign in with that account to manage it.")
             if model.canProveOwnership {
@@ -131,7 +126,7 @@ struct BackupView: View {
                 AccountDetail(text: "Last backup · \(date.formatted(date: .abbreviated, time: .shortened))")
             }
             if !copies.matrix || !copies.supabase {
-                AccountButton(title: "Retry backup", isWorking: false) { Task { await model.load() } }
+                AccountButton(title: "Try the backup again", isWorking: false) { Task { await model.load() } }
             }
             if verifying {
                 keyField
@@ -140,10 +135,9 @@ struct BackupView: View {
                     typed = ""
                     verifying = verified != true
                 }
-                Button("Cancel") { typed = ""; verifying = false; verified = nil }
+                HeaderPill("Cancel", expands: true) { typed = ""; verifying = false; verified = nil }
             } else {
-                Button("Verify backup") { verified = nil; verifying = true }
-                    .font(Typeface.callout)
+                HeaderPill("Verify backup", expands: true) { verified = nil; verifying = true }
             }
             if let verified {
                 AccountDetail(text: verified ? "Backup verified." : "That key couldn’t open this backup.")
@@ -157,8 +151,7 @@ struct BackupView: View {
 
     @ViewBuilder private var releaseButton: some View {
         if model.canRelease {
-            Button("This content isn't mine") { Task { await model.release() } }
-                .font(Typeface.callout)
+            HeaderPill("This content isn't mine", expands: true) { Task { await model.release() } }
         }
     }
 
@@ -183,7 +176,7 @@ struct BackupView: View {
     }
 
     private var keyField: some View {
-        TextField("Recovery key", text: $typed, axis: .vertical)
+        TextField("Recovery key", text: $typed, prompt: .prompt("Recovery key"), axis: .vertical)
             .font(Typeface.code)
             .textFieldStyle(.plain)
             .autocorrectionDisabled()

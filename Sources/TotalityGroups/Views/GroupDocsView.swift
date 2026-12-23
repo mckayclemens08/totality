@@ -31,6 +31,10 @@ struct GroupDocsView: View {
         var id: String { doc.room }
     }
 
+    /// What this screen has posted to the open doc, and what's still on its way.
+    @State private var postsSent = 0
+    @State private var postsUnderway = 0
+
     private var canCreate: Bool {
         model.canCreateDocs(in: group)
     }
@@ -45,68 +49,75 @@ struct GroupDocsView: View {
 
     var body: some View {
         let theme = Theme.current
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                header
+        // Part of the group's own page, which does the scrolling, as every other tab is.
+        VStack(alignment: .leading, spacing: Space.s4) {
+            ForEach(requests) { request in
+                requestCard(request)
+            }
 
-                ForEach(requests) { request in
-                    requestCard(request)
+            if let uploadState {
+                uploadCard(uploadState)
+            }
+
+            if let openError {
+                Text(openError)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.danger.color)
+            }
+
+            switch listState {
+            case .loading:
+                HStack(spacing: Space.s2) {
+                    Spacer(minLength: 0)
+                    ProgressView("Loading documents…")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, Space.s6)
+
+            case .error(let message):
+                ProblemCard("Couldn’t load documents", systemImage: "exclamationmark.triangle", detail: message) {
+                    HeaderPill("Try again", isProminent: true) {
+                        Task { await model.loadDocs(in: group) }
+                    }
                 }
 
-                if let uploadState {
-                    uploadCard(uploadState)
+            case .empty:
+                EmptyCard("No documents yet", systemImage: "doc.text") {
+                    if canCreate {
+                        HeaderPill("New document", isProminent: true) { showingNew = true }
+                    }
                 }
 
-                if let openError {
-                    Text(openError)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.danger.color)
-                }
-
-                switch listState {
-                case .loading:
-                    HStack {
-                        Spacer(minLength: 0)
-                        ProgressView("Loading documents…")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.vertical, Space.s6)
-
-                case .error(let message):
-                    ProblemCard("Couldn’t load documents", systemImage: "exclamationmark.triangle", detail: message) {
-                        HeaderPill("Try again", isProminent: true) {
-                            Task { await model.loadDocs(in: group) }
-                        }
-                    }
-
-                case .empty:
-                    EmptyCard("No documents yet", systemImage: "doc.text") {
-                        if canCreate {
-                            HeaderPill("+ New", isProminent: true) { showingNew = true }
-                        }
-                    }
-
-                case .ready(let rows):
-                    VStack(spacing: Space.s2) {
-                        ForEach(rows) { row in
-                            docRow(row)
-                        }
+            case .ready(let rows):
+                VStack(spacing: Space.s3) {
+                    ForEach(rows) { row in
+                        docRow(row)
                     }
                 }
             }
-            .padding(.bottom, Space.s6)
         }
-        .refreshable {
-            await model.loadDocs(in: group)
-            requests = await model.reviewableRequests(in: group)
-        }
+        .offersAdd("New document", isShown: canCreate && listState != .empty) { showingNew = true }
         .task(id: group.room) {
             model.ensureDocPoolTopUp(in: group)
             await model.loadDocs(in: group)
             await openLinkedDoc()
+        }
+        .task(id: listedDocChanges) {
+            // Several posts at once, as when a long doc arrives, make one read.
+            guard listedDocChanges > 0, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+            await model.loadDocs(in: group)
+        }
+        .task(id: model.privateMessageRevision) {
             requests = await model.reviewableRequests(in: group)
+        }
+        .onChange(of: model.documentDraft?.room, initial: true) {
+            guard let draft = model.documentDraft, draft.room == group.room else { return }
+            model.documentDraft = nil
+            guard canCreate else { return }
+            draftTitle = draft.title
+            pendingKind = PendingKind(kind: .reader)
         }
         .onChange(of: model.openingDoc) {
             Task { await openLinkedDoc() }
@@ -157,21 +168,7 @@ struct GroupDocsView: View {
         }
     }
 
-    // MARK: - Top bar & Rows
-
-    private var header: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s3) {
-            Text("Docs")
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            if canCreate {
-                HeaderPill("+ New", isProminent: true) { showingNew = true }
-            }
-        }
-    }
+    // MARK: - Rows
 
     @ViewBuilder
     private func docRow(_ row: GroupDocRowItem) -> some View {
@@ -181,17 +178,17 @@ struct GroupDocsView: View {
                 Image(systemName: row.kind.systemImage)
                     .font(Typeface.title)
                     .foregroundStyle(theme.accent.color)
+                    .fixedIcon()
                     .frame(width: Space.s6)
                     .accessibilityHidden(true)
 
                 Text("Couldn’t finish this doc")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
 
                 Spacer(minLength: 0)
 
-                HeaderPill("Retry", isProminent: true) {
+                HeaderPill("Try again", isProminent: true) {
                     Task { await retryIncomplete(row.doc) }
                 }
                 .disabled(model.isWorking)
@@ -202,6 +199,7 @@ struct GroupDocsView: View {
                 Image(systemName: "exclamationmark.triangle")
                     .font(Typeface.title)
                     .foregroundStyle(theme.danger.color)
+                    .fixedIcon()
                     .frame(width: Space.s6)
                     .accessibilityHidden(true)
 
@@ -223,35 +221,7 @@ struct GroupDocsView: View {
             Button {
                 Task { await open(row) }
             } label: {
-                HStack(spacing: Space.s3) {
-                    Image(systemName: row.kind.systemImage)
-                        .font(Typeface.title)
-                        .foregroundStyle(theme.accent.color)
-                        .frame(width: Space.s6)
-                        .accessibilityHidden(true)
-
-                    Text(row.title)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-
-                    if row.restricted {
-                        Text("Restricted")
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .padding(.horizontal, Space.s2)
-                            .padding(.vertical, Space.s1)
-                            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                    }
-
-                    Image(systemName: "chevron.right")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textTertiary.color)
-                        .accessibilityHidden(true)
-                }
-                .itemCard()
+                GroupPageRow(row.title, systemImage: row.kind.systemImage, note: row.restricted ? "Restricted" : nil)
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .combine)
@@ -280,7 +250,7 @@ struct GroupDocsView: View {
                 }
                 ProgressView(value: min(max(progress, 0), 1))
                     .tint(theme.accent.color)
-                HStack {
+                HStack(spacing: Space.s2) {
                     Spacer(minLength: 0)
                     HeaderPill("Cancel upload") {
                         model.cancelUpload(in: group)
@@ -297,7 +267,7 @@ struct GroupDocsView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s2) {
-                    HeaderPill("Retry upload", isProminent: true) {
+                    HeaderPill("Try the upload again", isProminent: true) {
                         model.startRetryUpload(in: group)
                     }
                     HeaderPill("Dismiss") {
@@ -371,17 +341,9 @@ struct GroupDocsView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("New in \(group.name)")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { showingNew = false }
-                }
-            }
+            .sheetHeader("New in \(group.name)", close: "Cancel", onClose: { showingNew = false })
         }
-        .presentationDetents([.medium])
+        .halfSheet()
     }
 
     private func newOptionRow(
@@ -397,6 +359,7 @@ struct GroupDocsView: View {
                 Image(systemName: systemImage)
                     .font(Typeface.title)
                     .foregroundStyle(disabled ? theme.textTertiary.color : theme.accent.color)
+                    .fixedIcon()
                     .frame(width: Space.s6)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1) {
@@ -431,31 +394,58 @@ struct GroupDocsView: View {
             }
             .padding(Space.s4)
             .background(Backdrop())
-            .navigationTitle(heading)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { pendingKind = nil }
-                        .disabled(creatingDoc)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if creatingDoc {
-                        ProgressView()
-                    } else {
-                        Button("Create") {
-                            Task { await createAndOpen(kind: kind) }
-                        }
+            .sheetHeader(heading, close: "Cancel", isCloseDisabled: creatingDoc, onClose: { pendingKind = nil }) {
+                if creatingDoc {
+                    ProgressView()
+                } else {
+                    HeaderPill("Create", isProminent: true) {
+                        Task { await createAndOpen(kind: kind) }
                     }
                 }
             }
         }
         .interactiveDismissDisabled(creatingDoc)
-        .presentationDetents([.medium])
+        .halfSheet()
+    }
+
+    /// How much others have posted in this group's docs since the app opened.
+    private var listedDocChanges: Int {
+        (model.group(group.room) ?? group).docs.reduce(0) { $0 + (model.docChanges[$1.room] ?? 0) }
+    }
+
+    /// Reads the open doc again after someone else posts in it. A read that overlaps a post from here could
+    /// miss that post, so it's read again rather than shown.
+    private func refreshOpened(_ room: String) async {
+        guard model.docChanges[room] != nil, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+        while !Task.isCancelled, let opened = openedDoc, opened.doc.room == room {
+            let sent = postsSent
+            guard let live = try? await model.openDocState(opened.doc, in: model.group(group.room) ?? group), !Task.isCancelled else { return }
+            if sent == postsSent, postsUnderway == 0 {
+                guard openedDoc?.doc.room == room else { return }
+                openedDoc = OpenedGroupDoc(doc: opened.doc, replay: live.state.replay, accessLevel: live.accessLevel)
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+    }
+
+    private func sending(_ post: () async throws -> Void) async throws {
+        postsUnderway += 1
+        postsSent += 1
+        defer { postsUnderway -= 1 }
+        try await post()
     }
 
     // MARK: - Doc Host Dispatch
+
+    /// What the open doc is. Its own name is at the top of the page itself.
+    private static func kindName(_ kind: GroupDocKind?) -> String {
+        switch kind {
+        case .list?: "List"
+        case .database?: "Database"
+        default: "Doc"
+        }
+    }
 
     @ViewBuilder
     private func openedSheet(_ opened: OpenedGroupDoc) -> some View {
@@ -467,10 +457,10 @@ struct GroupDocsView: View {
                         accessLevel: opened.accessLevel,
                         replay: opened.replay,
                         postMutation: { payload in
-                            try await model.postDocMutation(payload, in: opened.doc, group: group)
+                            try await sending { try await model.postDocMutation(payload, in: opened.doc, group: group) }
                         },
                         postComment: { payload in
-                            try await model.postDocCommentPayload(payload, in: opened.doc, group: group)
+                            try await sending { try await model.postDocCommentPayload(payload, in: opened.doc, group: group) }
                         }
                     )
                     .environment(\.groupDocBlobDownloader) { location in
@@ -485,19 +475,13 @@ struct GroupDocsView: View {
                     .padding(Space.s4)
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { openedDoc = nil }
-                }
+            .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
+            .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
                 if let link = model.link(to: opened.doc, in: group) {
-                    ToolbarItem(placement: .primaryAction) {
-                        ShareLink(item: link) { Label("Share link", systemImage: "link") }
-                    }
+                    HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
                 }
                 if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button("Access") { showingAccess = true }
-                    }
+                    HeaderButton("Access", systemImage: "person.2") { showingAccess = true }
                 }
             }
             .navigationDestination(isPresented: $showingAccess) {

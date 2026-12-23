@@ -10,8 +10,8 @@ private func span(_ from: Double, _ to: Double) -> DateInterval { DateInterval(s
 struct GroupAgentsTests {
     @MainActor @Test func reviewParticipantsAndZone() {
         #expect(GroupsModel.participants("@Priya, Jordan and @priya") == ["priya", "jordan"])
-        #expect(AgentText.window(span(0, 30)).contains(TimeZone.current.identifier))
-        #expect(AgentText.slot(span(0, 30)).contains(TimeZone.current.identifier))
+        #expect(AgentText.window(span(0, 30)).hasSuffix(TimeZone.current.abbreviation(for: span(0, 30).start) ?? ""))
+        #expect(AgentText.slot(span(0, 30)).hasSuffix(TimeZone.current.abbreviation(for: span(0, 30).start) ?? ""))
     }
 
     let id = UUID()

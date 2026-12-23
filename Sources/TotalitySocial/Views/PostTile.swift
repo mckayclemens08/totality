@@ -59,10 +59,17 @@ struct PostTile: View {
 
     // MARK: Photo and video
 
+    /// A tall tile, or a wider one for a wide picture, so its sides aren't cut off. Never so wide that the
+    /// caption and the buttons meet.
+    static func shape(of picture: PostMedia?) -> CGFloat {
+        guard let width = picture?.width, let height = picture?.height, width > 0, height > 0 else { return 4.0 / 5 }
+        return min(max(CGFloat(width) / CGFloat(height), 4.0 / 5), 3.0 / 2)
+    }
+
     private var media: some View {
         let caption = [post.title, post.body].compactMap { $0 }.first { !$0.isEmpty }
         return Color.clear
-            .aspectRatio(4.0 / 5, contentMode: .fit)
+            .aspectRatio(Self.shape(of: post.photos.first), contentMode: .fit)
             .overlay { TileMedia(model: model, post: post) }
             .overlay(alignment: .top) {
                 if let caption {
@@ -71,6 +78,8 @@ struct PostTile: View {
                         .foregroundStyle(PhotoOverlay.ink.color)
                         .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
                         .lineLimit(2)
+                        // A tile is one height whatever the text size, and the photo has to show.
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s4)
@@ -78,10 +87,12 @@ struct PostTile: View {
                         .padding(.bottom, post.bluesky == nil ? Space.s6 : 0)
                         .background(alignment: .bottom) {
                             if post.bluesky != nil {
-                                photoScrim
-                                LinearGradient(colors: [photoScrim, .clear], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: Space.s6)
-                                    .offset(y: Space.s6)
+                                // The fade starts where the shade ends, so the two never overlap into a stripe.
+                                photoScrim.overlay(alignment: .bottom) {
+                                    LinearGradient(colors: [photoScrim, .clear], startPoint: .top, endPoint: .bottom)
+                                        .frame(height: Space.s6)
+                                        .offset(y: Space.s6)
+                                }
                             } else {
                                 LinearGradient(colors: [PhotoOverlay.topFade.color, PhotoOverlay.topFade.color.opacity(0.25), .clear],
                                                startPoint: .top, endPoint: .bottom)
@@ -95,7 +106,7 @@ struct PostTile: View {
                     Text(ClipTime.text(video.duration ?? 0))
                         .font(Typeface.micro.weight(.semibold).monospacedDigit())
                         .foregroundStyle(PhotoOverlay.ink.color)
-                        .padding(.horizontal, Space.s2).padding(.vertical, 3)
+                        .padding(.horizontal, Space.s2).padding(.vertical, Space.s1 - Space.hairline)
                         .background(PhotoOverlay.chip.color, in: Capsule())
                         .padding(Space.s3)
                         .accessibilityLabel("Video, \(ClipTime.text(video.duration ?? 0))")
@@ -108,11 +119,12 @@ struct PostTile: View {
                     .padding(.top, post.bluesky == nil ? Space.s7 : Space.s2)
                     .background(alignment: .top) {
                         if post.bluesky != nil {
-                            photoScrim
-                            LinearGradient(colors: [.clear, photoScrim], startPoint: .top, endPoint: .bottom)
-                                .frame(height: Space.s7)
-                                .offset(y: -Space.s7)
-                                .allowsHitTesting(false)
+                            photoScrim.overlay(alignment: .top) {
+                                LinearGradient(colors: [.clear, photoScrim], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: Space.s7)
+                                    .offset(y: -Space.s7)
+                            }
+                            .allowsHitTesting(false)
                         } else {
                             LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color.opacity(0.2), PhotoOverlay.bottomFade.color],
                                            startPoint: .top, endPoint: .bottom)
@@ -130,12 +142,14 @@ struct PostTile: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: Space.s5) {
             VStack(alignment: .leading, spacing: Space.s2) {
-                if let title = post.title, !title.isEmpty {
-                    Text(title).font(Typeface.headline).foregroundStyle(Theme.current.textPrimary.color)
+                // The largest words lead: the title, or the post itself when it has none.
+                let title = post.title.flatMap { $0.isEmpty ? nil : $0 }
+                if let title {
+                    Text(title).font(Typeface.title).foregroundStyle(Theme.current.textPrimary.color)
                 }
                 if !post.body.isEmpty {
                     Text(post.body)
-                        .font(Typeface.title)
+                        .font(title == nil ? Typeface.title : Typeface.body)
                         .foregroundStyle(Theme.current.textPrimary.color)
                         .lineLimit(10)
                 }
@@ -146,7 +160,7 @@ struct PostTile: View {
             .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
             footer
         }
-        .padding(.horizontal, Space.s4 + 2)
+        .padding(.horizontal, Space.s4)
         .padding(.top, Space.s5)
         .padding(.bottom, Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -168,8 +182,8 @@ struct PostTile: View {
             TileAudioPlayer(model: model, item: audio, seed: post.id)
             footer
         }
-        .padding(.horizontal, Space.s4 + 2)
-        .padding(.top, Space.s4 + 2)
+        .padding(.horizontal, Space.s4)
+        .padding(.top, Space.s4)
         .padding(.bottom, Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
@@ -186,7 +200,7 @@ struct PostTile: View {
                     .clipped()
                     .accessibilityLabel("Cover photo")
             }
-            VStack(alignment: .leading, spacing: Space.s1 + 2) {
+            VStack(alignment: .leading, spacing: Space.s1 + Space.s1 / 2) {
                 Text("Article · \(post.readingMinutes) min read")
                     .font(Typeface.caption.weight(.medium))
                     .foregroundStyle(theme.textSecondary.color)
@@ -198,13 +212,13 @@ struct PostTile: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Space.s4 + 2)
+            .padding(.horizontal, Space.s4)
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s4)
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpen)
             footer
-                .padding(.horizontal, Space.s4 + 2)
+                .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s4)
         }
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -234,6 +248,7 @@ struct TileMedia: View {
                 Image(systemName: "play.fill")
                     .font(Typeface.title)
                     .foregroundStyle(PhotoOverlay.ink.color)
+                    .fixedIcon()
                     .frame(width: Space.s7 + Space.s2, height: Space.s7 + Space.s2)
                     .background(.ultraThinMaterial, in: Circle())
                     .background(PhotoOverlay.chip.color, in: Circle())
@@ -258,11 +273,11 @@ struct TileMedia: View {
             .scrollIndicators(.hidden)
             .scrollPosition(id: $page)
             .overlay(alignment: .bottom) {
-                HStack(spacing: 5) {
+                HStack(spacing: Space.s1 + Space.hairline) {
                     ForEach(post.photos.indices, id: \.self) { index in
                         Circle()
                             .fill(PhotoOverlay.ink.color.opacity(index == (page ?? 0) ? 1 : 0.5))
-                            .frame(width: 6, height: 6)
+                            .frame(width: Metric.pageDot, height: Metric.pageDot)
                     }
                 }
                 .padding(.bottom, dotsInset)
@@ -287,6 +302,8 @@ struct PostFooter: View {
     let model: SocialModel
     let post: SocialPost
     var showsAuthor = true
+    /// Off on the post's own page, which says who can see it in full.
+    var showsAudience = true
     var onPhoto = false
     let onAuthor: () -> Void
     let onComments: () -> Void
@@ -297,9 +314,9 @@ struct PostFooter: View {
             if showsAuthor {
                 Button(action: onAuthor) {
                     if let ring = model.ring(for: post.author) {
-                        StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: Space.s6 - 2, overPhoto: onPhoto)
+                        StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: Space.s6 - Space.s1 / 2, overPhoto: onPhoto)
                     } else {
-                        PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: Space.s6 + 2, overPhoto: onPhoto)
+                        PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: Space.s6 + Space.s1 / 2, overPhoto: onPhoto)
                     }
                 }
                 .buttonStyle(SoftPress())
@@ -312,21 +329,23 @@ struct PostFooter: View {
                         .font(Typeface.micro)
                         .foregroundStyle(quiet)
                         .lineLimit(1)
-                        .padding(.top, -Space.s2 + 2)
+                        .padding(.top, -Space.s2 + Space.s1 / 2)
                         .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
                 }
                 actions
             }
         }
         .foregroundStyle(ink)
+        // One row of counts: any larger and it runs off the side.
+        .dynamicTypeSize(...(onPhoto ? DynamicTypeSize.xxxLarge : .accessibility1))
     }
 
     private var ink: Color { onPhoto ? PhotoOverlay.ink.color : Theme.current.textPrimary.color }
     private var quiet: Color { onPhoto ? PhotoOverlay.secondaryInk.color : Theme.current.textSecondary.color }
 
     private var who: some View {
-        let time = post.date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
-        return HStack(alignment: .firstTextBaseline, spacing: Space.s1 + 2) {
+        let time = post.date.ago(.numeric, unitsStyle: .narrow)
+        return HStack(alignment: .firstTextBaseline, spacing: Space.s1 + Space.s1 / 2) {
             Group {
                 if showsAuthor {
                     Button(action: onAuthor) {
@@ -335,18 +354,18 @@ struct PostFooter: View {
                     .buttonStyle(SoftPress())
                     Text("· \(time)")
                 } else {
-                    Text(post.date.formatted(.relative(presentation: .named)).capitalizedFirst)
+                    Text(post.date.ago().capitalizedFirst)
                 }
             }
             .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
             Spacer(minLength: Space.s2)
             if post.bluesky != nil {
                 FromBlueskyChip(onPhoto: onPhoto)
-            } else if post.audience != .everyone {
+            } else if post.audience != .everyone, showsAudience {
                 Text(post.audience.name)
                     .font(Typeface.micro)
                     .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : Theme.current.textSecondary.color)
-                    .padding(.horizontal, Space.s2).padding(.vertical, 3)
+                    .padding(.horizontal, Space.s2).padding(.vertical, Space.s1 - Space.hairline)
                     .background(onPhoto ? PhotoOverlay.chip.color : Theme.current.highlight.color, in: Capsule())
                     .accessibilityLabel(post.audience.label)
             }
@@ -400,7 +419,7 @@ struct PostFooter: View {
     }
 
     private func count(_ icon: String, _ number: Int?) -> some View {
-        HStack(spacing: Space.s1 + 2) {
+        HStack(spacing: Space.s1 + Space.s1 / 2) {
             Image(systemName: icon).font(Typeface.callout)
             if let number {
                 Text(post.bluesky == nil ? String(number) : BlueskyAPI.compactCount(number))
@@ -473,7 +492,8 @@ struct TileAudioPlayer: View {
                                 .foregroundStyle(theme.accentOn.color)
                         }
                     }
-                    .frame(width: Space.s6 + Space.s1 + 2, height: Space.s6 + Space.s1 + 2)
+                    .frame(width: Space.s6 + Space.s1 + Space.s1 / 2, height: Space.s6 + Space.s1 + Space.s1 / 2)
+                    .touchTarget(gap: Space.s3)
                 }
                 .buttonStyle(SoftPress())
                 .disabled(load.state == .loading)
@@ -488,10 +508,10 @@ struct TileAudioPlayer: View {
             }
             .padding(.vertical, Space.s2)
             .padding(.leading, Space.s2)
-            .padding(.trailing, Space.s3 + 2)
+            .padding(.trailing, Space.s3 + Space.s1 / 2)
             .background(theme.highlight.color.opacity(0.7), in: Capsule())
             if case .failed(let message) = load.state {
-                Text("\(message) Tap play to try again.").font(Typeface.caption).foregroundStyle(theme.danger.color)
+                Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color)
             } else if let problem = player.problem {
                 Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
             }
@@ -523,10 +543,10 @@ struct ClipBars: View {
                 }
             }
             .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .touchTarget(gap: 0)
             .gesture(DragGesture(minimumDistance: 0).onEnded { onSeek($0.location.x / max(geo.size.width, 1)) })
         }
-        .frame(height: Space.s5 + Space.s1 + 2)
+        .frame(height: Space.s5 + Space.s1 + Space.s1 / 2)
     }
 
     /// Heights from 0.15 to 1, wandering like speech, from the bytes of the id.

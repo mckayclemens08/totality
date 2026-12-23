@@ -13,8 +13,9 @@ struct BackupPausedCard: View {
                 Image(systemName: "exclamationmark.shield")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                    .frame(width: 34, height: 34)
-                    .background(theme.textPrimary.color.opacity(0.07), in: Circle())
+                    .fixedIcon()
+                    .frame(width: Space.s6, height: Space.s6)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Circle())
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text("Backup is paused")
                         .font(Typeface.tileRow.weight(.medium))
@@ -59,7 +60,7 @@ struct BackupFixSheet: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if done { finished } else { explanation }
         }
-        .padding(.horizontal, Space.s5)
+        .padding(.horizontal, Space.s4)
         .padding(.top, Space.s6)
         .padding(.bottom, Space.s4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -103,13 +104,15 @@ struct BackupFixSheet: View {
                 start()
             }
             .disabled(working)
-            Button("Not now", action: onClose)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-                .buttonStyle(SoftPress())
-                .disabled(working)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Space.s2)
+            Button(action: onClose) {
+                Text("Not now")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .disabled(working)
         }
     }
 
@@ -118,7 +121,8 @@ struct BackupFixSheet: View {
         Spacer(minLength: 0)
         Image(systemName: "checkmark")
             .font(Typeface.title.weight(.semibold))
-            .frame(width: 64, height: 64)
+            .fixedIcon()
+            .frame(width: Space.s8, height: Space.s8)
             .neumorphic(.raised, in: Circle())
             .frame(maxWidth: .infinity)
         Text("You’re backed up")
@@ -167,8 +171,9 @@ struct BackupFixSheet: View {
         return HStack(alignment: .top, spacing: Space.s3) {
             Image(systemName: icon)
                 .font(Typeface.caption.weight(.semibold))
-                .frame(width: 30, height: 30)
-                .background(theme.textPrimary.color.opacity(0.07), in: Circle())
+                .fixedIcon()
+                .frame(width: Space.s6, height: Space.s6)
+                .background(theme.textPrimary.color.opacity(Glass.chip), in: Circle())
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(title).font(Typeface.tileRow.weight(.medium))

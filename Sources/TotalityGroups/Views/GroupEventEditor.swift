@@ -20,18 +20,20 @@ struct GroupEventEditor: View {
     @State private var saving = false
     @State private var problem: String?
 
-    init(model: GroupsModel, group: Group, date: Date = .now, item: GroupCalendar.Item? = nil) {
+    init(model: GroupsModel, group: Group, date: Date = .now, item: GroupCalendar.Item? = nil, title: String = "") {
         self.model = model
         self.group = group
         id = item?.id ?? UUID()
         editing = item != nil
         let post = item?.post
         let now = Date.now
-        let clock = Calendar.current.dateComponents([.hour, .minute], from: now)
-        let begin = post?.begins ?? Calendar.current.date(bySettingHour: clock.hour ?? 9, minute: clock.minute ?? 0,
-                                                         second: 0, of: date) ?? date
+        // The next whole hour, on the day that was picked.
+        let next = Calendar.current.nextDate(after: now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? now
+        let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: now),
+                                                   to: Calendar.current.startOfDay(for: date)).day ?? 0
+        let begin = post?.begins ?? Calendar.current.date(byAdding: .day, value: days, to: next) ?? date
         let finish = post?.ends ?? begin.addingTimeInterval(3600)
-        _title = State(initialValue: post?.title ?? "")
+        _title = State(initialValue: post?.title ?? title)
         _start = State(initialValue: begin)
         _end = State(initialValue: post?.allDay == true ? finish.addingTimeInterval(-1) : finish)
         _allDay = State(initialValue: post?.allDay ?? false)
@@ -54,16 +56,17 @@ struct GroupEventEditor: View {
 
     var body: some View {
         VStack(spacing: Space.s3) {
-            ModuleHeader(editing ? "Edit event" : "New event", backTitle: "Back", onBack: { dismiss() }) {
+            ModuleHeader(editing ? "Edit event" : "New event", backTitle: "Cancel", onBack: { dismiss() }) {
                 HeaderPill("Save", isProminent: true) { save() }.disabled(saving || !post.valid)
             }
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
+            .padding(.bottom, Space.s1)
+            PageScroll {
+                VStack(alignment: .leading, spacing: Space.s2) {
                     TextField("", text: $title, prompt: placeholder("Title")).font(Typeface.headline).raisedField()
                     EventTimeFields(allDay: $allDay, start: $start, end: $end)
                     TextField("", text: $place, prompt: placeholder("Place")).raisedField()
                     links
-                    Picker("Reminder", selection: $minutes) {
+                    PickerRow("Reminder", selection: $minutes) {
                         Text("None").tag(Int?.none)
                         ForEach(AlertOffset.presets(allDay: allDay), id: \.self) { offset in
                             Text(AlertOffset.name(offset, allDay: allDay)).tag(Optional(offset))
@@ -72,15 +75,15 @@ struct GroupEventEditor: View {
                     .onChange(of: allDay) {
                         if let minutes, !AlertOffset.presets(allDay: allDay).contains(minutes) { self.minutes = nil }
                     }
-                    Toggle("Ask for RSVPs", isOn: $ask)
+                    Toggle("Ask for RSVPs", isOn: $ask).frame(minHeight: Metric.headerButton)
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 }
                 .font(Typeface.body)
                 .itemCard()
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .tint(Theme.current.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -105,6 +108,9 @@ struct GroupEventEditor: View {
             }
         } label: {
             Label(reference?.preview.title ?? "Link a document or channel", systemImage: "link")
+                .labelStyle(.snug)
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                .contentShape(Rectangle())
         }
     }
 
@@ -115,6 +121,10 @@ struct GroupEventEditor: View {
             defer { saving = false }
             do {
                 try await model.send(event, in: group)
+                // Whoever makes an event is going to it, so it's on their own calendar too.
+                if !editing, ask {
+                    try? await model.send(CalendarPost(kind: .rsvp, event: id, answer: .going), in: group)
+                }
                 dismiss()
             } catch { problem = GroupsModel.describe(error) }
         }

@@ -25,6 +25,12 @@ public enum ChooserKinds: Sendable {
         case .photosAndVideos: return true
         }
     }
+
+    /// "Add 2 items", or the kind when only one can be chosen.
+    func addTitle(_ count: Int) -> String {
+        let one = self == .photos ? "photo" : self == .videos ? "video" : "item"
+        return count == 0 ? "Add" : "Add \(count) \(count == 1 ? one : one + "s")"
+    }
 }
 
 extension View {
@@ -45,6 +51,7 @@ extension View {
 #if os(iOS)
 import ImageIO
 import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 
 private struct PhotoChooserModifier: ViewModifier {
@@ -56,6 +63,7 @@ private struct PhotoChooserModifier: ViewModifier {
     @Environment(\.photoChooser) private var chooser
     @State private var direct = false
     @State private var directItems: [PhotosPickerItem] = []
+    @State private var opening = false
 
     private var library: (any PhotoChoosing)? {
         guard let chooser, chooser.unavailableReason == nil else { return nil }
@@ -87,6 +95,8 @@ private struct PhotoChooserModifier: ViewModifier {
                 guard !items.isEmpty else { return }
                 directItems = []
                 Task {
+                    opening = true
+                    defer { opening = false }
                     if oneAtATime {
                         for item in items { await onChoose(await ChooserLoading.load([item])) }
                     } else {
@@ -94,6 +104,23 @@ private struct PhotoChooserModifier: ViewModifier {
                     }
                 }
             }
+            // A big photo or one still in iCloud takes a while, and the picker has already gone.
+            .overlay(alignment: .bottom) {
+                if opening {
+                    HStack(spacing: Space.s2) {
+                        ProgressView()
+                        Text(kinds == .videos ? "Opening your video…" : "Opening your photos…").font(Typeface.callout)
+                    }
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .padding(.horizontal, Space.s4)
+                    .frame(minHeight: Space.s7)
+                    .neumorphic(.raised, in: Capsule())
+                    .padding(.bottom, Space.s8 + Space.s6)
+                    .transition(.opacity)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .motion(Motion.snappy, value: opening)
     }
 }
 
@@ -157,9 +184,12 @@ struct PhotoChooserSheet: View {
     @State private var saveCopies = false
     @State private var working = false
     @State private var problem: String?
+    @State private var usingCamera = false
+    @State private var cameraRefused = false
+    @Environment(\.openURL) private var openURL
 
     private var shown: [ChoosablePhoto] { library.choices.filter { kinds.allows(isVideo: $0.isVideo) } }
-    private let columns = [GridItem(.adaptive(minimum: 96), spacing: Space.s2)]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 3)
 
     var body: some View {
         let theme = Theme.current
@@ -180,17 +210,15 @@ struct PhotoChooserSheet: View {
                         .font(Typeface.callout)
                         .tint(theme.accent.color)
                     Text(saveCopies
-                         ? "Photos you pick from the iPhone are saved, sealed, in your Photos library."
-                         : "Photos you pick from the iPhone are used once and not saved in Totality.")
+                         ? "What you take, or pick from the iPhone, is saved, sealed, in your Photos library."
+                         : "What you take, or pick from the iPhone, is used once. No copy is added to your Photos library.")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     if shown.isEmpty {
-                        Text(kinds == .videos ? "No videos in your Photos yet. Choose From iPhone to pick one."
-                             : "Nothing in your Photos yet. Choose From iPhone to pick one.")
-                            .font(Typeface.body).foregroundStyle(theme.textSecondary.color)
-                            .frame(maxWidth: .infinity).padding(.vertical, Space.s6)
-                    } else {
-                        Text("Your Photos").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                        EmptyCard(kinds == .videos ? "No videos yet" : "No photos yet", systemImage: kinds == .videos ? "video" : "photo")
+                    }
+                    if CameraPicker.isAvailable || !shown.isEmpty {
                         LazyVGrid(columns: columns, spacing: Space.s2) {
+                            if CameraPicker.isAvailable { cameraTile }
                             ForEach(shown) { photo in
                                 ChooserCell(library: library, photo: photo, order: selected.firstIndex(of: photo.id).map { $0 + 1 }, showsNumber: limit > 1) {
                                     tap(photo)
@@ -205,17 +233,19 @@ struct PhotoChooserSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(kinds == .videos ? "Choose a video" : "Choose photos")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel) }
-                if limit > 1 {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(selected.isEmpty ? "Done" : "Add \(selected.count)") { Task { await finish(selected) } }
-                            .disabled(selected.isEmpty || working)
-                    }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if limit > 1, !selected.isEmpty {
+                    HeaderPill(kinds.addTitle(selected.count), isProminent: true, expands: true) { Task { await finish(selected) } }
+                        .disabled(working)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s3)
+                        .transition(.opacity)
                 }
             }
+            .sheetHeader(kinds == .videos ? "Choose a video" : "Choose photos", close: "Cancel", onClose: onCancel) {
+                if !selected.isEmpty { GlassChip("\(selected.count) selected", isSelected: true) }
+            }
+            .motion(Motion.snappy, value: selected.isEmpty)
             .overlay { if working { ProgressView().padding(Space.s5).neumorphic(.raised, in: Circle()) } }
             .task { await library.refreshChoices() }
         }
@@ -227,6 +257,47 @@ struct PhotoChooserSheet: View {
             guard !items.isEmpty else { return }
             iPhoneItems = []
             Task { await fromPhone(items) }
+        }
+        .fullScreenCover(isPresented: $usingCamera) {
+            CameraPicker(kinds: kinds) { result in
+                usingCamera = false
+                guard let result else { return }
+                let media: ChosenMedia = switch result {
+                case .photo(let data): .photo(data, type: UTType.jpeg.identifier)
+                case .video(let url): .video(url)
+                }
+                Task { await deliver(taken: media) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("Camera access is off", isPresented: $cameraRefused) {
+            Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var cameraTile: some View {
+        Button {
+            if CameraPicker.isRefused { cameraRefused = true } else { usingCamera = true }
+        } label: {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { Image(systemName: "camera").font(Typeface.title).foregroundStyle(Theme.current.textPrimary.color) }
+                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        }
+        .buttonStyle(SoftPress())
+        .disabled(working || (limit > 1 && selected.count >= limit))
+        .accessibilityLabel("Camera")
+    }
+
+    /// What the camera took joins whatever was already chosen, so nothing picked is lost.
+    private func deliver(taken: ChosenMedia) async {
+        if saveCopies { await library.keep([taken]) }
+        if oneAtATime || selected.isEmpty {
+            await onChoose([taken])
+            if oneAtATime, !selected.isEmpty { await finish(selected) } else if oneAtATime { onCancel() }
+        } else {
+            await finish(Array(selected.prefix(limit - 1)), adding: taken)
         }
     }
 
@@ -242,7 +313,7 @@ struct PhotoChooserSheet: View {
     }
 
     /// Opens each chosen photo on this device, in the order they were tapped.
-    private func finish(_ ids: [UUID]) async {
+    private func finish(_ ids: [UUID], adding taken: ChosenMedia? = nil) async {
         working = true
         problem = nil
         var media: [ChosenMedia] = []
@@ -268,12 +339,12 @@ struct PhotoChooserSheet: View {
         }
         working = false
         if delivered { onCancel(); return }
-        if media.isEmpty {
+        if media.isEmpty, taken == nil {
             problem = failed == 1 ? "That one couldn't be opened. Try another." : "Those couldn't be opened. Try others."
             selected = []
             return
         }
-        await onChoose(media)
+        await onChoose(media + (taken.map { [$0] } ?? []))
     }
 
     private func fromPhone(_ items: [PhotosPickerItem]) async {
@@ -324,7 +395,7 @@ private struct ChooserCell: View {
                 .clipShape(shape)
                 .overlay(alignment: .bottomLeading) {
                     if photo.isVideo {
-                        Image(systemName: "video.fill").font(Typeface.micro).foregroundStyle(.white).shadow(radius: 2).padding(Space.s1)
+                        Image(systemName: "video.fill").font(Typeface.micro).foregroundStyle(PhotoOverlay.ink.color).shadow(color: PhotoOverlay.textShadow.color, radius: 2).padding(Space.s1)
                     }
                 }
                 .overlay(shape.stroke(theme.accent.color, lineWidth: order == nil ? 0 : Metric.selectionOutline))

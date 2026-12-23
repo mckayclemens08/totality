@@ -15,7 +15,8 @@ public protocol GroupRooms: AnyObject {
     func groups() async throws -> [String]
     /// Group rooms this person is invited to.
     func invites() async throws -> [SharedRoomInvite]
-    /// Only the signed-in invitee's explicit power level, without opening room history.
+    /// Only the signed-in invitee's explicit power level, without opening room history. Usually nil: the server
+    /// leaves power levels out of what an invitation shows, so never require it.
     func invitedRole(for invite: SharedRoomInvite) async -> GroupRole?
     /// Makes a new encrypted room of the kind given, with you as its creator and everyone listed at their
     /// level in its first power levels.
@@ -72,14 +73,15 @@ public protocol GroupRooms: AnyObject {
     func inviteViaLink(_ mxid: String, to room: String, receipt: String, linkId: String, requestId: String) async throws -> String
     /// Reads authoritative membership and effective power state for `mxid` in `room`.
     func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState?
-    /// Confirms an incoming Matrix invite matches the group room marker and sender even when power level is 0.
-    func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool
+    /// Confirms an incoming Matrix invite matches the group room marker and the sender it was shown with.
+    func isGroupInvite(for invite: SharedRoomInvite) async -> Bool
     /// Whether `room` is encrypted.
     func isRoomEncrypted(_ room: String) async -> Bool
     /// Uploads already-encrypted ciphertext bytes from `file`, returning an opaque reference.
     func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String
     /// Downloads encrypted ciphertext bytes previously uploaded at `location`.
     func downloadEncryptedBlob(from location: String) async throws -> Data
+    func privateEvents(in group: Group) async -> [SharedRoomEvent]
     /// Sends a message inside an encrypted one-to-one or small-group Messages room containing only the
     /// sender and `recipients`. Never posts to a group room or group calendar.
     func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws
@@ -169,10 +171,6 @@ extension GroupRooms {
         nil
     }
 
-    public func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool {
-        false
-    }
-
     public func isRoomEncrypted(_ room: String) async -> Bool {
         true
     }
@@ -184,6 +182,8 @@ extension GroupRooms {
     public func downloadEncryptedBlob(from location: String) async throws -> Data {
         throw SharedRoomError.failed("Encrypted file downloads aren’t available right now.")
     }
+
+    public func privateEvents(in group: Group) async -> [SharedRoomEvent] { [] }
 
     public func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
         throw SharedRoomError.unavailable("Private messages aren’t available right now.")

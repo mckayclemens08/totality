@@ -25,6 +25,7 @@ struct WebLibraryView: View {
             VStack(spacing: 0) {
                 FilterPills(Section.allCases, selection: $section) { $0.rawValue }
                     .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
                 RefreshStatusLine(model.refresher)
                 switch section {
                 case .bookmarks: bookmarks
@@ -64,7 +65,7 @@ struct WebLibraryView: View {
 
     @ViewBuilder private var bookmarks: some View {
         if model.bookmarks.isEmpty {
-            WebMessage(systemImage: "bookmark", title: "No bookmarks yet", detail: "Open a page, then choose Add bookmark from the menu. Bookmarks sync between your devices, sealed with your key.")
+            WebMessage(systemImage: "bookmark", title: "No bookmarks yet", detail: "Bookmarks sync between your devices, sealed with your key.")
         } else {
             List {
                 let folders = [""] + model.folders
@@ -74,11 +75,12 @@ struct WebLibraryView: View {
                         SwiftUI.Section {
                             ForEach(inside) { bookmark in
                                 row(bookmark.displayTitle, url: bookmark.url, image: "bookmark")
+                                    .glassGroupRow(GlassGroupPosition(bookmark, in: inside))
                                     .contextMenu {
-                                        if chatSharePresenter != nil,
-                                           let request = WebBookmark.messageShare(for: bookmark.url, isPrivate: false) {
-                                            Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
-                                        }
+                                        ShareMenuItems(
+                                            link: bookmark.url,
+                                            onChat: WebBookmark.messageShare(for: bookmark.url, isPrivate: false).map { request in { chatShare = request } }
+                                        )
                                         Button("Edit", systemImage: "pencil") { editing = bookmark }
                                         Divider()
                                         Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
@@ -90,12 +92,10 @@ struct WebLibraryView: View {
                                 bookmarksToRemove = rows.map { inside[$0] }
                             }
                         } header: {
-                            if !folder.isEmpty { Text(folder) }
+                            if !folder.isEmpty { Text(folder).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color) }
                         }
                     }
                 }
-                .listRowBackground(Backdrop())
-                .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -111,29 +111,24 @@ struct WebLibraryView: View {
     }
 
     @ViewBuilder private var history: some View {
-        let theme = Theme.current
         if model.history.isEmpty {
-            WebMessage(systemImage: "clock", title: "No history", detail: "Pages you open appear here, sealed and kept only on this device. Private tabs never do.")
+            WebMessage(systemImage: "clock", title: "No history", detail: "Sealed, and kept only on this device. Private tabs are never kept.")
         } else {
             SearchBox("Search history", text: $filter)
                 .padding(Space.s4)
+            let shown = visits
             List {
-                ForEach(visits) { visit in
+                ForEach(shown) { visit in
                     row(visit.displayTitle, url: visit.url, image: "clock", detail: visit.date.formatted(date: .abbreviated, time: .shortened))
+                        .glassGroupRow(GlassGroupPosition(visit, in: shown))
                 }
                 .onDelete { rows in
-                    let shown = visits
                     for row in rows { model.forget(shown[row]) }
                 }
-                .listRowBackground(Backdrop())
-                .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            Button("Clear history") { clearing = true }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.accent.color)
-                .buttonStyle(.plain)
+            HeaderPill("Clear history") { clearing = true }
                 .padding(Space.s4)
         }
     }
@@ -149,7 +144,7 @@ struct WebLibraryView: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(title)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
@@ -180,7 +175,7 @@ private struct WebBookmarkEditor: View {
             VStack(spacing: Space.s3) {
                 field("Title", text: $title)
                 field("Folder", text: $folder)
-                Button("Save") {
+                HeaderPill("Save", isProminent: true) {
                     var changed = bookmark
                     changed.title = title
                     changed.folder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -189,9 +184,6 @@ private struct WebBookmarkEditor: View {
                         onClose()
                     }
                 }
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.accent.color)
-                .buttonStyle(.plain)
                 Spacer(minLength: 0)
             }
             .padding(Space.s4)
@@ -203,7 +195,7 @@ private struct WebBookmarkEditor: View {
     }
 
     private func field(_ label: String, text: Binding<String>) -> some View {
-        TextField(label, text: text)
+        TextField(label, text: text, prompt: .prompt(label))
             .font(Typeface.body)
             .raisedField()
     }

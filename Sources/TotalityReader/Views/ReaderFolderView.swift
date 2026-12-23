@@ -52,7 +52,7 @@ struct ReaderFolderView: View {
             header
             if isTop && !searching && !model.isSearching {
                 FilterPills(ReaderFilter.libraryPills, selection: $filter) { $0.title }
-                    .padding(.horizontal, Space.s2)
+                    .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
             }
             content
@@ -113,7 +113,7 @@ struct ReaderFolderView: View {
                     Task { await model.delete(entry) }
                 }
             } message: { _ in
-                Text("Everything inside stays in Recently Deleted for 30 days.")
+                Text("Everything inside stays in Recently deleted for 30 days.")
             }
             .sheet(isPresented: $switching) {
                 QuickSwitcherView(library: model.library) { entry in
@@ -193,7 +193,7 @@ struct ReaderFolderView: View {
                         if importBatch == nil {
                             Button("Dismiss", systemImage: "xmark") { importOutcomes = [] }
                                 .labelStyle(.iconOnly)
-                                .buttonStyle(SoftPress())
+                                .buttonStyle(TextPress())
                         }
                     }
                 }
@@ -207,12 +207,9 @@ struct ReaderFolderView: View {
 
     private var importDetails: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
-                Text("Import results").font(Typeface.title)
-                Spacer()
-                HeaderPill("Done") { showsImportDetails = false }
-            }
-            ScrollView {
+            ModuleHeader("Import results", backTitle: "Close", onBack: { showsImportDetails = false })
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     ForEach(importOutcomes) { outcome in
                         VStack(alignment: .leading, spacing: Space.s1) {
@@ -225,9 +222,10 @@ struct ReaderFolderView: View {
                     }
                 }
             }
+            .topScrollFade()
         }
         .foregroundStyle(theme.textPrimary.color)
-        .padding(Space.s4)
+        .headerPageInsets()
         .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 6)
         .background(Backdrop())
     }
@@ -259,20 +257,21 @@ struct ReaderFolderView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
                 ModuleHeader("Add", backTitle: "Close", onBack: { adding = false }) { EmptyView() }
+                .padding(.bottom, Space.s1)
                 addAction("New doc", "doc.badge.plus") { createDoc() }
                 if isTop {
                     addAction("New article", "newspaper") { Task { _ = await model.openNewArticle() } }
                 }
                 addAction("New folder", "folder.badge.plus") { name = ""; namingFolder = true }
-                addAction("Import files", "square.and.arrow.down") { importing = true }.disabled(importBatch != nil)
+                addAction(AttachSource.files.title, AttachSource.files.systemImage) { importing = true }.disabled(importBatch != nil)
                 if model.drive?.isAvailable == true {
-                    addAction("Google Drive folders", "link") { linkingDrive = true }
+                    addAction(AttachSource.drive.title, AttachSource.drive.systemImage) { linkingDrive = true }
                 }
             }
-            .padding(Space.s4)
+            .headerPageInsets()
         }
         .background(Backdrop())
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func addAction(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
@@ -280,8 +279,12 @@ struct ReaderFolderView: View {
             adding = false
             pendingAdd = action
         } label: {
-            Label(title, systemImage: symbol).font(Typeface.callout)
-                .frame(maxWidth: .infinity, alignment: .leading).itemCard()
+            HStack(spacing: Space.s3) {
+                Image(systemName: symbol).font(Typeface.body).fixedIcon().frame(width: Space.s5).accessibilityHidden(true)
+                Text(title)
+            }
+            .font(Typeface.callout)
+            .frame(maxWidth: .infinity, alignment: .leading).itemCard()
         }
         .buttonStyle(SoftPress())
     }
@@ -292,7 +295,7 @@ struct ReaderFolderView: View {
                 Text(order.label).tag(order)
             }
         }
-        Button("Reading typography", systemImage: "textformat.size") { showingTypography = true }
+        Button("Text settings", systemImage: "textformat.size") { showingTypography = true }
     }
 
     private var header: some View {
@@ -307,7 +310,7 @@ struct ReaderFolderView: View {
                     } else { switching = true }
                 }
                 HeaderMenu("More", systemImage: "ellipsis") {
-                    Button("Quick Switcher", systemImage: "bolt") { switching = true }
+                    Button("Quick switcher", systemImage: "bolt") { switching = true }
                         .keyboardShortcut("p", modifiers: .command)
                     AskTotalityMenuButton(context: AIAskContext(module: .reader))
                     Divider()
@@ -335,22 +338,20 @@ struct ReaderFolderView: View {
         switch model.phase {
         case .loading:
             LoadingCard("Reader", status: "Opening your library")
-                .padding(Space.s4)
-                .frame(maxHeight: .infinity, alignment: .top)
+                .statePage()
         case .failed:
             ProblemCard(
                 "Your Reader didn't open", systemImage: "exclamationmark.triangle",
                 detail: "This device's storage couldn't be read. Close the Reader and try again."
             )
-            .padding(Space.s4)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .statePage()
         case .ready where isTop && model.isSearching:
             searchResults
         case .ready where folder != nil && current == nil:
             ReaderMessage(
                 systemImage: "folder.badge.questionmark",
                 title: "This folder is gone",
-                detail: "It was deleted or moved. Anything that was inside is at the top of your Reader, or in Recently Deleted."
+                detail: "It was deleted or moved. Anything that was inside is at the top of your Reader, or in Recently deleted."
             )
         case .ready where isEmptyLibrary && filter == .all:
             VStack(spacing: Space.s3) {
@@ -358,7 +359,7 @@ struct ReaderFolderView: View {
                 emptyLibrary
             }
         case .ready where isTop && filter == .shared:
-            if let shared = model.shared { SharedDocsView(shared: shared) }
+            if let shared = model.shared { SharedDocsList(shared: shared) }
             else { ReaderMessage(systemImage: "person.2.slash", title: "Sharing is unavailable") }
         case .ready where isTop && filter != .all:
             filtered
@@ -372,10 +373,12 @@ struct ReaderFolderView: View {
 
     private var shortcuts: some View {
         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.s3)) : AnyLayout(HStackLayout(spacing: Space.s3))
+        // Side by side they're as tall as each other, whichever has the longer line.
         return layout {
-            journalLink.itemCard()
-            if let shared = model.shared { sharedLink(shared).itemCard() }
+            journalLink.frame(maxHeight: .infinity).itemCard()
+            if let shared = model.shared { sharedLink(shared).frame(maxHeight: .infinity).itemCard() }
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// The journal, pinned at the top of the Reader (issue 128).
@@ -403,8 +406,7 @@ struct ReaderFolderView: View {
         ) {
             HeaderPill("Add to library", isProminent: true) { adding = true }
         }
-        .padding(.horizontal, Space.s4)
-        .frame(maxHeight: .infinity, alignment: .top)
+        .statePage(top: 0)
     }
 
     private var isEmptyLibrary: Bool {
@@ -434,21 +436,27 @@ struct ReaderFolderView: View {
 
     private var searchResults: some View {
         Group {
-            if model.hits.isEmpty {
+            if model.hits.isEmpty, model.searched != model.query {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.searchFailed {
+                EmptyCard("Search didn't finish", systemImage: "exclamationmark.magnifyingglass") {
+                    HeaderPill("Try again") { Task { await model.search() } }
+                }
+                .statePage()
+            } else if model.hits.isEmpty {
                 ReaderMessage(systemImage: "magnifyingglass", title: "No matches")
             } else {
                 let groups = Dictionary(grouping: model.hits) { ReaderFilter.searchGroup(for: $0.item) }
                 List {
                     ForEach([ReaderFilter.books, .docs, .articles, .journal], id: \.self) { group in
                         if let hits = groups[group] {
-                            Section(group.title) {
-                                ForEach(hits) { hit in
-                                    NavigationLink(value: ReaderRoute.item(hit.item)) {
-                                        ReaderRow(item: hit.item, snippet: hit.snippet ?? detail(for: hit.item),
-                                                  location: model.library.location(of: hit.item), model: model)
-                                    }
-                                    .modifier(CardRow())
+                            ListHeading(group.title)
+                            ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
+                                NavigationLink(value: ReaderRoute.item(hit.item)) {
+                                    ReaderRow(item: hit.item, snippet: hit.snippet ?? detail(for: hit.item),
+                                              location: model.library.location(of: hit.item), model: model)
                                 }
+                                .glassGroupRow(GlassGroupPosition(index: index, count: hits.count))
                             }
                         }
                     }
@@ -466,12 +474,10 @@ struct ReaderFolderView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
         }
-        Label(
-            model.isSynced ? "Encrypted, and backed up by sync." : "Encrypted here. It can't be recovered on a new device yet.",
+        EncryptedLabel(
+            detail: model.isSynced ? "Encrypted, and backed up each time it syncs." : "Encrypted here. It can't be recovered on a new device yet.",
             systemImage: model.isSynced ? "lock" : "iphone"
         )
-        .font(Typeface.caption)
-        .foregroundStyle(theme.textSecondary.color)
     }
 
     private var unreadableText: String {
@@ -498,28 +504,26 @@ struct ReaderFolderView: View {
         List {
             if isTop {
                 shortcuts
-                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowInsets(EdgeInsets(top: 0, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                status
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+                VStack(alignment: .leading, spacing: Space.s1) { status }
+                    .bareListRow()
             }
-            if isEmptyFolder && !isTop {
-                Text(folder == nil ? "Nothing at the top level." : "This folder is empty")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+            if isEmptyFolder {
+                EmptyCard(isTop ? "Your library is empty" : "This folder is empty", systemImage: isTop ? "book" : "folder") {
+                    HeaderPill(isTop ? "Add to library" : "Add to the Reader", isProminent: isTop) { adding = true }
+                }
+                    .bareListRow()
             }
             if !shelfFiles.isEmpty {
-                sectionHeading("On your shelf").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                ListHeading("On your shelf")
                 shelfGrid
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 if !isEmptyFolder {
-                    sectionHeading("Files").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    ListHeading("Files")
                 }
             }
             let entries = contents.folders + contents.items
@@ -554,28 +558,50 @@ struct ReaderFolderView: View {
                 journalLink.modifier(CardRow())
             case .drive:
                 if let drive = model.drive {
+                    if let problem = drive.problem {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                            Button("Try again") {
+                                Task {
+                                    drive.problem = nil
+                                    await drive.load()
+                                }
+                            }
+                            .font(Typeface.callout.weight(.semibold))
+                            .buttonStyle(TextPress())
+                        }
+                        .modifier(CardRow())
+                    }
                     DriveLinksSection(drive: drive)
                     if drive.isAvailable {
-                        Button("Link Google Drive folders", systemImage: "link") { linkingDrive = true }
-                            .font(Typeface.callout)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                        HeaderPill("Link Google Drive folders", systemImage: "link") { linkingDrive = true }
+                            .padding(.top, Space.s2)
+                            .bareListRow()
                     }
                 } else {
-                    filterEmpty("Google Drive isn't set up on this device.")
+                    EmptyCard("Google Drive isn't set up on this device", systemImage: "externaldrive").bareListRow()
                 }
             case .books, .docs, .articles:
                 let shown = filter
                 let found = model.library.matching(shown, sortedBy: sort)
                 if found.isEmpty {
-                    filterEmpty(shown.emptyMessage)
+                    EmptyCard(shown.emptyMessage, systemImage: shown == .books ? "book" : shown == .docs ? "doc.text" : "newspaper") {
+                        HeaderPill("Add to the Reader") { adding = true }
+                    }
+                    .bareListRow()
                 }
-                ForEach(found) { entry in
+                ForEach(Array(found.enumerated()), id: \.element.id) { index, entry in
                     NavigationLink(value: route(for: entry)) {
                         ReaderRow(item: entry, snippet: detail(for: entry),
                                   location: model.library.location(of: entry), model: model)
                     }
-                    .modifier(CardRow())
+                    .glassGroupRow(GlassGroupPosition(index: index, count: found.count))
+                    .swipeActions {
+                        Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(entry) }
+                        Button("Move", systemImage: "folder") { moving = entry }
+                    }
                     .contextMenu { actions(for: entry) }
                 }
             }
@@ -585,23 +611,8 @@ struct ReaderFolderView: View {
         .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
-    private func filterEmpty(_ text: String) -> some View {
-        Text(text)
-            .font(Typeface.body)
-            .foregroundStyle(theme.textSecondary.color)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-    }
-
     private var shelfFiles: [ShelfEntry] {
         model.localRecentlyOpenedShelf(in: folder)
-    }
-
-    private func sectionHeading(_ title: String) -> some View {
-        Text(title)
-            .font(Typeface.headline)
-            .foregroundStyle(theme.textPrimary.color)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private var shelfGrid: some View {
@@ -621,13 +632,11 @@ struct ReaderFolderView: View {
     }
 
     private var trashLink: some View {
-        NavigationLink(value: ReaderRoute.trash) {
-            Label(model.trash.isEmpty ? "Recently Deleted" : "Recently Deleted (\(model.trash.count))", systemImage: "trash")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
+        HeaderPill(model.trash.isEmpty ? "Recently deleted" : "Recently deleted (\(model.trash.count))", systemImage: "trash") {
+            path.append(.trash)
         }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .padding(.top, Space.s2)
+        .bareListRow()
     }
 
     @ViewBuilder private func shelfActions(for entry: ShelfEntry) -> some View {
@@ -666,9 +675,7 @@ struct ReaderFolderView: View {
 struct CardRow: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(Space.s3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .itemCard()
             .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -730,28 +737,26 @@ private struct ReaderMoveSheet: View {
         let parent = library.parent(of: entry)
         NavigationStack {
             List {
-                row("Reader", systemImage: "books.vertical", depth: 0, destination: nil, isEnabled: parent != nil)
-                ForEach(choices) { choice in
+                row("Reader", systemImage: "books.vertical", depth: 0, destination: nil, isEnabled: parent != nil,
+                    position: GlassGroupPosition(index: 0, count: choices.count + 1))
+                ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
                     row(
                         choice.folder.displayTitle, systemImage: "folder", depth: choice.depth, destination: choice.folder.id,
-                        isEnabled: parent != choice.folder.id && library.canMove(entry, to: choice.folder.id)
+                        isEnabled: parent != choice.folder.id && library.canMove(entry, to: choice.folder.id),
+                        position: GlassGroupPosition(index: index + 1, count: choices.count + 1)
                     )
                 }
             }
+            .contentMargins(.top, Space.s4, for: .scrollContent)
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle("Move \(entry.displayTitle)")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            .sheetHeader("Move \(entry.displayTitle)", close: "Cancel", onClose: { dismiss() })
         }
         .tint(theme.accent.color)
     }
 
-    private func row(_ title: String, systemImage: String, depth: Int, destination: UUID?, isEnabled: Bool) -> some View {
+    private func row(_ title: String, systemImage: String, depth: Int, destination: UUID?, isEnabled: Bool, position: GlassGroupPosition) -> some View {
         Button {
             onChoose(destination)
             dismiss()
@@ -759,10 +764,11 @@ private struct ReaderMoveSheet: View {
             Label(title, systemImage: systemImage)
                 .font(Typeface.body)
                 .padding(.leading, Space.s4 * CGFloat(min(depth, Self.deepestIndent)))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
         }
         .disabled(!isEnabled)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .glassGroupRow(position)
     }
 }
 

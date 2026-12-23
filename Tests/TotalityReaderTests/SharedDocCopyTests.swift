@@ -181,6 +181,54 @@ struct SharedDocCopyTwoUserTests {
         #expect(friend.isOwner(room))
     }
 
+    /// The phone handing over still thinks it's the only owner until its next sync, and leaves all the same.
+    @Test func handingOverDoesNotWaitToHearAboutTheNewOwner() async throws {
+        let owner = model("mckay")
+        let friend = model("carter")
+        await owner.refresh()
+        let room = try #require(await owner.share(title: "Plan", text: "One", with: ["carter": .editor]))
+        await friend.refresh()
+        await friend.accept(try #require(friend.invites.first))
+        await owner.reload(room)
+        server.firstLevels[room] = server.rooms[room]?.levels
+        server.rolesUnheardBy = "mckay"
+        #expect(await owner.handOverAndLeave(room, to: "carter"))
+        #expect(owner.doc(room) == nil && owner.notice == nil)
+        await friend.reload(room)
+        #expect(friend.isOwner(room))
+        #expect(friend.doc(room)?.member("mckay") == nil)
+    }
+
+    /// They'd have full control again, whatever they were invited as.
+    @Test func whoeverMadeADocIsNotInvitedBackToIt() async throws {
+        server.roomVersion12 = true
+        let owner = model("mckay")
+        let friend = model("carter")
+        await owner.refresh()
+        let room = try #require(await owner.share(title: "Plan", text: "One", with: ["carter": .editor]))
+        await friend.refresh()
+        await friend.accept(try #require(friend.invites.first))
+        await owner.reload(room)
+        #expect(await owner.handOverAndLeave(room, to: "carter"))
+        await friend.reload(room)
+        _ = await friend.invite("mckay", as: .viewer, to: room)
+        #expect(friend.notice == SharedRoomError.creatorLeft("mckay").message)
+        #expect(friend.doc(room)?.member("mckay") == nil)
+    }
+
+    @Test func aDocIsNeverHandedToSomeoneWhoLeft() async throws {
+        let owner = model("mckay")
+        let friend = model("carter")
+        await owner.refresh()
+        let room = try #require(await owner.share(title: "Plan", text: "One", with: ["carter": .editor]))
+        await friend.refresh()
+        await friend.accept(try #require(friend.invites.first))
+        await owner.reload(room)
+        #expect(await friend.leave(room))
+        #expect(await owner.handOverAndLeave(room, to: "carter") == false)
+        #expect(owner.doc(room) != nil && owner.isOwner(room))
+    }
+
     @Test func aCopySharedBeforeTheFixIsFoundByWhenItWasShared() async throws {
         let reader = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
         reader.sharedFrom = try #require(UserDefaults(suiteName: "SharedDocCopy-\(UUID())"))
@@ -209,8 +257,8 @@ struct SharedDocCopyTwoUserTests {
         await friend.refresh()
         await friend.accept(friend.invites[0])
         await owner.reload(room)
-        #expect(owner.detail(of: try #require(owner.doc(room))) == "With @carter · You're the owner")
-        #expect(friend.detail(of: try #require(friend.doc(room))) == "With @mckay · Owner: @mckay · You can edit")
+        #expect(owner.detail(of: try #require(owner.doc(room))) == "With carter · You're the owner")
+        #expect(friend.detail(of: try #require(friend.doc(room))) == "With mckay · You can edit")
     }
 
     @Test func anUnreadableSoloRoomDoesNotSayOwnerAndCanStopSharing() async throws {

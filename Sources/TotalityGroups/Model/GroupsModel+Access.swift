@@ -117,7 +117,7 @@ extension GroupsModel {
     public func docAccessSnapshot(_ doc: GroupDoc, in shown: Group) async throws -> GroupDocAccessSnapshot {
         guard !closed else { throw SharedRoomError.notAllowed }
         let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
-        guard let group = readGroup(groupHistory, room: shown.room), !group.hasUnreadable,
+        guard let group = readGroup(groupHistory, room: shown.room), !group.listingIncomplete,
               let own = await rooms.ownUsername,
               let ownRole = group.role(of: own), ownRole.manages,
               let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool,
@@ -169,5 +169,50 @@ extension GroupsModel {
         let restored = await restoreInheritance(doc, in: group)
         if restored { await loadDocs(in: group) }
         return restored
+    }
+}
+
+/// One save of a doc's access, person by person (approved mockup X80), so a change that didn't go through for
+/// someone can be seen and tried again.
+public struct GroupDocAccessReport: Equatable, Sendable {
+    public struct Change: Equatable, Identifiable, Sendable {
+        public let username: String
+        /// The level asked for. No access means the person was to be removed.
+        public let access: GroupDocAccess
+        public let saved: Bool
+        public var id: String { username }
+    }
+
+    public let room: String
+    /// What was asked for, for another try.
+    public let grants: GroupDocGrants
+    public let changes: [Change]
+
+    public var failed: [Change] { changes.filter { !$0.saved } }
+
+    public var summary: String {
+        let count = "\(changes.count) \(changes.count == 1 ? "change" : "changes")"
+        return failed.isEmpty ? (changes.count == 1 ? "1 change saved" : "All \(count) saved") : "\(changes.count - failed.count) of \(count) saved"
+    }
+
+    /// After another try, which only touches the people still wrong, everyone from the first save is still listed.
+    func merged(over earlier: Self) -> Self {
+        let retried = Dictionary(changes.map { ($0.username, $0) }, uniquingKeysWith: { _, last in last })
+        let kept = earlier.changes.map { change in
+            retried[change.username] ?? Change(username: change.username, access: change.access, saved: true)
+        }
+        let known = Set(kept.map(\.username))
+        return Self(room: room, grants: grants, changes: kept + changes.filter { !known.contains($0.username) })
+    }
+}
+
+extension GroupsModel {
+    /// Tries the same access again; only people whose level is still wrong are touched.
+    @discardableResult
+    public func retryAccess(_ report: GroupDocAccessReport, for snapshot: GroupDocAccessSnapshot, in group: Group) async -> Bool {
+        let saved = await saveDocAccess(report.grants, for: snapshot, in: group)
+        // Without a new report the retry stopped before it reached anyone, so the old one still stands.
+        accessReport = accessReport.map { $0.merged(over: report) } ?? report
+        return saved
     }
 }

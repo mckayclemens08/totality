@@ -25,6 +25,8 @@ final class ShareDelivery {
     let owner: String?
     var progress: [String: Part] = [:]
     var inFlight = false
+    /// Who each chat was with when it was picked, kept across retries.
+    var people: [String: String] = [:]
 
     init(request: ShareRequest, owner: String?) {
         self.request = request
@@ -34,13 +36,20 @@ final class ShareDelivery {
 
 public extension ChatSummary {
     /// The chat list's line for the last message: a shared item reads as "Shared a post", not its link.
-    var lastLine: String? { lastMessage.map { SharedContentLink.summary(of: $0) ?? MentionText.plain($0) } }
+    var lastLine: String? {
+        lastMessage.map { line in
+            let mine = "You: "
+            if line.hasPrefix(mine), let shared = SharedContentLink.summary(of: String(line.dropFirst(mine.count))) { return mine + shared }
+            return SharedContentLink.summary(of: line) ?? MentionText.plain(line)
+        }
+    }
 }
 
 extension MessagesModel {
     /// The chats a shared item can go to, newest first: people, groups and channels. Requests aren't in it.
     /// A channel is only a target when you can post there, which `postableChannels()` finds out.
-    public var shareTargets: [ChatSummary] { chats }
+    /// Someone you have two chats with is offered once, in one where they'd get it and nobody else would.
+    public var shareTargets: [ChatSummary] { chats.oncePerPerson { !$0.isEmptied && !$0.isCrowded } }
 
     /// Which broadcast channels you own or help run, so the picker offers only those. A follower can't post.
     public func postableChannels() async -> Set<String> {
@@ -67,6 +76,7 @@ extension MessagesModel {
         defer { delivery.inFlight = false }
 
         let targets = ShareLimits.limited(chats)
+        let people = self.people(in: targets).merging(delivery.people) { _, picked in picked }
         guard let service, service.account == delivery.owner else {
             for chat in targets { result.failed[chat] = MessagesError.notSignedIn.message }
             return result
@@ -113,6 +123,7 @@ extension MessagesModel {
                 if let other = channel.otherPerson, blocked.contains(other.lowercased()) {
                     throw MessagesError.failed("This chat is blocked.")
                 }
+                try channel.requireOnlyThem(people[chat])
                 if let access = channel.channelAccess, !access.canPost { throw MessagesError.failed(ChannelLabels.followerNote) }
                 if part == .item {
                     guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {
@@ -162,5 +173,45 @@ extension MessagesModel {
         let chat = try await service.openChat(room)
         defer { chat.close() }
         try await chat.send(text, replyingTo: nil)
+    }
+}
+
+extension [ChatSummary] {
+    /// One chat for each person, in the same order. Leaving a chat and starting over makes a second one with the
+    /// same person: the newest one that suits stands for them, or the newest. Groups and channels are all kept.
+    func oncePerPerson(where suits: (ChatSummary) -> Bool = { _ in true }) -> [ChatSummary] {
+        var chosen: [String: ChatSummary] = [:]
+        for chat in self where !chat.isGroup && !chat.isChannel && !chat.isRequest {
+            guard let person = chat.otherPerson else { continue }
+            if let known = chosen[person], suits(known) || !suits(chat) { continue }
+            chosen[person] = chat
+        }
+        return filter { chat in
+            guard let person = chat.otherPerson, let best = chosen[person], !chat.isGroup, !chat.isChannel, !chat.isRequest else { return true }
+            return best.id == chat.id
+        }
+    }
+}
+
+extension MessagesModel {
+    /// Who each chat was with when it was picked.
+    func people(in chats: [String]) -> [String: String] {
+        var people: [String: String] = [:]
+        for chat in self.chats where !chat.isGroup && !chat.isChannel && chats.contains(chat.id) { people[chat.id] = chat.otherPerson }
+        return people
+    }
+}
+
+extension ChatChannel {
+    /// What's sent from a list was offered under one person's name, so it doesn't go to anyone else.
+    /// `person` is who the list named, so a chat that has since become someone else's gets nothing.
+    func requireOnlyThem(_ person: String?) throws {
+        guard knowsPeople else { throw MessagesError.failed("Couldn’t check who’s in this chat. Try again.") }
+        if let person, otherPerson != person {
+            throw MessagesError.failed("This chat isn’t with the person you picked any more. Open it to see who’s there.")
+        }
+        guard extraPeople.isEmpty else {
+            throw MessagesError.failed("Someone else is in this chat too. Open it to see who, or choose another chat.")
+        }
     }
 }

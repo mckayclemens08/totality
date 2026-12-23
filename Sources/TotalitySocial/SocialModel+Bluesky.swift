@@ -360,15 +360,15 @@ extension SocialModel {
         }
     }
 
-    /// Sends the post's bsky.app link through Messages, end-to-end encrypted like any message.
+    /// Sends who wrote it, the words and its bsky.app link through Messages, end-to-end encrypted like any message.
     func shareBluesky(_ post: SocialPost, ref: BlueskyRef) {
         guard let onShare, let link = ref.webURL else {
             notice = "Sharing to a chat isn't available here."
             return
         }
         onShare(ShareRequest(
-            ref: Self.ref(for: post), author: ref.handle, authorName: post.displayName, snippet: String(post.headline.prefix(120)),
-            link: link, linkReason: nil, sendsLinkOnly: true
+            module: .social, kind: .post, title: "\(post.displayName) on Bluesky", summary: String(post.headline.prefix(300)),
+            publicLink: link, disclosure: "Anyone can see this post on Bluesky."
         ))
     }
 

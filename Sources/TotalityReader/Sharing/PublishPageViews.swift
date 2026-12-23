@@ -46,13 +46,7 @@ struct PublishPageSheet: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(status == nil ? "Publish to the web" : "Public page")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-            }
+            .sheetHeader(status == nil ? "Publish to the web" : "Public page", close: "Done", onClose: { dismiss() })
             .confirmationDialog("Unpublish this page?", isPresented: $confirmingUnpublish, titleVisibility: .visible) {
                 Button("Unpublish", role: .destructive) { Task { await unpublish() } }
             } message: {

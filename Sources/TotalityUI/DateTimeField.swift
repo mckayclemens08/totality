@@ -1,22 +1,337 @@
 import SwiftUI
 
-/// Preserve the caller's allowed range, calendar, locale and label visibility.
+/// Every date and time in Totality is chosen here (approved mockup F8, B14): a row with the value, which opens a
+/// glass sheet with a month, a time, or both. Keeps the caller's range, calendar, time zone and locale.
 public struct DateTimeField: View {
-    private let picker: DatePicker<Text>
-
-    public init(_ title: String, selection: Binding<Date>, displayedComponents: DatePickerComponents) {
-        picker = DatePicker(title, selection: selection, displayedComponents: displayedComponents)
+    public enum Look: Sendable {
+        /// The value in a row, opening the sheet.
+        case row
+        /// The month itself, in place.
+        case month
+        /// The time wheel itself, in place.
+        case wheel
     }
 
-    public init(_ title: String, selection: Binding<Date>, in range: ClosedRange<Date>, displayedComponents: DatePickerComponents) {
-        picker = DatePicker(title, selection: selection, in: range, displayedComponents: displayedComponents)
+    private let title: String
+    @Binding private var selection: Date
+    private let range: ClosedRange<Date>
+    private let parts: DatePickerComponents
+    private var look = Look.row
+    private var showsLabel = true
+    @State private var choosing = false
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.locale) private var locale
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public init(_ title: String, selection: Binding<Date>, displayedComponents: DatePickerComponents) {
+        self.init(title, selection: selection, in: Date.distantPast...Date.distantFuture, displayedComponents: displayedComponents)
     }
 
     public init(_ title: String, selection: Binding<Date>, in range: PartialRangeFrom<Date>, displayedComponents: DatePickerComponents) {
-        picker = DatePicker(title, selection: selection, in: range, displayedComponents: displayedComponents)
+        self.init(title, selection: selection, in: range.lowerBound...max(range.lowerBound, Date.distantFuture), displayedComponents: displayedComponents)
     }
 
-    public var body: some View { picker }
+    public init(_ title: String, selection: Binding<Date>, in range: ClosedRange<Date>, displayedComponents: DatePickerComponents) {
+        self.title = title
+        _selection = selection
+        self.range = range
+        parts = displayedComponents
+    }
+
+    /// The month or the wheel shown in place rather than in a sheet.
+    public func look(_ look: Look) -> DateTimeField {
+        var copy = self
+        copy.look = look
+        return copy
+    }
+
+    /// Only the value, for a row that already says what it is. VoiceOver still reads the title.
+    public func hidingLabel() -> DateTimeField {
+        var copy = self
+        copy.showsLabel = false
+        return copy
+    }
+
+    private var chosenCalendar: Calendar {
+        var chosen = calendar
+        chosen.timeZone = timeZone
+        chosen.locale = locale
+        return chosen
+    }
+
+    public var body: some View {
+        switch look {
+        case .month:
+            MonthPicker(selection: $selection, range: range, calendar: chosenCalendar)
+        case .wheel:
+            TimeWheel(title: title, selection: $selection, range: range)
+        case .row:
+            row
+        }
+    }
+
+    private var row: some View {
+        let theme = Theme.current
+        let value = DateFieldText.value(selection, parts: parts, calendar: chosenCalendar)
+        let isStacked = showsLabel && typeSize.isAccessibilitySize
+        let layout = isStacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
+            : AnyLayout(HStackLayout(spacing: Space.s2))
+        return Button { choosing = true } label: {
+            layout {
+                if showsLabel {
+                    Text(title)
+                    if !isStacked { Spacer(minLength: Space.s2) }
+                }
+                Text(value)
+                    .monospacedDigit()
+                    .multilineTextAlignment(isStacked ? .leading : .trailing)
+                    .foregroundStyle((showsLabel ? theme.textSecondary : theme.textPrimary).color)
+            }
+            .frame(maxWidth: isStacked ? .infinity : nil, minHeight: Metric.headerButton, alignment: .leading)
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.5)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+        .accessibilityAddTraits(.isButton)
+        .sheet(isPresented: $choosing) {
+            DateTimeSheet(title: title, start: selection, range: range, parts: parts, calendar: chosenCalendar) { selection = $0 }
+        }
+    }
+}
+
+enum DateFieldText {
+    /// "Sat, Dec 26 · 7:30 AM". The year shows only when it isn't this one.
+    static func value(_ date: Date, parts: DatePickerComponents, calendar: Calendar, now: Date = Date()) -> String {
+        var day = Date.FormatStyle(locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
+            .weekday(.abbreviated).month(.abbreviated).day()
+        if !calendar.isDate(date, equalTo: now, toGranularity: .year) { day = day.year() }
+        let time = Date.FormatStyle(locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)
+            .hour().minute()
+        let shown = [parts.contains(.date) ? date.formatted(day) : nil, parts.contains(.hourAndMinute) ? date.formatted(time) : nil]
+        return shown.compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// One month as rows of seven, starting on the calendar's own first weekday.
+struct MonthGrid: Equatable {
+    let first: Date
+    /// Nil where a week starts before the month or runs past it.
+    let days: [Date?]
+
+    init(containing date: Date, calendar: Calendar) {
+        let month = calendar.dateInterval(of: .month, for: date) ?? DateInterval(start: date, duration: 0)
+        first = month.start
+        let lead = (calendar.component(.weekday, from: month.start) - calendar.firstWeekday + 7) % 7
+        let count = calendar.range(of: .day, in: .month, for: month.start)?.count ?? 0
+        var cells: [Date?] = Array(repeating: nil, count: lead)
+        cells += (0..<count).map { calendar.date(byAdding: .day, value: $0, to: month.start) }
+        while !cells.count.isMultiple(of: 7) { cells.append(nil) }
+        days = cells
+    }
+
+    static func weekdays(_ calendar: Calendar) -> [String] {
+        let names = calendar.veryShortStandaloneWeekdaySymbols
+        let shift = calendar.firstWeekday - 1
+        return Array(names[shift...] + names[..<shift])
+    }
+
+    /// `day` with the time of day `date` has, kept inside `range`.
+    static func moving(_ date: Date, to day: Date, in range: ClosedRange<Date>, calendar: Calendar) -> Date {
+        let time = calendar.dateComponents([.hour, .minute, .second], from: date)
+        let moved = calendar.date(bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: time.second ?? 0, of: day) ?? day
+        return min(max(moved, range.lowerBound), range.upperBound)
+    }
+
+    /// Whether any moment of `day` is inside `range`.
+    static func allows(_ day: Date, in range: ClosedRange<Date>, calendar: Calendar) -> Bool {
+        let start = calendar.startOfDay(for: day)
+        let next = calendar.date(byAdding: .day, value: 1, to: start) ?? start
+        return start <= range.upperBound && next > range.lowerBound
+    }
+}
+
+struct MonthPicker: View {
+    @Binding var selection: Date
+    let range: ClosedRange<Date>
+    let calendar: Calendar
+    @State private var shown: Date
+
+    init(selection: Binding<Date>, range: ClosedRange<Date>, calendar: Calendar) {
+        _selection = selection
+        self.range = range
+        self.calendar = calendar
+        _shown = State(initialValue: selection.wrappedValue)
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        let grid = MonthGrid(containing: shown, calendar: calendar)
+        VStack(spacing: Space.s2) {
+            HStack(spacing: Space.s1) {
+                Text(monthName(grid.first))
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: Space.s2)
+                step(-1, "Previous month", "chevron.left", from: grid)
+                step(1, "Next month", "chevron.right", from: grid)
+            }
+            // Plain rows of seven: a lazy grid misjudged its height, and the last week fell out of the card.
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    ForEach(Array(MonthGrid.weekdays(calendar).enumerated()), id: \.offset) { _, name in
+                        Text(name)
+                            .font(Typeface.micro)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .frame(maxWidth: .infinity, minHeight: Space.s5)
+                            .accessibilityHidden(true)
+                    }
+                }
+                ForEach(Array(stride(from: 0, to: grid.days.count, by: 7)), id: \.self) { start in
+                    HStack(spacing: 0) {
+                        ForEach(start..<min(start + 7, grid.days.count), id: \.self) { index in
+                            if let day = grid.days[index] {
+                                cell(day)
+                            } else {
+                                Color.clear.frame(height: Metric.headerButton).accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Seven numbers to a row only fit up to here.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .onChange(of: selection) { _, new in
+            if !calendar.isDate(new, equalTo: shown, toGranularity: .month) { shown = new }
+        }
+    }
+
+    private func cell(_ day: Date) -> some View {
+        let theme = Theme.current
+        let chosen = calendar.isDate(day, inSameDayAs: selection)
+        let allowed = MonthGrid.allows(day, in: range, calendar: calendar)
+        let today = calendar.isDateInToday(day)
+        return Button { selection = MonthGrid.moving(selection, to: day, in: range, calendar: calendar) } label: {
+            Text("\(calendar.component(.day, from: day))")
+                .font(chosen || today ? Typeface.callout.weight(.semibold) : Typeface.callout)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .foregroundStyle((chosen ? theme.accentOn : theme.textPrimary).color.opacity(allowed ? 1 : 0.35))
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                .background { if chosen { Circle().fill(theme.accent.color).padding(Space.hairline) } }
+                .overlay(alignment: .bottom) {
+                    if today, !chosen {
+                        Circle().fill(theme.textPrimary.color).frame(width: Space.s1, height: Space.s1).padding(.bottom, Space.s1)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .disabled(!allowed)
+        .accessibilityLabel(day.formatted(Date.FormatStyle(date: .complete, time: .omitted, locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone)))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
+    private func step(_ months: Int, _ label: String, _ symbol: String, from grid: MonthGrid) -> some View {
+        let target = calendar.date(byAdding: .month, value: months, to: grid.first) ?? grid.first
+        let month = calendar.dateInterval(of: .month, for: target)
+        let allowed = month.map { $0.start <= range.upperBound && $0.end > range.lowerBound } ?? false
+        return HeaderButton(label, systemImage: symbol) { withMotion(Motion.smooth) { shown = target } }.disabled(!allowed).opacity(allowed ? 1 : 0.35)
+    }
+
+    private func monthName(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(locale: calendar.locale ?? .autoupdatingCurrent, calendar: calendar, timeZone: calendar.timeZone).month(.wide).year())
+    }
+}
+
+struct TimeWheel: View {
+    let title: String
+    @Binding var selection: Date
+    let range: ClosedRange<Date>
+
+    var body: some View {
+        DatePicker(title, selection: $selection, in: range, displayedComponents: .hourAndMinute)
+            #if os(iOS)
+            .datePickerStyle(.wheel)
+            #endif
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// The month and the time share one place: the time at the top swaps between them.
+struct DateTimeSheet: View {
+    let title: String
+    let range: ClosedRange<Date>
+    let parts: DatePickerComponents
+    let calendar: Calendar
+    let onSet: (Date) -> Void
+    @State private var draft: Date
+    @State private var showingTime: Bool
+    @State private var height: CGFloat = 0
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, start: Date, range: ClosedRange<Date>, parts: DatePickerComponents, calendar: Calendar, onSet: @escaping (Date) -> Void) {
+        self.title = title
+        self.range = range
+        self.parts = parts
+        self.calendar = calendar
+        self.onSet = onSet
+        _draft = State(initialValue: min(max(start, range.lowerBound), range.upperBound))
+        _showingTime = State(initialValue: !parts.contains(.date))
+    }
+
+    private var hasBoth: Bool { parts.contains(.date) && parts.contains(.hourAndMinute) }
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text(title)
+                    .font(Typeface.title)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                if hasBoth {
+                    FilterPills([false, true], selection: $showingTime, title: { time in
+                        DateFieldText.value(draft, parts: time ? .hourAndMinute : .date, calendar: calendar)
+                    })
+                }
+                if showingTime {
+                    TimeWheel(title: title, selection: $draft, range: range)
+                } else {
+                    MonthPicker(selection: $draft, range: range, calendar: calendar)
+                }
+                HStack(spacing: Space.s3) {
+                    HeaderPill("Cancel", expands: true) { dismiss() }
+                    HeaderPill(parts.contains(.hourAndMinute) ? "Set time" : "Set date", isProminent: true, expands: true) {
+                        onSet(min(max(draft, range.lowerBound), range.upperBound))
+                        dismiss()
+                    }
+                }
+            }
+            .padding(Space.s4)
+            .padding(.top, Space.s3)
+            .background(GeometryReader { proxy in
+                Color.clear.onAppear { height = max(height, proxy.size.height) }
+                    .onChange(of: proxy.size.height) { _, new in height = max(height, new) }
+            })
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .environment(\.calendar, calendar)
+        .environment(\.timeZone, calendar.timeZone)
+        .background(Backdrop().ignoresSafeArea())
+        // As tall as what's inside, so nothing is cut off at any text size and there's no empty space below.
+        .presentationDetents(height > 0 ? [.height(height)] : [.medium])
+        .presentationDragIndicator(.visible)
+    }
 }
 
 /// Calendar and group events keep their duration when the start moves.
@@ -40,7 +355,7 @@ public struct EventTimeFields: View {
     public var body: some View {
         let parts: DatePickerComponents = allDay ? [.date] : [.date, .hourAndMinute]
         Group {
-            Toggle("All day", isOn: $allDay)
+            Toggle("All day", isOn: $allDay).frame(minHeight: Metric.headerButton)
             DateTimeField("Starts", selection: $start, displayedComponents: parts)
                 .onChange(of: start) { old, new in
                     end = Self.shiftedEnd(from: old, to: new, end: end)

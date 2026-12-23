@@ -79,7 +79,11 @@ final class FakeLocation: WeatherLocating {
         return access == .allowed ? spot?.rough : nil
     }
 
-    func name(of coordinate: Coordinate) async -> String? { "Provo" }
+    var whileNaming: (() -> Void)?
+    func name(of coordinate: Coordinate) async -> String? {
+        whileNaming?()
+        return "Provo"
+    }
 }
 
 final class FakeNotices: WeatherAlertNotifying, @unchecked Sendable {

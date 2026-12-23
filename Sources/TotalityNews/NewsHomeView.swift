@@ -32,7 +32,7 @@ public struct NewsHomeView: View {
         let theme = Theme.current
         return VStack(spacing: 0) {
             VStack(spacing: Space.s4) {
-                header.padding(.horizontal, Space.s4).padding(.top, Space.s4)
+                header.padding(.horizontal, Space.s4).padding(.top, Space.s2)
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if section == .saved || section == .following, let notice = model.notice {
@@ -45,7 +45,7 @@ public struct NewsHomeView: View {
                             discover
                         case .saved:
                             if model.record.saved.isEmpty {
-                                EmptyCard("Nothing saved yet", systemImage: "bookmark", detail: "Tap the bookmark on any story to keep it here.")
+                                EmptyCard("Nothing saved yet", systemImage: "bookmark")
                             }
                             rows(model.record.saved)
                         case .following:
@@ -104,8 +104,9 @@ public struct NewsHomeView: View {
             } else if isLoading {
                 LoadingCard("News", status: "Getting headlines")
             } else if !failed && model.notice == nil {
-                EmptyCard("No stories yet", systemImage: "newspaper", detail: "Follow a publisher to see its latest stories here.")
-                HeaderPill("Following") { section = .following }
+                EmptyCard("No stories yet", systemImage: "newspaper") {
+                    HeaderPill("Choose publishers", isProminent: true) { section = .following }
+                }
             }
         }
     }
@@ -117,7 +118,6 @@ public struct NewsHomeView: View {
                 Text(notice)
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
-                    .lineLimit(1)
             }
         } else if failed {
             StateBanner("Headlines couldn't load.", systemImage: "exclamationmark.triangle", retry: { retryHeadlines() })
@@ -143,7 +143,7 @@ public struct NewsHomeView: View {
         let remaining = articles.filter { $0.id != lead?.id }
         if !remaining.isEmpty {
             if lead != nil {
-                Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
+                SectionLabel("More stories")
             }
             rows(remaining)
         }
@@ -213,11 +213,11 @@ public struct NewsHomeView: View {
             if let notice = model.publisherNotice {
                 StateBanner(notice, systemImage: "info.circle")
             } else if matching.isEmpty && !model.searchingPublishers {
-                EmptyCard("No publishers found", systemImage: "magnifyingglass", detail: "Search by name or enter the publisher’s website.")
+                EmptyCard("No publishers found", systemImage: "magnifyingglass")
             }
             ForEach(matching) { source in
                 let followed = model.record.sources.contains { $0.url == source.url }
-                HStack {
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text(source.name).font(Typeface.headline)
                         if source.indexedPublisher == true, let domain = source.url.host, domain != source.name {
@@ -287,7 +287,7 @@ public struct NewsHomeView: View {
         }
         .contextMenu {
             if chatSharePresenter != nil, let request = article.messageShare {
-                Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
+                Button("Send in a chat", systemImage: "bubble.left") { chatShare = request }
             }
             if model.onListen != nil, model.canListen(to: article) {
                 Button("Listen to summary", systemImage: "headphones") {
@@ -315,6 +315,7 @@ public struct NewsHomeView: View {
             Image(systemName: saved ? "bookmark.fill" : "bookmark")
                 .font(Typeface.callout)
                 .foregroundStyle(saved ? Theme.current.accent.color : Theme.current.textSecondary.color)
+                .fixedIcon()
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .contentShape(Rectangle())
         }
@@ -325,7 +326,7 @@ public struct NewsHomeView: View {
     private func storyHeadline(_ article: NewsArticle, featured: Bool) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(article.source + (article.date.map { " · " + $0.formatted(.relative(presentation: .numeric)) } ?? ""))
+            Text(article.source + (article.date.map { " · " + $0.ago(.numeric, unitsStyle: .abbreviated) } ?? ""))
                 .font(Typeface.caption.weight(.semibold))
                 .foregroundStyle(theme.textSecondary.color)
             if let severity = article.weatherSeverity {

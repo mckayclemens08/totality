@@ -442,6 +442,55 @@ struct GroupDocsUITests {
         #expect(timelineAfterSnap > timelineBeforeSnap)
     }
 
+    @Test func aMemberWithoutTheKeyAsksForTheDocAndTheOwnerSendsIt() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let made = await owner.create(name: "Trail Crew", template: .empty, showStatus: false)
+        let groupRoom = try #require(made)
+        let invited = await owner.invite("ana", as: .member, to: try #require(owner.group(groupRoom)))
+        #expect(invited)
+        await owner.load()
+        await owner.poolTopUpTask?.value
+        let created = await owner.createHostedDoc(kind: .reader, title: "Ridge route", in: try #require(owner.group(groupRoom)))
+        let docRoom = try #require(created)
+        rooms.loseKeys(of: "ana", in: docRoom)
+        // As on two real phones: what says the doc is this group's got through, and its words didn't.
+        try await rooms.post(GroupPost.docBinding(to: groupRoom).encoded(), to: docRoom)
+
+        rooms.me = "ana"
+        try await rooms.accept(groupRoom)
+        try await rooms.accept(docRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        await member.loadDocs(in: try #require(member.group(groupRoom)))
+        guard case .ready(let locked) = member.docsLoadState[groupRoom] else {
+            Issue.record("The member sees no docs: \(String(describing: member.docsLoadState[groupRoom]))")
+            return
+        }
+        #expect(locked.first?.preview.isComplete == false)
+        let asked = rooms.rooms[docRoom]?.timeline.count
+        // Asking once is enough.
+        await member.loadDocs(in: try #require(member.group(groupRoom)))
+        #expect(rooms.rooms[docRoom]?.timeline.count == asked)
+
+        rooms.me = "mckay"
+        #expect(owner.docChanges[docRoom] == nil)
+        owner.posted(in: docRoom)
+        #expect(owner.docChanges[docRoom] == 1)
+        await owner.loadDocs(in: try #require(owner.group(groupRoom)))
+        let answered = rooms.rooms[docRoom]?.timeline.count
+        await owner.loadDocs(in: try #require(owner.group(groupRoom)))
+        #expect(rooms.rooms[docRoom]?.timeline.count == answered)
+
+        rooms.me = "ana"
+        await member.loadDocs(in: try #require(member.group(groupRoom)))
+        guard case .ready(let opened) = member.docsLoadState[groupRoom] else { Issue.record("no docs"); return }
+        #expect(opened.first?.preview.isComplete == true)
+        #expect(opened.first?.title == "Ridge route")
+    }
+
     @Test func ownerLoadAndDocsAppearTopUpPoolAndNonOwnerDoesNot() async throws {
         let rooms = FakeRooms(me: "mckay")
         let owner = GroupsModel(rooms: rooms)

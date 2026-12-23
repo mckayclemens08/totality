@@ -27,7 +27,7 @@ public enum ContactSearch {
         return parts.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    static func digits(_ text: String) -> String {
+    public static func digits(_ text: String) -> String {
         String(text.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.map(Character.init))
     }
 

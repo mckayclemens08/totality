@@ -47,7 +47,7 @@ public struct GlassChip: View {
                 Button(action: onRemove) {
                     Image(systemName: "xmark")
                         .frame(minWidth: Space.s5, minHeight: Space.s5)
-                        .contentShape(Rectangle())
+                        .touchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove \(text)")
@@ -56,9 +56,12 @@ public struct GlassChip: View {
         .font(Typeface.micro)
         .foregroundStyle(ink)
         .padding(.horizontal, Metric.tileItemGap)
-        .padding(.vertical, wraps ? Space.s1 : 0)
+        .padding(.vertical, wraps ? Space.s1 : Space.s1 / 2)
         .frame(minHeight: Space.s5)
         .background(isSelected ? theme.accent.color : theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-        .contentShape(Capsule())
+        // A label this small still doubles in size, but stops before it crowds out what it labels.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        // A chip is often a button's label, so a finger gets more room than the capsule shows.
+        .touchTarget(gap: Space.s1)
     }
 }

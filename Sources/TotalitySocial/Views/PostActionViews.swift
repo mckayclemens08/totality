@@ -2,43 +2,6 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// The small plain icons top right of a post, as on the approved share-to-chat canvas (2026-11-26): repost
-/// with its count, save, and the ... menu. The same on the card and in the post's detail.
-struct PostTopIcons: View {
-    let model: SocialModel
-    let post: SocialPost
-    /// Runs after the post is gone, such as closing its detail after Delete.
-    var onGone: () -> Void = {}
-
-    var body: some View {
-        HStack(spacing: Space.s1) {
-            RepostControl(model: model, post: post)
-                .font(Typeface.caption)
-                .buttonStyle(SoftPress())
-            PostSaveButton(model: model, post: post)
-            PostMoreMenu(model: model, post: post, onGone: onGone)
-        }
-    }
-}
-
-private struct PostSaveButton: View {
-    let model: SocialModel
-    let post: SocialPost
-
-    var body: some View {
-        let theme = Theme.current
-        Button { Task { await model.toggleSaved(post) } } label: {
-            Image(systemName: post.saved ? "bookmark.fill" : "bookmark")
-                .font(Typeface.callout)
-                .foregroundStyle(post.saved ? theme.accent.color : theme.textSecondary.color)
-                .frame(minWidth: Space.s6, minHeight: Space.s6)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel(post.saved ? "Unsave" : "Save")
-    }
-}
-
 /// The ... menu on a post, with the sheets its items open. One menu for the card and the detail.
 struct PostMoreMenu: View {
     let model: SocialModel
@@ -53,51 +16,15 @@ struct PostMoreMenu: View {
     @State private var confirmingReaderSave = false
 
     var body: some View {
-        Menu {
-            AskTotalityMenuButton(context: AIAskContext(
-                id: post.id.uuidString, module: .social
-            ))
-            if post.bluesky != nil {
-                BlueskyPostMenuItems(model: model, post: post)
-            } else {
-                if model.taskMaker != nil {
-                    Button("Add to Tasks", systemImage: "checklist") { taskDraft = model.taskDraft(post) }
-                }
-                if model.receiver != nil {
-                    Button(model.isSavedToReader(post) ? "Open or Resave in Reader" : "Save to Reader", systemImage: "books.vertical") {
-                        Task {
-                            if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
-                                savedReaderNote = ref
-                                confirmingReaderSave = true
-                            }
-                        }
-                    }
-                    .disabled(model.isSavingToReader(post))
-                }
-                if post.author == model.me {
-                    Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                } else {
-                    if post.audience == .everyone {
-                        Button("Not interested", systemImage: "hand.thumbsdown") {
-                            Task { await model.notInterested(post); onGone() }
-                        }
-                    }
-                    Button("Report post", systemImage: "flag") { reportingPost = true }
-                }
-            }
-        } label: {
+        Group {
             if onPhoto {
-                OnPhotoChip(systemImage: "ellipsis")
+                Menu { items } label: { OnPhotoChip(systemImage: "ellipsis") }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel("More")
             } else {
-                Image(systemName: "ellipsis")
-                    .font(Typeface.callout)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                    .frame(minWidth: Space.s6, minHeight: Space.s6)
-                    .contentShape(Rectangle())
+                HeaderMenu("More", systemImage: "ellipsis") { items }
             }
         }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel("More")
         .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: savedReaderNote) { ref in
             Button("Open in Reader") { Task { await model.openInReader(ref) } }
             Button("Done", role: .cancel) {}
@@ -115,6 +42,40 @@ struct PostMoreMenu: View {
                  : "It's removed from your encrypted room. People who already opened it keep what they saw.")
         }
         .addToTasksSheet($taskDraft, maker: model.taskMaker) { _ in model.notice = "Added to Tasks." }
+    }
+
+    @ViewBuilder private var items: some View {
+        AskTotalityMenuButton(context: AIAskContext(
+            id: post.id.uuidString, module: .social
+        ))
+        if post.bluesky != nil {
+            BlueskyPostMenuItems(model: model, post: post)
+        } else {
+            if model.taskMaker != nil {
+                Button("Add to Tasks", systemImage: "checklist") { taskDraft = model.taskDraft(post) }
+            }
+            if model.receiver != nil {
+                Button(model.isSavedToReader(post) ? "Open or Resave in Reader" : "Save to Reader", systemImage: "books.vertical") {
+                    Task {
+                        if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
+                            savedReaderNote = ref
+                            confirmingReaderSave = true
+                        }
+                    }
+                }
+                .disabled(model.isSavingToReader(post))
+            }
+            if post.author == model.me {
+                Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+            } else {
+                if post.audience == .everyone {
+                    Button("Not interested", systemImage: "hand.thumbsdown") {
+                        Task { await model.notInterested(post); onGone() }
+                    }
+                }
+                Button("Report post", systemImage: "flag") { reportingPost = true }
+            }
+        }
     }
 }
 
@@ -138,6 +99,7 @@ struct OnPhotoChip: View {
         PhotoChip {
             Image(systemName: systemImage)
                 .font(Typeface.callout)
+                .fixedIcon()
                 .frame(width: Metric.headerButton - Space.s2 * 2, height: Metric.headerButton - Space.s1 * 2)
         }
     }

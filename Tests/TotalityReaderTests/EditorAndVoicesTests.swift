@@ -34,6 +34,10 @@ import WebKit
         #expect(WritingSlashCommand.matching("h2") == [.h2])
         #expect(WritingSlashCommand.matching("hr") == [.divider])
         #expect(WritingSlashCommand.matching("todo") == [.task])
+        // Pages without a note's photos or doc links never offer them, whatever is typed.
+        #expect(!WritingBar.commands.contains(.photo) && !WritingBar.commands.contains(.wikilink))
+        #expect(WritingSlashCommand.matching("photo", in: WritingBar.commands).isEmpty)
+        #expect(WritingSlashCommand.matching("h2", in: WritingBar.commands) == [.h2])
         #expect(WritingSlashCommand.matching("code") == [.codeBlock])
         #expect(WritingSlashCommand.matching("nonexistent").isEmpty)
     }

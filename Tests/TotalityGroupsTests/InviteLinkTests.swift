@@ -8,6 +8,18 @@ import TotalityCore
 /// the sealed preview and the admin phone's refusal to act on a bad or expired request.
 @MainActor
 struct InviteLinkTests {
+    /// The person making a link has nobody to ask for a new one, and a server code isn't for reading.
+    @Test func makingALinkNeverSaysToAskForANewOne() {
+        let otherwise = "Couldn't create this invite link. Try again."
+        for hidden: GroupInviteServiceError in [.failed("invalid_request"), .unusableCode, .invalidResponse] {
+            #expect(GroupInviteServiceError.managing(hidden, otherwise: otherwise) == otherwise)
+        }
+        let said = "Trail Crew didn't load just now. Try again in a moment."
+        #expect(GroupInviteServiceError.managing(GroupInviteServiceError.failed(said), otherwise: otherwise) == said)
+        #expect(GroupInviteServiceError.managing(GroupInviteServiceError.offline, otherwise: otherwise) == "You're offline. Try again once connected.")
+        #expect(GroupInviteServiceError.managing(CancellationError(), otherwise: otherwise) == otherwise)
+    }
+
     private let code = Data(repeating: 1, count: 32)
     private let preview = Data(repeating: 2, count: 32)
     private let seed = Data(repeating: 3, count: 32)

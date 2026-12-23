@@ -17,7 +17,7 @@ public struct BlueskyRef: Hashable, Sendable {
 
     public var rkey: String { String(uri.split(separator: "/").last ?? "") }
 
-    /// The post on Bluesky's own site, for Open on Bluesky, reporting there and sending to a chat.
+    /// The post on Bluesky's own site. It names the account by its number, because a handle can pass to someone else.
     public var webURL: URL? {
         URL(string: "https://bsky.app/profile/\(did)/post/\(rkey)")
     }

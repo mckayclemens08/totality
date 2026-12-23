@@ -164,8 +164,11 @@ func sampleVideo(seconds: Double = 1, side: Int = 64) async throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("plain".utf8).write(to: folder.appendingPathComponent("totality-\(UUID().uuidString).mov"))
         try Data("someone else's".utf8).write(to: folder.appendingPathComponent("other.txt"))
+        // A group's file on its way up, and one opened from a group, aren't Photos' to remove.
+        let groupFiles = ["totality-sealed-\(UUID().uuidString.lowercased()).bin", "totality-attachments-\(UUID().uuidString.lowercased())"]
+        for name in groupFiles { try Data("sealed".utf8).write(to: folder.appendingPathComponent(name)) }
         PhotosModel.removeLeftoverPlainFiles(in: folder)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["other.txt"])
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == Set(groupFiles + ["other.txt"]))
     }
 
     @Test func onlyTheNewestFewMoviesStayOnTheDevice() async throws {

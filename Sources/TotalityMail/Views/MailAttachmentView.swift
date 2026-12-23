@@ -57,6 +57,7 @@ struct MailAttachmentView: View {
                         Image(systemName: "text.book.closed")
                             .font(Typeface.body)
                             .foregroundStyle(theme.accent.color)
+                            .fixedIcon()
                             .frame(width: Space.s6, height: Space.s6)
                             .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                             .contentShape(Rectangle())
@@ -85,7 +86,7 @@ struct MailAttachmentView: View {
             }
         }
         .onDisappear { inviteRead?.cancel() }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: readerReceipt) { receipt in
             Button("Open in Reader") { Task { await model.openInReader(receipt) } }
@@ -170,18 +171,6 @@ private struct MailAttachmentPreview: View {
         Text("This file couldn't be read.")
             .font(Typeface.caption)
             .foregroundStyle(Theme.current.danger.color)
-    }
-}
-
-private extension Image {
-    init?(mailData data: Data) {
-        #if os(iOS)
-        guard let image = UIImage(data: data) else { return nil }
-        self.init(uiImage: image)
-        #else
-        guard let image = NSImage(data: data) else { return nil }
-        self.init(nsImage: image)
-        #endif
     }
 }
 

@@ -19,13 +19,8 @@ struct ContactsSheet<Content: View, Action: View>: View {
                     .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(cancel, action: onCancel) }
-                ToolbarItem(placement: .confirmationAction) { action() }
+            .sheetHeader(title, close: cancel, onClose: onCancel) {
+                action()
             }
         }
         .tint(theme.accent.color)
@@ -95,19 +90,14 @@ struct RecentlyDeletedSheet: View {
     var body: some View {
         let theme = Theme.current
         ContactsSheet(title: "Recently deleted", cancel: "Done", onCancel: onDone) {
-            Button("Empty") { confirmEmpty = true }
-                .disabled(model.deleted.isEmpty)
+            if !model.deleted.isEmpty { HeaderPill("Empty") { confirmEmpty = true } }
         } content: {
-            Text("Cards stay here for 30 days, on every device, then they're permanently deleted.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
             if model.deleted.isEmpty {
-                Text("Nothing here.")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.top, Space.s5)
-                    .frame(maxWidth: .infinity)
+                EmptyCard("Nothing deleted", systemImage: "trash")
             } else {
+                Text("Cards are permanently deleted after 30 days.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
                 RowsCard {
                     ForEach(model.deleted) { card in
                         HStack(spacing: Space.s3) {
@@ -129,25 +119,15 @@ struct RecentlyDeletedSheet: View {
                         }
                     }
                 }
-                Text("Empty asks first, and can't be undone.")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
             }
         }
-        .confirmationDialog("Permanently delete \(model.deleted.count) contacts?", isPresented: $confirmEmpty, titleVisibility: .visible) {
-            Button("Delete permanently", role: .destructive) { Task { await model.deleteForever(model.deleted.map(\.id)) } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("They'll be gone from every device. This can't be undone.")
-        }
-        .confirmationDialog("Delete \(forever?.shownName ?? "") permanently?", isPresented: Binding(get: { forever != nil }, set: { if !$0 { forever = nil } }), titleVisibility: .visible) {
-            Button("Delete permanently", role: .destructive) {
-                if let forever { Task { await model.deleteForever([forever.id]) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It'll be gone from every device. This can't be undone.")
-        }
+        .confirmsPermanentDelete(
+            "Delete \(model.deleted.count) \(model.deleted.count == 1 ? "contact" : "contacts") permanently?",
+            detail: "They’ll be gone from every device. This can’t be undone.", isPresented: $confirmEmpty
+        ) { Task { await model.deleteForever(model.deleted.map(\.id)) } }
+        .confirmsPermanentDelete(
+            $forever, title: { "Delete \($0.shownName) permanently?" }, detail: { _ in "It’ll be gone from every device. This can’t be undone." }
+        ) { card in Task { await model.deleteForever([card.id]) } }
     }
 
     private func deletedLine(_ card: ContactCard) -> String {
@@ -170,7 +150,7 @@ struct ContactsSettingsSheet: View {
         let theme = Theme.current
         ContactsSheet(title: "Contacts settings", cancel: "Done", onCancel: onDone) {
             if let updates, !updates.isEmpty {
-                Button("Save \(chosen.count)") {
+                HeaderPill("Save \(chosen.count)", isProminent: true) {
                     Task {
                         await model.apply(updates.filter { chosen.contains($0.id) })
                         self.updates = nil
@@ -179,11 +159,12 @@ struct ContactsSettingsSheet: View {
                 .disabled(chosen.isEmpty)
             }
         } content: {
-            Text("Update from iPhone")
+            Text("iPhone Contacts")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
             if model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked {
-                Text("Totality can't see your iPhone contacts. You can still add contacts here, or allow access in Settings.")
+                Text("Totality can’t see your iPhone contacts.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                 if model.deviceAccess == .denied { OpenSettingsButton() }
@@ -252,24 +233,7 @@ struct ContactsSettingsSheet: View {
             Text("Your Totality notes, labels and @username links are never written to the iPhone. Contacts you didn't share with Totality stay unseen.")
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
-            DiscoveryNote()
         }
-    }
-}
-
-/// Why there's no "Who's on Totality?" yet: discovery waits for a design that never uploads the address book.
-struct DiscoveryNote: View {
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Who's on Totality?")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Totality won't check your address book against other people until it can do that without uploading it. For now, link a card by hand: open it, then More, then Link to @username, or Add to Contacts on someone's profile.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        .itemCard()
     }
 }
 
@@ -291,7 +255,7 @@ struct ImportSheet: View {
     var body: some View {
         let theme = Theme.current
         ContactsSheet(title: "Choose contacts", cancel: "Cancel", onCancel: onDone) {
-            Button("Copy \(chosen.count)") {
+            HeaderPill("Copy \(chosen.count)", isProminent: true) {
                 let picked = contacts.filter { chosen.contains($0.id) }
                 onDone()
                 Task { await model.copy(picked) }
@@ -350,7 +314,7 @@ struct MergeSheet: View {
         let theme = Theme.current
         ContactsSheet(title: other == nil ? "Merge with…" : "Merge 2 cards", cancel: "Cancel", onCancel: onDone) {
             if let other {
-                Button("Merge") {
+                HeaderPill("Merge", isProminent: true) {
                     Task {
                         if keepsMine { await model.merge(keep: keep, other: other) } else { await model.merge(keep: other, other: keep) }
                         onDone()
@@ -428,13 +392,13 @@ struct LinkSheet: View {
     var body: some View {
         let theme = Theme.current
         ContactsSheet(title: "Link to @username", cancel: "Cancel", onCancel: onDone) {
-            Button("Link") { Task { await link() } }
+            HeaderPill("Link", isProminent: true) { Task { await link() } }
                 .disabled(isChecking || typed.trimmingCharacters(in: .whitespaces).isEmpty)
         } content: {
             Text("Link \(card.shownName)'s card to their Totality profile. Then Message, Mail and Profile reach them on Totality.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            TextField("@username", text: $typed)
+            TextField("@username", text: $typed, prompt: .prompt("@username"))
                 .autocorrectionDisabled()
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
@@ -491,13 +455,8 @@ struct ShareCardSheet: View {
             RowsCard {
                 ForEach(share.rows) { row in field(row) }
             }
-            Text("STAGE DRAFT OR EXPORT SELECTED FIELDS")
-                .font(Typeface.tileLabel)
-                .foregroundStyle(Theme.current.textSecondary.color)
             destinations
-            Text("Messages and Mail open a draft for a later Send tap. Export vCard writes a plain .vcf file (not encrypted).")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
+            ExportWarning("vCard")
             if text.isEmpty {
                 Text("Choose at least one field.").font(Typeface.caption)
             }

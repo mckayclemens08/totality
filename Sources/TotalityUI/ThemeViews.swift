@@ -37,7 +37,7 @@ public struct ThemePickerView: View {
     public var body: some View {
         let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(ThemeChoice.allCases) { choice in
                     if choice != ThemeChoice.allCases.first {
                         Rectangle()
@@ -51,12 +51,13 @@ public struct ThemePickerView: View {
                     }
                 }
             }
+            .padding(.vertical, Space.s1)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .navigationTitle("Appearance")
+        .pushedHeader("Appearance")
     }
 }
 
@@ -96,6 +97,7 @@ private struct ThemeRow: View {
                     Image(systemName: "checkmark")
                         .font(Typeface.micro.weight(.heavy))
                         .foregroundStyle(theme.accentOn.color)
+                        .fixedIcon()
                         .frame(width: Metric.choiceMark, height: Metric.choiceMark)
                         .background(Circle().fill(theme.accent.color))
                 } else {

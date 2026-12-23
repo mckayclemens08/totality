@@ -59,6 +59,29 @@ struct StoryFace: View {
     }
 }
 
+/// The + on your own face, which starts a new story.
+struct AddStoryButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        Button(action: action) {
+            Image(systemName: "plus")
+                .font(Typeface.tileLabel.weight(.bold))
+                .foregroundStyle(theme.accentOn.color)
+                .fixedIcon()
+                .frame(width: Metric.choiceMark, height: Metric.choiceMark)
+                .background(theme.accent.color, in: Circle())
+                .overlay { Circle().strokeBorder(theme.surface.color, lineWidth: Metric.selectionOutline) }
+                .frame(width: Metric.headerButton, height: Metric.headerButton, alignment: .bottomTrailing)
+                .contentShape(Circle())
+        }
+        .buttonStyle(SoftPress())
+        .offset(x: -Space.s1 / 2, y: -Space.s1 / 2)
+        .accessibilityLabel("Add to your story")
+    }
+}
+
 /// The feed's row of story circles, starting with your own.
 struct StoryRowView: View {
     let model: SocialModel
@@ -80,6 +103,10 @@ struct StoryRowView: View {
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(mine == nil ? "New story" : "Your story")
+                    .overlay(alignment: .bottomTrailing) {
+                        // With no story up the whole circle starts one, so the + is only a sign there.
+                        AddStoryButton(action: onNew).accessibilityHidden(mine == nil)
+                    }
                     Text("Your story").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
                 }
                 .frame(width: Space.s8)
@@ -90,11 +117,11 @@ struct StoryRowView: View {
                             StoryFace(photo: model.photos[ring.author], name: ring.name, ring: ring, diameter: Space.s7 + Space.s1)
                             Text(ring.author).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
                             if let audience = ring.stories.last?.audience, audience.isEncrypted {
-                                Text(audience.name)
-                                    .font(Typeface.tileLabel)
-                                    .tracking(Typeface.tileLabelTracking)
-                                    .textCase(.uppercase)
+                                // Its name doesn't fit under a face.
+                                Image(systemName: audience.systemImage)
+                                    .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
+                                    .accessibilityLabel(audience.name)
                             }
                         }
                         .frame(width: Space.s8)
@@ -104,6 +131,8 @@ struct StoryRowView: View {
                 }
             }
             .padding(.vertical, Space.s1)
+            // The names sit under circles of one size.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
     }
 }
@@ -259,9 +288,9 @@ struct StoryViewer: View {
 
     private func top(_ story: SocialStory) -> some View {
         HStack(spacing: Space.s3) {
-            PersonFace(photo: model.photos[story.author], name: story.displayName, diameter: Space.s6 + 2, overPhoto: true)
+            PersonFace(photo: model.photos[story.author], name: story.displayName, diameter: Space.s6 + Space.s1 / 2, overPhoto: true)
             (Text(story.author == model.me ? "Your story" : story.displayName).font(Typeface.tileRow.weight(.medium))
-             + Text("  · \(story.date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))")
+             + Text("  · \(story.date.ago(.numeric, unitsStyle: .narrow))")
                 .font(Typeface.caption).foregroundStyle(PhotoOverlay.secondaryInk.color))
                 .foregroundStyle(PhotoOverlay.ink.color)
                 .lineLimit(1)
@@ -348,7 +377,7 @@ struct StoryViewer: View {
                     Text(story.audience.name)
                         .font(Typeface.micro)
                         .foregroundStyle(PhotoOverlay.ink.color)
-                        .padding(.horizontal, Space.s2).padding(.vertical, 3)
+                        .padding(.horizontal, Space.s2).padding(.vertical, Space.s1 - Space.hairline)
                         .background(PhotoOverlay.chip.color, in: Capsule())
                         .accessibilityLabel(story.audience.label)
                 }
@@ -395,18 +424,12 @@ struct StoryViewersSheet: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
-                Text(people.map { $0.count == 1 ? "Seen by 1" : "Seen by \($0.count)" } ?? "Seen by")
-                    .font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                Spacer()
-                Button("Done", action: onClose).foregroundStyle(theme.accent.color)
-            }
             Text("Only you can see who opened your story.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             if let people {
                 if people.isEmpty {
-                    EmptyFeed(systemImage: "eye", title: "No one yet", detail: "People who open it show here.")
+                    EmptyFeed(systemImage: "eye", title: "No one yet")
                 } else {
-                    ScrollView {
+                    PageScroll {
                         VStack(spacing: Space.s2) {
                             ForEach(people, id: \.self) { name in
                                 HStack(spacing: Space.s3) {
@@ -414,11 +437,10 @@ struct StoryViewersSheet: View {
                                     Text(Handle.display(name)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                     Spacer()
                                 }
-                                .padding(Space.s3)
+                                .padding(Space.s4)
                                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                             }
                         }
-                        .padding(Space.s1)
                     }
                 }
             } else {
@@ -427,6 +449,7 @@ struct StoryViewersSheet: View {
             Spacer(minLength: 0)
         }
         .padding(Space.s4)
+        .sheetHeader(people.map { "Seen by \($0.count)" } ?? "Seen by", onClose: onClose)
         .background(Backdrop().ignoresSafeArea())
         .task { people = await model.viewers(of: story) }
     }
@@ -539,7 +562,7 @@ private struct VideoTrimFilmstrip: View {
         GeometryReader { geometry in
             let start = geometry.size.width * selection.start / duration
             let width = geometry.size.width * selection.length / duration
-            HStack(spacing: 1) {
+            HStack(spacing: Space.hairline) {
                 ForEach(0..<Self.frameCount, id: \.self) { index in
                     Color.clear
                         .overlay {
@@ -566,7 +589,7 @@ private struct VideoTrimFilmstrip: View {
             }
             .coordinateSpace(name: "video trim strip")
         }
-        .frame(height: 52)
+        .frame(height: Metric.trimStrip)
         .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
         .accessibilityHidden(true)
         .task(id: source) {
@@ -586,11 +609,11 @@ private struct VideoTrimFilmstrip: View {
     }
     private func handle(at position: CGFloat, width: CGFloat, leading: Bool) -> some View {
         let theme = Theme.current
-        return RoundedRectangle(cornerRadius: 3)
+        return Capsule()
             .fill(theme.accent.color)
-            .frame(width: 7, height: 40)
-            .frame(width: 22, height: 52)
-            .contentShape(Rectangle())
+            .frame(width: Metric.trimHandle.width, height: Metric.trimHandle.height)
+            .frame(width: Metric.choiceMark, height: Metric.trimStrip)
+            .touchTarget()
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .named("video trim strip"))
                     .onChanged { value in
@@ -600,7 +623,7 @@ private struct VideoTrimFilmstrip: View {
                     }
                     .onEnded { _ in commit() }
             )
-            .offset(x: min(max(0, position - 11), max(0, width - 22)))
+            .offset(x: min(max(0, position - Metric.choiceMark / 2), max(0, width - Metric.choiceMark)))
     }
 }
 
@@ -620,7 +643,7 @@ struct VideoPickSection: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             if let cover = pick.prepared?.cover, let image = PhotoDecode.image(cover.data, side: 800) {
                 Image(image, scale: 1, label: Text("Video cover")).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .frame(maxWidth: .infinity).frame(height: Metric.cover).clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .overlay(alignment: .topLeading) { VideoChip(text: ClipTime.text(pick.range.length), systemImage: "video").padding(Space.s2) }
             }
             if let source = pick.source, pick.length > 0 {
@@ -665,7 +688,7 @@ struct VideoPickSection: View {
                 Button { choosing = true } label: {
                     PickLabel(text: pick.source == nil ? "Choose a video" : "Choose another")
                 }
-                .buttonStyle(SoftPress())
+                .buttonStyle(TextPress())
                 .disabled(pick.state == .preparing)
                 Spacer(minLength: 0)
                 if pick.state == .preparing { ProgressView() }
@@ -700,14 +723,11 @@ struct VideoPickSection: View {
             previewPlayer = nil
         }) {
             VStack(spacing: Space.s3) {
-                HStack {
-                    Text("Selected video").font(Typeface.headline)
-                    Spacer()
-                    HeaderPill("Done") { showingPreview = false }
-                }
+                ModuleHeader("Selected video", backTitle: "Close", onBack: { showingPreview = false })
+                .padding(.bottom, Space.s1)
                 VideoPlayer(player: previewPlayer)
             }
-            .padding(Space.s4)
+            .headerPageInsets()
             .background(Backdrop().ignoresSafeArea())
         }
     }
@@ -779,7 +799,6 @@ struct StoryComposer: View {
     @State private var photoProblem: String?
     @State private var video = VideoPick()
     @State private var sharing = false
-    @State private var editingCloseFriends = false
 
     private var attachments: [Attachment] {
         switch kind {
@@ -809,7 +828,7 @@ struct StoryComposer: View {
             // Cancel and audience row (owner, 2026-12-06: it sat under them).
             if kind == .video { canvas } else { canvas.ignoresSafeArea() }
             VStack(spacing: Space.s3) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     if kind == .video {
                         HeaderButton("Cancel", systemImage: "xmark", action: onClose)
                     } else {
@@ -817,7 +836,7 @@ struct StoryComposer: View {
                     }
                     Spacer()
                     Button { choosingAudience = true } label: {
-                        let chip = HStack(spacing: Space.s1 + 2) {
+                        let chip = HStack(spacing: Space.s1 + Space.s1 / 2) {
                             Image(systemName: audience.systemImage)
                             Text(audience.name)
                             Image(systemName: "chevron.down").font(Typeface.micro)
@@ -837,10 +856,11 @@ struct StoryComposer: View {
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("Who can see this: \(audience.name)")
                 }
-                Spacer(minLength: 0)
                 if kind == .text {
+                    words
                     swatches
                 } else {
+                    Spacer(minLength: 0)
                     captionField
                 }
                 if let problem = kind == .photo ? photoProblem : nil {
@@ -900,7 +920,6 @@ struct StoryComposer: View {
             }
         }
         .sheet(isPresented: $choosingAudience) { audienceSheet }
-        .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .photoChooser(isPresented: $choosingPhoto) { media in
             photoProblem = nil
             do {
@@ -936,16 +955,7 @@ struct StoryComposer: View {
     private var canvas: some View {
         switch kind {
         case .text:
-            ZStack {
-                background.fill.color
-                TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color.opacity(0.6)), axis: .vertical)
-                    .font(Typeface.display)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(background.ink.color)
-                    .tint(background.ink.color)
-                    .lineLimit(1...8)
-                    .padding(.horizontal, Space.s6)
-            }
+            background.fill.color
         case .photo:
             ZStack {
                 PhotoOverlay.backdrop.color
@@ -980,16 +990,29 @@ struct StoryComposer: View {
         }
     }
 
+    /// Between the audience and the colours, so neither they nor the keyboard ever cover what's typed.
+    private var words: some View {
+        TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color.opacity(0.6)), axis: .vertical)
+            .font(Typeface.display)
+            .multilineTextAlignment(.center)
+            .foregroundStyle(background.ink.color)
+            .tint(background.ink.color)
+            .lineLimit(1...8)
+            .minimumScaleFactor(0.6)
+            .padding(.horizontal, Space.s2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     private var swatches: some View {
         HStack(spacing: Space.s3) {
             ForEach(StoryBackground.allCases) { choice in
                 Button { background = choice } label: {
                     Circle()
                         .fill(choice.fill.color)
-                        .frame(width: Space.s6 - 2, height: Space.s6 - 2)
+                        .frame(width: Space.s6 - Space.s1 / 2, height: Space.s6 - Space.s1 / 2)
                         .overlay { Circle().stroke(background.ink.color.opacity(choice == background ? 1 : 0.5), lineWidth: choice == background ? 3 : 1.5) }
                         .padding(Space.s1)
-                        .contentShape(Circle())
+                        .touchTarget(gap: Space.s3)
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityLabel(choice.name)
@@ -1005,7 +1028,7 @@ struct StoryComposer: View {
 
     @ViewBuilder
     private var captionField: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.sm + Space.s1, style: .continuous)
         let field = TextField("Caption", text: $text, prompt: Text("Add a caption").foregroundStyle(
             kind == .photo ? PhotoOverlay.secondaryInk.color : Theme.current.textTertiary.color), axis: .vertical)
             .font(Typeface.tileRow)
@@ -1013,7 +1036,7 @@ struct StoryComposer: View {
         if kind == .photo {
             field
                 .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2 + 2)
+                .padding(.vertical, Space.s2 + Space.s1 / 2)
                 .foregroundStyle(PhotoOverlay.ink.color)
                 .tint(PhotoOverlay.ink.color)
                 .background(.ultraThinMaterial, in: shape)
@@ -1030,31 +1053,9 @@ struct StoryComposer: View {
     }
 
     private var audienceSheet: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Who can see this story").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                .padding(.top, Space.s5)
-            ForEach(Audience.allCases) { choice in
-                AudienceRow(
-                    audience: choice, isSelected: audience == choice,
-                    isAvailable: !choice.isEncrypted || model.privateReason == nil,
-                    count: choice == .closeFriends ? model.closeFriends.count : nil,
-                    onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
-                ) {
-                    audience = choice
-                    choosingAudience = false
-                }
-            }
-            if let reason = model.privateReason {
-                Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
-            Text("Gone after 24 hours. Totality's server deletes the story and its file then. Only you see who opened it. Photos are made smaller on this iPhone, and where and when they were taken is left off.")
-                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, Space.s5)
-        .background(Backdrop().ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        AudienceSheet(
+            title: "Who can see this", model: model, audience: $audience,
+            note: "Gone after 24 hours. Totality's server deletes the story and its file then. Only you see who opened it. Photos are made smaller on this iPhone, and where and when they were taken is left off."
+        ) { choosingAudience = false }
     }
 }

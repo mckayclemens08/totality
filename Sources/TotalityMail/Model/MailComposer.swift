@@ -61,6 +61,8 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored private var lastSaved: MailDraft
     /// Whether the store has this draft at all. A new message hasn't until it changes or is sent.
     @ObservationIgnored private var isStored: Bool
+    /// The sheet has gone. Set back when the draft is opened again.
+    @ObservationIgnored var isClosed = false
 
     public init(
         draft: MailDraft, model: MailModel, isStored: Bool = false, hold: Duration = MailTiming.undo, now: @escaping () -> Date = { Date() }
@@ -123,7 +125,12 @@ public final class MailComposer: Identifiable {
 
     /// A draft from the Drafts folder, as it was left.
     public static func resume(_ draft: MailDraft, in model: MailModel) -> MailComposer {
-        MailComposer(draft: draft, model: model, isStored: true)
+        // One still reading a file keeps going with it, so two copies never save over each other.
+        if let live = model.attachingComposers[draft.id], live.phase == .writing {
+            live.isClosed = false
+            return live
+        }
+        return MailComposer(draft: draft, model: model, isStored: true)
     }
 
     /// The signature goes above anything quoted or forwarded, after a blank line to write in.
@@ -315,7 +322,7 @@ public final class MailComposer: Identifiable {
     }
 
     public var canSend: Bool {
-        phase == .writing && !prospectiveDraft.recipients.isEmpty
+        phase == .writing && !isAttaching && !prospectiveDraft.recipients.isEmpty
     }
 
     // MARK: Files
@@ -338,6 +345,30 @@ public final class MailComposer: Identifiable {
     /// Roughly how big it'll be written out: files grow by a third on the way.
     private var writtenSize: Int {
         draft.attachments.reduce(draft.body.utf8.count) { $0 + $1.data.count * 4 / 3 }
+    }
+
+    /// Files that are still being read, by name. Nothing sends until they're on the message.
+    public private(set) var loadingFiles: [String] = []
+    public var isAttaching: Bool { !loadingFiles.isEmpty }
+
+    /// Reads a file away from the main thread and attaches it. It's kept with the draft even when the sheet
+    /// was closed meanwhile.
+    func attach(name: String, mimeType: String, reading: @escaping @Sendable () -> Data?) async {
+        guard phase == .writing else { return }
+        loadingFiles.append(name)
+        model.attachingComposers[draft.id] = self
+        defer { if loadingFiles.isEmpty { model.attachingComposers[draft.id] = nil } }
+        let data = await Task.detached(priority: .userInitiated, operation: reading).value
+        if let index = loadingFiles.firstIndex(of: name) { loadingFiles.remove(at: index) }
+        guard phase == .writing else { return }
+        // Closed, and then discarded from the list or on another device: it stays gone.
+        if isClosed, isStored, !model.mailbox.drafts.contains(where: { $0.id == draft.id }) { return }
+        guard let data else {
+            problem = "\(name) couldn't be read, so it wasn't attached."
+            return
+        }
+        attach(name: name, mimeType: mimeType, data: data)
+        await autosave()
     }
 
     public func attach(name: String, mimeType: String, data: Data) {
@@ -371,6 +402,7 @@ public final class MailComposer: Identifiable {
     /// Leaving the sheet. Anything half typed is kept as an address.
     public func close() async {
         guard phase == .writing else { return }
+        isClosed = true
         commitAll()
         await autosave()
     }
@@ -387,7 +419,7 @@ public final class MailComposer: Identifiable {
     /// The press. Checks what it can here, saves the draft so a quit can't lose it, then waits out the
     /// Undo window before anything leaves.
     public func pressSend() async {
-        guard !isPreparingSend, phase == .writing else { return }
+        guard !isPreparingSend, !isAttaching, phase == .writing else { return }
         isPreparingSend = true
         defer { isPreparingSend = false }
         commitAll()

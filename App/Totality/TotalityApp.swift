@@ -26,11 +26,7 @@ struct TotalityApp: App {
         BundledFonts.register()
         MessagesStorePaths.sweepVideoStaging()
         GroupDocAttachmentCrypto.sweepDecryptedStaging()
-        let files = FileManager.default
-        for name in (try? files.contentsOfDirectory(atPath: files.temporaryDirectory.path)) ?? []
-            where name.hasPrefix("chooser-movie-") {
-            try? files.removeItem(at: files.temporaryDirectory.appendingPathComponent(name))
-        }
+        PlainLeftovers.sweep()
         #if canImport(UIKit)
         SystemAppearance.apply()
         #endif
@@ -58,6 +54,8 @@ struct TotalityApp: App {
         WindowGroup {
             RootView()
                 .followsTheme()
+                // Every page and sheet: pulling down puts the keyboard away.
+                .scrollDismissesKeyboard(.interactively)
         }
         .backgroundTask(.appRefresh(AppRefresh.backgroundIdentifier)) {
             await AppRefresh.shared.runInBackground()

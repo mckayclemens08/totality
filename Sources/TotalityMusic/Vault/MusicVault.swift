@@ -246,8 +246,11 @@ public actor MusicVault {
     }
 
     public func wipeTemporaryPlaybackFiles() {
-        let tempDir = (cacheDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent("MusicPlayback", isDirectory: true)
-        try? FileManager.default.removeItem(at: tempDir)
+        Self.wipePlaybackFiles(in: cacheDirectory ?? FileManager.default.temporaryDirectory)
+    }
+
+    public static func wipePlaybackFiles(in folder: URL) {
+        try? FileManager.default.removeItem(at: folder.appendingPathComponent("MusicPlayback", isDirectory: true))
     }
 }
 

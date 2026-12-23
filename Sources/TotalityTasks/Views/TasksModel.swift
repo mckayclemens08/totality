@@ -99,13 +99,32 @@ public final class TasksModel {
     public var today: TaskDay { TaskDay(now, in: calendar) }
 
     /// Refuses further changes, so nothing is saved under the old key during a key move.
+    /// What was loaded goes too, so a screen that outlives its account has nothing of it to show.
     public func stopForKeyChange() async {
+        closed = true
         requestedTask = nil
+        requestedQuickAdd = false
+        alarmDraft = nil
         actionQueue = nil
+        planTimer?.cancel()
+        reminderCenter = nil
+        await finishPendingDelete()
+        undoTimer?.cancel()
         await vault?.close()
+        tasks = []
+        lists = []
+        events = []
+        unreadable = 0
+        lingering = []
+        lastCompleted = nil
+        notice = nil
+        phase = .loading
     }
 
+    @ObservationIgnored private var closed = false
+
     public func load() async {
+        guard !closed else { return }
         now = clock()
         guard let vault else {
             phase = .failed
@@ -113,6 +132,7 @@ public final class TasksModel {
         }
         do {
             let listing = try await vault.everything()
+            guard !closed else { return }
             // What's waiting out its Undo stays hidden, though it's still on the device.
             let held = pendingDelete.map { Set($0.tasks.map(\.id) + $0.lists.map(\.id)) } ?? []
             tasks = listing.tasks.filter { !held.contains($0.id) }
@@ -120,7 +140,7 @@ public final class TasksModel {
             unreadable = listing.unreadable
             phase = .ready
         } catch {
-            phase = .failed
+            if !closed { phase = .failed }
         }
         await applyQueuedActions()
         await planReminders()
@@ -243,7 +263,7 @@ public final class TasksModel {
 
     /// One task with its details filled in, from Search's New task sheet. The title is kept as typed.
     @discardableResult
-    public func addTask(title: String, notes: String = "", list: UUID? = nil, due: Date? = nil) async -> TaskItem? {
+    public func addTask(title: String, notes: String = "", list: UUID? = nil, due: Date? = nil, scheduled: TaskDay? = nil) async -> TaskItem? {
         now = clock()
         let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return nil }
@@ -252,6 +272,10 @@ public final class TasksModel {
             title: words, notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
             place: list == nil ? .inbox : .anytime, listID: list, order: order, createdAt: now
         )
+        if let scheduled {
+            task.when = scheduled
+            task.place = .anytime
+        }
         if let due {
             task.deadline = TaskDay(due, in: calendar)
             task.deadlineTime = TaskTime(due, in: calendar)
@@ -340,6 +364,16 @@ public final class TasksModel {
 
     /// Plans a task for a day, Someday, or no day at all.
     public func schedule(_ id: UUID, _ choice: ScheduleChoice) async {
+        _ = await scheduleForAsk(id, choice)
+    }
+
+    public func completeForAsk(_ id: UUID) async -> Bool {
+        guard await finish(id, at: clock()) else { return false }
+        completions += 1
+        return true
+    }
+
+    public func scheduleForAsk(_ id: UUID, _ choice: ScheduleChoice) async -> Bool {
         await change(id) { task in
             switch choice {
             case .day(let day, let evening):
@@ -807,6 +841,9 @@ extension TasksModel {
         }
         return task
     }
+
+    /// The Notifications page changed: reminders already planned follow the new switch and quiet hours.
+    public func alertSwitchesChanged() { remindersNeedPlanning() }
 
     fileprivate func remindersNeedPlanning() {
         guard reminderCenter != nil, phase == .ready else { return }

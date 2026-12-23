@@ -55,7 +55,7 @@ extension GroupsModel {
         var result = GuestChannelResult()
         let choices = guestChannelChoices(in: group).filter { room == nil || $0.room == room }
         if room != nil {
-            guard !choices.isEmpty, !group.hasUnreadable else { return nil }
+            guard !choices.isEmpty, !group.listingIncomplete else { return nil }
         } else {
             result.stillIn = (unchecked(in: group) + uncheckedRetired(in: group)).map(\.name)
             if group.hasUnreadable { result.stillIn.append("channels this phone can't read yet") }

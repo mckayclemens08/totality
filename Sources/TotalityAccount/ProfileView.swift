@@ -21,8 +21,7 @@ struct ProfileSummary: View {
             }
         } else if model.profileFailed {
             AccountDetail(text: "Your profile didn't load.")
-            Button("Try again") { Task { await model.loadProfile() } }
-                .font(Typeface.callout)
+            HeaderPill("Try again") { Task { await model.loadProfile() } }
         } else {
             LoadingCard("Profile", status: "Loading your profile")
         }
@@ -48,7 +47,7 @@ struct ProfileHeader: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: drawsCover ? .leading : .center, spacing: Space.s2) {
-            ProfilePicture(url: profile.avatarURL)
+            ProfilePicture(url: profile.avatarURL, name: profile.displayName ?? profile.username)
                 .padding(.bottom, Space.s2)
             Text(profile.displayName ?? "@\(profile.username)")
                 .font(Typeface.title)
@@ -91,8 +90,7 @@ struct ProfileHeader: View {
         }
         .safeAreaInset(edge: .bottom, spacing: Space.s1) {
             if failed {
-                Button("Retry background photo") { attempt += 1 }
-                    .font(Typeface.caption)
+                HeaderPill("Load the background again", systemImage: "arrow.clockwise") { attempt += 1 }
             }
         }
         .task(id: "\(profile.backgroundKey ?? "")/\(attempt)") {
@@ -116,6 +114,8 @@ struct ProfileHeader: View {
 
 struct ProfilePicture: View {
     let url: URL?
+    /// Whose initials stand in for a photo.
+    let name: String
     var diameter = Space.s8 * 1.5
 
     var body: some View {
@@ -139,22 +139,24 @@ struct ProfilePicture: View {
     }
 
     private var placeholder: some View {
-        Image(systemName: "person.fill")
-            .font(Typeface.display)
+        PersonFace(photo: nil, name: name, diameter: diameter)
     }
 }
 
 /// Photo changes save straight away, like they do on other apps. The name and bio wait for Save.
 struct EditProfileView: View {
     let model: AccountModel
+    /// On its own in a sheet, rather than pushed from Account.
+    let isSheet: Bool
     let onDone: () -> Void
     @State private var displayName: String
     @State private var bio: String
     @State private var links: [String]
     @State private var choosingPhoto = false
 
-    init(model: AccountModel, onDone: @escaping () -> Void) {
+    init(model: AccountModel, isSheet: Bool = false, onDone: @escaping () -> Void) {
         self.model = model
+        self.isSheet = isSheet
         self.onDone = onDone
         _displayName = State(initialValue: model.profile?.displayName ?? "")
         _bio = State(initialValue: model.profile?.bio ?? "")
@@ -165,10 +167,10 @@ struct EditProfileView: View {
     @ViewBuilder
     private func linkFields(_ theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Links").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+            SectionLabel("Links")
             ForEach(links.indices, id: \.self) { index in
                 HStack(spacing: Space.s2) {
-                    TextField("example.com", text: $links[index])
+                    TextField("example.com", text: $links[index], prompt: .prompt("example.com"))
                         .modifier(LinkEntry())
                         .modifier(ProfileField())
                     Button { links.remove(at: index) } label: {
@@ -181,12 +183,7 @@ struct EditProfileView: View {
                 }
             }
             if links.count < ProfileLinks.maximumCount {
-                Button { links.append("") } label: {
-                    Label("Add a link", systemImage: "plus").font(Typeface.callout)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent.color)
-                .frame(minHeight: Space.s7, alignment: .leading)
+                HeaderPill("Add a link", systemImage: "plus") { links.append("") }
             }
         }
     }
@@ -198,23 +195,20 @@ struct EditProfileView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 VStack(spacing: Space.s3) {
-                    ProfilePicture(url: model.profile?.avatarURL)
-                    Button(model.profile?.avatarURL == nil ? "Add photo" : "Change photo") { choosingPhoto = true }
-                        .font(Typeface.callout)
-                    if model.profile?.avatarURL != nil {
-                        Button("Remove photo") { Task { await model.removePhoto() } }
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.danger.color)
+                    ProfilePicture(url: model.profile?.avatarURL, name: model.profile?.displayName ?? model.profile?.username ?? "")
+                    HStack(spacing: Space.s2) {
+                        HeaderPill(model.profile?.avatarURL == nil ? "Add photo" : "Change photo") { choosingPhoto = true }
+                        if model.profile?.avatarURL != nil {
+                            HeaderPill("Remove photo", isDestructive: true) { Task { await model.removePhoto() } }
+                        }
                     }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent.color)
                 .disabled(model.isWorking)
                 .frame(maxWidth: .infinity)
 
-                TextField("Name", text: $displayName)
+                TextField("Name", text: $displayName, prompt: .prompt("Name"))
                     .modifier(ProfileField())
-                TextField("Bio", text: $bio, axis: .vertical)
+                TextField("Bio", text: $bio, prompt: .prompt("Bio"), axis: .vertical)
                     .lineLimit(3...5)
                     .modifier(ProfileField())
                 Text("\(bio.count) of \(Profile.maximumBioLength)")
@@ -226,11 +220,6 @@ struct EditProfileView: View {
                 }
                 linkFields(theme)
                 AccountDetail(text: "Your name, photo, bio, and links are public and aren't encrypted.")
-                AccountButton(title: "Save", isWorking: model.isWorking) {
-                    Task {
-                        if await model.saveProfile(displayName: displayName, bio: bio, links: links) { onDone() }
-                    }
-                }
                 if let notice = model.notice {
                     Text(notice)
                         .font(Typeface.caption)
@@ -240,8 +229,18 @@ struct EditProfileView: View {
             .padding(Space.s4)
         }
         .scrollDismissesKeyboard(.interactively)
+        .modifier(ProfileScreenHeader(title: "Edit profile", isSheet: isSheet, onClose: onDone) {
+            if model.isWorking {
+                ProgressView()
+            } else {
+                HeaderPill("Save", isProminent: true) {
+                    Task {
+                        if await model.saveProfile(displayName: displayName, bio: bio, links: links) { onDone() }
+                    }
+                }
+            }
+        })
         .background(Backdrop())
-        .navigationTitle("Edit profile")
         .sheet(isPresented: $editingBackground) {
             if let store = model.backgroundStore {
                 ProfileBackgroundEditor(store: store, key: model.profile?.backgroundKey,
@@ -257,6 +256,22 @@ struct EditProfileView: View {
             } else {
                 model.notice = "That picture can't be used. Try another."
             }
+        }
+    }
+}
+
+/// The header these screens share: a ✕ on their own in a sheet, a chevron when pushed from Account.
+struct ProfileScreenHeader<Action: View>: ViewModifier {
+    let title: String
+    let isSheet: Bool
+    let onClose: () -> Void
+    @ViewBuilder let action: () -> Action
+
+    func body(content: Content) -> some View {
+        if isSheet {
+            content.sheetHeader(title, onClose: onClose, action: action)
+        } else {
+            content.pushedHeader(title, action: action)
         }
     }
 }
@@ -297,22 +312,9 @@ struct AccountButton: View {
     let action: () -> Void
 
     var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Group {
-                if isWorking {
-                    ProgressView().tint(theme.accentOn.color)
-                } else {
-                    Text(title)
-                }
-            }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accentOn.color)
-            .frame(maxWidth: .infinity)
-            .padding(Space.s4)
-            .background(theme.accent.color, in: RoundedRectangle(cornerRadius: Radius.md))
-        }
-        .buttonStyle(.plain)
-        .disabled(isWorking)
+        HeaderPill(title, isProminent: true, expands: true, action: action)
+            .opacity(isWorking ? 0 : 1)
+            .overlay { if isWorking { ProgressView() } }
+            .disabled(isWorking)
     }
 }

@@ -42,6 +42,7 @@ public final class MailAccountModel {
         if account == nil { people = nil }
         guard restart || account != self.account else { return }
         if self.account != nil && self.account != account { people = nil }
+        if account != self.account || account == nil { signingOut = false }
         self.account = account
         startOver()
     }
@@ -55,6 +56,19 @@ public final class MailAccountModel {
         startOver()
     }
 
+    @ObservationIgnored private var signingOut = false
+
+    public func beginSignOut() {
+        signingOut = true
+        current.retire()
+    }
+
+    public func signOutFailed() {
+        guard signingOut else { return }
+        signingOut = false
+        startOver()
+    }
+
     private func startOver() {
         current.retire()
         let model = MailModel(store: makeStore(account))
@@ -64,6 +78,7 @@ public final class MailAccountModel {
         model.onOpenInReader = onOpenInReader
         model.people = people
         model.taskMaker = taskMaker
+        if signingOut { model.retire() }
         current = model
     }
 }

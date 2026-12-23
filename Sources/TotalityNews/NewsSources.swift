@@ -269,6 +269,12 @@ struct NewsNetwork: NewsFetching {
         }.filter { seen.insert($0.url).inserted }
     }
 
+    /// GDELT puts spaces around every mark: "Says  Super Intelligence , Globalists".
+    static func headline(_ text: String) -> String {
+        let spaced = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return String(spaced.replacing(#/ ([,.;:!?%)\]’”]|\.{3}|…)(?= |$)/#) { String($0.output.1) }.prefix(500))
+    }
+
     static func discoveryArticles(_ data: Data) throws -> [NewsArticle] {
         struct Response: Decodable {
             struct Article: Decodable {
@@ -288,7 +294,7 @@ struct NewsNetwork: NewsFetching {
         return (response.articles ?? []).compactMap { item in
             guard Self.allows(item.url), !item.title.isEmpty else { return nil }
             let imageURL = item.socialimage.flatMap(URL.init(string:)).flatMap { Self.allows($0) ? $0 : nil }
-            return NewsArticle(title: String(item.title.prefix(500)), summary: "", source: item.domain ?? item.url.host ?? "GDELT",
+            return NewsArticle(title: headline(item.title), summary: "", source: item.domain ?? item.url.host ?? "GDELT",
                                url: item.url, date: item.seendate.flatMap(format.date(from:)), throughGDELT: true, imageURL: imageURL)
         }
     }

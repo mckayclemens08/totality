@@ -78,6 +78,8 @@ public protocol SocialServer: Sendable {
     func removeFollower(_ username: String) async throws
     func setMuted(_ muted: Bool, _ person: UUID) async throws
     func setBlocked(_ blocked: Bool, _ person: UUID) async throws
+    /// Everyone you blocked in Social, by username. Someone who also blocked you isn't named.
+    func blockedPeople() async throws -> [String: UUID]
     func report(_ username: String, post: UUID?, comment: UUID?, reason: String) async throws
 
     // Saves
@@ -635,7 +637,26 @@ public struct RestSocialServer: SocialServer {
         }
     }
 
-    /// Blocking is Totality's one block (`block_contact`), so it also covers Messages and sharing.
+    public func blockedPeople() async throws -> [String: UUID] {
+        struct Contact: Decodable { let peer_id: UUID? }
+        struct Person: Decodable { let id: UUID, handle: String }
+        let contacts = try await JSONDecoder().decode([Contact].self, from: request("contacts", method: "GET", query: [
+            URLQueryItem(name: "select", value: "peer_id"), URLQueryItem(name: "state", value: "eq.blocked"),
+        ]))
+        let ids = contacts.compactMap(\.peer_id)
+        var found: [String: UUID] = [:]
+        // A long list goes in parts, so the query stays a sensible length.
+        for start in stride(from: 0, to: ids.count, by: 100) {
+            let part = ids[start..<min(start + 100, ids.count)].map { $0.uuidString.lowercased() }.joined(separator: ",")
+            let people = try await JSONDecoder().decode([Person].self, from: request("profiles", method: "GET", query: [
+                URLQueryItem(name: "select", value: "id,handle"), URLQueryItem(name: "id", value: "in.(\(part))"),
+            ]))
+            for person in people { found[person.handle.lowercased()] = person.id }
+        }
+        return found
+    }
+
+    /// This covers Social and sharing. `BlockList` carries it to Messages, whose blocks live on the chat server.
     public func setBlocked(_ blocked: Bool, _ person: UUID) async throws {
         let id = person.uuidString.lowercased()
         if blocked {

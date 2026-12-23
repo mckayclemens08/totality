@@ -347,6 +347,26 @@ struct MusicTests {
 
 
 extension MusicTests {
+    @Test func askUndoRestoresEmptyQueueAndLeavesOlderDuplicateInPlace() async throws {
+        let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
+        let music = MusicModel(vault: vault)
+        let first = MusicTrack(title: "Oslo", source: .youTubeMusic, sourceID: "oslo")
+        let next = MusicTrack(title: "Bergen", source: .youTubeMusic, sourceID: "bergen")
+        _ = try await vault.saveCatalog(MusicCatalog(tracks: [first, next]))
+        await music.load()
+        let empty = try #require(music.playNextForAsk(next.id))
+        #expect(music.unqueueForAsk(next.id, info: empty))
+        #expect(music.queue.isEmpty)
+        music.playNext(first)
+        music.playNext(next)
+        music.playNext(first)
+        let original = music.queue
+        let info = try #require(music.playNextForAsk(next.id))
+        #expect(music.unqueueForAsk(next.id, info: info))
+        #expect(music.queue == original)
+        #expect(!music.unqueueForAsk(next.id, info: info))
+    }
+
     @Test func catalogReloadUpdatesTilesAndPlaylistsWithoutInterruptingPlayback() async throws {
         let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
         let music = MusicModel(vault: vault)

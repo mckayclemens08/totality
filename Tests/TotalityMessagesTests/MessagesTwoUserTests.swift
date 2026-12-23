@@ -83,4 +83,59 @@ import TotalityCore
         chat.close()
         #expect(teardowns == 1)
     }
+
+    /// Two people on one phone can be in the same chat. One reading it hides nothing from the other.
+    @MainActor @Test func whatOnePersonViewedStaysUnreadForTheOther() async throws {
+        let suite = "msg-2u-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sent = Date(timeIntervalSince1970: 1_796_724_000)
+        func chat(_ user: String) async throws -> ChatModel {
+            let channel = FakeChannel()
+            channel.startingSetting = DisappearingState(setting: .afterViewing, since: sent.addingTimeInterval(-60))
+            channel.startingMessages = [ChatMessage(id: "$a", sender: "@ana:x", body: "The gate code is 4417", isOwn: false, time: sent)]
+            let chat = ChatModel(channel: channel, ownUserID: user, defaults: defaults)
+            await chat.start()
+            for _ in 0..<50 where chat.messages.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            return chat
+        }
+        let first = try await chat("@mira:x")
+        #expect(first.messages.count == 1)
+        first.close()
+        let second = try await chat("@sam:x")
+        #expect(second.messages.count == 1)
+        second.close()
+        let again = try await chat("@mira:x")
+        #expect(again.messages.isEmpty)
+        again.close()
+
+        // A mark from before accounts were apart goes to whoever opens the chat first, and no one after.
+        defaults.set(sent, forKey: "messages.viewedUpTo.!old")
+        #expect(ViewedMark.read(room: "!old", user: "@mira:x", defaults) == sent)
+        #expect(ViewedMark.read(room: "!old", user: "@sam:x", defaults) == nil)
+        #expect(ViewedMark.read(room: "!old", user: "@mira:x", defaults) == sent)
+    }
+
+    @MainActor @Test func receiptAndTimerChoicesAreEachPersonsOwn() async throws {
+        let suite = "msg-2u-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func connect(_ user: String) async -> MessagesModel {
+            let account = UUID().uuidString.lowercased()
+            let service = FakeService(account: account, user: user, chats: [])
+            let model = MessagesModel(account: { account }, connector: { _ in service }, defaults: defaults)
+            await model.connect()
+            return model
+        }
+        let mira = await connect("mira")
+        mira.setShareReadAndTyping(false)
+        mira.setNewChatsDisappear(.day)
+        #expect(!mira.shareReadAndTyping && mira.newChatsDisappear == .day)
+        let sam = await connect("sam")
+        #expect(sam.shareReadAndTyping && sam.newChatsDisappear == .off)
+        sam.setShareReadAndTyping(true)
+        let back = await connect("mira")
+        #expect(!back.shareReadAndTyping && back.newChatsDisappear == .day)
+        #expect(!MessagesPreferences.shareReadAndTyping(defaults, user: back.userID))
+    }
 }

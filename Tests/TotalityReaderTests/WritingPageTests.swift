@@ -60,6 +60,8 @@ import WebKit
         #expect(variables.contains("--tl-text:#111111"))
         #expect(variables.contains("--tl-accent:#111111"))
         #expect(variables.contains("--tl-s4:16px"))
+        #expect(WritingPage.colours(theme: .dark)["--tl-text"] == "#f5f5f5")
+        #expect(BookPage.colours["text"] == WritingPage.colours()["--tl-text"])
         #expect(variables.contains("--tl-line:1.6"))
         #expect(variables.contains("--tl-h1:1.75"))
         #expect(variables.contains("--tl-h1-space:16px"))

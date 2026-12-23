@@ -138,6 +138,24 @@ public struct AlarmKitAlarms: AlarmScheduling {
         await notifications.bedtimeReminder(sleep)
     }
 
+    public func keepOnly(_ ids: Set<UUID>) async -> Set<UUID> {
+        // Alarms set as notifications before this iPhone had AlarmKit would ring twice.
+        _ = await notifications.keepOnly([])
+        let set = (try? AlarmManager.shared.alarms) ?? []
+        for alarm in set where !ids.contains(alarm.id) && alarm.state != .alerting {
+            try? AlarmManager.shared.cancel(id: alarm.id)
+        }
+        return Set(set.map(\.id)).intersection(ids)
+    }
+
+    public func cancelEverything() async {
+        await notifications.cancelEverything()
+        for alarm in (try? AlarmManager.shared.alarms) ?? [] {
+            if alarm.state == .alerting { try? AlarmManager.shared.stop(id: alarm.id) }
+            try? AlarmManager.shared.cancel(id: alarm.id)
+        }
+    }
+
     // MARK: Parts
 
     /// Asks once, the first time an alarm is set (section 7: "Totality asks once").

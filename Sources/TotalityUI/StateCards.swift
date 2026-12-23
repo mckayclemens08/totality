@@ -115,3 +115,15 @@ public struct LoadingCard: View {
         }
     }
 }
+
+extension View {
+    /// One card that is all a page has to say: at the top, the usual gap under the title, and scrolling
+    /// once its words are taller than the page. Inside a page that already scrolls it only takes its place.
+    public func statePage(top: CGFloat = Space.s4, sides: CGFloat = Space.s4) -> some View {
+        let card = padding(.horizontal, sides).padding(.top, top).padding(.bottom, Space.s4)
+        return ViewThatFits(in: .vertical) {
+            card.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            ScrollView { card.frame(maxWidth: .infinity) }.topScrollFade()
+        }
+    }
+}

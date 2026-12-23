@@ -27,18 +27,27 @@ public struct MailHomeView: View {
     /// The places a pill reaches in one press. Every other place is under Mailboxes.
     private static let pillPlaces: [MailPlace] = [.inbox, .starred, .folder(.sent), .folder(.drafts)]
 
+    /// Shows the account, where signing in and the recovery key live.
+    private let onOpenAccount: (() -> Void)?
+
     public init(
         model: MailModel, onClose: (() -> Void)? = nil, onOpenLink: @escaping (URL) -> Void = { _ in },
         loadArticles: (() async throws -> [ArticleInboxItem])? = nil,
         openArticle: ((UUID, String) -> Void)? = nil,
-        unsubscribeArticle: ((String) async throws -> Void)? = nil
+        unsubscribeArticle: ((String) async throws -> Void)? = nil,
+        onOpenAccount: (() -> Void)? = nil
     ) {
+        self.onOpenAccount = onOpenAccount
         self.model = model
         self.onClose = onClose
         self.onOpenLink = onOpenLink
         self.loadArticles = loadArticles
         self.openArticle = openArticle
         self.unsubscribeArticle = unsubscribeArticle
+    }
+
+    private var accountAction: MailStateAction? {
+        onOpenAccount.map { MailStateAction(label: "Open your account", run: $0) }
     }
 
     public var body: some View {
@@ -73,15 +82,7 @@ public struct MailHomeView: View {
         .sheet(isPresented: $showingFolders) {
             NavigationStack {
                 MailFoldersView(model: model) { showingFolders = false }
-                    .navigationTitle("Mailboxes")
-                    #if os(iOS)
-                    .navigationBarTitleDisplayMode(.inline)
-                    #endif
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showingFolders = false }
-                        }
-                    }
+                    .sheetHeader("Mailboxes", close: "Done", onClose: { showingFolders = false })
             }
             .tint(theme.accent.color)
             #if os(macOS)
@@ -161,7 +162,7 @@ public struct MailHomeView: View {
                 systemImage: "lock.slash", title: "Your key isn't on this device",
                 detail: "Mail is sealed with a key made from your content key, so it can't open here yet. Add your recovery key in Account, then come back."
             )
-            .overlay(alignment: .top) { MailSampleNote(model: model) }
+            .safeAreaInset(edge: .top, spacing: 0) { MailSampleNote(model: model) }
         case .failed:
             ProblemCard(
                 "Your mail didn't open", systemImage: "exclamationmark.triangle",
@@ -169,18 +170,19 @@ public struct MailHomeView: View {
             ) {
                 HeaderPill("Try again", isProminent: true) { Task { await model.refresh() } }
             }
-            .padding(Space.s4)
-            .frame(maxHeight: .infinity)
-            .overlay(alignment: .top) { MailSampleNote(model: model) }
+            .statePage()
+            .safeAreaInset(edge: .top, spacing: 0) { MailSampleNote(model: model) }
         case .noAccount:
             MailStateView(
                 systemImage: "person.crop.circle.badge.questionmark", title: "Sign in to read your mail",
-                detail: "Mail opens for the account this device's key belongs to. Sign in with that account in Account, then come back."
+                detail: "Mail opens for the account this device's key belongs to. Sign in with that account in Account, then come back.",
+                action: accountAction
             )
         case .waitingForBackup:
             MailStateView(
                 systemImage: "key", title: "Mail starts once your recovery key is set up",
                 detail: "Your address can only ever have one key, so Totality waits until this device's key is backed up before giving it out. Set up your recovery key in Account, and mail starts arriving here.",
+                action: accountAction,
                 address: model.mailbox.address
             )
         case .keyConflict:
@@ -199,7 +201,7 @@ public struct MailHomeView: View {
                         if let opened, model.mailbox.conversation(opened, in: model.place) != nil {
                             conversationPage(opened).id(opened)
                         } else {
-                            MailStateView(systemImage: "envelope", title: "No conversation open", detail: "Pick one from the list to read it here.")
+                            MailStateView(systemImage: "envelope", title: "No conversation open")
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -256,7 +258,7 @@ public struct MailHomeView: View {
     /// mailbox's other controls under More. The pills under it say which place is showing.
     private var header: some View {
         let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s2) {
             ModuleHeader("Mail", onBack: onClose) {
                 if ready {
                     if model.isSelecting {
@@ -321,7 +323,7 @@ public struct MailHomeView: View {
         let ready = model.phase == .ready
         if onClose != nil || (ready && !isWide) {
             ToolbarItem(placement: .cancellationAction) {
-                HStack(spacing: Space.s3) {
+                HStack(spacing: Space.s1) {
                     if let onClose {
                         ToolbarIcon("Home", systemImage: "chevron.left", action: onClose)
                     }
@@ -333,7 +335,7 @@ public struct MailHomeView: View {
         }
         if ready {
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: Space.s3) {
+                HStack(spacing: Space.s1) {
                     ToolbarIcon("New message", systemImage: "square.and.pencil", isEnabled: !model.isSelecting) {
                         composing = .new(in: model)
                     }
@@ -363,19 +365,7 @@ public struct MailHomeView: View {
                     .padding(.vertical, Space.s3)
                     .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
             } else if let undo = model.undo {
-                HStack(spacing: Space.s3) {
-                    Text(undo.label)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Button("Undo") { Task { await model.undoLast() } }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                        .buttonStyle(.plain)
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s3)
-                .neumorphic(.raised, in: Capsule())
+                UndoBar(undo.label) { Task { await model.undoLast() } }
             }
         }
         .padding(.horizontal, Space.s4)

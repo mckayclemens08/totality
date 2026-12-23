@@ -41,6 +41,9 @@ final class FakeServer {
     /// How many reads of a room pass before someone's own post shows in it, as it only comes back with
     /// the next sync.
     var ownPostLag = 0
+    /// Someone who hasn't heard about any role change yet, as before the next sync: they see the first roles.
+    var rolesUnheardBy: String?
+    var firstLevels: [String: [String: Int]] = [:]
     var reads: [String: Int] = [:]
     var sentAtRead: [String: Int] = [:]
 
@@ -100,6 +103,11 @@ final class FakeRooms: SharedRooms {
         return server.rooms.filter { $0.value.joined.contains(me) }.keys.sorted()
     }
 
+    func localMembership(in id: String, for username: String) -> Bool? {
+        guard me == username else { return nil }
+        return server.rooms[id]?.joined.contains(me)
+    }
+
     func invites() async throws -> [SharedRoomInvite] {
         server.rooms.filter { $0.value.invited[me] != nil }.map {
             SharedRoomInvite(room: $0.key, inviter: $0.value.inviters[me], date: nil)
@@ -118,6 +126,7 @@ final class FakeRooms: SharedRooms {
     func invite(_ username: String, as role: SharedRole, to id: String) async throws {
         try requireOwner(id)
         guard server.people.contains(username) else { throw SharedRoomError.noSuchPerson(username) }
+        if server.roomVersion12, try room(id).creator == username { throw SharedRoomError.creatorLeft(username) }
         server.rooms[id]!.invited[username] = role
         server.rooms[id]!.inviters[username] = me
         changeLevels(id) { $0[username] = role.rawValue }
@@ -125,6 +134,7 @@ final class FakeRooms: SharedRooms {
 
     func setRole(_ role: SharedRole, for username: String, in id: String) async throws {
         try requireOwner(id)
+        guard role != .owner || server.rooms[id]?.joined.contains(username) == true else { throw SharedRoomError.failed("They’ve left.") }
         let r = try room(id)
         if server.roomVersion12, username == r.creator, role != .owner {
             throw SharedRoomError.failed("The original creator stays an owner unless they leave.")
@@ -165,8 +175,12 @@ final class FakeRooms: SharedRooms {
     }
 
     func history(of id: String) async throws -> SharedRoomHistory {
-        let room = try room(id)
+        var room = try room(id)
         guard room.joined.contains(me) else { throw SharedRoomError.notAllowed }
+        if server.rolesUnheardBy == me, let first = server.firstLevels[id] {
+            room.levels = first
+            room.events.removeAll { if case .roles = $0 { true } else { false } }
+        }
         guard room.isEncrypted else { throw SharedRoomError.notEncrypted }
         let members = room.joined.map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: level(of: $0, in: room))) }
             + room.invited.keys.sorted().map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: level(of: $0, in: room)), isInvited: true) }

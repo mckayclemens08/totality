@@ -44,42 +44,34 @@ struct ArticlePublishingView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: 0) {
-                header
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s5) {
-                        cover
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(title.isEmpty ? "Untitled" : title)
-                                .font(Typeface.screenTitle)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .accessibilityAddTraits(.isHeader)
-                            Text("Title comes from your note")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                        TextField(text: $draft.subtitle, prompt: placeholder("Subtitle")) { Text("Subtitle") }
-                            .font(Typeface.body)
-                            .raisedField()
-                        tagChips
-                        audiencePicker
-                        if let problem = submission.problem { message(problem) }
-                        if let notice { message(notice) }
-                        actions
-                    }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.top, Space.s2)
-                    .padding(.bottom, Space.s6)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s5) {
+                    cover
+                    Text(title.isEmpty ? "Untitled" : title)
+                        .font(Typeface.screenTitle)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    TextField(text: $draft.subtitle, prompt: placeholder("Subtitle")) { Text("Subtitle") }
+                        .font(Typeface.body)
+                        .raisedField()
+                    tagChips
+                    audiencePicker
+                    if let problem = submission.problem { message(problem) }
+                    if let notice { message(notice) }
+                    actions
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s4)
+                .padding(.bottom, Space.s6)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(Backdrop())
+            .sheetHeader("Article", isCloseDisabled: busy || pendingUnpublish != nil, onClose: { dismiss() }) {
+                HeaderButton("Preview", systemImage: "eye") { preview = true }
+            }
             .foregroundStyle(theme.textPrimary.color)
             .tint(theme.accent.color)
             .disabled(busy)
-            #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
-            #endif
             .alert("Add a tag", isPresented: $addingTag) {
                 TextField("Tag", text: $newTag)
                     #if os(iOS)
@@ -107,20 +99,19 @@ struct ArticlePublishingView: View {
                             ArticleHeading(title: title.isEmpty ? "Untitled" : title, subtitle: draft.subtitle)
                             if let cover = draft.cover, let image = ProfileBackgroundPhoto.decode(cover) {
                                 Color.clear
-                                    .frame(height: 190)
+                                    .frame(height: Metric.cover)
                                     .overlay { Image(decorative: image, scale: 1).resizable().scaledToFill() }
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.md))
                             }
                             ArticleMarkdown(markdown)
                         }
                         .frame(maxWidth: 660, alignment: .leading)
-                        .padding(Space.s5)
+                        .padding(Space.s4)
                         .frame(maxWidth: .infinity)
                     }
                     .background(Backdrop())
                     .foregroundStyle(Theme.current.textPrimary.color)
-                    .navigationTitle("Preview")
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { preview = false } } }
+                    .sheetHeader("Preview", close: "Done", onClose: { preview = false })
                 }
             }
             .confirmationDialog("Publish to \(audience.name)?", isPresented: $confirmation, titleVisibility: .visible) {
@@ -161,21 +152,6 @@ struct ArticlePublishingView: View {
         .interactiveDismissDisabled(busy || pendingUnpublish != nil)
     }
 
-    private var header: some View {
-        HStack {
-            HeaderButton("Close", systemImage: "xmark") { dismiss() }
-                .disabled(busy || pendingUnpublish != nil)
-            Spacer(minLength: Space.s2)
-            Text("Article")
-                .font(Typeface.headline)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: Space.s2)
-            HeaderButton("Preview", systemImage: "eye") { preview = true }
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s2)
-    }
-
     /// The cover leads, as a wide glass tile; tapping it chooses or changes the photo.
     @ViewBuilder private var cover: some View {
         let theme = Theme.current
@@ -192,7 +168,7 @@ struct ArticlePublishingView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(height: 170)
+            .frame(height: Metric.cover)
             .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -206,9 +182,12 @@ struct ArticlePublishingView: View {
             }
         }
         if draft.cover != nil {
-            Button("Remove cover", role: .destructive) { draft.cover = nil }
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
+            Button(role: .destructive) { draft.cover = nil } label: {
+                Text("Remove cover")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .touchTarget()
+            }
                 .buttonStyle(SoftPress())
         }
     }
@@ -231,7 +210,8 @@ struct ArticlePublishingView: View {
                         .foregroundStyle(theme.textPrimary.color)
                         .padding(.horizontal, Space.s3)
                         .padding(.vertical, Space.s2)
-                        .background(theme.textPrimary.color.opacity(0.07), in: Capsule())
+                        .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                        .touchTarget(gap: Space.s2)
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("Remove tag \(tag)")
@@ -242,7 +222,8 @@ struct ArticlePublishingView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.horizontal, Space.s3)
                         .padding(.vertical, Space.s2)
-                        .overlay(Capsule().strokeBorder(theme.textTertiary.color, style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                        .overlay(Capsule().strokeBorder(theme.textTertiary.color, style: StrokeStyle(lineWidth: Space.hairline, dash: [3, 3])))
+                        .touchTarget(gap: Space.s2)
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityLabel("Add a tag")
@@ -266,12 +247,7 @@ struct ArticlePublishingView: View {
         let theme = Theme.current
         let locked = draft.publicationID != nil
         return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Who can read it")
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .textCase(.uppercase)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.horizontal, Space.s2)
+            SectionLabel("Who can read it")
             GlassGroup {
                 ForEach(ArticleAudience.allCases) { option in
                     Button { audience = option } label: {
@@ -302,7 +278,6 @@ struct ArticlePublishingView: View {
                 Text("Unpublish to change who can read it.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .padding(.horizontal, Space.s2)
             }
         }
     }
@@ -322,8 +297,9 @@ struct ArticlePublishingView: View {
                         notice = nil
                     }
                 } else {
-                    Button("Unpublish…", role: .destructive) { removing = true }
-                        .font(Typeface.callout)
+                    Button(role: .destructive) { removing = true } label: {
+                        Text("Unpublish…").font(Typeface.callout).touchTarget()
+                    }
                         .buttonStyle(SoftPress())
                 }
             }
@@ -334,7 +310,6 @@ struct ArticlePublishingView: View {
         Text(text)
             .font(Typeface.caption)
             .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s2)
     }
 
     private func run(_ task: @escaping () async throws -> Void) {

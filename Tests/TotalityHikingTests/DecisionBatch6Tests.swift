@@ -4,6 +4,19 @@ import Testing
 
 @Suite("Ranked hiking rules (A11–A14)")
 struct DecisionBatch6Tests {
+    @Test func recordedDifficultyAndRouteSurviveReload() throws {
+        let grade = try #require(Difficulty(sacScale: "difficult_alpine_hiking"))
+        var hike = Hike(title: "Ridge", startedAt: .now, endedAt: .now, seconds: 600,
+                        segments: [[GeoPoint(latitude: 40, longitude: -111), GeoPoint(latitude: 40.01, longitude: -111)]])
+        hike.scoringDifficulty = SeasonDifficulty(grade)
+        hike.recordedRoute = hike.routeKey
+        let saved = try JSONDecoder().decode(Hike.self, from: JSONEncoder().encode(hike))
+        hike.id = UUID()
+        hike.recordedRoute = nil
+        #expect(saved.scoringDifficulty?.multiplier == 2)
+        #expect(saved.recordedRoute != nil && saved.recordedRoute == hike.routeKey)
+    }
+
     @Test func seasonScoringFollowsApprovedFormulaAndTiers() {
         // 10 km + 500 m gain => 10 + 50 = 60 base.
         #expect(SeasonScoring.points(metres: 10_000, gainMetres: 500, difficulty: .moderate, isNewTrail: true) == 75)
@@ -17,6 +30,10 @@ struct DecisionBatch6Tests {
         #expect(SeasonTier.forPoints(75) == .ridge)
         #expect(SeasonTier.forPoints(160) == .alpine)
         #expect(SeasonTier.forPoints(320) == .summit)
+    }
+
+    @MainActor @Test func pickerOnlyOffersServerBoards() {
+        #expect(TrailBoardView.scopes == [.everyone, .following])
     }
 
     @Test func groupBoardFilterIncludesOnlyOptedInMembersAndSelf() {

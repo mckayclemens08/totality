@@ -496,6 +496,16 @@ struct NotificationHubTests {
         #expect(backend4.pendingIDs == ["calendar.fresh"])
         #expect(backend4.removedPending == ["calendar.stale"])
 
+        // A snoozed alert has its own identifier and still leaves with the account that snoozed it.
+        let snoozes = FakeBackend()
+        let request = UNNotificationRequest(identifier: "calendar.a", content: UNMutableNotificationContent(), trigger: nil)
+        #expect(NotificationHub.snoozed(request, minutes: 10).identifier.hasPrefix(NotificationHub.snoozePrefix))
+        snoozes.seed(NotificationHub.snoozePrefix + "a", owner: "account-a", session: "s-a")
+        snoozes.seed(NotificationHub.snoozePrefix + "b", owner: "account-b", session: "s-b")
+        hub.activate(owner: "account-b")
+        await SystemReminders.clearSnoozed(departingOwner: "account-a", backend: snoozes, hub: { hub })
+        #expect(snoozes.pendingIDs == [NotificationHub.snoozePrefix + "b"])
+
         // 5. Removing Calendar from Home clears both session-tagged and legacy reminders of the active account.
         let backend5 = FakeBackend()
         hub.activate(owner: "account-a")

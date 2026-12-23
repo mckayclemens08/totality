@@ -126,6 +126,13 @@ public struct LocalOpenModelStore: Sendable {
         return nil
     }
 
+    /// The model that plans steps: the 1.5B its adapter was trained on when that's on this iPhone, even where the
+    /// larger model answers questions. Held out, the adapter took exact plans from 3% to 92% (2026-12-20).
+    func verifiedPlanner() async -> VerifiedGGUF? {
+        if let url = fileURL(for: .qwen1_5B), let trained = await verifier.verify(url, model: .qwen1_5B) { return trained }
+        return await verifiedModel()
+    }
+
     var installedModel: LocalOpenModel? {
         candidateModels.first { installedURL(for: $0) != nil }
     }
@@ -240,26 +247,43 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var lines: [String] = []
         var contextBlocks: [String] = []
 
+        let isDirect = !AIIntentGuard.directTools(question).isEmpty
+        var partial = false
         var remainingBudget = 9000
         if let focusedItem {
             usages.append(Self.usage(module: focusedItem.module, items: [focusedItem]))
             lines.append(Self.summarizeFocusedItem(focusedItem))
             let block = Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 6000)
+            partial = block.count > remainingBudget || focusedItem.body.count > 6000 || focusedItem.metadata["partial"] == "1"
             contextBlocks.append(String(block.prefix(remainingBudget)))
             remainingBudget = max(0, remainingBudget - block.count)
         }
 
         for module in AIAccessGrant.defaultOrder.map(\.module) where grantedRead.contains(module) {
             let items = authorizedContext[module] ?? []
-            if !items.isEmpty {
-                let usage = Self.usage(module: module, items: items)
-                usages.append(usage)
-                lines.append(Self.summarize(module: module, items: items, now: now))
-                guard remainingBudget > 256 else { continue }
-                let moduleName = AIAccessGrant.defaultOrder.first { $0.module == module }?.name ?? module.rawValue.capitalized
-                let block = Self.formatContextBlock(title: moduleName, items: items, maxItems: module == .weather ? 2 : 6, maxBodyChars: module == .weather ? 4000 : 1000)
+            guard !items.isEmpty else { continue }
+            if isDirect {
+                // Nothing goes to the model, so only what was read is counted.
+                usages.append(Self.usage(module: module, items: items))
+                continue
+            }
+            let limit = module == .weather ? 2 : 6
+            let bodyLimit = module == .weather ? 4000 : 1000
+            let name = AIAccessGrant.defaultOrder.first { $0.module == module }?.name ?? module.rawValue.capitalized
+            var included: [AIContextItem] = []
+            for item in items.prefix(limit) {
+                guard remainingBudget > 256 else { break }
+                if !contextBlocks.isEmpty { remainingBudget -= 2 }
+                let block = Self.formatContextBlock(title: name, items: [item], maxItems: 1, maxBodyChars: bodyLimit)
+                if block.count > remainingBudget || item.body.count > bodyLimit || item.metadata["partial"] == "1" { partial = true }
                 contextBlocks.append(String(block.prefix(remainingBudget)))
-                remainingBudget = max(0, remainingBudget - block.count)
+                included.append(item)
+                remainingBudget -= min(remainingBudget, block.count)
+            }
+            if included.count < items.count { partial = true }
+            if !included.isEmpty {
+                usages.append(Self.usage(module: module, items: included))
+                lines.append(Self.summarize(module: module, items: included, now: now))
             }
         }
 
@@ -268,20 +292,37 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             .union(focusedItem == nil ? [] : grantedPropose.intersection(AIProposedActionKind.creationModules))
         let file = await modelStore.verifiedModel()
         var resolution = AIResolution()
+        if focusedItem == nil, grantedRead.contains(.calendar),
+           let request = AIFindTime.request(in: question, now: now, calendar: .current),
+           !question.lowercased().contains(/\b(?:saying|say|that says)\b/),
+           !AIIntentGuard.instructions(question).contains(where: { $0.tool == "find_group_time" && question.lowercased().contains("group") }) {
+            return Self.findTime(request, question: question, context: authorizedContext,
+                                 canMessage: grantedPropose.contains(.messages), usages: usages, now: now)
+        }
         if !proposable.isEmpty, AIIntentGuard.looksActionable(question) {
             var steps: [AIPlanStep] = []
-            if let file {
+            if !isDirect, let planner = await modelStore.verifiedPlanner() {
                 try Task.checkCancellation()
-                let output = try? await plan(file, AIPlanner.systemPrompt(now: now),
+                let output = try? await plan(planner, AIPlanner.systemPrompt(now: now),
                                              AIPlanner.userPrompt(question: question, focused: focusedItem, context: authorizedContext))
-                steps = output.map(AIPlanner.parse) ?? []
+                try Task.checkCancellation()
+                let parsed = AIPlanner.checkedPlan(output)
+                if let issue = parsed.issue { return AIEngineReply(answer: issue, readSummary: usages) }
+                steps = parsed.steps
             } else {
                 steps = AIPlanner.heuristicSteps(question: question, about: focusedItem)
+            }
+            guard !steps.isEmpty else {
+                return AIEngineReply(answer: "I couldn’t plan that action. No review was created.", readSummary: usages)
             }
             var resolveContext = authorizedContext
             if let focusedItem { resolveContext[focusedItem.module, default: []].insert(focusedItem, at: 0) }
             resolution = AIStepResolver.resolve(steps, question: question, about: focusedItem, context: resolveContext,
                                                 propose: proposable, now: now)
+            if resolution.proposals.isEmpty, resolution.choices.isEmpty {
+                let reason = resolution.notes.joined(separator: "\n")
+                return AIEngineReply(answer: reason + (reason.contains("No review") ? "" : "\nNo review was created."), readSummary: usages)
+            }
         }
         try Task.checkCancellation()
         // An email body is written by the model only when the person didn't say what to write.
@@ -292,7 +333,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: contextBlocks, now: now)
             if let body = try? await generate(file, prompts.system, prompts.user, true)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-                drafted[index].body = String(body.prefix(4000))
+                guard body.count <= 4000 else { return AIEngineReply(answer: AIPlanner.overflow, readSummary: usages) }
+                drafted[index].body = body
             }
         }
         try Task.checkCancellation()
@@ -306,12 +348,6 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                                  choices: resolution.choices, choicePrompt: resolution.choicePrompt, proposals: drafted)
             reply.pendingSteps = resolution.pendingSteps
             return reply
-        }
-
-        if focusedItem == nil, grantedRead.contains(.calendar),
-           let request = AIFindTime.request(in: question, now: now, calendar: .current) {
-            return Self.findTime(request, question: question, context: authorizedContext,
-                                 canMessage: grantedPropose.contains(.messages), usages: usages, now: now)
         }
 
         if focusedItem == nil, AIBriefBuilder.isBriefRequest(question) {
@@ -345,7 +381,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             }
         }
         try Task.checkCancellation()
-        let notes = resolution.notes.isEmpty ? "" : "\n\n" + resolution.notes.joined(separator: "\n")
+        let notes = partial ? "\n\nI could only use part of the available material." : ""
 
         if let llmAnswer, !llmAnswer.isEmpty {
             return AIEngineReply(answer: llmAnswer + notes, readSummary: usages)
@@ -376,7 +412,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var answer = "You're free \(day): \(joined)."
         guard let person = request.person else { return AIEngineReply(answer: answer, readSummary: usages) }
         answer += " These times only reflect your calendar."
-        let chats = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
+        guard AIIntentGuard.instructions(question).contains(where: { instruction in
+            instruction.tool == "draft_message" && AIIntentGuard.mentionsAll(person, in: instruction.text)
+        }) else {
+            return AIEngineReply(answer: answer, readSummary: usages)
+        }
+        let chats = (context[.messages] ?? []).filter { AIIntentGuard.mentionsAll(person, in: $0.title) }
         let exact = chats.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
         guard canMessage, let chat = (exact.isEmpty ? chats : exact).first, (exact.isEmpty ? chats : exact).count == 1 else {
             return AIEngineReply(answer: answer, readSummary: usages)
@@ -392,7 +433,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
     /// Whether the request already says what to write ("saying …", "tell her: …").
     static func personGaveText(_ question: String) -> Bool {
         let lower = question.lowercased()
-        return [" saying ", " that says ", ": ", " say "].contains { lower.contains($0) }
+        return [" saying ", " that says ", ": ", " say ", " that ", "“", "\""].contains { lower.contains($0) }
     }
 
     private static func buildLLMPrompts(question: String, blocks: [String], now: Date) -> (system: String, user: String) {
@@ -449,10 +490,15 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         func add(_ m: ModuleID) { if !result.contains(m) { result.append(m) } }
         let words = Set(lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
         if !words.isDisjoint(with: ["workout", "workouts", "routine", "routines", "food", "calories", "protein", "meals"]) { add(.health) }
-        if lower.contains("last contact") || lower.contains("last spoke") || lower.contains("last call") { add(.calls) }
-        if lower.contains("my posts") || lower.contains("for you feed") || lower.contains("following feed") { add(.social) }
-        if lower.contains("attachment") { add(.mail) }
-        if words.contains("health") || healthTerms.contains(where: { lower.contains($0) }) { add(.health) }
+        let normalized = " " + lower.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+        func matches(_ phrase: String) -> Bool {
+            let term = phrase.split { !$0.isLetter && !$0.isNumber }.joined(separator: " ")
+            return normalized.contains(" " + term + " ") || normalized.contains(" " + term + "s ")
+        }
+        if matches("last contact") || matches("last spoke") || matches("last call") { add(.calls) }
+        if matches("my posts") || matches("for you feed") || matches("following feed") { add(.social) }
+        if matches("attachment") { add(.mail) }
+        if words.contains("health") || healthTerms.contains(where: matches) { add(.health) }
         if words.contains("journal") { add(.reader) }
         let keywords: [(ModuleID, [String])] = [
             (.calendar, ["calendar", "schedule", "event", "meeting"]),
@@ -472,7 +518,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             (.social, ["social feed", "social posts"]),
             (.player, ["music", "song", "songs", "playlist", "playlists", "track", "tracks", "album", "spotify", "youtube music", "apple music"]),
         ]
-        for (module, terms) in keywords where terms.contains(where: { lower.contains($0) }) {
+        for (module, terms) in keywords where terms.contains(where: matches) {
             if module == .player && lower.contains("photo") && !lower.contains("music") { continue }
             if module == .reader && lower.contains("bookmark") && !words.contains("book")
                 && !terms.contains(where: { $0 != "book" && lower.contains($0) }) { continue }
@@ -499,6 +545,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
 
     private static func usage(module: ModuleID, items: [AIContextItem]) -> AIToolUsage {
         let name = AIAccessGrant.defaultOrder.first { $0.module == module }?.name ?? module.rawValue.capitalized
+        // Lists come along so a step can name one. They aren't tasks.
+        let lists = items.filter { $0.metadata["isList"] == "1" }.count
+        if lists > 0 {
+            if lists < items.count { return usage(module: module, items: items.filter { $0.metadata["isList"] != "1" }) }
+            return AIToolUsage(module: module, count: lists, label: "Read \(lists) \(lists == 1 ? "list" : "lists") · \(name)")
+        }
         let unit = switch module {
         case .mail: items.count == 1 ? "email" : "emails"
         case .calendar: items.count == 1 ? "event" : "events"
@@ -576,7 +628,29 @@ struct AIReadScope {
             $0.tool == "ask_group_sources" || $0.tool == "request_group_update"
                 || ($0.tool == "find_group_time" && lowerQuestion.contains("group"))
         }
-        if focusedModule == nil, instructions.count == 1, groupReview {
+        let direct = instructions.filter { AIDirectActions.tools.contains($0.tool) }
+        if focusedModule == nil, !direct.isEmpty {
+            // Each step names what it reads; anything else in the request is matched as usual.
+            var needed = direct.flatMap { AIDirectActions.modules(for: $0.tool, $0.text) }
+            for other in instructions where !AIDirectActions.tools.contains(other.tool) {
+                needed += LocalOpenModelEngine.modulesMatching(other.text.lowercased()).filter { supported[$0] != nil }
+            }
+            requested = needed.reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "complete_task" {
+            requested = [.tasks]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "delete_event" {
+            // "Delete the trail cleanup" names an event by its title alone.
+            requested = [.calendar]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "queue_track" {
+            requested = [.player]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "draft_post" {
+            requested = [.social]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "draft_message" {
+            requested = [.messages]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "draft_email" {
+            let destination = AIStepResolver.emailDestination(question)
+            requested = AIStepResolver.emailAddress(in: destination) == nil ? [.mail, .contacts] : [.mail]
+        } else if focusedModule == nil, instructions.count == 1, groupReview {
             requested = [.groups]
         } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "save_bookmark" {
             requested = [.web]
@@ -586,15 +660,15 @@ struct AIReadScope {
             requested = [.mail]
         }
         // A web search reads nothing on the iPhone: its words are only the query.
-        if focusedModule == nil, AIWebSearch.request(in: question) != nil { requested = [.web] }
+        if focusedModule == nil, instructions.isEmpty, AIWebSearch.request(in: question) != nil { requested = [.web] }
         // Finding a time reads the calendar, and the person's chat if Messages is already allowed.
-        if focusedModule == nil, !groupReview, AIFindTime.request(in: question, now: Date(), calendar: .current) != nil {
+        if focusedModule == nil, !groupReview, !question.lowercased().contains(/\b(?:saying|say|that says)\b/), AIFindTime.request(in: question, now: Date(), calendar: .current) != nil {
             if !requested.contains(.calendar) { requested.append(.calendar) }
-            if granted.contains(.messages), AIIntentGuard.person(after: ["with "], in: question) != nil,
+            if granted.contains(.messages), instructions.contains(where: { $0.tool == "draft_message" }),
                !requested.contains(.messages) { requested.append(.messages) }
         }
         // Naming someone to tell or email means the chat or address has to be looked up too.
-        if focusedModule == nil, !requested.isEmpty, !groupReview, instructions.first?.tool != "schedule_review" {
+        if focusedModule == nil, instructions.count > 1, !groupReview, instructions.first?.tool != "schedule_review" {
             if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let ", "send "], in: question) != nil,
                !requested.contains(.messages) { requested.append(.messages) }
             if AIIntentGuard.person(after: ["email ", "mail ", "write to "], in: question) != nil {

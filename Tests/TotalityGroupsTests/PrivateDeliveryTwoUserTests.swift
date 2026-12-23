@@ -31,6 +31,47 @@ struct PrivateDeliveryTwoUserTests {
         return (rooms, owner, groupRoom, calendar)
     }
 
+    @Test func retryOnlyTheRejectedRecipientAndKeepTheOtherReply() async throws {
+        let (rooms, owner, room, calendar) = try await makeGroupWithCalendar(members: ["priya", "jordan"])
+        let group = try #require(owner.group(room))
+        var attempt = 0
+        rooms.beforePost = {
+            attempt += 1
+            if attempt == 2 { rooms.failPostTo.insert(calendar.room) }
+        }
+        try await owner.askForUpdate("Who has the permit?", people: ["priya", "jordan"], in: group)
+        rooms.beforePost = nil
+        rooms.failPostTo.remove(calendar.room)
+        let job = try #require(owner.updateJobs(in: group).first)
+        #expect(!owner.deliveryFailed(job.id, to: "priya", in: group))
+        #expect(owner.deliveryFailed(job.id, to: "jordan", in: group))
+        rooms.post(try AgentPost(kind: .upDecline, id: job.id).encoded(), to: calendar.room, as: "priya")
+        await owner.load()
+        try await owner.retryRequest(job.id, to: "jordan", in: group)
+        let updated = try #require(owner.updateJobs(in: group).first)
+        #expect(updated.declined == ["priya"])
+        #expect(updated.waiting == ["jordan"])
+        #expect(!owner.deliveryFailed(job.id, to: "jordan", in: group))
+        await #expect(throws: SharedRoomError.notAllowed) {
+            try await owner.retryRequest(job.id, to: "jordan", in: group)
+        }
+    }
+
+    @Test func rejectedTimeRequestCanBeReviewedWithoutRetryingSilence() async throws {
+        let (rooms, owner, room, calendar) = try await makeGroupWithCalendar(members: ["priya"])
+        let group = try #require(owner.group(room))
+        rooms.failPostTo.insert(calendar.room)
+        let window = DateInterval(start: Date().addingTimeInterval(3600), duration: 7200)
+        try await owner.startAgentJob(title: "Permit review", window: window, minutes: 30,
+                                      people: ["priya"], includeMe: false, in: group)
+        let job = try #require(owner.agentJobs(in: group).first)
+        #expect(owner.deliveryFailed(job.id, to: "priya", in: group))
+        rooms.failPostTo.remove(calendar.room)
+        try await owner.retryRequest(job.id, to: "priya", in: group)
+        #expect(!owner.deliveryFailed(job.id, to: "priya", in: group))
+        #expect(owner.agentJobs(in: group).first?.waiting == ["priya"])
+    }
+
     @Test func x1ReplyRoutesPrivatelyAndNeverLeaksToGroup() async throws {
         let (rooms, _, groupRoom, calendar) = try await makeGroupWithCalendar(members: ["priya", "bystander"])
 
@@ -77,7 +118,14 @@ struct PrivateDeliveryTwoUserTests {
         let job = try #require(owner.agentJobs(in: liveGroup).first { $0.id == jobID })
         let slot = try #require(owner.opening(for: job))
         let before = rooms.rooms[calendar.room]?.timeline.count
-        try await owner.sendAgentInvite(job, slot: slot, in: liveGroup)
+        // X74: the person changes the draft; only the approved words go, and nobody is asked again.
+        var draft = AgentInviteDraft(title: job.title, slot: slot)
+        draft.title = "Secret Permit Review at the desk"
+        draft.place = "Trailhead Café"
+        draft.note = "Bring printed map"
+        #expect(owner.isFree(draft.slot, for: job))
+        #expect(!owner.isFree(DateInterval(start: end, duration: 1800), for: job), "nobody was asked about later")
+        try await owner.sendAgentInvite(job, slot: slot, draft: draft, in: liveGroup)
 
         #expect(rooms.rooms[calendar.room]?.timeline.count == before)
         let calBodies = rooms.rooms[calendar.room]?.timeline.compactMap { event -> String? in
@@ -88,7 +136,22 @@ struct PrivateDeliveryTwoUserTests {
         #expect(rooms.privateMessages[0].recipients == ["jordan", "priya"])
         #expect(rooms.privateMessages[0].title == nil)
         #expect(!rooms.privateMessages[0].recipients.contains("bystander"))
-        #expect(rooms.privateMessages[0].text.contains("Secret Permit Review"))
+        #expect(rooms.privateMessages[0].text.contains("Secret Permit Review at the desk"))
+        #expect(PrivatePost.words(rooms.privateMessages[0].text).hasSuffix("Trailhead Café\nNote: Bring printed map"))
+        rooms.me = "priya"
+        let recipient = GroupsModel(rooms: rooms)
+        await recipient.load()
+        #expect(recipient.agentJobs(in: liveGroup).first { $0.id == jobID }?.invited == slot.start)
+        recipient.setVisible(true, group: groupRoom)
+        #expect(recipient.groupEvents(from: start, to: end).contains { $0.title == "Secret Permit Review at the desk" })
+        rooms.me = "bystander"
+        let other = GroupsModel(rooms: rooms)
+        await other.load()
+        #expect(other.agentBoards[groupRoom]?.jobs[jobID]?.invited == nil)
+        rooms.me = "mckay"
+        let secondPhone = GroupsModel(rooms: rooms)
+        await secondPhone.load()
+        #expect(secondPhone.agentJobs(in: liveGroup).first { $0.id == jobID }?.invited == slot.start)
         // Reloading from group history preserves the invited state.
         await owner.load()
         let reloaded = try #require(owner.group(groupRoom))

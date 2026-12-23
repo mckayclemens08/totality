@@ -44,8 +44,8 @@ struct AskSelection {
 struct UnavailableAskSources: Error, Equatable {
     let remaining: [AskSourceOption]
 
-    static func check(_ picked: [AskSourceOption], opened: [AskSource]) throws {
-        let ids = Set(opened.map(\.id))
+    static func check(_ picked: [AskSourceOption], opened: [AskSource], matching original: [AskSource]? = nil) throws {
+        let ids = Set(opened.filter { original?.contains($0) ?? true }.map(\.id))
         let remaining = picked.filter { ids.contains($0.id) }
         guard !remaining.isEmpty, remaining.count == picked.count else {
             throw Self(remaining: remaining)

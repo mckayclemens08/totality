@@ -58,12 +58,14 @@ public struct SearchView: View {
     private var header: some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
+            HeaderButton("Close", systemImage: "xmark", action: onClose)
+                .keyboardShortcut(.cancelAction)
             HStack(spacing: Space.s2) {
                 Image(systemName: "magnifyingglass")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                TextField(create == nil ? "Search" : "Search or create", text: $model.query)
+                TextField("Search", text: $model.query, prompt: .prompt(create == nil ? "Search" : "Search or create"))
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .textFieldStyle(.plain)
@@ -82,16 +84,12 @@ public struct SearchView: View {
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .accessibilityLabel("Clear search")
                 }
             }
             .raisedField()
-            Button("Close", action: onClose)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.accent.color)
-                .buttonStyle(.plain)
-                .keyboardShortcut(.cancelAction)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
         .padding(Space.s4)
     }
@@ -101,10 +99,7 @@ public struct SearchView: View {
         if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    Text("Recent")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .accessibilityAddTraits(.isHeader)
+                    SectionLabel("Recent")
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(recent) { item in recentRow(item) }
                     }
@@ -124,28 +119,27 @@ public struct SearchView: View {
                 "Search everything", systemImage: "magnifyingglass",
                 detail: "Linked Drive folders are searched at Google."
             )
-            .padding(.horizontal, Space.s4)
+            .statePage(top: 0)
         } else if results.groups.isEmpty {
             if model.phase == .searching {
                 ProgressView()
                     .accessibilityLabel("Searching")
             } else if results.failed.isEmpty {
                 EmptyCard(
-                    "No matching items", systemImage: "magnifyingglass",
-                    detail: create == nil ? "Try fewer words." : "Try fewer words or create a new item."
+                    "No matching items", systemImage: "magnifyingglass"
                 ) {
                     HeaderPill("Clear search") {
                         model.query = ""
                         isTyping = true
                     }
                 }
-                .padding(.horizontal, Space.s4)
+                .statePage(top: 0)
             } else {
                 ProblemCard(
                     "Search didn't finish", systemImage: "exclamationmark.magnifyingglass",
                     detail: missing(results.failed)
                 )
-                .padding(.horizontal, Space.s4)
+                .statePage(top: 0)
             }
         } else {
             ScrollView {
@@ -188,16 +182,23 @@ public struct SearchView: View {
     private var typed: String { model.query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func createRow(_ create: SearchCreate) -> some View {
-        HStack(spacing: Space.s2) {
-            HeaderPill("Task", systemImage: "plus") { create.task(typed) }
-            HeaderPill("Note", systemImage: "plus") { create.note(typed) }
-            if let ask = create.ask {
-                HeaderPill("Ask", systemImage: "sparkles") { ask(typed) }
-            }
-            Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s2) { createButtons(create) }
+            VStack(alignment: .leading, spacing: Space.s2) { createButtons(create) }
         }
+        // Past this size the words inside each button break.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s4)
         .padding(.bottom, Space.s3)
+    }
+
+    @ViewBuilder private func createButtons(_ create: SearchCreate) -> some View {
+        HeaderPill("Task", systemImage: "plus") { create.task(typed) }
+        HeaderPill("Note", systemImage: "plus") { create.note(typed) }
+        if let ask = create.ask {
+            HeaderPill("Ask", systemImage: "sparkles") { ask(typed) }
+        }
     }
 
     /// Recent items that can still open here.
@@ -215,6 +216,7 @@ public struct SearchView: View {
                 Image(systemName: entry?.systemImage ?? "clock")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s5)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1) {

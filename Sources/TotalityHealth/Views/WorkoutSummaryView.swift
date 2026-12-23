@@ -15,25 +15,9 @@ struct WorkoutSummaryView: View {
         let records = model.records(in: workout)
         let units = model.units
         VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                HeaderMenu("Share", systemImage: "square.and.arrow.up") {
-                    Button("Share to Social", systemImage: "square.and.arrow.up") { model.shareToSocial(workout); onDone() }
-                    Button("Send in Messages", systemImage: "paperplane") { model.sendInMessages(workout); onDone() }
-                }
-                HeaderPill("Done", isProminent: true, action: onDone)
-            }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s3)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        if isNew {
-                            Text("WORKOUT DONE")
-                                .font(Typeface.tileLabel)
-                                .tracking(Typeface.tileLabelTracking)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
                         Text(workout.title)
                             .font(Typeface.screenTitle)
                             .foregroundStyle(theme.textPrimary.color)
@@ -48,7 +32,7 @@ struct WorkoutSummaryView: View {
                     }
                     .itemCard()
                     if !records.isEmpty {
-                        HealthSectionLabel("Personal records")
+                        SectionLabel("Personal records")
                         GlassGroup {
                             ForEach(Array(records.enumerated()), id: \.element.id) { index, record in
                                 if index > 0 { Divider().overlay(theme.highlight.color) }
@@ -62,7 +46,7 @@ struct WorkoutSummaryView: View {
                             }
                         }
                     }
-                    HealthSectionLabel("Exercises")
+                    SectionLabel("Exercises")
                     GlassGroup {
                         ForEach(Array(workout.entries.enumerated()), id: \.element.id) { index, entry in
                             if index > 0 { Divider().overlay(theme.highlight.color) }
@@ -74,6 +58,12 @@ struct WorkoutSummaryView: View {
                     }
                 }
                 .padding(Space.s4)
+            }
+        }
+        .sheetHeader(isNew ? "Workout done" : "Workout", onClose: onDone) {
+            HeaderMenu("Share", systemImage: "square.and.arrow.up") {
+                Button("Share to Social", systemImage: "person.2") { model.shareToSocial(workout); onDone() }
+                Button("Send in Messages", systemImage: "paperplane") { model.sendInMessages(workout); onDone() }
             }
         }
         .background(Backdrop())
@@ -99,7 +89,7 @@ struct WorkoutSummaryView: View {
             if let icon {
                 Image(systemName: icon).foregroundStyle(theme.textSecondary.color).frame(width: Space.s5)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }

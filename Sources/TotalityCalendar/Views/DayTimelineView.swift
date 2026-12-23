@@ -44,7 +44,8 @@ struct DayTimelineView: View {
                             )
                         }
                     }
-                    .padding(.trailing, Space.s2)
+                    .padding(.leading, Space.s2)
+                    .padding(.trailing, Space.s4)
                     .padding(.bottom, Space.s4)
                 }
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
@@ -57,10 +58,12 @@ struct DayTimelineView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s1)
-                        .background(Backdrop())
                     }
                 }
+                .topScrollFade()
             }
+            // An hour is one height whatever the text size, so its words stop growing where they'd be cut off.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             if days.count == 1, !model.unplanned.isEmpty {
                 UnplannedTray(model: model, day: days[0])
             }
@@ -91,7 +94,8 @@ struct DayTimelineView: View {
                 }
             }
         }
-        .padding(.trailing, Space.s2)
+        .padding(.leading, Space.s2)
+        .padding(.trailing, Space.s4)
     }
 
     @ViewBuilder private var allDayRow: some View {
@@ -111,7 +115,8 @@ struct DayTimelineView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.trailing, Space.s2)
+            .padding(.leading, Space.s2)
+        .padding(.trailing, Space.s4)
         }
     }
 
@@ -148,6 +153,10 @@ private struct DayColumn: View {
     let onNew: (Int) -> Void
     @State private var dropHour: Int?
 
+    private func open(_ entry: CalendarEntry) {
+        if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
+    }
+
     private func position(_ minute: Int) -> CGFloat {
         CGFloat(minute) / 60 * hourHeight
     }
@@ -181,12 +190,15 @@ private struct DayColumn: View {
                 }
                 ForEach(blocks) { block in
                     let width = geometry.size.width / CGFloat(block.columns)
+                    let height = position(block.endMinute - block.startMinute)
                     TimelineTile(entry: block.entry, isNext: block.entry.id == next)
-                    .tappable {
-                        if case .linked(let item) = block.entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(block.entry) }
-                    }
                     .padding(Space.s1 / 2)
-                    .frame(width: width, height: position(block.endMinute - block.startMinute))
+                    .frame(width: width, height: height)
+                    // A short block answers a finger-sized tap around it.
+                    .contentShape(Rectangle().inset(by: min(0, (height - Metric.headerButton) / 2)))
+                    .onTapGesture { open(block.entry) }
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { open(block.entry) }
                     .offset(x: width * CGFloat(block.column), y: position(block.startMinute))
                 }
                 if day == model.today {
@@ -195,7 +207,7 @@ private struct DayColumn: View {
                             HStack(spacing: 0) {
                                 Circle()
                                     .fill(theme.accent.color)
-                                    .frame(width: 6, height: 6)
+                                    .frame(width: Metric.pageDot, height: Metric.pageDot)
                                 Rectangle()
                                     .fill(theme.accent.color.opacity(0.48))
                                     .frame(height: Space.hairline)

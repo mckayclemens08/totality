@@ -2,10 +2,47 @@ import Foundation
 import Observation
 import TotalityCore
 
-/// A rule on one database (step 6 mockup, Databases screens 14–16): when a row's select changes to a value,
-/// draft a post for a group channel. It runs on this iPhone only, when this iPhone sees the change, and
-/// every post waits for the person to approve it.
+/// When a scheduled rule runs, in the person's own time zone: every day, or one day a week.
+public struct DBSchedule: Codable, Equatable, Sendable {
+    /// 1 for Sunday to 7 for Saturday, as `Calendar` counts them. Nil runs every day.
+    public var weekday: Int?
+    public var hour: Int
+    public var minute: Int
+
+    public init(weekday: Int? = 2, hour: Int = 8, minute: Int = 0) {
+        self.weekday = weekday
+        self.hour = hour
+        self.minute = minute
+    }
+
+    private var components: DateComponents { DateComponents(hour: hour, minute: minute, weekday: weekday) }
+
+    public func next(after date: Date, calendar: Calendar = .current) -> Date? {
+        calendar.nextDate(after: date, matching: components, matchingPolicy: .nextTime)
+    }
+
+    /// The latest time it should have run, up to and including `date`.
+    public func latest(before date: Date, calendar: Calendar = .current) -> Date? {
+        calendar.nextDate(after: date.addingTimeInterval(1), matching: components, matchingPolicy: .nextTime, direction: .backward)
+    }
+}
+
+/// A rule on one database (step 6 mockup, Databases screens 14–16, and approved mockup X34): when a row's
+/// select changes to a value, or at a set time, draft a post for a group channel; or a button that changes
+/// matching rows. It runs on this iPhone only, and every post waits for the person to approve it.
 public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
+    public enum Trigger: String, Codable, CaseIterable, Sendable {
+        case rowChange, schedule, button
+
+        public var name: String {
+            switch self {
+            case .rowChange: "Row change"
+            case .schedule: "Schedule"
+            case .button: "Button"
+            }
+        }
+    }
+
     public var id: UUID
     public var name: String
     public var docID: UUID
@@ -17,11 +54,21 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
     /// The post, with `{Property name}` filled in from the row.
     public var template: String
     public var enabled: Bool
+    public var trigger: Trigger
+    public var schedule: DBSchedule?
+    /// A button changes rows whose property is `value` to this.
+    public var changeTo: String?
 
+    /// Filled in with how many rows have each value of the watched property.
+    public static let summaryToken = "{Summary}"
     public static let maxTemplate = 1_000
 
     public init(id: UUID = UUID(), name: String, docID: UUID, property: UUID, value: String, channelRoom: String,
-                channelName: String, template: String, enabled: Bool = true) {
+                channelName: String, template: String, enabled: Bool = true, trigger: Trigger = .rowChange,
+                schedule: DBSchedule? = nil, changeTo: String? = nil) {
+        self.trigger = trigger
+        self.schedule = schedule
+        self.changeTo = changeTo
         self.id = id
         self.name = name
         self.docID = docID
@@ -31,6 +78,45 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
         self.channelName = channelName
         self.template = template
         self.enabled = enabled
+    }
+
+    /// Rules saved before schedules and buttons existed watch a row change.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        docID = try c.decode(UUID.self, forKey: .docID)
+        property = try c.decode(UUID.self, forKey: .property)
+        value = try c.decode(String.self, forKey: .value)
+        channelRoom = try c.decode(String.self, forKey: .channelRoom)
+        channelName = try c.decode(String.self, forKey: .channelName)
+        template = try c.decode(String.self, forKey: .template)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        trigger = try c.decodeIfPresent(Trigger.self, forKey: .trigger) ?? .rowChange
+        schedule = try c.decodeIfPresent(DBSchedule.self, forKey: .schedule)
+        changeTo = try c.decodeIfPresent(String.self, forKey: .changeTo)
+    }
+
+    /// The post for a scheduled run: "4 To do · 2 Ready", in the order the property lists its choices.
+    public func scheduledDraft(rows: [DBRow], properties: [DBProperty]) -> String {
+        guard let watched = properties.first(where: { $0.id == property }) else { return "" }
+        let counts = Dictionary(grouping: rows.compactMap { $0.value(watched) }, by: { $0 }).mapValues(\.count)
+        let known = watched.options.filter { counts[$0] != nil }
+        let other = counts.keys.filter { !watched.options.contains($0) }.sorted()
+        let summary = (known + other).map { "\(counts[$0] ?? 0) \($0)" }.joined(separator: " · ")
+        let text = template.replacingOccurrences(of: Self.summaryToken, with: summary.isEmpty ? "No rows" : summary)
+        return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxTemplate))
+    }
+
+    /// The rows a button changes, already changed.
+    public func buttonChanges(_ rows: [DBRow]) -> [DBRow] {
+        guard trigger == .button, let changeTo, changeTo != value else { return [] }
+        let key = property.uuidString
+        return rows.filter { ($0.values[key] ?? "") == value }.map { row in
+            var row = row
+            row.values[key] = changeTo
+            return row
+        }
     }
 
     /// The post for a row: each `{Name}` becomes that property's value, people as @handles. One pass over
@@ -75,6 +161,8 @@ public struct DBAutomationRun: Codable, Equatable, Identifiable, Sendable {
     public var post: String
     public var status: Status
     public var note: String?
+    /// When a scheduled run was due, if this iPhone couldn't run it then.
+    public var missed: Date?
 }
 
 /// Finds rows whose watched value just changed to the rule's value, against what this iPhone saw last.
@@ -82,7 +170,7 @@ public enum DBAutomationTrigger {
     /// The rows that newly match. `seen` is the value each row had last time, by row ID; a row this
     /// iPhone has never seen before doesn't count, so opening an old database posts nothing.
     public static func fired(_ rule: DBAutomation, rows: [DBRow], seen: [String: String]?) -> [(row: DBRow, from: String)] {
-        guard rule.enabled, let seen else { return [] }
+        guard rule.enabled, rule.trigger == .rowChange, let seen else { return [] }
         let key = rule.property.uuidString
         return rows.compactMap { row in
             let now = row.values[key] ?? ""
@@ -119,11 +207,17 @@ public final class DatabaseAutomations {
         var runs: [DBAutomationRun] = []
         /// Last values seen per rule, by row ID.
         var seen: [String: [String: String]] = [:]
+        /// The last scheduled time dealt with, per rule. Missing from files saved before schedules existed.
+        var handled: [String: Date]?
     }
+
+    /// A scheduled run seen later than this was missed, and says so.
+    static let missedAfter: TimeInterval = 5 * 60
 
     public private(set) var rules: [DBAutomation] = []
     public private(set) var runs: [DBAutomationRun] = []
     @ObservationIgnored private var seen: [String: [String: String]] = [:]
+    @ObservationIgnored private var handled: [String: Date] = [:]
     @ObservationIgnored private var owner: String?
     /// The account whose file couldn't be read yet (the phone was locked); opening is tried again later.
     @ObservationIgnored private var waitingOwner: String?
@@ -146,6 +240,7 @@ public final class DatabaseAutomations {
                 rules = []
                 runs = []
                 seen = [:]
+                handled = [:]
                 return
             }
             stored = (try? JSONDecoder().decode(Stored.self, from: data)) ?? Stored()
@@ -157,6 +252,7 @@ public final class DatabaseAutomations {
         rules = stored.rules
         runs = stored.runs
         seen = stored.seen
+        handled = stored.handled ?? [:]
     }
 
     /// Opens the account whose file couldn't be read before, once it can be.
@@ -170,6 +266,7 @@ public final class DatabaseAutomations {
         rules = []
         runs = []
         seen = [:]
+        handled = [:]
     }
 
     public func erase(owner: String) {
@@ -180,19 +277,22 @@ public final class DatabaseAutomations {
     public func rules(for docID: UUID) -> [DBAutomation] { rules.filter { $0.docID == docID } }
     public func runs(for rule: UUID) -> [DBAutomationRun] { runs.filter { $0.rule == rule } }
 
-    public func save(_ rule: DBAutomation, rows: [DBRow]) {
+    public func save(_ rule: DBAutomation, rows: [DBRow], now: Date = Date()) {
         retryOpen()
         guard owner != nil else { return }
         if let index = rules.firstIndex(where: { $0.id == rule.id }) { rules[index] = rule } else { rules.append(rule) }
         // Counting starts now: rows already at the value don't fire.
         seen[rule.id.uuidString] = DBAutomationTrigger.snapshot(rule, rows: rows)
+        handled[rule.id.uuidString] = now
         write()
     }
 
     /// Turns a rule on or off, keeping what it has seen, so the next change still fires it.
-    public func setEnabled(_ rule: DBAutomation, _ on: Bool) {
+    /// A scheduled rule turned back on starts from now, so time spent off never counts as missed.
+    public func setEnabled(_ rule: DBAutomation, _ on: Bool, now: Date = Date()) {
         guard owner != nil, let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
         rules[index].enabled = on
+        if on { handled[rule.id.uuidString] = now }
         write()
     }
 
@@ -200,6 +300,7 @@ public final class DatabaseAutomations {
         rules.removeAll { $0.id == rule.id }
         runs.removeAll { $0.rule == rule.id }
         seen[rule.id.uuidString] = nil
+        handled[rule.id.uuidString] = nil
         write()
     }
 
@@ -223,6 +324,7 @@ public final class DatabaseAutomations {
                 ), at: 0)
                 changed = true
             }
+            if schedule(rule, rows: rows, properties: properties, now: now) { changed = true }
             let next = DBAutomationTrigger.snapshot(rule, rows: rows)
             if seen[key] != next { seen[key] = next; changed = true }
         }
@@ -236,6 +338,39 @@ public final class DatabaseAutomations {
             }
             write()
         }
+    }
+
+    /// Drafts the post for a schedule's latest time, if it hasn't been dealt with yet. However many times were
+    /// missed, only one run waits, and it shows the rows as they are now.
+    private func schedule(_ rule: DBAutomation, rows: [DBRow], properties: [DBProperty], now: Date) -> Bool {
+        guard rule.trigger == .schedule, let schedule = rule.schedule else { return false }
+        let post = rule.scheduledDraft(rows: rows, properties: properties)
+        let waiting = runs.firstIndex { $0.rule == rule.id && $0.status == .waiting }
+        let key = rule.id.uuidString
+        guard rule.enabled, let due = schedule.latest(before: now), due > handled[key] ?? now else {
+            guard let waiting, runs[waiting].post != post, !posting.contains(runs[waiting].id) else { return false }
+            runs[waiting].post = post
+            return true
+        }
+        handled[key] = now
+        // One being posted now stays until it's gone out; the new time waits beside it.
+        if let waiting, !posting.contains(runs[waiting].id) { runs.remove(at: waiting) }
+        runs.insert(DBAutomationRun(
+            id: UUID(), rule: rule.id, row: rule.id, rowTitle: rule.name, date: now, change: "", post: post, status: .waiting,
+            note: nil, missed: now.timeIntervalSince(due) > Self.missedAfter ? due : nil
+        ), at: 0)
+        return true
+    }
+
+    /// The next time any scheduled rule on this database runs.
+    public func nextRun(for docID: UUID, after now: Date = Date()) -> Date? {
+        rules(for: docID).filter { $0.enabled && $0.trigger == .schedule }.compactMap { $0.schedule?.next(after: now) }.min()
+    }
+
+    /// Scheduled runs waiting to be approved, whether they came on time or were missed.
+    public func scheduledRuns(for docID: UUID) -> [DBAutomationRun] {
+        let ids = Set(rules(for: docID).filter { $0.trigger == .schedule }.map(\.id))
+        return runs.filter { ids.contains($0.rule) && $0.status == .waiting }
     }
 
     /// Posts a waiting draft, after the person approved it.
@@ -276,7 +411,7 @@ public final class DatabaseAutomations {
         guard let owner else { return }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(Stored(rules: rules, runs: runs, seen: seen))
+            let data = try JSONEncoder().encode(Stored(rules: rules, runs: runs, seen: seen, handled: handled))
             var url = file(owner)
             #if os(iOS)
             try data.write(to: url, options: [.atomic, .completeFileProtection])

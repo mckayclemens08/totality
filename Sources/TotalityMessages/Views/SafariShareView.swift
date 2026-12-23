@@ -17,7 +17,9 @@ public struct SafariShareView: View {
 
     public var body: some View {
         VStack(spacing: Space.s3) {
-            ModuleHeader(title, backTitle: "Cancel", onBack: onClose) { EmptyView() }
+            ModuleHeader(title, backTitle: "Cancel", onBack: onClose)
+                .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s1)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     pageCard
@@ -29,8 +31,9 @@ public struct SafariShareView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s6)
             }
+            .topScrollFade()
         }
-        .padding(.top, Space.s3)
+        .padding(.top, Space.s2)
         .background(Backdrop())
         .onChange(of: model.step) { _, step in
             if case .finished = step {
@@ -120,10 +123,7 @@ public struct SafariShareView: View {
                 SearchBox("Find a channel", text: $model.query)
                 ForEach(model.shown, id: \.group) { section in
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(section.group.uppercased())
-                            .font(Typeface.tileLabel)
-                            .tracking(Typeface.tileLabelTracking)
-                            .foregroundStyle(Theme.current.textSecondary.color)
+                        SectionLabel(section.group)
                         ForEach(section.channels) { channel in
                             channelRow(channel)
                         }

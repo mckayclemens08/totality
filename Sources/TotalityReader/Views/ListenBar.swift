@@ -41,14 +41,17 @@ public struct ListenBar: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(2)
                     if voiceStore.naturalFailureNotice != nil, !voiceStore.isNaturalStorageFull {
-                        Button("Try again") {
+                        Button {
                             voiceStore.retryNaturalVoice()
                             if listen.current != nil {
                                 listen.setSpeed(listen.speed)
                             }
+                        } label: {
+                            Text("Try again")
+                                .font(Typeface.caption.weight(.semibold))
+                                .foregroundStyle(theme.accent.color)
+                                .touchTarget()
                         }
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.accent.color)
                         .buttonStyle(.plain)
                     }
                 }
@@ -104,6 +107,7 @@ public struct ListenBar: View {
                     Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
                         .font(Typeface.headline)
                         .foregroundStyle(theme.accentOn.color)
+                        .fixedIcon()
                         .frame(width: Space.s7, height: Space.s7)
                         .background(theme.accent.color, in: Circle())
                         .contentShape(Circle())
@@ -140,7 +144,7 @@ public struct ListenBar: View {
             Image(systemName: systemImage)
                 .font(Typeface.callout)
                 .frame(minWidth: Space.s6 + Space.s1, minHeight: Space.s7)
-                .contentShape(Rectangle())
+                .touchTarget(gap: Space.s2)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -182,7 +186,7 @@ public struct ListenBar: View {
             Image(systemName: "ellipsis")
                 .font(Typeface.callout)
                 .frame(minWidth: Metric.headerButton, minHeight: Space.s6)
-                .contentShape(Rectangle())
+                .touchTarget()
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -209,16 +213,9 @@ public struct ListenBar: View {
     private var speedSheet: some View {
         let theme = Theme.current
         return VStack(spacing: Space.s2) {
-            HStack {
-                Text("Playback speed")
-                    .font(Typeface.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { showsSpeed = false }
-                    .foregroundStyle(theme.accent.color)
-                    .modifier(TapTarget())
-            }
-            ScrollView {
+            ModuleHeader("Playback speed", backTitle: "Close", onBack: { showsSpeed = false })
+            .padding(.bottom, Space.s2)
+            PageScroll {
                 VStack(spacing: 0) {
                     ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
                         let selected = abs(listen.speed - speed) < 0.001
@@ -227,7 +224,7 @@ public struct ListenBar: View {
                             listen.setSpeed(speed)
                             showsSpeed = false
                         } label: {
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text(Self.label(forSpeed: speed)).monospacedDigit()
                                 Spacer()
                                 if selected {
@@ -247,31 +244,16 @@ public struct ListenBar: View {
                     }
                 }
             }
+            .topScrollFade()
         }
         .foregroundStyle(theme.textPrimary.color)
-        .padding(Space.s4)
+        .headerPageInsets()
         .background(Backdrop())
         #if os(iOS)
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .halfSheet()
         #else
         .frame(minWidth: 320, idealHeight: 390)
         #endif
-    }
-
-    private var headingsButton: some View {
-        Button {
-            readHeadings.toggle()
-            onReadHeadings()
-        } label: {
-            Image(systemName: "textformat.size")
-                .foregroundStyle(readHeadings ? Theme.current.accent.color : Theme.current.textPrimary.color)
-                .modifier(TapTarget())
-                .selectionWash(readHeadings, in: RoundedRectangle(cornerRadius: Radius.sm))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Read headings")
-        .accessibilityValue(readHeadings ? "On" : "Off")
     }
 
     /// The voice's own word comes first. Before there's a track, the bar says what it's waiting for.
@@ -286,14 +268,6 @@ public struct ListenBar: View {
 
     static func label(forSpeed speed: Double) -> String {
         "\(speed.formatted(.number.precision(.fractionLength(0...2))))×"
-    }
-}
-
-private struct TapTarget: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .frame(minWidth: Space.s7, minHeight: Space.s7)
-            .contentShape(Rectangle())
     }
 }
 

@@ -74,15 +74,14 @@ struct NowPlayingSheet: View {
                     } else {
                         EmptyCard(
                             "Nothing is playing",
-                            systemImage: "music.note",
-                            detail: "Go back to Music and choose a track to start listening."
+                            systemImage: "music.note"
                         )
                     }
                 }
             }
             .frame(maxWidth: Metric.formWidth)
-            .padding(.horizontal, Space.s4 + Space.s1)
-            .padding(.top, Space.s4)
+            .padding(.horizontal, Space.s4)
+            .padding(.top, showingQueue ? Space.s2 : Space.s4)
             .padding(.bottom, Space.s5)
             .frame(maxWidth: .infinity)
         }
@@ -154,7 +153,7 @@ struct NowPlayingSheet: View {
             }
             .clipShape(shape)
             .neumorphic(.raised, in: shape)
-            .padding(.horizontal, Space.s4 + Space.s1)
+            .padding(.horizontal, Space.s4)
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s2)
             .accessibilityHidden(true)
@@ -207,7 +206,7 @@ struct NowPlayingSheet: View {
             }
             .tint(theme.accent.color)
 
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(MusicTrack.playbackTimeText(currentTime))
                 Spacer()
                 let remaining = MusicTrack.playbackTimeText(max(0, duration - currentTime))
@@ -239,6 +238,7 @@ struct NowPlayingSheet: View {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(Typeface.title)
                     .foregroundStyle(theme.accentOn.color)
+                    .fixedIcon()
                     .frame(width: Space.s8 + Space.s2, height: Space.s8 + Space.s2)
                     .background(theme.accent.color, in: Circle())
                     .contentShape(Circle())

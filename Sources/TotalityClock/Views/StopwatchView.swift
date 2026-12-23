@@ -38,10 +38,10 @@ struct StopwatchView: View {
         let fastest = watch.fastestLap
         let slowest = watch.slowestLap
         return VStack(spacing: Space.s2) {
-            Text("Laps").clockHeading()
+            SectionLabel("Laps")
             VStack(spacing: 0) {
                 ForEach(Array(watch.laps.enumerated().reversed()), id: \.offset) { index, lap in
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Text("Lap \(index + 1)")
                             .foregroundStyle(theme.textPrimary.color)
                         if index == fastest {

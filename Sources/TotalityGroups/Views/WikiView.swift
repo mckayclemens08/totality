@@ -18,30 +18,34 @@ struct WikiView: View {
         let shared = group.channels.first { $0.kind == .wiki }
         let admins = group.channels.first { $0.kind == .adminWiki }
         VStack(alignment: .leading, spacing: Space.s3) {
-            if owner && (shared == nil || admins == nil) && !group.hasUnreadable {
+            if owner && (shared == nil || admins == nil) && !group.listingIncomplete {
                 HeaderPill("Set up the wiki", isProminent: true) { Task { await model.setUpWiki(in: group) } }
                     .disabled(model.isWorking)
             }
             if let shared {
                 let restricted = model.ownRole(in: group)?.manages == true ? admins : nil
-                HeaderPill("Page", systemImage: "plus", isProminent: true) { making = true }
-                    .disabled(model.wikis[shared.room] == nil)
-                    .sheet(isPresented: $making) {
-                        WikiEditor(model: model, group: group, channel: shared, page: nil)
-                    }
+                let isEmpty = model.wikis[shared.room]?.pages.isEmpty == true &&
+                    (restricted.flatMap { model.wikis[$0.room] }?.pages.isEmpty ?? true)
                 listing(shared)
+                    .offersAdd("New page", isShown: !isEmpty && model.wikis[shared.room] != nil) { making = true }
                 if let restricted { listing(restricted) }
-                if model.wikis[shared.room]?.pages.isEmpty == true &&
-                    (restricted.flatMap { model.wikis[$0.room] }?.pages.isEmpty ?? true) {
-                    EmptyCard("No pages yet", systemImage: "book")
+                if isEmpty {
+                    EmptyCard("No pages yet", systemImage: "book") {
+                        HeaderPill("New page", isProminent: true) { making = true }
+                    }
                 }
-            } else if group.hasUnreadable {
+            } else if group.listingIncomplete {
                 retry
             } else if !owner {
                 EmptyCard("The owner hasn't set up the wiki yet", systemImage: "book")
             }
         }
         .foregroundStyle(Theme.current.textPrimary.color)
+        .sheet(isPresented: $making) {
+            if let shared {
+                WikiEditor(model: model, group: group, channel: shared, page: nil)
+            }
+        }
         .sheet(item: $opened) { selection in
             WikiDetail(model: model, group: group, channel: selection.channel, id: selection.id)
         }
@@ -60,13 +64,7 @@ struct WikiView: View {
                 Button {
                     opened = Selection(channel: channel, id: row.id)
                 } label: {
-                    HStack(spacing: Space.s2) {
-                        Image(systemName: channel.kind == .adminWiki ? "lock" : "doc.text")
-                        Text(row.page.title).font(Typeface.callout)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                    }
-                    .itemCard()
+                    GroupPageRow(row.page.title, systemImage: channel.kind == .adminWiki ? "lock" : "doc.text")
                 }
                 .buttonStyle(SoftPress())
                 .padding(.leading, CGFloat(min(row.depth, 8)) * Space.s3)
@@ -95,20 +93,21 @@ struct WikiDetail: View {
     var body: some View {
         VStack(spacing: Space.s4) {
             if let wiki = model.wikis[channel.room], let page = wiki.pages[id] {
-                ModuleHeader("Page", backTitle: "Wiki", onBack: { dismiss() }) {
+                ModuleHeader("Page", backTitle: "Close", onBack: { dismiss() }) {
                     HeaderPill("Edit") { editing = true }
                     if model.ownRole(in: group)?.manages == true || page.author == model.ownUsername {
                         menu
                     }
                 }
                 if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
-                ScrollView {
+                PageScroll {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         Text(page.title).font(Typeface.display)
                         ArticleMarkdown(page.body)
                     }
                     .itemCard()
                 }
+                .topScrollFade()
                 .sheet(isPresented: $editing) {
                     WikiEditor(model: model, group: group, channel: channel, page: page)
                 }
@@ -123,7 +122,7 @@ struct WikiDetail: View {
             }
         }
         .disabled(busy)
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
     }
@@ -178,18 +177,17 @@ private struct WikiMove: View {
 
     var body: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Move", backTitle: "Page", onBack: { dismiss() }) {
+            ModuleHeader("Move", backTitle: "Cancel", onBack: { dismiss() }) {
                 HeaderPill("Move", isProminent: true) {
                     move(WikiPost(kind: .movePage, id: page.id, parent: parent, order: order))
                 }
             }
-            Picker("Parent", selection: $parent) {
+            PickerRow("Parent", selection: $parent) {
                 Text("Top level").tag(UUID?.none)
                 ForEach(wiki.tree.filter { $0.id != page.id }) { row in
                     Text(row.page.title).tag(Optional(row.id))
                 }
             }
-            .pickerStyle(.menu)
             .itemCard()
             Stepper("Order · \(order)") {
                 if order < Int.max { order += 1 }
@@ -200,7 +198,7 @@ private struct WikiMove: View {
             Spacer()
         }
         .onAppear { parent = page.parent; order = page.order }
-        .padding(Space.s4)
+        .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
     }
 }
@@ -216,10 +214,11 @@ private struct WikiEditor: View {
 
     var body: some View {
         VStack(spacing: Space.s3) {
-            ModuleHeader(page == nil ? "New page" : "Edit page", backTitle: "Wiki", onBack: { dismiss() }) { EmptyView() }
+            ModuleHeader(page == nil ? "New page" : "Edit page", backTitle: "Cancel", onBack: { dismiss() }) { EmptyView() }
+            .padding(.bottom, Space.s1)
             if let editor = model.documentEditor, let wiki = model.wikis[channel.room],
                page == nil || page.flatMap({ wiki.pages[$0.id] }) != nil {
-                TextField("Title", text: $title).font(Typeface.title).raisedField()
+                TextField("Title", text: $title, prompt: .prompt("Title")).font(Typeface.title).raisedField()
                 if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 editor.editor(markdown: page?.body ?? "") { text in
                     let post = WikiPost(kind: .page, id: page?.id ?? UUID(), parent: page?.parent,
@@ -230,14 +229,56 @@ private struct WikiEditor: View {
                         dismiss()
                     } catch { problem = GroupsModel.describe(error) }
                 }
-                .itemCard()
             } else {
                 EmptyCard("Editor unavailable", systemImage: "exclamationmark.circle")
             }
         }
         .onAppear { title = page?.title ?? "" }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+    }
+}
+
+/// One page or document in a group's list: its kind, its name, anything to note, and a chevron.
+struct GroupPageRow: View {
+    let title: String
+    let systemImage: String
+    let note: String?
+
+    init(_ title: String, systemImage: String, note: String? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.note = note
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Space.s3) {
+            Image(systemName: systemImage)
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
+                .fixedIcon()
+                .frame(width: Space.s5)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textPrimary.color)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if let note {
+                Text(note)
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s2)
+                    .padding(.vertical, Space.s1)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+            }
+            Image(systemName: "chevron.right")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textTertiary.color)
+                .accessibilityHidden(true)
+        }
+        .itemCard()
     }
 }

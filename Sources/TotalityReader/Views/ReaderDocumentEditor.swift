@@ -19,7 +19,7 @@ private struct EmbeddedWritingPage: View {
     @State private var failedRead = false
 
     var body: some View {
-        VStack(spacing: Space.s2) {
+        VStack(spacing: Space.s3) {
             WritingEditorView(controller: editor, webView: editor.webView)
                 .overlay {
                     switch editor.phase {
@@ -31,11 +31,11 @@ private struct EmbeddedWritingPage: View {
                         }
                     }
                 }
-            if editor.mention.active, MentionText.typing("@" + editor.mention.query) != nil {
-                MentionPicker(query: editor.mention.query) { editor.insertMention($0) }
-            }
+                .itemCard()
+            WritingBar(controller: editor)
+                .padding(.horizontal, -Space.s4)
             if failedRead { StateBanner("Couldn't read the latest changes.", systemImage: "exclamationmark.circle") }
-            HeaderPill("Save", isProminent: true) {
+            HeaderPill("Save", isProminent: true, expands: true) {
                 saving = true
                 Task {
                     defer { saving = false }

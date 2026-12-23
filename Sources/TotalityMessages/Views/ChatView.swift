@@ -21,10 +21,10 @@ struct ChatScreen: View {
         Group {
             if let chat {
                 ChatView(model: chat, messages: messages, onOpenAccount: onOpenAccount,
-                         appointmentMessageID: appointmentMessageID, searchEvent: searchEvent, searchThread: searchThread, onGone: { dismiss() })
+                         appointmentMessageID: appointmentMessageID, searchEvent: searchEvent, searchThread: searchThread, onGone: goBack)
             } else {
                 VStack(spacing: Space.s2) {
-                    HeaderButton("Back to Messages", systemImage: "chevron.left") { dismiss() }
+                    HeaderButton(messages.managedChats[chatID] == nil ? "Back to Messages" : "Back to group", systemImage: "chevron.left", action: goBack)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s2)
@@ -47,7 +47,7 @@ struct ChatScreen: View {
             }
         }
         .background(Backdrop())
-        .edgeSwipeBack { dismiss() }
+        .edgeSwipeBack(goBack)
         .navigationBarBackButtonHidden()
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
@@ -75,6 +75,12 @@ struct ChatScreen: View {
         }
         .onDisappear { chat?.close() }
     }
+
+    /// A group's channel goes back to its group; any other chat goes back to the list.
+    private func goBack() {
+        dismiss()
+        if messages.managedChats[chatID] != nil { messages.backToGroup?(chatID) }
+    }
 }
 
 /// A conversation: messages oldest at the top, who's typing, and the box to write in.
@@ -90,6 +96,7 @@ struct ChatView: View {
     let onGone: () -> Void
     @Environment(\.askTotality) private var askTotality
     @Environment(\.startVoiceCall) private var startVoiceCall
+    @Environment(\.chatGroupInvites) private var groupInvites
     @Environment(\.calendarHandoffs) private var calendarHandoffs
     @FocusState private var writing: Bool
     @Environment(\.openURL) private var parentOpenURL
@@ -111,7 +118,6 @@ struct ChatView: View {
     /// The picks as they were when Send was pressed, checked with the draft before sharing.
     @State private var askingPicks: [PickedMention] = []
     @Environment(\.mentionSharing) private var mentionSharing
-    @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
     @State private var taskDraft: TaskDraft?
     @State private var confirmingBlock = false
@@ -137,6 +143,9 @@ struct ChatView: View {
     @State private var atBottom = true
     /// The chat has been shown at its newest message once, after it first loaded.
     @State private var startedAtBottom = false
+    /// Until then a chat stays at its newest message while photos and cards take their size, which can be long after
+    /// it opens. A finger on the list ends it.
+    @State private var settlesUntil: Date?
     @State private var openedAppointmentMessage = false
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
@@ -145,6 +154,10 @@ struct ChatView: View {
     @State private var pinJump: String?
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
+
+    private func mediaViewer(_ message: ChatMessage) -> some View {
+        ChatMediaViewer(start: message, model: model, name: { $0.isOwn ? "You" : messages.people.name(ofMatrixID: $0.sender) }) { viewing = nil }
+    }
 
     private func transcript(minHeight: CGFloat) -> some View {
         let theme = Theme.current
@@ -166,10 +179,11 @@ struct ChatView: View {
                     }
                     if history.isEmpty {
                         if model.isManaged {
-                            if model.loaded {
+                            // A thread always has the message it's about, so an empty one is still opening.
+                            if model.loaded, model.threadRoot == nil {
                                 EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
                             } else {
-                                ProgressView("Opening channel…")
+                                ProgressView(model.threadRoot == nil ? "Opening channel…" : "Opening thread…")
                                     .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
                             }
@@ -202,13 +216,16 @@ struct ChatView: View {
                             if model.isManaged, model.threadRoot == nil, let root = message.matrixEventID,
                                let activity = message.threadActivity, activity.count > 0 {
                                 Button { threadSheet = ThreadDestination(root: root) } label: {
-                                    ThreadLabel(activity: activity)
+                                    ThreadLabel(activity: activity).touchTarget()
                                 }
                                 .buttonStyle(.plain)
                                 .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
                             }
                         }
                         .id(message.id)
+                    }
+                    if let groupInvites, !model.isGroup, model.threadRoot == nil, let person = model.otherPerson.flatMap(MessagesPeople.handle(of:)) {
+                        ForEach(groupInvites.from(person)) { GroupInviteCard(invite: $0, hooks: groupInvites) }
                     }
                     if !model.typing.isEmpty {
                         Text(model.typing.count == 1 ? "\(model.typing[0]) is typing…" : "Several people are typing…")
@@ -228,8 +245,14 @@ struct ChatView: View {
                 .padding(.vertical, Space.s3)
                 // Keep short conversations below the header while opening long ones at the newest message.
                 .frame(minHeight: minHeight, alignment: .top)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                    guard let settlesUntil, settlesUntil > .now else { return }
+                    proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
+                }
             }
+            .onOwnScroll { settlesUntil = nil }
             .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
+            .bottomScrollFade()
             .task(id: model.loaded) {
                 guard model.loaded, !jumped, let searchEvent else { return }
                 if let searchThread {
@@ -258,12 +281,15 @@ struct ChatView: View {
                     // and again once the list has laid itself out.
                     startedAtBottom = true
                     guard model.threadRoot == nil else { return }
+                    // Before iOS 18 nothing says when a finger scrolls, so it settles only while the chat is opening.
+                    settlesUntil = seesOwnScroll ? .distantFuture : .now + 0.3
                     proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
                     Task {
                         try? await Task.sleep(for: .milliseconds(150))
-                        proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
+                        if settlesUntil != nil { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                     }
                 } else if ChatScroll.follows(atBottom: atBottom, newestIsOwn: last.isOwn) {
+                    if seesOwnScroll, model.threadRoot == nil { settlesUntil = .distantFuture }
                     withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                 }
             }
@@ -274,6 +300,7 @@ struct ChatView: View {
                     model.notice = "This message was deleted"
                     return
                 }
+                settlesUntil = nil
                 withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
             }
             .onChange(of: model.typing.isEmpty) {
@@ -289,6 +316,7 @@ struct ChatView: View {
                    let live = model.messages.first(where: {
                        $0.matrixEventID == source.matrixEventID && $0.appointmentText == source.appointmentText
                    }) {
+                    settlesUntil = nil
                     withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
                     appointmentLookup = nil
                 } else {
@@ -305,11 +333,7 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Group {
                 if model.threadRoot != nil {
-                    HStack {
-                        Text("Thread").font(Typeface.tileRow.weight(.semibold))
-                        Spacer()
-                        HeaderPill("Close", action: onGone)
-                    }
+                    ModuleHeader("Thread", backTitle: "Close", onBack: onGone)
                 } else {
                     chatHeader
                 }
@@ -317,7 +341,7 @@ struct ChatView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             if model.pinUpdateFailed {
-                Banner(text: "Couldn’t update pins.").padding(.horizontal, Space.s4)
+                Banner(text: "Couldn’t update pins.").padding(.horizontal, Space.s4).padding(.top, Space.s2)
             }
             if model.isManaged, let latest = model.pins.first {
                 GlassGroup {
@@ -327,11 +351,15 @@ struct ChatView: View {
                         HeaderPill("All pins") { showingPins = true }
                     }
                 }
+                // Pinned over the chat, so it stops growing before it covers it.
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
             }
             if appointmentMessageID != nil {
                 appointmentSourceCard
                     .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
             }
             GeometryReader { viewport in
                 transcript(minHeight: viewport.size.height)
@@ -341,7 +369,7 @@ struct ChatView: View {
             if let failure = model.sendFailure {
                 HStack(spacing: Space.s2) {
                     Banner(text: "Not sent. " + failure)
-                    HeaderPill("Retry") { requestSend() }
+                    HeaderPill("Try again") { requestSend() }
                 }.padding(.horizontal, Space.s4)
             } else if let notice = model.notice {
                 Banner(text: notice).padding(.horizontal, Space.s4)
@@ -426,9 +454,11 @@ struct ChatView: View {
                 }
             }
         }
-        .sheet(item: $viewing) { message in
-            PhotoViewer(message: message, model: model) { viewing = nil }
-        }
+        #if os(iOS)
+        .fullScreenCover(item: $viewing) { mediaViewer($0) }
+        #else
+        .sheet(item: $viewing) { mediaViewer($0) }
+        #endif
         #if os(iOS)
         .fullScreenCover(item: $viewingOnce) { message in
             let senderName = messages.people.name(ofMatrixID: message.sender)
@@ -485,6 +515,7 @@ struct ChatView: View {
                 payload: payload,
                 messages: messages,
                 recipients: [model.chatID],
+                people: model.otherPerson.map { [model.chatID: $0] } ?? [:],
                 onSent: { _ in composeOnce = nil },
                 onCancel: { composeOnce = nil }
             )
@@ -495,15 +526,13 @@ struct ChatView: View {
                 payload: payload,
                 messages: messages,
                 recipients: [model.chatID],
+                people: model.otherPerson.map { [model.chatID: $0] } ?? [:],
                 onSent: { _ in composeOnce = nil },
                 onCancel: { composeOnce = nil }
             )
             .frame(minWidth: 420, minHeight: 620)
         }
         #endif
-        .sheet(item: $playing) { message in
-            VideoViewer(message: message, model: model) { playing = nil }
-        }
         .addToTasksSheet($taskDraft, maker: messages.taskMaker) { made in model.notice = made.line }
         .sheet(isPresented: $invitingToChannel) {
             InviteToChannelView(model: messages, chat: model.chatID, members: model.channelMembers, invited: model.channelInvited) { invitingToChannel = false }
@@ -522,7 +551,7 @@ struct ChatView: View {
             pinJump = message.matrixEventID
         } label: {
             VStack(alignment: .leading, spacing: Space.s1) {
-                HStack(spacing: Space.s2) {
+                SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(messages.people.name(ofMatrixID: message.sender)).lineLimit(1)
                     if !compact { Text(message.time, style: .date) }
                 }
@@ -538,22 +567,18 @@ struct ChatView: View {
 
     private var pinsSheet: some View {
         VStack(spacing: Space.s4) {
-            HStack {
-                Text("Pins").font(Typeface.tileRow.weight(.semibold))
-                Spacer()
-                HeaderButton("Close", systemImage: "xmark") { showingPins = false }
-            }
+            ModuleHeader("Pins", backTitle: "Close", onBack: { showingPins = false })
             if model.pinsLoading || !model.loaded {
                 ProgressView("Loading pins…")
             } else if model.pinsFailed {
                 Banner(text: "Couldn’t load pins.")
-                HeaderPill("Retry") { model.reloadPins() }
+                HeaderPill("Try again") { model.reloadPins() }
             } else if model.pins.isEmpty {
-                Label("No pins yet", systemImage: "pin").font(Typeface.body)
+                EmptyCard("No pins yet", systemImage: "pin")
             } else {
                 if model.pinUpdateFailed { Banner(text: "Couldn’t update pins.") }
                 if model.updatingPin { ProgressView() }
-                ScrollView {
+                PageScroll {
                     LazyVStack(spacing: Space.s3) {
                         ForEach(model.pins) { message in
                             GlassGroup {
@@ -570,12 +595,13 @@ struct ChatView: View {
                         }
                     }
                 }
+                .topScrollFade()
             }
             Spacer()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
-        .background(Backdrop())
+        .background(Backdrop().ignoresSafeArea())
     }
 
     @ViewBuilder private var appointmentSourceCard: some View {
@@ -646,7 +672,7 @@ struct ChatView: View {
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCamera) {
             let maxDuration = showingCameraForCompose ? VideoPrep.onceLongest : VideoPrep.longest
-            CameraPicker(videoMaximumDuration: maxDuration) { result in
+            CameraPicker(longestVideo: maxDuration, place: VideoFiles.take) { result in
                 showingCamera = false
                 let routeToCompose = showingCameraForCompose
                 showingCameraForCompose = false
@@ -710,12 +736,8 @@ struct ChatView: View {
             joinsNext: joinsNext,
             onRetry: { Task { await model.retry(message) } },
             onOpenPhoto: {
-                if message.isSavedOnce {
-                    if message.isVideo { playing = message } else { viewing = message }
-                } else if message.viewOnce {
+                if message.viewOnce, !message.isSavedOnce {
                     viewingOnce = message
-                } else if message.isVideo {
-                    playing = message
                 } else {
                     viewing = message
                 }
@@ -774,15 +796,14 @@ struct ChatView: View {
     private func personSheet(_ shown: ShownPerson) -> some View {
         // From the header it's this chat; from a group it's a chat with just them.
         let isThisChat = shown.id == model.otherPerson && !model.isGroup
-        return PersonSheet(matrixID: shown.id, people: messages.people) {
+        return PersonSheet(matrixID: shown.id, people: messages.people, onMessage: isThisChat ? nil : {
             showingPerson = nil
-            guard !isThisChat else { return }
             Task {
                 if let chat = await messages.startChat(with: MessagesUsername.display(shown.id)) {
                     messages.requestedChat = chat
                 }
             }
-        }
+        })
     }
 
     /// The group members whose names and photos are needed.
@@ -808,25 +829,32 @@ struct ChatView: View {
     }
 
     private var chatHeader: some View {
+        // The name sits in the middle of the screen however many buttons are beside it.
         HStack(spacing: Space.s2) {
-            HeaderButton("Back to Messages", systemImage: "chevron.left", action: onGone)
+            HeaderButton(model.isManaged ? "Back to group" : "Back to Messages", systemImage: "chevron.left", action: onGone)
+                .frame(maxWidth: .infinity, alignment: .leading)
             chatIdentity
-                .frame(maxWidth: .infinity)
-            if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
-                HeaderButton("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
-            }
-            if let access = model.channelAccess, access.canInvite, !model.isManaged {
-                HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
-            }
-            if model.isManaged {
-                HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
-                    threadSheet = ThreadDestination(root: nil)
-                }
-                if model.pins.isEmpty {
-                    HeaderButton("Pins", systemImage: "pin") { showingPins = true }
-                }
-            } else { chatMenu }
+                .layoutPriority(1)
+            HStack(spacing: Space.s2) { chatActions }
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
+    }
+
+    @ViewBuilder private var chatActions: some View {
+        if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
+            HeaderButton("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
+        }
+        if let access = model.channelAccess, access.canInvite, !model.isManaged {
+            HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
+        }
+        if model.isManaged {
+            HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
+                threadSheet = ThreadDestination(root: nil)
+            }
+            if model.pins.isEmpty {
+                HeaderButton("Pins", systemImage: "pin") { showingPins = true }
+            }
+        } else { chatMenu }
     }
 
     @ViewBuilder private var chatIdentity: some View {
@@ -914,22 +942,21 @@ struct ChatView: View {
     private var editComposer: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             Text("Edit message").font(Typeface.caption)
-            TextField("Message", text: $model.editDraft, axis: .vertical)
+            TextField("Message", text: $model.editDraft, prompt: .prompt("Message"), axis: .vertical)
                 .font(Typeface.body)
                 .lineLimit(1...6)
                 .textFieldStyle(.plain)
-                .padding(Space.s3)
                 .raisedField()
                 .focused($writing)
                 .onAppear { writing = true }
             HStack(spacing: Space.s3) {
-                Button("Cancel") { model.cancelEdit() }
-                Spacer()
+                HeaderPill("Cancel") { model.cancelEdit() }
+                Spacer(minLength: 0)
                 if model.savingEdit {
                     ProgressView("Saving changes…")
                 } else {
                     if model.editFailed { Text("Couldn’t save changes.").font(Typeface.caption) }
-                    Button(model.editFailed ? "Retry" : "Save changes") {
+                    HeaderPill(model.editFailed ? "Try again" : "Save changes", isProminent: true) {
                         Task { await model.saveEdit() }
                     }
                     .disabled(model.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -944,16 +971,12 @@ struct ChatView: View {
 
     @ViewBuilder private var composerControls: some View {
         if writing {
-            let channelCommands = model.isManaged ? ChannelCommand.suggestions(model.draft) : []
-            let slashCommands = ComposerSlashCommand.suggestions(for: model.draft)
-            if !channelCommands.isEmpty || !slashCommands.isEmpty {
+            let commands = model.isManaged ? ComposerSlashCommand.suggestions(for: model.draft) : []
+            if !commands.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {
-                        ForEach(channelCommands, id: \.rawValue) { command in
-                            HeaderPill(command.rawValue) { model.draft = command.rawValue }
-                        }
-                        ForEach(slashCommands) { command in
-                            HeaderPill(command.rawValue) { model.draft = command.rawValue + " " }
+                        ForEach(commands) { command in
+                            HeaderPill(command.rawValue) { openCommand(command, words: "") }
                         }
                     }
                 }
@@ -967,6 +990,14 @@ struct ChatView: View {
         importing || sendingPicks != nil || askingDraft != nil || model.delivery.active != nil
     }
 
+    private func openCommand(_ command: ComposerSlashCommand, words: String) {
+        guard model.isManaged, messages.openGroupCommand?(model.chatID, command, words) == true else {
+            model.notice = "That command isn’t available here."
+            return
+        }
+        model.draft = ""
+    }
+
     private func requestSend() {
         guard !composerBusy else { return }
         if let command = ChannelCommand.parse(model.draft) {
@@ -975,8 +1006,7 @@ struct ChatView: View {
             let room = model.chatID
             Task { await messages.setRoomMuted(room, muted: command == .mute) }
         } else if let slash = ComposerSlashCommand.parse(model.draft) {
-            // Never send slash commands or their arguments as ordinary chat messages.
-            model.notice = "Use \(slash.rawValue) from its button in this group."
+            openCommand(slash, words: slash.arguments(in: model.draft))
         } else if model.delivery.sendableItems.isEmpty {
             confirmSend()
         } else {
@@ -1056,7 +1086,7 @@ struct ChatView: View {
         .sheet(isPresented: $reviewing, onDismiss: {
             if approved { approved = false; confirmSend() }
         }) {
-            ComposerReview(title: chatTitle, text: model.draft, items: model.delivery.sendableItems) { approved = true }
+            ComposerReview(title: chatTitle, text: model.draft, items: model.delivery.sendableItems, store: model.delivery.store) { approved = true }
         }
         .sheet(isPresented: accessQuestion) {
             MentionAccessSheet(
@@ -1202,10 +1232,10 @@ struct ChatComposer: View {
         ComposerBar(canSend: hasAttachments || !empty, onSend: onSend, onCamera: onQuickCamera, review: hasAttachments) {
             Menu {
                 if canUseCamera {
-                    Button("Take a photo or video", systemImage: "camera", action: onCamera)
+                    Button(.camera, action: onCamera)
                 }
-                Button("Choose from your library", systemImage: "photo.on.rectangle", action: onPhotos)
-                Button("Choose files", systemImage: "folder", action: onFiles)
+                Button(.photos, action: onPhotos)
+                Button(.files, action: onFiles)
                 if let onOnce {
                     Button("Open-once photo or video", systemImage: "1.circle", action: onOnce)
                 }
@@ -1246,12 +1276,15 @@ struct ComposerBar<Attach: View, Field: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .raisedField()
             if review {
+                // As tall as a one-line field, so the two are centred on each other.
                 HeaderPill("Review", isProminent: true, action: onSend)
+                    .frame(minHeight: Space.s7)
             } else if !canSend, let onCamera {
                 Button(action: onCamera) {
                     Image(systemName: "camera.fill")
                         .font(Typeface.callout.weight(.semibold))
                         .foregroundStyle(theme.accentOn.color)
+                        .fixedIcon()
                         .frame(width: Space.s7, height: Space.s7)
                         .background(Circle().fill(theme.accent.color))
                         .contentShape(Circle())
@@ -1263,6 +1296,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
                     Image(systemName: "arrow.up")
                         .font(Typeface.callout.weight(.bold))
                         .foregroundStyle(canSend ? theme.accentOn.color : theme.textTertiary.color)
+                        .fixedIcon()
                         .frame(width: Space.s7, height: Space.s7)
                         .background {
                             if canSend {
@@ -1281,7 +1315,6 @@ struct ComposerBar<Attach: View, Field: View>: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)
-        .background(Backdrop())
     }
 
     /// The single attach button's face.
@@ -1290,6 +1323,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
         return Image(systemName: busy ? "hourglass" : "plus")
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(theme.textSecondary.color)
+            .fixedIcon()
             .frame(width: Space.s7, height: Space.s7)
             .neumorphic(.raised, in: Circle())
             .contentShape(Circle())
@@ -1321,7 +1355,7 @@ struct TimerChip: View {
             PhotoChip {
                 Label(on ? setting.short : "Off", systemImage: "timer")
                     .font(Typeface.caption.weight(.semibold))
-                    .frame(minHeight: ToolbarGlyph.diameter - Space.s1 * 2)
+                    .frame(minHeight: Space.s6 - Space.s1)
             }
         }
         .accessibilityLabel(on ? "Disappearing messages: \(setting.label.lowercased())" : "Disappearing messages: off")
@@ -1416,7 +1450,7 @@ private struct ReplyBar: View {
             Button(action: onCancel) {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(theme.textTertiary.color)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TextPress())
             .accessibilityLabel("Stop replying")
         }
         .padding(.horizontal, Space.s4)
@@ -1457,7 +1491,7 @@ struct Bubble: View {
         if case .onceNotice(let noticeKind) = message.kind {
             let actor = message.isOwn ? "you" : (senderName.isEmpty ? MessagesUsername.display(message.sender) : senderName)
             let targetName: String = switch noticeKind {
-            case .screenshot: ""
+            case .screenshot, .beforeYouJoined: ""
             case .saved(_, let targetSender): resolveName?(targetSender) ?? MessagesUsername.display(targetSender)
             }
             OnceNoticeRow(message: message, kind: noticeKind, actorName: actor, targetName: targetName)
@@ -1505,9 +1539,6 @@ struct Bubble: View {
                         .buttonStyle(.plain)
                 }
             }
-            if message.isEdited {
-                Text("edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
-            }
             if let marker = model.marker(for: message) {
                 Label(marker, systemImage: "timer")
                     .font(Typeface.micro)
@@ -1519,7 +1550,14 @@ struct Bubble: View {
                     Task { await model.toggleReaction(key, on: message) }
                 }
             }
-            status
+            // One line: "Edited · 2:14 PM", not two stacked captions.
+            HStack(spacing: Space.s1) {
+                if message.isEdited {
+                    Text(hasStatus ? "Edited ·" : "Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+                }
+                status
+            }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
         .padding(message.isOwn ? .leading : .trailing, Space.s8)
         .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
@@ -1654,6 +1692,13 @@ struct Bubble: View {
         }
     }
 
+    /// Whether `status` shows anything beside "Edited".
+    private var hasStatus: Bool {
+        if message.viewOnce && !message.isSavedOnce { return false }
+        if case .sent = message.state { return showsSeen || message.isOwn }
+        return true
+    }
+
     @ViewBuilder private var status: some View {
         let theme = Theme.current
         if message.viewOnce && !message.isSavedOnce {
@@ -1666,10 +1711,10 @@ struct Bubble: View {
                 .foregroundStyle(theme.textSecondary.color)
         case .failed(let canRetry):
             if canRetry {
-                Button(message.encryptionFailed ? "Couldn’t encrypt. Retry" : "Didn't send. Tap to try again", action: onRetry)
+                Button(message.encryptionFailed ? "Couldn’t encrypt. Tap to try again" : "Didn’t send. Tap to try again", action: onRetry)
                     .font(Typeface.micro)
                     .foregroundStyle(theme.danger.color)
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
             } else {
                 Text("Couldn't send")
                     .font(Typeface.micro)
@@ -1696,7 +1741,7 @@ private struct QuotedReply: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.s1 / 2) {
             if !reply.sender.isEmpty {
                 Text(MessagesUsername.display(reply.sender))
                     .font(Typeface.micro)
@@ -1709,7 +1754,7 @@ private struct QuotedReply: View {
         }
         .padding(.leading, Space.s2)
         .overlay(alignment: .leading) {
-            Capsule().fill(theme.accent.color.opacity(0.5)).frame(width: 2)
+            Capsule().fill(theme.accent.color.opacity(0.5)).frame(width: Space.s1 / 2)
         }
         .padding(.horizontal, Space.s2)
         .accessibilityElement(children: .combine)
@@ -1727,15 +1772,16 @@ private struct Reactions: View {
         HStack(spacing: Space.s1) {
             ForEach(reactions, id: \.key) { reaction in
                 Button { onTap(reaction.key) } label: {
-                    HStack(spacing: 2) {
+                    HStack(spacing: Space.s1 / 2) {
                         Text(reaction.key)
                         if reaction.count > 1 {
                             Text("\(reaction.count)").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
                         }
                     }
                     .padding(.horizontal, Space.s2)
-                    .padding(.vertical, 2)
+                    .padding(.vertical, Space.s1 / 2)
                     .background(Capsule().fill(reaction.mine ? theme.highlight.color : theme.surface.color))
+                    .touchTarget(gap: Space.s1)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(reaction.key), \(reaction.count)\(reaction.mine ? ", including you" : "")")
@@ -1759,6 +1805,7 @@ struct NewMessageView: View {
                 Text("If you haven't talked before, they'll see a request to accept first.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
                 RequestOffer(model: model)
                 if let notice = model.notice {
                     Text(notice)
@@ -1767,23 +1814,14 @@ struct NewMessageView: View {
                 }
                 Spacer()
             }
-            .padding(Space.s5)
+            .padding(Space.s4)
             .background(Backdrop())
-            .navigationTitle("New message")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDone(nil) }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working {
-                        ProgressView()
-                    } else {
-                        Button("Chat", action: start)
-                            .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+            .sheetHeader("New message", close: "Cancel", onClose: { onDone(nil) }) {
+                if working {
+                    ProgressView()
+                } else {
+                    HeaderPill("Chat", isProminent: true, action: start)
+                        .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
         }
@@ -1810,6 +1848,20 @@ struct NewMessageView: View {
     }
 }
 
+private let seesOwnScroll: Bool = { if #available(iOS 18, macOS 15, *) { return true } else { return false } }()
+
+extension View {
+    /// Runs when the person's own finger scrolls. Before iOS 18 nothing says so, and it never runs.
+    @ViewBuilder
+    fileprivate func onOwnScroll(_ action: @escaping () -> Void) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            onScrollPhaseChange { _, phase in if phase == .interacting { action() } }
+        } else {
+            self
+        }
+    }
+}
+
 /// Where a chat's list scrolls to, and when.
 enum ChatScroll {
     static let bottom = "chat-bottom"
@@ -1832,7 +1884,9 @@ struct ShownPerson: Identifiable, Equatable {
 struct PersonSheet: View {
     let matrixID: String
     let people: MessagesPeople
-    let onMessage: () -> Void
+    /// Nil in the chat with this person, where there's nowhere further to go.
+    let onMessage: (() -> Void)?
+    @Environment(\.dismiss) private var dismiss
     @State private var addingContact: ContactSeed?
     @Environment(\.contactEditor) private var contactEditor
 
@@ -1854,10 +1908,10 @@ struct PersonSheet: View {
                     }
                 }
             }
-            .padding(.horizontal, Space.s5)
+            .padding(.horizontal, Space.s4)
         }
-        .background(Backdrop())
-        .presentationDetents([.medium, .large])
+        .sheetHeader("@\(username)", onClose: { dismiss() })
+        .halfSheet()
         .task { await people.want(matrixIDs: [matrixID]) }
         .sheet(item: $addingContact) { seed in contactEditor?(seed) }
     }
@@ -1872,13 +1926,6 @@ struct PersonSheet: View {
 /// Adds tap targets to plain message text without interpreting it as Markdown.
 enum MessageLinks {
     static func linked(_ body: String) -> AttributedString {
-        var text = AttributedString(body)
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return text }
-        for match in detector.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
-            guard let url = match.url, ContentLink.destination(for: url) != nil,
-                  let range = Range(match.range, in: body), let attributedRange = Range(range, in: text) else { continue }
-            text[attributedRange].link = url
-        }
-        return text
+        AttributedString(body).linkingAddresses()
     }
 }

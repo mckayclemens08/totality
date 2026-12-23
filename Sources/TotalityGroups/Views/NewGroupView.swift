@@ -45,16 +45,7 @@ struct NewGroupView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle(created != nil ? "Group created" : model.creationProgress != nil ? "New group" : "Preview group")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(created != nil || pending != nil ? "Done" : "Cancel", action: dismissSheet)
-                        .disabled(model.isWorking)
-                }
-            }
+            .sheetHeader(created != nil ? "Group created" : "New group", close: created != nil || pending != nil ? "Done" : "Cancel", isCloseDisabled: model.isWorking, onClose: dismissSheet)
             .sheet(isPresented: $inviting) {
                 if let created, let group = model.group(created) {
                     GroupMembersView(model: model, group: group) { inviting = false }
@@ -70,7 +61,7 @@ struct NewGroupView: View {
                 .font(Typeface.headline)
                 .raisedField()
                 .accessibilityLabel("Group name")
-            Text("Template").font(Typeface.headline)
+            SectionLabel("Template")
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
                 ForEach(GroupTemplate.allCases) { option in
@@ -88,7 +79,7 @@ struct NewGroupView: View {
         if retrying {
             StateBanner(model.notice ?? "Couldn’t create the group.", systemImage: "exclamationmark.circle")
         }
-        HeaderPill(retrying ? "Retry" : "Create group", isProminent: true, expands: true) {
+        HeaderPill(retrying ? "Try again" : "Create group", isProminent: true, expands: true) {
             Task {
                 let room: String?
                 draftName = name
@@ -107,7 +98,7 @@ struct NewGroupView: View {
 
     private var contents: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Channels").font(Typeface.headline)
+            SectionLabel("Channels")
             ForEach(template.channels, id: \.self) { channel in
                 HStack(spacing: Space.s2) {
                     Image(systemName: "number").frame(width: Space.s6)
@@ -115,7 +106,7 @@ struct NewGroupView: View {
                 }
             }
             Divider()
-            Text("Tabs").font(Typeface.headline)
+            SectionLabel("Tabs")
             ForEach([("Chat", "bubble.left.and.bubble.right"), ("Forum", "text.bubble"), ("Calendar", "calendar"),
                      ("Wiki", "book")], id: \.0) { name, icon in
                 HStack(spacing: Space.s2) {
@@ -137,8 +128,9 @@ struct GroupSettingsView: View {
     let onDone: () -> Void
     @State private var name: String
     @State private var adminTags: Bool
-    @State private var isPublic: Bool
-    @State private var summary: String
+    @State private var docDefault: GroupDocAccess
+    @State private var confirmingDefault = false
+    @State private var defaultFailed = false
 
     init(model: GroupsModel, group: Group, onDone: @escaping () -> Void) {
         self.model = model
@@ -146,8 +138,68 @@ struct GroupSettingsView: View {
         self.onDone = onDone
         _name = State(initialValue: group.name)
         _adminTags = State(initialValue: group.adminTags)
-        _isPublic = State(initialValue: group.isPublic)
-        _summary = State(initialValue: group.summary)
+        _docDefault = State(initialValue: group.docDefault)
+    }
+
+    /// The group as it is now; `group` is how it was when Settings opened.
+    private var live: Group { model.group(group.room) ?? group }
+
+    /// The Member level for docs that follow the group (approved mockup X18).
+    @ViewBuilder
+    private var docDefaultCard: some View {
+        let theme = Theme.current
+        let docs = model.docs(of: live)
+        let inherited = docs.filter { !$0.restricted }.count
+        let count = "\(inherited) \(inherited == 1 ? "doc" : "docs")"
+        let own = docs.count - inherited
+        VStack(alignment: .leading, spacing: Space.s3) {
+            SectionLabel("What members can do in docs")
+            FilterPills([GroupDocAccess.view, .comment, .edit], selection: $docDefault, title: Self.short)
+            if inherited > 0 { fact("Docs this covers", "\(inherited)") }
+            if own > 0 { fact("Docs with their own access", "\(own)") }
+            if defaultFailed {
+                Text(model.notice ?? "Couldn’t save").font(Typeface.caption).foregroundStyle(theme.danger.color)
+            }
+            HeaderPill(model.isWorking ? "Applying…" : defaultFailed ? "Try again" : inherited == 0 ? "Save" : "Apply to \(count)",
+                       isProminent: true, expands: true) {
+                if inherited == 0 { applyDefault() } else { confirmingDefault = true }
+            }
+            .disabled(model.isWorking || (docDefault == live.docDefault && !defaultFailed))
+        }
+        .itemCard()
+        .confirmationDialog("Change \(count)?", isPresented: $confirmingDefault, titleVisibility: .visible) {
+            Button("Apply change") { applyDefault() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Members will move from \(Self.short(live.docDefault)) to \(Self.short(docDefault)) on \(count)."
+                + (own > 0 ? " \(own) \(own == 1 ? "doc" : "docs") with their own access won’t change." : "")
+                + " Lowering access doesn’t erase copies people already have.")
+        }
+    }
+
+    private static func short(_ access: GroupDocAccess) -> String {
+        switch access {
+        case .noAccess: "No access"
+        case .view: "View"
+        case .comment: "Comment"
+        case .edit: "Edit"
+        }
+    }
+
+    private func fact(_ name: String, _ value: String) -> some View {
+        HStack(spacing: Space.s2) {
+            Text(name).font(Typeface.callout)
+            Spacer(minLength: Space.s2)
+            Text(value).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func applyDefault() {
+        Task {
+            model.notice = nil
+            defaultFailed = !(await model.setDocDefault(docDefault, in: live))
+        }
     }
 
     var body: some View {
@@ -159,24 +211,12 @@ struct GroupSettingsView: View {
                         .font(Typeface.headline)
                         .raisedField()
                     Toggle("Only admins make tags", isOn: $adminTags).font(Typeface.body).itemCard()
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Toggle("Public", isOn: $isPublic).font(Typeface.body)
-                        Text("Public content is not encrypted. Only the name, picture, description, and member count become public. Channels, docs, and members stay private unless marked public separately.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                        if isPublic {
-                            TextField("", text: $summary, prompt: placeholder("Description"), axis: .vertical)
-                                .font(Typeface.body)
-                                .lineLimit(2...4)
-                                .raisedField()
-                        }
-                    }
-                    .itemCard()
                     if model.ownRole(in: group)?.manages == true {
+                        docDefaultCard
                         NavigationLink {
                             GroupInviteLinksView(model: model, group: group)
                         } label: {
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text("Invite links")
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textPrimary.color)
@@ -189,33 +229,23 @@ struct GroupSettingsView: View {
                         }
                         .buttonStyle(SoftPress())
                     }
-                    Text("Started as \(group.template.name).")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                    if let notice = model.notice {
+                    if let notice = model.notice, !defaultFailed {
                         StateBanner(notice, systemImage: "exclamationmark.circle")
                     }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task {
-                            if await model.update(
-                                group, name: name, showStatus: group.showStatus,
-                                adminTags: adminTags, isPublic: isPublic, summary: summary
-                            ) { onDone() }
-                        }
+            .sheetHeader("Settings", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    Task {
+                        if await model.update(
+                            group, name: name, showStatus: group.showStatus,
+                            adminTags: adminTags
+                        ) { onDone() }
                     }
-                    .disabled(model.isWorking || GroupNames.group(name) == nil)
                 }
+                .disabled(model.isWorking || GroupNames.group(name) == nil)
             }
         }
     }

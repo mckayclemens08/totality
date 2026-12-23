@@ -13,14 +13,40 @@ extension GroupsModel: GroupEventSource {
               rooms.membership(in: group.room) == .joined else { throw SharedRoomError.notAllowed }
         var board = AgentBoard.reading(history)
         if let own = ownUsername {
+            for (id, failed) in failedAgentRequests[group.room] ?? [:] {
+                for (name, post) in failed {
+                    if board.jobs[id]?.to.contains(name) == true || board.updates[id]?.to.contains(name) == true {
+                        failedAgentRequests[group.room]?[id]?[name] = nil
+                    } else if post.end.map({ $0 > Date() }) == true {
+                        board.apply(post, from: own, at: Date())
+                    }
+                }
+            }
+            let hasRequests = !board.jobs.isEmpty || !board.updates.isEmpty
+            let privateEvents = hasRequests ? await rooms.privateEvents(in: group) : []
+            for event in privateEvents {
+                guard case .post(_, let sender, let date, let body) = event,
+                      let post = AgentPost.decode(body), let id = post.id else { continue }
+                if post.kind == .upReply, let job = board.updates[id], date >= job.created,
+                   job.author == own || sender == own {
+                    board.apply(post, from: sender, at: date)
+                } else if post.kind == .fbDone, let job = board.jobs[id], date >= job.created,
+                          job.author == sender, post.title != nil, post.minutes != nil,
+                          let recipients = post.to, Set(recipients).isSubset(of: Set(job.to)),
+                          sender == own || recipients.contains(own) {
+                    board.apply(post, from: sender, at: date)
+                }
+            }
+            guard !Task.isCancelled, !closed, own == ownUsername, rooms.membership(in: group.room) == .joined,
+                  rooms.membership(in: channel.room) == .joined else { throw SharedRoomError.notAllowed }
             let replies = agentStore.privateReplies().merging(localPrivateReplies) { _, mem in mem }
-            for (id, text) in replies where board.updates[id] != nil {
+            for (id, text) in replies where board.updates[id]?.to.contains(own) == true {
                 board.updates[id]?.answers[own] = text
             }
         }
         let invites = agentStore.privateInvites().merging(localPrivateInvites) { _, mem in mem }
-        for (id, slot) in invites where board.jobs[id] != nil && board.jobs[id]?.invited == nil {
-            board.jobs[id]?.invited = slot
+        for (id, invite) in invites where board.jobs[id]?.author == ownUsername && board.jobs[id]?.invited == nil {
+            invite.apply(to: &board.jobs[id])
         }
         agentBoards[group.room] = board
         return GroupCalendar.reading(history)
@@ -66,6 +92,13 @@ extension GroupsModel: GroupEventSource {
         var events: [AgendaItem] = []
         for layer in groupLayers {
             guard let calendar = calendars[layer.id] else { continue }
+            if layer.visible, let board = agentBoards[layer.id], let own = ownUsername {
+                for job in board.jobs.values where !job.cancelled && (job.author == own || job.to.contains(own)) {
+                    guard let slot = job.invitedSlot, slot.start < end, slot.end > start else { continue }
+                    events.append(AgendaItem(id: "invite.\(layer.id).\(job.id)", title: job.inviteTitle ?? job.title,
+                                             start: slot.start, end: slot.end, isAllDay: false))
+                }
+            }
             for item in calendar.items.values {
                 let post = item.post
                 guard layer.visible || item.answers[ownUsername ?? ""] == .going,

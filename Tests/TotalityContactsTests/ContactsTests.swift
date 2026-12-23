@@ -360,7 +360,7 @@ import TotalityCore
         #expect(model.directory.people(matching: "mo", limit: 5).map(\.shownName) == ["Mom"])
         #expect(model.directory.people(matching: "linda@w", limit: 5).count == 1)
         await model.delete(model.live[0])
-        #expect(model.directory.person(email: "linda@example.com") == nil, "Recently Deleted isn't known")
+        #expect(model.directory.person(email: "linda@example.com") == nil, "Recently deleted isn't known")
         await model.stopForKeyChange()
         #expect(model.directory.people(matching: "m", limit: 5).isEmpty)
     }

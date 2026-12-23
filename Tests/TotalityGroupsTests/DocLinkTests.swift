@@ -57,6 +57,28 @@ struct DocLinkTests {
         #expect(GroupDocAccessLedger.reading(misdirected, own: "priya", members: ["mckay", "priya", "sam"]).open.count == 1)
     }
 
+    @Test func privateDecisionClearsPendingWithoutGroupPosts() async throws {
+        let (rooms, owner, room, docRoom) = try await setUp()
+        let link = try #require(GroupDocLink(group: room, doc: docRoom))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        let before = rooms.rooms[room]?.timeline.count
+        #expect(await member.requestDocAccess(link))
+        rooms.me = "mckay"
+        let group = try live(owner, room)
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+        let request = try #require(await owner.reviewableRequests(in: group).first)
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        #expect(try await owner.accessRequests(for: snapshot, in: group).first?.id == request.id)
+        #expect(await owner.answer(request, approve: false, snapshot: snapshot, in: group))
+        #expect(rooms.rooms[room]?.timeline.count == before)
+        rooms.me = "priya"
+        #expect(await member.docLinkState(link) == .noAccess)
+        #expect(!member.localPendingDocRequests.contains(docRoom))
+    }
+
     @Test func requestApproveAndDecline() async throws {
         let (rooms, owner, room, docRoom) = try await setUp()
         let link = try #require(GroupDocLink(group: room, doc: docRoom))

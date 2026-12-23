@@ -73,6 +73,7 @@ enum ContentSetup {
         // Until the content key has moved, no one's space opens: a new key there could split the owner's
         // content. Anything else still waiting is retried later and never keeps anyone out.
         SignedInAccount.shared.id = (try? migration.blocksOpening()) == false ? account : nil
+        if SignedInAccount.shared.id != nil { claimSettings() }
     }
 
     /// The settings that are an account's own, copied once to the owner's set. The device's copies stay.
@@ -81,6 +82,21 @@ enum ContentSetup {
         for key in ["home.layout", HomeChoicesModel.cacheKey, "calendar.hiddenDeviceCalendars", "tasks.splitToday"]
         where mine?.object(forKey: key) == nil {
             if let value = UserDefaults.standard.object(forKey: key) { mine?.set(value, forKey: key) }
+        }
+    }
+
+    /// What someone did, kept for the whole device by older builds. The first account to open takes it, and
+    /// the device's copy goes, so nobody after them sees it.
+    private static let claimed = [
+        "clock.focus", "music.listeningHistory.dailySeconds", "reader.writing.dailyTarget", "reader.writing.today",
+    ]
+
+    private static func claimSettings() {
+        let mine = defaults()
+        for key in claimed {
+            guard let value = UserDefaults.standard.object(forKey: key) else { continue }
+            if mine.object(forKey: key) == nil { mine.set(value, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: key)
         }
     }
 
@@ -217,6 +233,7 @@ enum ContentSetup {
         let listen = ListenController(engine: ListenVoices())
         listen.audioFocus = audioFocus
         let reader = ReaderModel(vault: readerVault, listen: listen)
+        reader.goalDefaults = defaults()
         // Read when an import asks, since sign-in may come after the Reader opens.
         reader.storageLeft = {
             guard let usage = await MainActor.run(body: { AccountSetup.storageUsage }) else { return nil }
@@ -240,7 +257,8 @@ enum ContentSetup {
         let notificationOwner = SignedInAccount.shared.id
         let weather = makeWeather(book: weatherBook, cache: weatherCache, owner: notificationOwner)
         let clockBook = ClockBook(store: stores.clock, rootKey: rootKey)
-        let clock = ClockModel(book: clockBook, scheduler: SystemAlarms.make(owner: notificationOwner))
+        let clock = ClockModel(
+            book: clockBook, scheduler: SystemAlarms.make(owner: notificationOwner), owner: notificationOwner, defaults: defaults())
         NotificationHub.shared.preferencesChanged["clock"] = { [weak clock] in Task { await clock?.alertSwitchesChanged() } }
         let contactVault = ContactVault(store: stores.contacts, rootKey: rootKey)
         #if canImport(Contacts)
@@ -275,7 +293,10 @@ enum ContentSetup {
             return listen.isActive && !listen.isPaused
         }
         let ai = AIModel(vault: aiVault, engine: aiEngine, modelStore: modelStore, reminders: SystemAIReminders(owner: SignedInAccount.shared.id))
-        let musicVault = MusicVault(store: stores.music, rootKey: rootKey, cacheDirectory: try? sharedCaches())
+        let musicCaches = try? sharedCaches()
+        // Tracks opened for playing are cleared when Music closes, which being stopped skips.
+        if let musicCaches { MusicVault.wipePlaybackFiles(in: musicCaches) }
+        let musicVault = MusicVault(store: stores.music, rootKey: rootKey, cacheDirectory: musicCaches)
         let subsonicKeys = try? keys(KeychainKeyStore(service: OpenSubsonicClient.service))
         let spotifyKeys = try? keys(KeychainKeyStore(service: MusicProviderManager.spotifyService))
         let ytMusicKeys = try? keys(KeychainKeyStore(service: MusicProviderManager.ytMusicService))
@@ -289,7 +310,8 @@ enum ContentSetup {
             vault: musicVault,
             subsonic: OpenSubsonicClient(keyStore: subsonicKeys),
             providers: musicProviders,
-            audioFocus: audioFocus
+            audioFocus: audioFocus,
+            defaults: defaults()
         )
         audioFocus.register(.skipForward, for: .player) { [weak music, weak audioFocus] in
             Task { @MainActor in

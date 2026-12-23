@@ -3,7 +3,26 @@ import Testing
 import TotalityCore
 @testable import TotalityAccount
 
-private actor FakeAccountSecurityService: AccountService {
+private actor FakeAccountSecurityService: AccountService, BrowsersService {
+    let browser = WebBrowser(id: UUID(), label: "Safari", lastSeen: .now, matrixDevice: "WEB")
+    var paired = false
+    var unavailable = false
+    var removed = false
+    var failDevice = false
+    func pair(failDevice: Bool = false) { paired = true; self.failDevice = failDevice }
+    func failListing() { unavailable = true }
+    func browsers() async throws -> [WebBrowser] {
+        if unavailable { throw AccountError.offline }
+        return paired ? [browser] : []
+    }
+    func removeBrowser(_ id: UUID) async throws -> String? {
+        guard id == browser.id else { throw AccountError.failed }
+        removed = true
+        return browser.matrixDevice
+    }
+    func deleteWebMatrixDevice(_ device: String) async throws {
+        if failDevice { throw AccountError.failed }
+    }
     var calls: [String] = []
     var failCurrent = false
 
@@ -22,10 +41,12 @@ private actor FakeAccountSecurityService: AccountService {
 
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
         if failCurrent { throw AccountError.wrongPassword }
+        if signOutOthers { paired = false }
         calls.append("change:\(signOutOthers)")
     }
 
     func signOutOtherDevices() async throws {
+        paired = false
         calls.append("signOutOthers")
     }
 }
@@ -36,6 +57,8 @@ struct PasswordAndDevicesTests {
     @Test func passwordValidationAndDefaultSignOutOthers() async {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
+        model.browsers = BrowsersModel(service: service)
+        model.revokeOtherMatrixSessions = { true }
 
         // Rejects empty current, short new, and mismatched confirmation before calling backend.
         #expect(await model.changePassword(current: "", new: "longenough1", confirmation: "longenough1") == false)
@@ -52,8 +75,51 @@ struct PasswordAndDevicesTests {
     @Test func signOutOtherDevicesCallsService() async {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
+        model.browsers = BrowsersModel(service: service)
+        model.revokeOtherMatrixSessions = { true }
         #expect(await model.signOutOtherDevices())
         #expect(await service.calls == ["signOutOthers"])
         #expect(AccountError.passwordChangedSignOutFailed.message.contains("password was updated"))
+    }
+
+    @Test func appLimitsMatrixDeletionToOtherDevicesOfTheSignedInAccount() throws {
+        // The SDK bridge is compiled only in the iPhone target.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let app = root.appendingPathComponent("App/Totality")
+        let view = try String(contentsOf: app.appendingPathComponent("RootView.swift"), encoding: .utf8)
+        let bridge = try String(contentsOf: app.appendingPathComponent("MatrixMessagesService.swift"), encoding: .utf8)
+        #expect(view.contains("id == SignedInAccount.shared.id"))
+        #expect(view.contains("try await MatrixMessagesService.revokeOtherSessions("))
+        #expect(bridge.contains("guard connected.account == account"))
+        #expect(bridge.contains("guard ids.contains(session.deviceId)"))
+        #expect(bridge.contains("let others = ids.filter { $0 != session.deviceId }"))
+        #expect(bridge.contains(#"["devices": others, "auth": auth]"#))
+        #expect(!bridge.contains("/logout/all"))
+    }
+
+    @Test func snapshotsBrowsersBeforeRevocationAndReportsPartialResults() async {
+        let service = FakeAccountSecurityService()
+        let model = AccountModel(service: service)
+        model.browsers = BrowsersModel(service: service)
+        var attempts = 0
+        model.revokeOtherMatrixSessions = { attempts += 1; return true }
+        await service.pair(failDevice: true)
+        #expect(await model.signOutOtherDevices() == false)
+        #expect(await service.removed)
+        #expect(model.notice != nil)
+        await service.failListing()
+        #expect(await model.signOutOtherDevices() == false)
+        #expect(attempts == 2)
+    }
+
+    @Test func passwordChangedButMatrixSignOutFailed() async {
+        let service = FakeAccountSecurityService()
+        let model = AccountModel(service: service)
+        model.browsers = BrowsersModel(service: service)
+        await service.pair()
+        model.revokeOtherMatrixSessions = { false }
+        #expect(await model.changePassword(current: "oldpassword12", new: "longenough12", confirmation: "longenough12") == false)
+        #expect(await service.removed)
+        #expect(model.notice == AccountError.passwordChangedSignOutFailed.message)
     }
 }

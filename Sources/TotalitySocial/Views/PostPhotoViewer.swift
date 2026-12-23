@@ -60,9 +60,47 @@ struct ViewablePostPhoto: View {
 private struct PostPhotoViewer: View {
     let model: SocialModel
     let post: SocialPost
+    let close: () -> Void
+    @State private var current: String?
+    @State private var viewed: [String: ViewedPostPhoto] = [:]
+    @Environment(\.photoCopySaver) private var saver
+
+    init(model: SocialModel, post: SocialPost, item: PostMedia, close: @escaping () -> Void) {
+        self.model = model
+        self.post = post
+        self.close = close
+        _current = State(initialValue: item.path)
+    }
+
+    var body: some View {
+        MediaViewer(
+            post.photos.map {
+                ViewedMedia(id: $0.path, title: post.displayName, detail: post.date.formatted(date: .abbreviated, time: .shortened),
+                            isSealed: post.audience.isEncrypted)
+            },
+            current: $current, onClose: close
+        ) { media in
+            if let item = post.photos.first(where: { $0.path == media.id }) {
+                PostPhotoPage(model: model, post: post, item: item, close: close) { viewed[item.path] = $0 }
+            }
+        } controls: { media in
+            if let item = post.photos.first(where: { $0.path == media.id }), viewed[item.path]?.allowsCopy == true,
+               let saver, model.photoCopySourceIsCurrent(post) {
+                PhotoCopyControls(state: model.photoCopyStates[post.id]?[item.path]) {
+                    Task { await model.savePhotoCopy(item, from: post, using: saver) }
+                }
+            }
+        }
+    }
+}
+
+private struct PostPhotoPage: View {
+    let model: SocialModel
+    let post: SocialPost
     let item: PostMedia
     let close: () -> Void
-    @Environment(\.photoCopySaver) private var saver
+    /// The photo as opened now, or nil while it isn't shown, so Save never outlives it.
+    let onOpened: (ViewedPostPhoto?) -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var result: Result<ViewedPostPhoto, PhotoCopyError>?
     @State private var loaded: LoadKey?
@@ -76,28 +114,9 @@ private struct PostPhotoViewer: View {
 
     var body: some View {
         let key = LoadKey(revision: model.sharedAudienceRevision, active: scenePhase == .active, retry: retry)
-        return NavigationStack {
-            VStack(spacing: Space.s2) {
-                image(key == loaded && key.active ? result : nil)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if key == loaded, key.active, case .success(let viewed)? = result, viewed.allowsCopy,
-                   let saver, model.photoCopySourceIsCurrent(post) {
-                    PhotoCopyControls(state: model.photoCopyStates[post.id]?[item.path]) {
-                        Task { await model.savePhotoCopy(item, from: post, using: saver) }
-                    }
-                }
-            }
-            .padding(Space.s3)
-            .background(Backdrop())
-            .navigationTitle(post.displayName)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) }
-            }
+        return Zoomable(onClose: close) {
+            image(key == loaded && key.active ? result : nil)
         }
-        .tint(Theme.current.accent.color)
         .task(id: key) { await load(key) }
     }
 
@@ -106,25 +125,21 @@ private struct PostPhotoViewer: View {
         case .success(let viewed)?:
             if let decoded = PhotoDecode.image(viewed.data, side: MediaLimits.photoSide) {
                 Image(decoded, scale: 1, label: Text("Photo")).resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.card))
             }
         case .failure(.unavailable)?:
-            Text("This photo is no longer available.").font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
+            EmptyCard("This photo is no longer available", systemImage: "photo").padding(.horizontal, Space.s4)
         case .failure(.unreadable)?:
-            VStack(spacing: Space.s3) {
-                Text("This photo couldn’t be opened.").font(Typeface.callout)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                TileButton("Try again", systemImage: "arrow.clockwise") { retry += 1 }
-            }
+            EmptyCard("This photo didn’t open", systemImage: "photo") { HeaderPill("Try again") { retry += 1 } }
+                .padding(.horizontal, Space.s4)
         case nil:
-            ProgressView("Opening photo…")
+            ProgressView()
         }
     }
 
     private func load(_ key: LoadKey) async {
         result = nil
         loaded = nil
+        onOpened(nil)
         guard key.active else { return }
         let opened: Result<ViewedPostPhoto, PhotoCopyError>
         do {
@@ -138,5 +153,6 @@ private struct PostPhotoViewer: View {
         guard !Task.isCancelled, key.revision == model.sharedAudienceRevision else { return }
         result = opened
         loaded = key
+        if case .success(let viewed) = opened { onOpened(viewed) }
     }
 }

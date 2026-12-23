@@ -12,7 +12,9 @@ extension MessagesModel {
     /// The medium tile's faces: chats with something unread, or with none, the most recent. Totality
     /// keeps no count of who you talk to most, so the most recent stand in for them.
     public var homeFaces: (chats: [ChatSummary], hasUnread: Bool) {
-        let unread = chats.filter { $0.unread > 0 }
+        // Home always goes by the newest chat. Going by who is still in it would show that someone left.
+        let unread = chats.filter { $0.unread > 0 }.oncePerPerson()
+        let chats = chats.oncePerPerson()
         if unread.isEmpty { return (Array(chats.prefix(Self.homeFaceCount)), false) }
         return (Array(unread.prefix(Self.homeFaceCount)), true)
     }
@@ -32,7 +34,7 @@ extension MessagesModel {
     public var homeSwitcher: [ChatSummary] {
         let unread = chats.filter { $0.unread > 0 }
         let rest = chats.filter { $0.unread == 0 }
-        return Array((unread + rest).prefix(Self.homeSwitcherCount))
+        return Array((unread + rest).oncePerPerson().prefix(Self.homeSwitcherCount))
     }
 
     /// A row's last line. A group's names who said it, unless it was you.

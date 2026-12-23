@@ -13,7 +13,7 @@ struct AccountPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ModuleHeader("Account", backTitle: "Home", onBack: onClose) {
+            ModuleHeader("Account", backTitle: "Close", onBack: onClose) {
                 HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
                     .disabled(model.profile == nil)
             }
@@ -24,7 +24,7 @@ struct AccountPage: View {
                 ScrollView {
                     settings
                         .padding(.horizontal, Space.s4)
-                        .padding(.vertical, Metric.tileGap)
+                        .padding(.vertical, Space.s4)
                 }
                 .topScrollFade()
                 .onChange(of: model.notice) {
@@ -34,7 +34,6 @@ struct AccountPage: View {
             }
         }
         .background(Backdrop())
-        .navigationTitle("Account")
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
@@ -67,7 +66,7 @@ struct AccountPage: View {
                     SettingsRow("Change password", value: nil)
                 }
                 NavigationLink { TwoFactorScreen() } label: {
-                    SettingsRow("Two-factor authentication", value: TwoFactorPolicy.statusLabel(enabled: false, isPublicGroupManager: false))
+                    SettingsRow("Two-factor authentication", value: "Not yet")
                 }
             }
 
@@ -127,7 +126,7 @@ struct AccountPage: View {
         case .failed: return "Didn't finish"
         case .idle:
             guard let last = sync.lastSynced else { return "Not yet" }
-            return last.formatted(.relative(presentation: .named))
+            return last.ago()
         }
     }
 }
@@ -143,7 +142,7 @@ private struct ProfileCard: View {
         GlassGroup {
             HStack(spacing: Metric.tileGap) {
                 if let url = profile?.avatarURL {
-                    ProfilePicture(url: url, diameter: Metric.headerButton)
+                    ProfilePicture(url: url, name: name, diameter: Metric.headerButton)
                         .accessibilityHidden(true)
                 } else {
                     PersonFace(photo: nil, name: name, diameter: Metric.headerButton)
@@ -173,21 +172,6 @@ private struct ProfileCard: View {
     }
 }
 
-struct AccountSectionLabel: View {
-    let title: String
-
-    init(_ title: String) { self.title = title }
-
-    var body: some View {
-        Text(title)
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// A titled, raised group of rows.
 private struct SettingsGroup<Content: View>: View {
     let title: String
@@ -200,79 +184,34 @@ private struct SettingsGroup<Content: View>: View {
 
     var body: some View {
         GlassGroup {
-            AccountSectionLabel(title)
+            SectionLabel(title)
                 .padding(.top, Space.s2)
             content
         }
     }
 }
 
-/// One row in a group: its name, its current value, and a chevron.
-private struct SettingsRow: View {
-    let title: String
-    let value: String?
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    init(_ title: String, value: String?) {
-        self.title = title
-        self.value = value
-    }
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
-                : AnyLayout(HStackLayout(spacing: Space.s3))
-            layout {
-                Text(title)
-                    .font(Typeface.tileRow)
-                    .foregroundStyle(theme.textPrimary.color)
-                if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
-                if let value {
-                    Text(value)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Chevron()
-        }
-        .padding(.vertical, Space.s2)
-        .frame(minHeight: Metric.headerButton)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-    }
-}
-
 private struct OpenLinksRow: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
         let preferences = Bindable(LinkPreferences.shared)
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
-            : AnyLayout(HStackLayout(spacing: Space.s3))
-        return layout {
-            Text("Open links in")
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textPrimary.color)
-            if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
-            FilterPills(LinkOpenPreference.allCases, selection: preferences.destination) { $0.title }
-                .accessibilityLabel("Open links in")
+        let title = Text("Open links in").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+        let pills = FilterPills(LinkOpenPreference.allCases, selection: preferences.destination) { $0.title }
+            .accessibilityLabel("Open links in")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s3) {
+                title.fixedSize()
+                Spacer(minLength: Space.s2)
+                pills.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                title
+                pills
+            }
         }
         .padding(.vertical, Space.s2)
         .frame(minHeight: Metric.headerButton)
-    }
-}
-
-private struct Chevron: View {
-    var body: some View {
-        Image(systemName: "chevron.right")
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .accessibilityHidden(true)
     }
 }
 
@@ -324,7 +263,7 @@ struct ProfileScreen: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .navigationTitle("Your profile")
+        .pushedHeader("Your profile")
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
         }
@@ -372,12 +311,13 @@ private struct DevicesScreen: View {
         .confirmationDialog("Sign out all other devices?", isPresented: $confirmingSignOutOthers, titleVisibility: .visible) {
             Button("Sign out other devices", role: .destructive) {
                 Task {
-                    if await model.signOutOtherDevices() { signedOutOthers = true }
+                    signedOutOthers = false
+                    signedOutOthers = await model.signOutOtherDevices()
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Every other signed-in phone and browser will need your password to sign in again. Loaded paired browsers are removed too; check Browsers above if Messages stays connected on another browser. This device stays signed in.")
+            Text("This signs out other phones, paired browsers and Messages sessions. This device stays signed in.")
         }
     }
 }
@@ -385,9 +325,8 @@ private struct DevicesScreen: View {
 private struct TwoFactorScreen: View {
     var body: some View {
         DetailScreen(title: "Two-factor") {
-            StateBanner("Not enabled on server", systemImage: "lock.shield")
+            StateBanner("Two-factor sign-in isn't available yet", systemImage: "lock.shield")
             AccountDetail(text: TwoFactorPolicy.requirementMessage(isPublicGroupManager: false))
-            AccountDetail(text: "Server-side 2FA enrollment, enforcement for public-group owners/admins, and recovery-key reset are not enabled on this deployment yet.")
         }
     }
 }
@@ -447,7 +386,7 @@ private struct BrowsersSection: View {
     var body: some View {
         GlassGroup {
             VStack(alignment: .leading, spacing: Space.s2) {
-                AccountSectionLabel("Browsers")
+                SectionLabel("Browsers")
                 switch model.phase {
                 case .loading:
                     LoadingCard("Browsers", status: "Loading connected browsers")
@@ -492,12 +431,7 @@ private struct BrowsersSection: View {
                 ProgressView()
                     .accessibilityLabel("Removing \(browser.label)")
             } else {
-                Button("Remove") { confirming = browser }
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(theme.accent.color)
-                    .padding(.horizontal, Space.s3)
-                    .padding(.vertical, Space.s2)
-                    .neumorphic(.raised, in: Capsule())
+                HeaderPill("Remove") { confirming = browser }
                     .disabled(model.removing != nil)
                     .accessibilityLabel("Remove \(browser.label)")
             }
@@ -508,12 +442,17 @@ private struct BrowsersSection: View {
 
 private struct SyncScreen: View {
     let model: AccountModel
+    @State private var settingUp = false
 
     var body: some View {
         DetailScreen(title: "Sync") {
             AccountDetail(text: model.sync?.isAvailable == true
                 ? "Your notes, files, and events sync between your devices, encrypted. Signing out leaves them on this device, and event reminders keep showing."
                 : "Set up your recovery key to sync your notes, files, and events. Signing out leaves them on this device, and event reminders keep showing.")
+            if model.sync?.isAvailable != true, let backup = model.backup {
+                HeaderPill("Recovery key", systemImage: "key", isProminent: true, expands: true) { settingUp = true }
+                    .navigationDestination(isPresented: $settingUp) { BackupView(model: backup) }
+            }
             if let sync = model.sync, let summary = sync.summary {
                 AccountDetail(text: summary)
                 ForEach(Array(sync.failureDetails.enumerated()), id: \.offset) { _, line in
@@ -525,8 +464,7 @@ private struct SyncScreen: View {
                 }
                 AccountButton(title: "Sync now", isWorking: sync.status == .syncing) { Task { await sync.syncNow() } }
                 if sync.heldRemovals > 0 {
-                    Button("Remove those \(sync.heldRemovals) items here too") { Task { await sync.applyHeldRemovals() } }
-                        .font(Typeface.callout)
+                    HeaderPill("Remove those \(sync.heldRemovals) items here too", expands: true) { Task { await sync.applyHeldRemovals() } }
                         .disabled(sync.status == .syncing)
                 }
             }
@@ -560,6 +498,6 @@ private struct DetailScreen<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .background(Backdrop())
-        .navigationTitle(title)
+        .pushedHeader(title)
     }
 }

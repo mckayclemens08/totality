@@ -125,6 +125,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             // The level is set before the invite, and never above Admin: there is one owner.
             try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: person, powerLevel: Int64(min(level, GroupRole.admin.rawValue)))])
             try await room.inviteUserById(userId: person)
+            await MatrixTaskRooms.memberArrived(person, in: room)
         } catch {
             throw MatrixTaskRooms.translate(error)
         }
@@ -634,6 +635,13 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                     case ("m.room.encrypted", nil) where item.content.ciphertext?.isEmpty == false && item.content.relation == nil:
                         try Task.checkCancellation()
                         let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
+                        if let known = service.sharedPosts.post(item.event_id, in: id, from: item.sender) {
+                            if let type = known.type, acceptedMsgTypes.contains(type) {
+                                messageTypes[item.event_id] = type
+                                events.append(.post(id: item.event_id, sender: sender, date: date, body: known.body))
+                            }
+                            continue
+                        }
                         guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),
                               event.eventId() == item.event_id, event.senderId() == item.sender,
                               let content = try? event.content() else {
@@ -641,7 +649,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                             continue
                         }
                         switch content {
-                        case .messageLike(.roomMessage(.other(let type, let body), _)) where acceptedMsgTypes.contains(type):
+                        case .messageLike(.roomMessage(.other(let type, let body), _)):
+                            service.sharedPosts.keep(.init(sender: item.sender, type: type, body: body), event: item.event_id, in: id)
+                            guard acceptedMsgTypes.contains(type) else { continue }
                             messageTypes[item.event_id] = type
                             events.append(.post(id: item.event_id, sender: sender, date: date, body: body))
                         case .messageLike(.roomEncrypted):
@@ -801,7 +811,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         )
     }
 
-    func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool {
+    func isGroupInvite(for invite: SharedRoomInvite) async -> Bool {
         guard let service = try? await groupRooms.service(),
               let room = try? service.client.getRoom(roomId: invite.room),
               room.membership() == .invited,
@@ -855,6 +865,53 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         return try await service.groupPhoto(location)
     }
 
+    private var privateCache: [String: (Date, [SharedRoomEvent])] = [:]
+
+    func privateEvents(in group: TotalityGroups.Group) async -> [SharedRoomEvent] {
+        guard let service = try? await groupRooms.service() else { return [] }
+        var posts: [(Date, SharedRoomEvent)] = []
+        let members = Set(group.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        for chat in messages.chats where !chat.isChannel {
+            guard !Task.isCancelled, messages.connectedService === service else { return [] }
+            if let other = chat.otherPerson, !members.contains(MessagesUsername.display(other).lowercased()) { continue }
+            guard let room = try? service.client.getRoom(roomId: chat.id), room.membership() == .joined,
+                  await room.isEncrypted() else { continue }
+            if privateCache[chat.id]?.0 != chat.lastActivity || privateCache[chat.id] == nil {
+                if chat.isGroup {
+                    guard let (participants, _) = try? await MatrixTaskRooms.members(of: room),
+                          participants.contains(where: {
+                              $0.username.lowercased() != MessagesUsername.display(service.userID).lowercased()
+                                  && members.contains($0.username.lowercased())
+                          }) else { continue }
+                }
+                let previous = privateCache[chat.id]
+                guard let (events, _) = try? await groupRooms.encryptedHistory(
+                    of: room, service: service, privateMessages: true, since: previous?.0
+                ) else { continue }
+                let older = previous?.1.filter { event in
+                    guard case .post(_, _, let date, _) = event, let previous else { return false }
+                    return date < previous.0
+                } ?? []
+                let combined = older + events
+                let unreadable = events.contains { event in
+                    if case .unreadable = event { return true }
+                    return false
+                }
+                if let date = chat.lastActivity, !unreadable {
+                    privateCache[chat.id] = (date, combined)
+                } else {
+                    privateCache[chat.id] = (.distantPast, combined)
+                }
+            }
+            for event in privateCache[chat.id]?.1 ?? [] {
+                guard case let .post(id, sender, date, text) = event,
+                      let body = PrivatePost.post(in: text, group: group.room) else { continue }
+                posts.append((date, .post(id: id, sender: sender, date: date, body: body)))
+            }
+        }
+        return posts.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
     func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
         let service = try await groupRooms.service()
         let own = MessagesUsername.display(service.userID).lowercased()
@@ -878,12 +935,15 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         guard let chatID else {
             throw SharedRoomError.failed(messages.notice ?? "That private chat couldn’t be started.")
         }
-        let chat = try await messages.open(chatID)
-        defer { chat.close() }
-        chat.draft = text
-        guard await chat.send() else {
-            throw SharedRoomError.failed(chat.notice ?? "That private message couldn’t be sent.")
+        guard messages.connectedService === service,
+              let room = try service.client.getRoom(roomId: chatID), await room.isEncrypted() else {
+            throw SharedRoomError.notAllowed
         }
+        let participants = try await fetchMembersChunk(chatID, service: service)
+        guard messages.connectedService === service, Set(participants.map { $0.handle.lowercased() }) == Set(targets + [own]) else {
+            throw SharedRoomError.notAllowed
+        }
+        try await post(text, msgtype: "m.text", to: chatID)
     }
 }
 

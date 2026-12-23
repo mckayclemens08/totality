@@ -15,6 +15,8 @@ public final class SharedDocsModel {
 
     public private(set) var phase = Phase.idle
     public private(set) var docs: [SharedDocState] = []
+    /// How many posts have arrived in each shared doc's room, so an open doc reads them at once.
+    public private(set) var arrivals: [String: Int] = [:]
     public private(set) var invites: [SharedRoomInvite] = []
     public private(set) var own: String?
     public private(set) var profiles: [String: PublicProfile] = [:]
@@ -24,8 +26,11 @@ public final class SharedDocsModel {
     @ObservationIgnored private let rooms: (any SharedRooms)?
     @ObservationIgnored public var directory: (any ProfileDirectory)?
     @ObservationIgnored private var refreshing = false
-    /// Rooms this device has already asked for, so it asks once per session.
-    @ObservationIgnored private var asked: Set<String> = []
+    @ObservationIgnored private var lastRefresh: ContinuousClock.Instant?
+    /// How often this device has asked for each room's doc while it still can't read it. A part of the answer
+    /// can be lost, so it asks more than once, but not for ever.
+    @ObservationIgnored private var asked: [String: Int] = [:]
+    private static let askLimit = 3
     /// Docs created on this device, seeded locally so the sharer never depends on reading their own
     /// initial posts back from the room.
     @ObservationIgnored private var seeded: [String: SharedDocState] = [:]
@@ -46,9 +51,16 @@ public final class SharedDocsModel {
         docs.first { $0.room == room }
     }
 
+    /// False once this person was removed from a doc, even before the list is read again.
+    public func isStillIn(_ room: String) -> Bool {
+        guard doc(room) != nil else { return false }
+        guard let own, let rooms else { return true }
+        return rooms.localMembership(in: room, for: own) != false
+    }
+
     public func name(of username: String) -> String {
         if username == own { return "You" }
-        return profiles[username]?.name ?? "@\(username)"
+        return profiles[username]?.name ?? username
     }
 
     public func photo(of username: String) -> Data? {
@@ -78,7 +90,7 @@ public final class SharedDocsModel {
         if mine == .owner {
             parts.append("You're the owner")
         } else {
-            if let owner = doc.owner { parts.append("Owner: \(firstName(of: owner.username))") }
+            if others.count > 1, let owner = doc.owner { parts.append("Owner: \(firstName(of: owner.username))") }
             switch mine {
             case .editor: parts.append("You can edit")
             case .viewer: parts.append("You can view")
@@ -123,6 +135,13 @@ public final class SharedDocsModel {
         return SharedRoomCard(title: doc.displayTitle, excerpt: excerpt.isEmpty ? nil : excerpt, status: status)
     }
 
+    /// The refresh nobody asked for, on the app's beat: no more often than the Reader's interval.
+    public func refreshIfDue(now: ContinuousClock.Instant = .now) async {
+        guard AppRefresh.isDue(last: lastRefresh, now: now, every: AppRefresh.interval(for: .reader)) else { return }
+        await refresh()
+        if phase == .ready { lastRefresh = now }
+    }
+
     public func refresh() async {
         guard let rooms, !refreshing else { return }
         if let reason = rooms.unavailableReason {
@@ -138,7 +157,7 @@ public final class SharedDocsModel {
             docs = []
             invites = []
             profiles = [:]
-            asked = []
+            asked = [:]
             seeded = [:]
             notice = nil
         }
@@ -162,6 +181,8 @@ public final class SharedDocsModel {
             docs = loaded.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
             phase = .ready
             await loadProfiles()
+        } catch where error.isStop {
+            if phase == .loading { phase = .idle }
         } catch let error as SharedRoomError {
             if case .unavailable(let reason) = error { phase = .unavailable(reason) } else { show(error) }
         } catch {
@@ -180,12 +201,15 @@ public final class SharedDocsModel {
             if (try? await sendSnapshot(of: state, rooms: rooms)) == true {
                 state = SharedDocState.build(room: room, history: try await rooms.history(of: room), seed: seeded[room])
             }
-        } else if !state.isComplete, hasOtherMembers(state), !state.waitingForCopy.contains(own), !asked.contains(room) {
-            asked.insert(room)
+        } else if !state.isComplete, hasOtherMembers(state), !state.waitingForCopy.contains(own), asked[room, default: 0] < Self.askLimit {
+            asked[room, default: 0] += 1
             if (try? await rooms.post(try SharedDocPost(kind: .askForCopy).encoded(), to: room)) != nil {
                 state = SharedDocState.build(room: room, history: try await rooms.history(of: room), seed: seeded[room])
+            } else {
+                asked[room, default: 1] -= 1
             }
         }
+        if state.isComplete { asked[room] = nil }
         return state
     }
 
@@ -221,6 +245,12 @@ public final class SharedDocsModel {
     }
 
     /// Reads one doc again, for the open screen.
+    /// A post arrived in a shared room, any kind of one. Only an open doc reads it now; the rest wait their turn.
+    public func posted(in room: String) {
+        guard docs.contains(where: { $0.room == room }) else { return }
+        arrivals[room, default: 0] += 1
+    }
+
     public func reload(_ room: String) async {
         guard let rooms else { return }
         if own == nil { own = await rooms.ownUsername }
@@ -241,7 +271,7 @@ public final class SharedDocsModel {
             }
             show(error)
         } catch {
-            notice = "That doc couldn't be read. Pull down to try again."
+            if !error.isStop { notice = "That doc couldn't be read. Pull down to try again." }
         }
     }
 
@@ -255,6 +285,7 @@ public final class SharedDocsModel {
     }
 
     private func show(_ error: any Error) {
+        if error.isStop { return }
         if let error = error as? SharedRoomError {
             notice = switch error {
             case .notEncrypted: "That doc isn't end-to-end encrypted, so the Reader won't open it."
@@ -375,8 +406,14 @@ public final class SharedDocsModel {
             notice = "Only someone who can edit can become the owner."
             return false
         }
-        guard await perform(room, { try await $0.setRole(.owner, for: username, in: room) }) else { return false }
-        return await leave(room)
+        // The server has taken the new owner by the time this returns, whether or not this phone has heard back.
+        guard await perform(nil, { rooms in
+            try await rooms.setRole(.owner, for: username, in: room)
+            try await rooms.leave(room)
+        }) else { return false }
+        seeded[room] = nil
+        docs.removeAll { $0.room == room }
+        return true
     }
 
     /// Owner only: it goes from everyone else's Reader. Returns the doc as it stood.
@@ -406,7 +443,8 @@ public final class SharedDocsModel {
     // MARK: Editing
 
     /// Posts what changed between `base` (the blocks the editor started from) and `text`. Returns the
-    /// doc's blocks afterwards, which become the editor's new base, or nil when nothing was posted.
+    /// editor's new base, or nil when nothing was posted. It holds only what the editor shows: someone else's
+    /// change that arrived meanwhile isn't in it, or the next save would take that change back out.
     public func save(_ room: String, base: [SharedBlock], text: String) async -> [SharedBlock]? {
         guard let state = doc(room) else { return nil }
         guard canEdit(room) else {
@@ -414,7 +452,7 @@ public final class SharedDocsModel {
             return nil
         }
         let changes = DocBlocks.changes(from: base, to: text, current: state.blocks)
-        guard !changes.isEmpty else { return state.visibleBlocks }
+        guard !changes.isEmpty else { return base }
         let first = SharedDocPost(kind: .blocks, docID: state.docID)
         guard let posts = try? SharedDocPost.chunked(changes, first: first, rest: .blocks) else {
             notice = "One paragraph is too long to share. Break it into shorter paragraphs."
@@ -426,15 +464,17 @@ public final class SharedDocsModel {
                 self.applyLocally(SharedDocPost(kind: .blocks, docID: state.docID, blocks: changes), room: room, sender: sender)
             }
         }
-        return done ? doc(room)?.visibleBlocks : nil
+        return done ? DocBlocks.applying(changes, to: base) : nil
     }
 
-    public func rename(_ room: String, to title: String) async {
-        guard let state = doc(room), canEdit(room) else { return }
+    /// False when the new title didn't reach the room.
+    @discardableResult
+    public func rename(_ room: String, to title: String) async -> Bool {
+        guard let state = doc(room), canEdit(room) else { return false }
         let trimmed = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
-        guard trimmed != state.title else { return }
+        guard trimmed != state.title else { return true }
         let post = SharedDocPost(kind: .title, docID: state.docID, title: trimmed, titleRev: state.titleRev + 1)
-        await perform(room) {
+        return await perform(room) {
             try await $0.post(try post.encoded(), to: room)
             if let sender = self.own { self.applyLocally(post, room: room, sender: sender) }
         }

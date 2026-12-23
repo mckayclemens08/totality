@@ -1,8 +1,7 @@
 import SwiftUI
 import TotalityUI
 
-/// A small round choice: the chosen one is filled with the accent, the rest stand a little off the page.
-/// Never pressed in.
+/// A filter pill as one of a few choices, which can be out of reach for now.
 struct OptionPill: View {
     let title: String
     let isOn: Bool
@@ -10,43 +9,11 @@ struct OptionPill: View {
     let action: () -> Void
 
     var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Text(title)
-                .font(Typeface.callout)
-                .lineLimit(1)
-                .foregroundStyle(isOn ? theme.accentOn.color : (isEnabled ? theme.textSecondary.color : theme.textTertiary.color))
-                .padding(.horizontal, Space.s3 + Space.s1 / 2)
-                .padding(.vertical, Space.s2)
-                .fixedSize()
-                .background {
-                    if isOn {
-                        Capsule().fill(theme.accent.color)
-                    } else {
-                        Color.clear.neumorphic(.subtle, in: Capsule())
-                    }
-                }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-}
-
-/// A grey heading over a group, like "Ends".
-struct GroupLabel: View {
-    let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s1)
-            .padding(.top, Space.s2)
-            .accessibilityAddTraits(.isHeader)
+        FilterPill(title, isSelected: isOn, action: action)
+            .disabled(!isEnabled)
+            .opacity(isEnabled ? 1 : 0.5)
+            // The longest still fits the narrowest iPhone at this size.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }
 
@@ -70,7 +37,7 @@ struct RepeatSheet: View {
         let task = model.tasks.first { $0.id == taskID }
         let start = task.flatMap(TaskRepeats.anchor(of:)) ?? model.today
         let existing = task?.repeatRule
-        _rule = State(initialValue: existing ?? RepeatRule(kind: .weekly, start: start))
+        _rule = State(initialValue: existing ?? Self.weekly(from: start, in: model.calendar))
         switch existing?.end {
         case .on(let day):
             _endKind = State(initialValue: .date)
@@ -84,6 +51,13 @@ struct RepeatSheet: View {
     }
 
     private var calendar: Calendar { model.calendar }
+
+    /// The first suggestion: every week on the task's own day, with that day already picked.
+    private static func weekly(from start: TaskDay, in calendar: Calendar) -> RepeatRule {
+        var rule = RepeatRule(kind: .weekly, start: start)
+        rule.weekdays = [start.weekday(in: calendar)]
+        return rule
+    }
 
     private var finished: RepeatRule {
         var result = rule
@@ -111,8 +85,8 @@ struct RepeatSheet: View {
                     ForEach(RepeatRule.Kind.allCases, id: \.self) { kind in
                         kindRow(kind)
                     }
-                    GroupLabel("Ends")
-                    HStack(spacing: Space.s2) {
+                    SectionLabel("Ends")
+                    FlowRow {
                         OptionPill(title: "Never", isOn: endKind == .never) { endKind = .never }
                         OptionPill(title: "On a date", isOn: endKind == .date) { endKind = .date }
                         OptionPill(title: "After \(endTimes) times", isOn: endKind == .times) { endKind = .times }
@@ -133,19 +107,12 @@ struct RepeatSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Repeat")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let chosen = finished
-                        Task {
-                            await model.setRepeat(taskID, chosen)
-                            onDone()
-                        }
+            .sheetHeader("Repeat", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    let chosen = finished
+                    Task {
+                        await model.setRepeat(taskID, chosen)
+                        onDone()
                     }
                 }
             }
@@ -198,9 +165,13 @@ struct RepeatSheet: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(isOn ? .isSelected : [])
-            if isOn { options(for: kind).padding(.leading, Metric.choiceMark + Space.s3) }
+            if isOn {
+                options(for: kind)
+                    .padding(.leading, Metric.choiceMark + Space.s3)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            }
         }
-        .padding(.horizontal, Space.s3 + Space.s1 / 2)
+        .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
@@ -222,7 +193,7 @@ struct RepeatSheet: View {
         case .weekly:
             VStack(alignment: .leading, spacing: Space.s3) {
                 every(unitName: "week", suffix: "on")
-                WeekdayPicker(days: $rule.weekdays, calendar: calendar)
+                WeekdayPicker(days: $rule.weekdays, calendar: calendar, needsOne: true)
             }
         case .monthly:
             VStack(alignment: .leading, spacing: Space.s3) {
@@ -239,7 +210,7 @@ struct RepeatSheet: View {
         case .afterFinish:
             VStack(alignment: .leading, spacing: Space.s3) {
                 unitPicker(units: [.day, .week, .month], label: "after")
-                HStack(spacing: Space.s2) {
+                FlowRow {
                     OptionPill(title: "I tick it off", isOn: rule.countFrom == .completion) { rule.countFrom = .completion }
                     OptionPill(title: "The due date", isOn: rule.countFrom == .dueDate) { rule.countFrom = .dueDate }
                 }
@@ -248,7 +219,7 @@ struct RepeatSheet: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 unitPicker(units: RepeatRule.Unit.allCases, label: "Every", leading: true)
                 if rule.customUnit == .week {
-                    WeekdayPicker(days: $rule.weekdays, calendar: calendar)
+                    WeekdayPicker(days: $rule.weekdays, calendar: calendar, needsOne: true)
                     OptionPill(title: "Every weekday", isOn: rule.weekdays == [2, 3, 4, 5, 6]) { rule.weekdays = [2, 3, 4, 5, 6] }
                 }
             }
@@ -302,17 +273,18 @@ struct RepeatSheet: View {
         return Text(text)
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(theme.accentOn.color)
-            .padding(.horizontal, Space.s3 + Space.s1 / 2)
+            .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
             .background(Capsule().fill(theme.accent.color))
             .fixedSize()
+            .touchTarget(gap: Space.s2)
     }
 
     private var monthOptions: some View {
         let byWeekday = rule.monthWeekday != nil
         let ordinals: [(Int, String)] = [(1, "First"), (2, "Second"), (3, "Third"), (4, "Fourth"), (-1, "Last")]
         return VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(spacing: Space.s2) {
+            FlowRow {
                 OptionPill(title: "On a date", isOn: !byWeekday) { rule.monthWeekday = nil }
                 OptionPill(title: "On a weekday", isOn: byWeekday) {
                     rule.monthWeekday = .init(ordinal: -1, weekday: rule.start.weekday(in: calendar))
@@ -360,7 +332,6 @@ struct RepeatSheet: View {
                 .foregroundStyle(theme.textSecondary.color)
         }
         .font(Typeface.caption)
-        .padding(.horizontal, Space.s1)
         .padding(.top, Space.s3)
     }
 }
@@ -377,42 +348,13 @@ struct ChoiceMark: View {
                 Image(systemName: "checkmark")
                     .font(Typeface.micro.weight(.bold))
                     .foregroundStyle(theme.accentOn.color)
+                    .fixedIcon()
             } else {
-                Circle().strokeBorder(theme.shadowDark.color, lineWidth: Space.s1 / 2)
+                Circle().strokeBorder(theme.textTertiary.color, lineWidth: 1.5)
             }
         }
         .frame(width: Metric.choiceMark, height: Metric.choiceMark)
         .accessibilityHidden(true)
-    }
-}
-
-/// Seven round day buttons, in the person's week order.
-struct WeekdayPicker: View {
-    @Binding var days: Set<Int>
-    let calendar: Calendar
-
-    var body: some View {
-        let theme = Theme.current
-        let order = (0..<7).map { (calendar.firstWeekday - 1 + $0) % 7 + 1 }
-        HStack(spacing: Space.s1) {
-            ForEach(order, id: \.self) { day in
-                let isOn = days.contains(day)
-                Button {
-                    if isOn, days.count > 1 { days.remove(day) } else { days.insert(day) }
-                } label: {
-                    Text(calendar.veryShortWeekdaySymbols[day - 1])
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(isOn ? theme.accentOn.color : theme.textSecondary.color)
-                        .frame(width: Space.s6 + Space.s1, height: Space.s6 + Space.s1)
-                        .background {
-                            if isOn { Circle().fill(theme.accent.color) } else { Color.clear.neumorphic(.subtle, in: Circle()) }
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(calendar.weekdaySymbols[day - 1])
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
     }
 }
 
@@ -475,9 +417,9 @@ struct RepeatCard: View {
                             .background(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).fill(theme.highlight.color))
                     }
                 }
-                .padding(Space.s3)
+                .padding(Space.s4)
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                GroupLabel("Coming up")
+                SectionLabel("Coming up")
                 VStack(spacing: 0) {
                     let coming = rule.upcoming(from: anchor, count: 4, in: calendar)
                     ForEach(0..<coming.count, id: \.self) { index in
@@ -496,7 +438,7 @@ struct RepeatCard: View {
                     OptionPill(title: "Stop repeating", isOn: false) { Task { await model.setRepeat(task.id, nil) } }
                 }
                 if let next {
-                    Text("Tick it off and the next one appears on \(TaskText.heading(next, today: today, in: calendar)). Tap a coming date to skip it.")
+                    Text("Next: \(TaskText.heading(next, today: today, in: calendar))")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -511,7 +453,7 @@ struct RepeatCard: View {
             guard index > 0 else { return }
             Task { await model.toggleSkip(task.id, on: day) }
         } label: {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(TaskText.heading(day, today: model.today, in: model.calendar))
                     .strikethrough(skipped)
                     .foregroundStyle(skipped ? theme.textSecondary.color : theme.textPrimary.color)

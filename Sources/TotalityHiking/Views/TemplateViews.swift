@@ -13,15 +13,11 @@ struct TemplatesView: View {
     @State private var pendingDelete: TripTemplate?
 
     var body: some View {
-        VStack(spacing: 0) {
-            ModuleHeader("Templates", backTitle: "Hiking", onBack: onClose) {
-                if model.templatesState == .ready, !model.templates.isEmpty {
-                    HeaderPill("New", systemImage: "plus") { editing = TripTemplate() }
-                }
+        VStack(spacing: 0) { content }
+        .sheetHeader("Templates", onClose: onClose) {
+            if model.templatesState == .ready, !model.templates.isEmpty {
+                HeaderButton("New trip template", systemImage: "plus") { editing = TripTemplate() }
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
-            content
         }
         .background(Backdrop())
         .task {
@@ -71,20 +67,17 @@ struct TemplatesView: View {
         switch model.templatesState {
         case .loading:
             LoadingCard("Templates", status: "Opening templates…")
-                .padding(Space.s4)
-            Spacer()
+                .statePage()
         case .failed:
             EmptyCard("Couldn’t open templates", systemImage: "exclamationmark.triangle") {
                 HeaderPill("Try again") { Task { await model.loadTemplates() } }
             }
-            .padding(Space.s4)
-            Spacer()
+            .statePage()
         case .ready where model.templates.isEmpty && model.unreadableTemplates == 0:
             EmptyCard("No templates yet", systemImage: "square.on.square") {
                 HeaderPill("New trip template", systemImage: "plus", isProminent: true) { editing = TripTemplate() }
             }
-            .padding(Space.s4)
-            Spacer()
+            .statePage()
         case .ready:
             ScrollView {
                 VStack(spacing: Space.s3) {
@@ -199,6 +192,8 @@ struct TripTemplateEditor: View {
                 }
                 .disabled(saving || template.cleaned.name.isEmpty && template.trailName == nil)
             }
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s1)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -261,8 +256,9 @@ struct TripTemplateEditor: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s6)
             }
+            .topScrollFade()
         }
-        .padding(.top, Space.s3)
+        .padding(.top, Space.s2)
         .background(Backdrop())
         .sheet(isPresented: $choosingRoute) {
             RoutePicker(model: model, chosen: template.trailID) { trail in
@@ -275,10 +271,7 @@ struct TripTemplateEditor: View {
     }
 
     private func label(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .foregroundStyle(Theme.current.textSecondary.color)
+        SectionLabel(text)
     }
 
     static func hoursText(_ hours: Double) -> String {
@@ -299,20 +292,20 @@ private struct RoutePicker: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            ModuleHeader("Route", backTitle: "Cancel", onBack: { onPick(model.saved.first { $0.id == chosen }) }) { EmptyView() }
+        VStack(spacing: 0) {
+            ModuleHeader("Route", backTitle: "Cancel", onBack: { onPick(model.saved.first { $0.id == chosen }) })
+                .padding(.horizontal, Space.s4)
             if model.saved.isEmpty {
                 EmptyCard("No saved trails", systemImage: "map") {
                     HeaderPill("No route") { onPick(nil) }
                 }
-                .padding(Space.s4)
-                Spacer()
+                .statePage()
             } else {
                 ScrollView {
                     VStack(spacing: Space.s2) {
                         ForEach(model.saved) { trail in
                             Button { onPick(trail) } label: {
-                                HStack {
+                                HStack(spacing: Space.s2) {
                                     VStack(alignment: .leading, spacing: Space.s1) {
                                         Text(trail.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                                         Text(model.units.distance(trail.metres)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -328,9 +321,10 @@ private struct RoutePicker: View {
                     }
                     .padding(Space.s4)
                 }
+                .topScrollFade()
             }
         }
-        .padding(.top, Space.s3)
+        .padding(.top, Space.s2)
         .background(Backdrop())
     }
 }
@@ -364,7 +358,9 @@ struct ReviewTripView: View {
 
     var body: some View {
         VStack(spacing: Space.s3) {
-            ModuleHeader(progress == nil ? "Review trip" : "Trip", backTitle: progress == nil ? "Cancel" : "Done", onBack: onDone) { EmptyView() }
+            ModuleHeader(progress == nil ? "Review trip" : "Trip", backTitle: progress == nil ? "Cancel" : "Done", onBack: onDone)
+                .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s1)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let progress {
@@ -376,8 +372,9 @@ struct ReviewTripView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s6)
             }
+            .topScrollFade()
         }
-        .padding(.top, Space.s3)
+        .padding(.top, Space.s2)
         .background(Backdrop())
     }
 
@@ -397,10 +394,7 @@ struct ReviewTripView: View {
             }
             .itemCard()
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text("WHAT WILL BE CREATED")
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
-                    .foregroundStyle(theme.textSecondary.color)
+                SectionLabel("What will be created")
                 if template.trailName != nil {
                     part("Hiking", TemplatesView.summary(TripTemplate(trailName: template.trailName, trailMetres: template.trailMetres,
                                                                       startHour: template.startHour, startMinute: template.startMinute),
@@ -457,7 +451,7 @@ struct ReviewTripView: View {
             }
             .itemCard()
             if !progress.isDone(for: plan) {
-                HeaderPill("Retry", isProminent: true, expands: true) { create(after: progress) }
+                HeaderPill("Try again", isProminent: true, expands: true) { create(after: progress) }
                     .disabled(working)
             }
         }

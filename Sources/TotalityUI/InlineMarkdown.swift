@@ -21,7 +21,7 @@ public enum InlineMarkdown {
                 text[run.range].link = nil
             }
         }
-        return Text(text)
+        return Text(text.underliningLinks())
     }
 
     /// "## Title" → "Title". Only real headings (one to six # then a space), so "#thesis" stays a hashtag.

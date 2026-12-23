@@ -403,6 +403,11 @@ struct OnceNoticeRow: View {
                     .font(Typeface.tileDetail)
                 Text(message.isOwn ? "You saved \(targetName)'s \(what)" : "\(actorName) saved your \(what)")
                     .font(Typeface.caption)
+            case .beforeYouJoined:
+                Image(systemName: "lock")
+                    .font(Typeface.tileDetail)
+                Text(LockedMessage.beforeYouJoined)
+                    .font(Typeface.caption)
             }
         }
         .foregroundStyle(theme.textSecondary.color)
@@ -503,6 +508,11 @@ struct OnceFullscreenViewer: View {
                 videoLoopObserver = addLoopObserver(for: player)
                 videoPlayer = player
                 player.play()
+                // The seconds count from the first frame, not from a black screen.
+                for _ in 0..<100 where player.currentItem?.status != .failed && player.currentTime() <= .zero {
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled, !dismissed else { return }
+                }
             }
             startedAt = Date()
         }
@@ -573,22 +583,29 @@ struct OnceFullscreenViewer: View {
             .frame(height: Space.s1 - Space.hairline)
 
             HStack(spacing: Space.s2) {
-                PersonFace(photo: senderPhoto, name: senderName, diameter: Space.s6)
-                VStack(alignment: .leading, spacing: Space.hairline) {
-                    Text(senderName)
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(PhotoOverlay.ink.color)
-                        .lineLimit(1)
-                    Text("\(MessagesTime.short(message.time)) · \(message.onceSeconds) s")
-                        .font(Typeface.micro)
-                        .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                HStack(spacing: Space.s2) {
+                    PersonFace(photo: senderPhoto, name: senderName, diameter: Space.s6)
+                    VStack(alignment: .leading, spacing: Space.hairline) {
+                        Text(senderName)
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(PhotoOverlay.ink.color)
+                            .lineLimit(1)
+                        Text("\(MessagesTime.short(message.time)) · \(message.onceSeconds) s")
+                            .font(Typeface.micro)
+                            .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                    }
                 }
-                .shadow(color: PhotoOverlay.textShadow.color, radius: Space.s1)
+                .padding(.leading, Space.s1)
+                .padding(.trailing, Space.s4)
+                .frame(minHeight: Metric.headerButton - Space.s1)
+                .background(.ultraThinMaterial, in: Capsule())
+                .background(PhotoOverlay.chip.color, in: Capsule())
                 Spacer()
                 Button { dismissViewer() } label: {
                     Image(systemName: "xmark")
                         .font(Typeface.tileRow.weight(.semibold))
                         .foregroundStyle(PhotoOverlay.ink.color)
+                        .fixedIcon()
                         .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                         .background(.ultraThinMaterial, in: Circle())
                         .background(PhotoOverlay.chip.color, in: Circle())
@@ -638,6 +655,7 @@ struct OnceFullscreenViewer: View {
                         Image(systemName: "camera.fill")
                             .font(Typeface.callout)
                             .foregroundStyle(PhotoOverlay.ink.color)
+                            .fixedIcon()
                             .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                             .background(.ultraThinMaterial, in: Circle())
                             .background(PhotoOverlay.chip.color, in: Circle())
@@ -700,6 +718,8 @@ struct OnceComposeSheet: View {
     let messages: MessagesModel
     /// Empty when started from Messages More -> Camera; prefilled when started from a chat or row.
     @State var recipients: [String]
+    /// Who each chat was with when it was picked.
+    @State var people: [String: String] = [:]
     let onSent: ([String]) -> Void
     let onCancel: () -> Void
 
@@ -738,7 +758,7 @@ struct OnceComposeSheet: View {
             stagePreview
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VStack {
+            VStack(spacing: Space.s2) {
                 topBar
                 Spacer()
                 if editingCaption || !caption.isEmpty {
@@ -748,7 +768,10 @@ struct OnceComposeSheet: View {
                     Text("Up to \(Int(VideoPrep.onceLongest)) s")
                         .font(Typeface.micro)
                         .foregroundStyle(PhotoOverlay.secondaryInk.color)
-                        .shadow(color: PhotoOverlay.textShadow.color, radius: Space.s1)
+                        .padding(.horizontal, Space.s2)
+                        .padding(.vertical, Space.s1)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(PhotoOverlay.chip.color, in: Capsule())
                         .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 bottomControls
@@ -758,6 +781,9 @@ struct OnceComposeSheet: View {
             .padding(.bottom, Space.s4)
         }
         .environment(\.colorScheme, .dark)
+        .onChange(of: recipients, initial: true) { _, ids in
+            people = messages.people(in: ids).merging(people.filter { ids.contains($0.key) }) { _, picked in picked }
+        }
         .sheet(isPresented: $pickingRecipients) {
             OnceSendToSheet(
                 messages: messages,
@@ -859,6 +885,7 @@ struct OnceComposeSheet: View {
                 Image(systemName: "xmark")
                     .font(Typeface.tileRow.weight(.semibold))
                     .foregroundStyle(PhotoOverlay.ink.color)
+                    .fixedIcon()
                     .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                     .background(.ultraThinMaterial, in: Circle())
                     .background(PhotoOverlay.chip.color, in: Circle())
@@ -878,6 +905,7 @@ struct OnceComposeSheet: View {
                     Image(systemName: drawing ? "checkmark" : "pencil.tip")
                         .font(Typeface.tileRow.weight(.medium))
                         .foregroundStyle(PhotoOverlay.ink.color)
+                        .fixedIcon()
                         .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                         .background(.ultraThinMaterial, in: Circle())
                         .background(drawing ? PhotoOverlay.bottomFade.color : PhotoOverlay.chip.color, in: Circle())
@@ -900,7 +928,7 @@ struct OnceComposeSheet: View {
     }
 
     private var captionBar: some View {
-        TextField("Add a caption…", text: $caption)
+        TextField("Add a caption…", text: $caption, prompt: Text("Add a caption…").foregroundStyle(PhotoOverlay.secondaryInk.color))
             .font(Typeface.callout)
             .foregroundStyle(PhotoOverlay.ink.color)
             .multilineTextAlignment(.center)
@@ -946,7 +974,7 @@ struct OnceComposeSheet: View {
                         .foregroundStyle(PhotoOverlay.ink.color)
                         .fixedSize()
                         .padding(.horizontal, Space.s3)
-                        .frame(minHeight: Metric.headerButton - Space.s1)
+                        .frame(minHeight: Metric.headerButton)
                         .background(.ultraThinMaterial, in: Capsule())
                         .background(PhotoOverlay.chip.color, in: Capsule())
                 }
@@ -975,6 +1003,8 @@ struct OnceComposeSheet: View {
                                 .lineLimit(1)
                                 .frame(minHeight: Metric.headerButton)
                         }
+                        // The name gets the room first; "Send to" and the arrow share what's left, so it stays centred.
+                        .layoutPriority(1)
                         .accessibilityLabel("Choose recipients, \(recipientLabel) selected")
 
                         Button { Task { await sendNow() } } label: {
@@ -1026,6 +1056,7 @@ struct OnceComposeSheet: View {
             let sent = await messages.sendOnceBatch(
                 photo: flattened,
                 to: targets,
+                pickedFor: people,
                 viewOnce: viewOnce,
                 seconds: duration,
                 caption: caption
@@ -1035,6 +1066,7 @@ struct OnceComposeSheet: View {
             let sent = await messages.sendOnceBatch(
                 videoURL: url,
                 to: targets,
+                pickedFor: people,
                 viewOnce: viewOnce,
                 seconds: duration,
                 caption: caption
@@ -1093,7 +1125,11 @@ struct OnceSendToSheet: View {
     @State private var query = ""
 
     private var filteredChats: [ChatSummary] {
-        let eligible = messages.chats.filter { !$0.isChannel }
+        let picked = Set(messages.chats.filter { selected.contains($0.id) }.compactMap(\.otherPerson))
+        let eligible = messages.chats.filter { !$0.isChannel && !$0.isCrowded }.oncePerPerson { chat in
+            if let person = chat.otherPerson, picked.contains(person) { return selected.contains(chat.id) }
+            return !chat.isEmptied
+        }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return eligible }
         return eligible.filter {
@@ -1120,11 +1156,7 @@ struct OnceSendToSheet: View {
 
                         let chats = filteredChats
                         if !chats.isEmpty {
-                            Text("Recent")
-                                .font(Typeface.caption.weight(.medium))
-                                .foregroundStyle(theme.textSecondary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .accessibilityAddTraits(.isHeader)
+                            SectionLabel("Recent")
 
                             GlassGroup {
                                 ForEach(chats) { chat in
@@ -1176,15 +1208,7 @@ struct OnceSendToSheet: View {
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Send to")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            .sheetHeader("Send to", close: "Cancel", onClose: { dismiss() })
         }
         .tint(theme.accent.color)
     }
@@ -1218,6 +1242,7 @@ struct OnceSendToSheet: View {
                 Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
                     .font(Typeface.headline)
                     .foregroundStyle(chosen ? theme.accent.color : theme.textTertiary.color)
+                    .fixedIcon()
                     .frame(width: Space.s5, height: Space.s5)
                     .accessibilityHidden(true)
             }

@@ -40,6 +40,9 @@ extension GroupsModel {
         return now.timeIntervalSince(sentAt) >= GroupLimits.inviteSeatLifetime
     }
 
+    /// When the seat held by an invitation to you goes back to its group.
+    public func seatEnds(_ invite: SharedRoomInvite) -> Date? { invite.date?.addingTimeInterval(GroupLimits.inviteSeatLifetime) }
+
     /// Pending invitations whose 7-day seat hold has expired.
     public func expiredPendingInvites(in group: Group, now: Date = Date()) -> [GroupMember] {
         group.members.filter { $0.isInvited && isInviteExpired($0.username, in: group.room, now: now) }

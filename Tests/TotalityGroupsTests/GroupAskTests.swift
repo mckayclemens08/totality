@@ -18,6 +18,25 @@ struct GroupAskTests {
         #expect(selection.picked.isEmpty)
     }
 
+    @Test func changedSourceCannotBackAnAnswerInFlight() {
+        let old = AskSource(id: guide.id, title: guide.title, detail: guide.detail, text: "Friday")
+        let new = AskSource(id: guide.id, title: guide.title, detail: guide.detail, text: "Monday")
+        #expect(throws: UnavailableAskSources(remaining: [])) {
+            try UnavailableAskSources.check([guide], opened: [new], matching: [old])
+        }
+    }
+
+    @MainActor @Test func busyOverflowCoversTheLastAppointment() {
+        let model = GroupsModel(rooms: FakeRooms())
+        let start = Date()
+        let busy = (0...AgentPost.maxSpans).map {
+            DateInterval(start: start.addingTimeInterval(Double($0) * 120), duration: 60)
+        }
+        let post = model.reply(UUID(), busy: busy, within: DateInterval(start: start, duration: 86400))
+        #expect(post.busy?.count == AgentPost.maxSpans)
+        #expect(post.busy?.last?.end == busy.last?.end)
+    }
+
     @Test func missingSourcesRequireAnExplicitNewChoice() throws {
         let source = AskSource(id: copy.id, title: copy.title, detail: copy.detail, text: "Ready for review")
         try UnavailableAskSources.check([copy], opened: [source])

@@ -11,7 +11,7 @@ struct AlbumsScreen: View {
 
     var body: some View {
         let theme = Theme.current
-        let columns = [GridItem(.adaptive(minimum: 150), spacing: Space.s4)]
+        let columns = [GridItem(.adaptive(minimum: Metric.albumCell), spacing: Space.s4)]
         ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: Space.s5) {
                 AlbumCard(model: model, title: "Favourites", systemImage: "heart", items: model.summary(for: .favourites)) { onOpen(.favourites) }
@@ -41,7 +41,7 @@ struct AlbumsScreen: View {
             .padding(Space.s4)
 
             Button { onOpen(.recentlyDeleted) } label: {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Label("Recently deleted", systemImage: "trash")
                     Spacer()
                     Text("\(model.summary(for: .recentlyDeleted).count)").foregroundStyle(theme.textSecondary.color)
@@ -61,14 +61,14 @@ struct AlbumsScreen: View {
                 .foregroundStyle(theme.textTertiary.color)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, Space.s5)
+                .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s5)
         }
         .refreshable { await model.load() }
         .alert("New album", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
-            Button("Make") {
+            Button("Create") {
                 let name = newName
                 Task { await model.makeAlbum(named: name) }
             }
@@ -142,34 +142,27 @@ struct ScopeScreen: View {
                             .foregroundStyle(theme.textTertiary.color)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
-                            .padding(Space.s5)
+                            .padding(Space.s4)
                     }
                 }
             }
         }
         .background(Backdrop())
-        .navigationTitle(model.title(of: scope))
-        .toolbar {
+        .pushedHeader(model.title(of: scope)) {
             if case .album(let id) = scope, let album = model.album(id) {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        if model.sender != nil, !model.items(in: scope).isEmpty {
-                            Button("Share album", systemImage: "paperplane") { sharingAlbum = true }
-                        }
-                        Button("Rename", systemImage: "pencil") {
-                            newName = album.name
-                            renaming = true
-                        }
-                        Button("Delete album", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                    } label: {
-                        ToolbarGlyph(systemImage: "ellipsis").accessibilityLabel("Album")
+                HeaderMenu("Album", systemImage: "ellipsis") {
+                    if model.sender != nil, !model.items(in: scope).isEmpty {
+                        Button("Share album", systemImage: "paperplane") { sharingAlbum = true }
                     }
+                    Button("Rename", systemImage: "pencil") {
+                        newName = album.name
+                        renaming = true
+                    }
+                    Button("Delete album", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 }
             }
             if scope == .recentlyDeleted, !model.items(in: scope).isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Delete permanently", role: .destructive) { confirmingEmpty = true }
-                }
+                HeaderButton("Delete permanently", systemImage: "trash") { confirmingEmpty = true }
             }
         }
         .sheet(isPresented: $sharingAlbum) {
@@ -199,12 +192,8 @@ struct ScopeScreen: View {
         } message: {
             Text("The photos stay in your library.")
         }
-        .confirmationDialog("Permanently delete all recently deleted photos?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
-            Button("Delete permanently", role: .destructive) { Task { await model.emptyRecentlyDeleted() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("They're removed from every device and the server. This can't be undone.")
-        }
+        .confirmsPermanentDelete("Delete everything here permanently?", detail: "The photos are removed from every device and the server. This can’t be undone.",
+                                 isPresented: $confirmingEmpty) { Task { await model.emptyRecentlyDeleted() } }
     }
 
     private var emptyImage: String {
@@ -226,15 +215,12 @@ struct ScopeScreen: View {
         }
     }
 
-    private var emptyDetail: String {
+    /// Only what a title can't say: what happened, or what will.
+    private var emptyDetail: String? {
         switch scope {
-        case .favourites: "Tap the heart on a photo to keep it here."
-        case .videos: "Add a video with Add. Videos up to 10 minutes are sealed here before they upload."
         case .recentlyDeleted: "Photos you delete wait here for \(PhotoLibrary.trashDays) days, so you can bring them back."
-        case .album(let id): model.album(id) == nil
-            ? "It was deleted, maybe on another device. Its photos are still in your library."
-            : "Open a photo and choose Add to album to put it here."
-        case .library: "Add photos from this device."
+        case .album(let id) where model.album(id) == nil: "It was deleted, maybe on another device. Its photos are still in your library."
+        default: nil
         }
     }
 }

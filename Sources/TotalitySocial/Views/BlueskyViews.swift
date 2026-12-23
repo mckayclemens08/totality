@@ -22,13 +22,13 @@ struct BlueskyProfileView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
                     Spacer(minLength: 0)
                 }
                 if let profile, model.blueskyOn, loadedGeneration == model.blueskyGeneration {
                     header(profile)
-                    Text("Recent posts").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    SectionLabel("Recent posts")
                         .padding(.top, Space.s2)
                     if posts.isEmpty {
                         Text("No recent posts to show.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
@@ -177,10 +177,10 @@ struct BlueskyConnectSheet: View {
             .padding(.top, Space.s2)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, Space.s5)
+        .padding(.horizontal, Space.s4)
+        .fitsItsSheet()
         .background(Backdrop().ignoresSafeArea())
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        .halfSheet()
     }
 }
 
@@ -202,13 +202,12 @@ struct BlueskySettingsSection: View {
                 }
             }
             .tint(theme.accent.color)
-            Text(!model.showBluesky || model.blueskyAllowed
-                 ? "This is temporary. Once there are enough people on Totality, For you goes back to Totality posts only."
-                 : "Bluesky posts are off for everyone right now.")
-                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            Divider().overlay(theme.textSecondary.color.opacity(Glass.chip))
+            if model.showBluesky, !model.blueskyAllowed {
+                Text("Bluesky posts are off for everyone right now.")
+                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
             if let handle = model.blueskyHandle {
-                HStack {
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text("Connected as").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         Text(handle).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
@@ -221,7 +220,7 @@ struct BlueskySettingsSection: View {
             } else if model.blueskyAccount?.needsDisconnect == true {
                 HeaderPill("Disconnect") { confirmingDisconnect = true }
             } else {
-                HStack {
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text("Bluesky account").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                         Text("Only needed to like, reply or repost").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -239,8 +238,6 @@ struct BlueskySettingsSection: View {
                     }
                     .disabled(connecting || !model.showBluesky)
                 }
-                Text("Reading Bluesky posts never needs an account. Turning the switch off hides them right away.")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
         .confirmationDialog("Disconnect Bluesky?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {

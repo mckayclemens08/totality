@@ -119,10 +119,17 @@ public struct DBSort: Codable, Equatable, Sendable {
 
 public struct DBView: Codable, Equatable, Identifiable, Sendable {
     public enum Layout: String, Codable, CaseIterable, Sendable {
-        case gallery, calendar, timeline
+        case table, board, gallery, calendar, timeline
+
+        /// A layout from a newer version opens as a gallery rather than losing the view it's in.
+        public init(from decoder: Decoder) throws {
+            self = Layout(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .gallery
+        }
 
         public var name: String {
             switch self {
+            case .table: "Table"
+            case .board: "Board"
             case .gallery: "Gallery"
             case .calendar: "Calendar"
             case .timeline: "Timeline"

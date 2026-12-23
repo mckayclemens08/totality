@@ -4,6 +4,7 @@ import TotalityUI
 /// One event on a list: its time, then a raised card. Every event is raised and readable, wherever it
 /// comes from.
 struct EventTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let entry: CalendarEntry
     let isNext: Bool
     /// Given on the day card, where each row ends with Done, "in 40 min" or its time, as on the canvas.
@@ -28,10 +29,10 @@ struct EventTile: View {
         return parts.joined(separator: " · ")
     }
 
-    /// On the day card the range already says when ("9:00 – 9:15 AM · Zoom"); elsewhere the start leads.
+    /// The range already says when ("9:00 – 9:15 AM · Zoom"). Without one, the start or "All day" leads.
     private var subtitle: String {
         if caption.isEmpty { return time }
-        return now == nil || entry.isAllDay ? "\(time) · \(caption)" : caption
+        return entry.isAllDay || entry.end <= entry.start ? "\(time) · \(caption)" : caption
     }
 
     private var isOver: Bool {
@@ -67,31 +68,37 @@ struct EventTile: View {
                 Text(entry.title)
                     .font(Typeface.tileRow.weight(.medium))
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
+                    .lineLimit(typeSize.isAccessibilitySize ? 4 : 2)
                 Text(subtitle)
                     .font(Typeface.caption)
                     .monospacedDigit()
                     .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                if typeSize.isAccessibilitySize { standing }
             }
             Spacer(minLength: Space.s2)
-            if let status {
-                if isSoon {
-                    GlassChip(status)
-                } else {
-                    Text(status)
-                        .font(Typeface.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            } else if isNext {
-                GlassChip("Next")
-            }
+            if !typeSize.isAccessibilitySize { standing }
         }
         .padding(.vertical, Space.s2 + Space.s1 / 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isNext ? "Next event" : "")
+    }
+
+    /// Beside the event, and under it at the largest sizes.
+    @ViewBuilder private var standing: some View {
+        if let status {
+            if isSoon {
+                GlassChip(status)
+            } else {
+                Text(status)
+                    .font(Typeface.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
+        } else if isNext {
+            GlassChip("Next")
+        }
     }
 }
 

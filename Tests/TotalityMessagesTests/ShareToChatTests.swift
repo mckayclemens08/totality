@@ -87,6 +87,14 @@ private func chats(_ count: Int) -> [ChatSummary] {
     let rejected = await model.share(delivery, note: "", to: ["!chat0"])
     #expect(rejected.failed["!chat0"] != nil && channel.sent.isEmpty)
     service.ignored = []
+    channel.extraPeople = ["@eve:usetotality.com"]
+    let crowded = await model.share(delivery, note: "", to: ["!chat0"])
+    #expect(crowded.failed["!chat0"] != nil && channel.sent.isEmpty)
+    channel.extraPeople = []
+    channel.knowsPeople = false
+    let unsure = await model.share(delivery, note: "", to: ["!chat0"])
+    #expect(unsure.failed["!chat0"] != nil && channel.sent.isEmpty)
+    channel.knowsPeople = true
     let result = await model.share(delivery, note: "  Saturday morning? ", to: ["!chat0"])
     #expect(result.sent == ["!chat0"])
     #expect(channel.sent == ["Timpanogos via Aspen Grove\n\(url.absoluteString)", "Saturday morning?"])
@@ -158,6 +166,24 @@ func shownSharedCardClearsOnMembershipRevocation(_ kind: SharedRoomLink.Kind) as
     let denied = await hooks.resolveRoom(link)
     presentation.show(denied, for: revoked, current: hooks.revision())
     #expect(presentation.visible(for: revoked) == .unavailable(author: nil))
+}
+
+@MainActor
+@Test func aCardAsksAgainWhenAccessChangesWhileItLoads() async throws {
+    var access = 1
+    var asked: [Int] = []
+    let answer = await SharedCardPresentation<Int>.settle(1, current: { access }) {
+        asked.append(access)
+        // Home sets Social up while the first answer is on its way.
+        if asked.count == 1 { access = 2 }
+        return .unavailable(author: "\(asked.count)")
+    }
+    #expect(asked == [1, 2])
+    #expect(answer?.key == 2)
+    #expect(answer?.state == .unavailable(author: "2"))
+    // One that never stops changing says it couldn't load, instead of loading for good.
+    let never = await SharedCardPresentation<Int>.settle(0, current: { access }) { access += 1; return .unavailable(author: nil) }
+    #expect(never?.state == .failed)
 }
 
 @MainActor
@@ -346,6 +372,9 @@ private final class ShareLifetime {
     let shared = ChatSummary(id: "!a", title: "Ana", lastMessage: request.messageText)
     #expect(shared.lastLine == "Shared a post")
     #expect(ChatSummary(id: "!b", title: "Dad", lastMessage: "See you at 6").lastLine == "See you at 6")
+    // The chat list marks your own last message, a shared item included.
+    let sent = ChatSummary(id: "!d", title: "Mum", lastMessage: "You: " + (shared.lastMessage ?? ""))
+    #expect(sent.lastLine == "You: Shared a post")
     #expect(ChatSummary(id: "!c", title: "New").lastLine == nil)
 }
 
@@ -353,4 +382,30 @@ private final class ShareLifetime {
     let link = ChatMessage(id: "$1", sender: "@a:x", body: request.messageText, isOwn: true, time: Date())
     #expect(link.copyableText == nil)
     #expect(ChatMessage(id: "$2", sender: "@a:x", body: "hello", isOwn: true, time: Date()).copyableText == "hello")
+}
+
+/// Leaving a chat and starting over leaves two with the same person. The send sheet offers the one they're in.
+@Test func someoneWithTwoChatsIsOfferedOnce() {
+    let ana = "@ana_ruiz:usetotality.com"
+    let list = [
+        ChatSummary(id: "!left", title: "ana_ruiz", otherPerson: ana, isEmptied: true),
+        ChatSummary(id: "!group", title: "Lake trip", isGroup: true),
+        ChatSummary(id: "!now", title: "ana_ruiz", otherPerson: ana),
+        ChatSummary(id: "!older", title: "ana_ruiz", otherPerson: ana),
+        ChatSummary(id: "!sam", title: "sam", otherPerson: "@sam:usetotality.com", isEmptied: true),
+    ]
+    let offered = list.oncePerPerson { !$0.isEmptied && !$0.isCrowded }
+    #expect(offered.map(\.id) == ["!group", "!now", "!sam"])
+    // Home goes by the newest, or the switch would show that Ana left.
+    #expect(list.oncePerPerson().map(\.id) == ["!left", "!group", "!sam"])
+}
+
+/// A chat someone else was added to never stands in for the private one.
+@Test func aChatWithSomeoneElseInItIsNotOfferedAsThePerson() {
+    let ana = "@ana_ruiz:usetotality.com"
+    let list = [
+        ChatSummary(id: "!three", title: "ana_ruiz", otherPerson: ana, isCrowded: true),
+        ChatSummary(id: "!two", title: "ana_ruiz", otherPerson: ana),
+    ]
+    #expect(list.oncePerPerson { !$0.isEmptied && !$0.isCrowded }.map(\.id) == ["!two"])
 }

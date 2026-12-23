@@ -104,18 +104,22 @@ struct GroupDocAccessLedger {
     var ownPending: Set<String> = []
     /// Docs where this account's latest request was approved.
     var ownApproved: Set<String> = []
+    var ownResolved: Set<String> = []
 
     /// Only the latest 500 posts are decoded, so a flood can't slow every phone in the group. An answer
     /// counts only if it names the request's doc and person, comes from Admin or above, and, where `managers`
     /// knows the doc's managers, from one of them.
     static func reading(
-        _ history: SharedRoomHistory, own: String?, members: Set<String>, managers: [String: Set<String>] = [:]
+        _ history: SharedRoomHistory, own: String?, members: Set<String>, managers: [String: Set<String>] = [:],
+        privateEvents: [SharedRoomEvent] = []
     ) -> Self {
+        guard history.isEncrypted else { return Self() }
         let firstDecoded = max(0, history.events.count - 500)
         var levels: [String: Int] = [:]
         var latest: [String: GroupDocAccessRequest] = [:]
-        var answers: [UUID: Bool] = [:]
-        for (index, event) in history.events.enumerated() {
+        var answers: [GroupDocAccessRequest: Bool] = [:]
+        let privatePosts = privateEvents.filter { if case .post = $0 { true } else { false } }
+        for (index, event) in (history.events + privatePosts).enumerated() {
             switch event {
             case .roles(let now):
                 let opening = index == 0 ? history.groupOpening(now) : now
@@ -126,13 +130,18 @@ struct GroupDocAccessLedger {
                 switch post.kind {
                 case .docAccessRequest:
                     guard members.contains(who), let level = post.level else { continue }
-                    latest[who + "\n" + post.room] = GroupDocAccessRequest(id: post.id, room: post.room, username: sender, level: level, date: date)
+                    let key = who + "\n" + post.room
+                    if let previous = latest[key], previous.date > date { continue }
+                    latest[key] = GroupDocAccessRequest(id: post.id, room: post.room, username: sender, level: level, date: date)
                 case .docAccessAnswer:
-                    guard (levels[who] ?? 0) >= GroupRole.manageLevel,
+                    let level = index < history.events.count ? levels[who] : history.members.first {
+                        !$0.isInvited && $0.username.lowercased() == who
+                    }?.level
+                    guard (level ?? 0) >= GroupRole.manageLevel,
                           let requester = post.requester?.lowercased(),
                           let request = latest[requester + "\n" + post.room], request.id == post.id,
                           managers[post.room].map({ $0.contains(who) }) ?? true else { continue }
-                    answers[post.id] = post.approved
+                    answers[request] = post.approved
                 }
             case .unreadable:
                 continue
@@ -140,12 +149,13 @@ struct GroupDocAccessLedger {
         }
         var ledger = Self()
         ledger.open = latest.values
-            .filter { answers[$0.id] == nil }
+            .filter { answers[$0] == nil }
             .sorted { $0.date < $1.date }
         if let own = own?.lowercased() {
             let mine = latest.values.filter { $0.username.lowercased() == own }
-            ledger.ownPending = Set(mine.filter { answers[$0.id] == nil }.map(\.room))
-            ledger.ownApproved = Set(mine.filter { answers[$0.id] == true }.map(\.room))
+            ledger.ownPending = Set(mine.filter { answers[$0] == nil }.map(\.room))
+            ledger.ownResolved = Set(mine.filter { answers[$0] != nil }.map(\.room))
+            ledger.ownApproved = Set(mine.filter { answers[$0] == true }.map(\.room))
         }
         return ledger
     }
@@ -170,8 +180,18 @@ extension GroupsModel {
         return group.room
     }
 
-    /// Works out what a private link shows, from fresh server state. Never reads or shows a title for a doc
-    /// this account can't open.
+    private func accessLedger(_ history: SharedRoomHistory, group: Group, own: String?, members: Set<String>) async -> GroupDocAccessLedger {
+        let events = await rooms.privateEvents(in: group)
+        let managers = group.owner.map { [$0.lowercased()] } ?? []
+        let allowed = Dictionary(group.docs.map { ($0.room, Set(managers)) }, uniquingKeysWith: { first, _ in first })
+        let ledger = GroupDocAccessLedger.reading(history, own: own, members: members, managers: allowed, privateEvents: events)
+        if !ledger.ownResolved.isEmpty {
+            localPendingDocRequests.subtract(ledger.ownResolved)
+            agentStore.savePendingDocRequests(agentStore.pendingDocRequests().subtracting(ledger.ownResolved))
+        }
+        return ledger
+    }
+
     public func docLinkState(_ link: GroupDocLink) async -> GroupDocLinkState {
         guard let shown = group(link.group) else { return .noAccess }
         do {
@@ -180,7 +200,7 @@ extension GroupsModel {
                   let doc = live.docs.first(where: { $0.room == link.doc && !$0.pool }) else { return .noAccess }
             let own = await rooms.ownUsername
             let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
-            let ledger = GroupDocAccessLedger.reading(history, own: own, members: members)
+            let ledger = await accessLedger(history, group: live, own: own, members: members)
             // An approved request leaves an invite; the usual load accepts it after checking who sent it.
             if rooms.membership(in: doc.room) == .invited, ledger.ownApproved.contains(doc.room) {
                 await load()
@@ -191,6 +211,8 @@ extension GroupsModel {
             if rooms.membership(in: doc.room) == .joined {
                 do {
                     _ = try await openDocState(doc, in: live)
+                    localPendingDocRequests.remove(doc.room)
+                    agentStore.savePendingDocRequests(agentStore.pendingDocRequests().subtracting([doc.room]))
                     return .canOpen(doc)
                 } catch SharedRoomError.notAllowed {
                     // Fall through: in the room but without access counts as no access.
@@ -221,26 +243,22 @@ extension GroupsModel {
             }
             let own = await rooms.ownUsername
             let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
-            if GroupDocAccessLedger.reading(history, own: own, members: members).ownPending.contains(link.doc)
+            let ledger = await accessLedger(history, group: live, own: own, members: members)
+            if ledger.ownPending.contains(link.doc)
                 || localPendingDocRequests.contains(link.doc)
                 || agentStore.pendingDocRequests().contains(link.doc) {
                 return true
             }
-            let ownHandle = own?.lowercased()
-            let owners = live.members
-                .filter { !$0.isInvited && $0.role == .owner && $0.username.lowercased() != ownHandle }
-                .map(\.username)
-            let targets = owners.isEmpty
-                ? live.members.filter { !$0.isInvited && $0.role >= .admin && $0.username.lowercased() != ownHandle }.map(\.username)
-                : owners
-            guard !targets.isEmpty else {
+            guard let owner = live.owner, let own, members.contains(own.lowercased()), owner.lowercased() != own.lowercased(),
+                  live.docs.contains(where: { $0.room == link.doc && $0.restricted && !$0.pool }) else {
                 notice = "Couldn’t find an owner to send this request to."
                 return false
             }
             // Decision A1 (X3): send restricted doc access requests privately in an encrypted Messages chat,
             // never to the whole group room. Never include a doc title.
             let body = "Access request (\(live.name)): view access to a restricted doc\n\(link.url.absoluteString)"
-            try await rooms.sendPrivateMessage(body, to: targets, title: nil)
+            let request = try GroupDocAccessPost.request(link.doc).encoded()
+            try await rooms.sendPrivateMessage(PrivatePost.body(body, group: live.room, post: request), to: [owner], title: nil)
             localPendingDocRequests.insert(link.doc)
             agentStore.savePendingDocRequests(localPendingDocRequests.union(agentStore.pendingDocRequests()))
             return true
@@ -260,7 +278,12 @@ extension GroupsModel {
         let inDoc = try await rooms.freshMembers(of: snapshot.doc.room)
         let hasAccess = Set(inDoc.filter { !$0.isInvited }.map { $0.username.lowercased() })
         let managers = Set(inDoc.filter { !$0.isInvited && $0.level >= GroupRole.manageLevel }.map { $0.username.lowercased() })
-        return GroupDocAccessLedger.reading(history, own: nil, members: members, managers: [snapshot.doc.room: managers]).open.filter {
+        guard let own = await rooms.ownUsername, managers.contains(own.lowercased()),
+              let live = readGroup(history, room: shown.room), live.role(of: own)?.manages == true,
+              live.docs.contains(where: { $0.room == snapshot.doc.room && !$0.pool }) else { return [] }
+        let events = await rooms.privateEvents(in: live)
+        return GroupDocAccessLedger.reading(history, own: nil, members: members, managers: [snapshot.doc.room: managers],
+                                            privateEvents: events).open.filter {
             $0.room == snapshot.doc.room && !hasAccess.contains($0.username.lowercased())
         }
     }
@@ -269,6 +292,12 @@ extension GroupsModel {
     /// checked path as the Access screen; the answer is posted only after access is saved.
     @discardableResult
     public func answer(_ request: GroupDocAccessRequest, approve: Bool, snapshot: GroupDocAccessSnapshot, in group: Group) async -> Bool {
+        guard request.room == snapshot.doc.room,
+              let pending = try? await accessRequests(for: snapshot, in: group),
+              pending.contains(where: { $0.id == request.id && $0.username == request.username }) else {
+            notice = "This request is no longer available."
+            return false
+        }
         if approve {
             guard let member = snapshot.roster.first(where: { $0.username.lowercased() == request.username.lowercased() }),
                   snapshot.canChange(member.role) else {
@@ -280,7 +309,9 @@ extension GroupsModel {
             }
         }
         do {
-            try await rooms.post(GroupDocAccessPost.answer(request, approved: approve).encoded(), to: group.room)
+            let answer = try GroupDocAccessPost.answer(request, approved: approve).encoded()
+            let decision = approve ? "Access approved" : "Access declined"
+            try await rooms.sendPrivateMessage(PrivatePost.body(decision, group: group.room, post: answer), to: [request.username], title: nil)
             return true
         } catch {
             notice = Self.describe(error)
@@ -293,14 +324,17 @@ extension GroupsModel {
         guard let own = await rooms.ownUsername, ownRole(in: shown)?.manages == true,
               let history = try? await rooms.historyForAccessCheck(of: shown.room) else { return [] }
         let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
-        let open = GroupDocAccessLedger.reading(history, own: nil, members: members).open
+        guard let live = readGroup(history, room: shown.room), live.role(of: own)?.manages == true else { return [] }
+        let events = await rooms.privateEvents(in: live)
+        let open = GroupDocAccessLedger.reading(history, own: nil, members: members, privateEvents: events).open
+            .filter { request in live.docs.contains { $0.room == request.room && !$0.pool } }
         var result: [GroupDocAccessRequest] = []
         var managed: [String: Set<String>?] = [:]
         for request in open {
             if managed[request.room] == nil {
                 guard rooms.membership(in: request.room) == .joined,
                       let inDoc = try? await rooms.freshMembers(of: request.room),
-                      inDoc.contains(where: { $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.manageLevel }) else {
+                      inDoc.contains(where: { !$0.isInvited && $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.manageLevel }) else {
                     managed[request.room] = .some(nil)
                     continue
                 }

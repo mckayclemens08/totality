@@ -22,6 +22,26 @@ import TotalityCore
         #expect(AIAccessGrant.emptyGrants.values.allSatisfy { !$0.isAnyGranted })
     }
 
+    /// Signing out leaves nothing of the first account in memory, and nothing of it is lost from its own vault.
+    @MainActor @Test func signingOutClearsTheConversationButKeepsItSaved() async throws {
+        let store = AIMemoryStore()
+        let key = try ContentRootKey.generate()
+        let a = AIModel(vault: AIVault(store: store, rootKey: key), modelStore: LocalOpenModelStore(directory: nil))
+        await a.load()
+        await a.setGrant(.tasks, scope: .propose, to: true)
+        await a.ask("What is due today?")
+        let saved = a.messages.count
+        #expect(saved > 0)
+        await a.close()
+        #expect(a.messages.isEmpty)
+        #expect(a.notice == nil)
+        #expect(a.grants.values.allSatisfy { !$0.isAnyGranted })
+        let again = AIModel(vault: AIVault(store: store, rootKey: key), modelStore: LocalOpenModelStore(directory: nil))
+        await again.load()
+        #expect(again.messages.count == saved)
+        #expect(again.grants[.tasks]?.propose == true)
+    }
+
     @Test func anotherKeyCannotReadVaultAndOutwardAndPayActionsStayBlocked() async throws {
         let store = AIMemoryStore()
         let a = AIVault(store: store, rootKey: try .generate())

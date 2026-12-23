@@ -11,7 +11,19 @@ import TotalityUI
 
 struct VoiceSignal: Codable, Sendable {
     static let messageType = "app.totality.voice.v1"
-    enum Kind: String, Codable { case invite, answer, end, decline }
+    enum Kind: String, Codable {
+        case invite, answer, end, decline
+
+        /// What the chat list and an alert say for it.
+        var words: String {
+            switch self {
+            case .invite: "Voice call"
+            case .answer: "Voice call answered"
+            case .end: "Voice call ended"
+            case .decline: "Voice call declined"
+            }
+        }
+    }
     let id: UUID
     let kind: Kind
     let sdp: String?
@@ -27,6 +39,8 @@ final class VoiceCalls {
         var phase: Phase
         /// For the call history: who started it, when, and when it connected.
         var outgoing = false
+        /// Whether the other person may have heard of a call started here.
+        var invited = false
         var startedAt = Date()
         var connectedAt: Date?
     }
@@ -129,7 +143,13 @@ final class VoiceCalls {
     private func startDial(
         _ chat: ChatSummary, fromCalendar: Bool = false, whileCurrent: @MainActor () async -> Bool = { true }
     ) async -> Bool {
-        guard call == nil, let service else { return false }
+        guard call == nil, let asked = service else { return false }
+        // iOS may stop to ask first. Nothing is ringing yet, so no clock runs and no call shows while it does.
+        guard await AVAudioApplication.requestRecordPermission() else {
+            notice = Self.needsMicrophone
+            return false
+        }
+        guard call == nil, let service, service === asked else { return false }
         let id = UUID()
         call = Call(id: id, chat: chat, offer: nil, phase: .dialing, outgoing: true)
         notice = nil
@@ -141,6 +161,8 @@ final class VoiceCalls {
             let offer = try await localDescription(peer, offer: true, id: id)
             if fromCalendar { _ = try await eligibleRoom(chat, service: service) }
             guard !Task.isCancelled else { throw CallFailure.unavailable }
+            // Marked before it goes: one that might have reached them still has to be ended.
+            self.call?.invited = true
             try await send(.init(id: id, kind: .invite, sdp: offer), to: room, whileCurrent: whileCurrent)
             return true
         } catch {
@@ -152,6 +174,12 @@ final class VoiceCalls {
 
     func answer() async {
         guard let call, call.phase == .incoming, let offer = call.offer, let service else { return }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            if self.call?.id == call.id { notice = Self.needsMicrophone }
+            await hangUp(call.id)
+            return
+        }
+        guard self.call?.id == call.id, self.call?.phase == .incoming else { return }
         self.call?.phase = .connecting
         expire(call.id, after: .seconds(35))
         do {
@@ -174,6 +202,8 @@ final class VoiceCalls {
         let service = service
         declining = call.phase == .incoming
         reset()
+        // They never heard of a call whose invitation didn't go, so there's nothing to end.
+        guard !call.outgoing || call.invited else { return }
         guard let service, self.service === service,
               let room = try? await eligibleRoom(call.chat, service: service),
               self.service === service else { return }
@@ -254,14 +284,13 @@ final class VoiceCalls {
         guard await room.isEncrypted(), await whileCurrent() else { throw CallFailure.unavailable }
         if signal.kind == .invite || signal.kind == .answer { try requireCurrent(signal.id) }
         let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
-        let content = ["msgtype": VoiceSignal.messageType, "body": payload]
-        let json = String(decoding: try JSONEncoder().encode(content), as: UTF8.self)
+        let json = try QuietNote.content(type: VoiceSignal.messageType, payload: payload, words: signal.kind.words)
         _ = try await room.sendRaw(eventType: "m.room.message", content: json)
     }
 
     private func makePeer(_ id: UUID, service: MatrixMessagesService) async throws -> RTCPeerConnection {
         guard await AVAudioApplication.requestRecordPermission() else {
-            if call?.id == id { notice = "Allow microphone access in Settings to make a call." }
+            if call?.id == id { notice = Self.needsMicrophone }
             throw CallFailure.unavailable
         }
         let servers = await relayServers(service)
@@ -384,7 +413,7 @@ final class VoiceCalls {
     private func reset(log: Bool = true) {
         timeout?.cancel()
         monitor?.cancel()
-        if log, let call { onEnded?(Self.record(call, declined: declining)) }
+        if log, let call, !call.outgoing || call.invited { onEnded?(Self.record(call, declined: declining)) }
         declining = false
         call = nil
         let usedAudio = peer != nil
@@ -397,6 +426,7 @@ final class VoiceCalls {
     }
 
     private enum CallFailure: Error { case unavailable }
+    private static let needsMicrophone = "Allow the microphone in Settings to make calls."
 
     /// What People's call history keeps of a call that just ended: nothing of the call's audio or signals.
     static func record(_ call: Call, declined: Bool, now: Date = Date()) -> CallRecord {
@@ -452,10 +482,10 @@ private final class VoiceTimelineListener: TimelineListener {
                   event.forwarder == nil,
                   case .msgLike(let like) = event.content,
                   case .message(let message) = like.kind,
-                  case .other(let type, let body) = message.msgType, type == VoiceSignal.messageType,
-                  body.utf8.count < 24_000,
+                  let note = message.msgType.quietNote, note.type == VoiceSignal.messageType,
+                  note.payload.utf8.count < 24_000,
                   Self.authenticated(event.lazyProvider.getShields(strict: true)),
-                  let signal = try? JSONDecoder().decode(VoiceSignal.self, from: Data(body.utf8)) else { return nil }
+                  let signal = try? JSONDecoder().decode(VoiceSignal.self, from: Data(note.payload.utf8)) else { return nil }
             return VoiceTimelineEvent(signal: signal, timestamp: MatrixMessagesService.date(event.timestamp), isOwn: event.sender == own)
         }
         if !events.isEmpty { update(events) }
@@ -471,40 +501,42 @@ struct VoiceCallsHome: View {
 
     var body: some View {
         let theme = Theme.current
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.s4) {
-                ModuleHeader("Calls", onBack: close) {
-                    AskTotalityButton(context: AIAskContext(module: .calls))
-                }
-                if let notice = calls.notice {
-                    Label(notice, systemImage: "info.circle")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                if !ready || chats.isEmpty {
-                    EmptyCard(
-                        ready ? "No conversations yet" : "Connect Messages", systemImage: "phone",
-                        detail: ready ? "Start a chat in Messages to call someone."
-                            : "Sign in to Messages to make a voice call."
-                    )
-                } else {
-                    ForEach(chats) { chat in
-                        HStack(spacing: Space.s3) {
-                            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
-                            Text(chat.title).font(Typeface.headline).lineLimit(2)
-                            Spacer(minLength: 0)
-                            HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
-                                Task { await calls.dial(chat) }
+        VStack(spacing: 0) {
+            ModuleHeader("Calls", onBack: close) {
+                AskTotalityButton(context: AIAskContext(module: .calls))
+            }
+            .padding(.horizontal, Space.s4)
+            .headerTop()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.s4) {
+                    if let notice = calls.notice {
+                        Label(notice, systemImage: "info.circle")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    if !ready || chats.isEmpty {
+                        EmptyCard(
+                            ready ? "No conversations yet" : "Messages isn't connected", systemImage: "phone"
+                        )
+                    } else {
+                        ForEach(chats) { chat in
+                            HStack(spacing: Space.s3) {
+                                PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
+                                Text(chat.title).font(Typeface.headline).lineLimit(2)
+                                Spacer(minLength: 0)
+                                HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
+                                    Task { await calls.dial(chat) }
+                                }
+                                .disabled(calls.call != nil)
                             }
-                            .disabled(calls.call != nil)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .itemCard()
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(Space.s3)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                 }
+                .padding(Space.s4)
             }
-            .padding(Space.s4)
+            .topScrollFade()
         }
         // The page's one backdrop, as on every other module; without it the screen was flat white.
         .background(Backdrop())
@@ -516,15 +548,18 @@ struct VoiceCallPresentation: ViewModifier {
     let calls: VoiceCalls
     let people: MessagesPeople
     let showingCalls: Bool
+    /// Only the topmost screen shows the call. Behind an open module it would never appear, and its alert would
+    /// close the module.
+    let isTop: Bool
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: Binding(get: { calls.call != nil }, set: { _ in })) {
+            .sheet(isPresented: Binding(get: { isTop && calls.call != nil }, set: { _ in })) {
                 VoiceCallSheet(calls: calls, people: people)
                     .presentationBackground(Theme.current.bg.color)
             }
             .alert("Voice call", isPresented: Binding(
-                get: { !showingCalls && calls.call == nil && calls.notice != nil },
+                get: { isTop && !showingCalls && calls.call == nil && calls.notice != nil },
                 set: { if !$0 { calls.notice = nil } }
             )) {
                 Button("OK", role: .cancel) {}
@@ -599,6 +634,7 @@ private struct VoiceCallSheet: View {
                 Image(systemName: symbol)
                     .font(Typeface.title)
                     .foregroundStyle(selected ? theme.accentOn.color : destructive ? theme.danger.color : theme.textPrimary.color)
+                    .fixedIcon()
                     .frame(width: Space.s8, height: Space.s8)
                     .background(selected ? theme.accent.color : destructive ? theme.danger.color.opacity(Glass.chip) : theme.textPrimary.color.opacity(Glass.chip), in: Circle())
                     .accessibilityHidden(true)

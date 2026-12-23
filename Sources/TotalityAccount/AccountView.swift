@@ -60,24 +60,7 @@ public struct AccountView: View {
             #endif
         }
         .background(Backdrop())
-        .navigationTitle("Account")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Text("Account")
-                    .font(Typeface.headline)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-            }
-        }
-        #endif
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Close", action: onClose)
-            }
-        }
+        .sheetHeader("Account", onClose: onClose)
     }
 
     private var form: some View {

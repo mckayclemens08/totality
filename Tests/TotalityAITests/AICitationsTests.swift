@@ -29,6 +29,22 @@ struct AICitationsTests {
         #expect(passages[3].source == 1)
     }
 
+    @Test func claimsMustAppearInTheCitedPassage() {
+        let passages = [AskPassage(source: 0, paragraph: 0, heading: nil, text: "Deadline Monday, June 12. Budget 15.")]
+        let lines = AICitations.lines(from: "Deadline Friday [1]\nBudget 5 [1]\nDeadline June 15 [1]\nBudget 15 [1]", passages: passages)
+        #expect(lines.map(\.text) == ["Budget 15"])
+    }
+
+    @Test func groupSecretsAreScreenedBeforeRankingAndDisplay() {
+        let secret = "verification code 123456"
+        let docs = [AskSource(id: "guide", title: secret, detail: "", text: "# \(secret)\n\nLaunch \(secret)")]
+        let passages = AICitations.passages(docs)
+        #expect(!AICitations.prompt(secret, passages: passages, sources: docs).user.contains("123456"))
+        #expect(passages.first?.heading?.contains("123456") == false)
+        #expect(AICitations.extract(passages).first?.text.contains("123456") == false)
+        #expect(!AICitations.lines(from: "Launch \(secret) [1]", passages: passages).contains { $0.text.contains("123456") })
+    }
+
     @Test func rankingFindsPassagesThatShareWords() {
         let best = AICitations.rank("When do the mobile proofs get exported?", in: AICitations.passages(sources))
         #expect(best.first?.text.hasPrefix("Export mobile proofs") == true)

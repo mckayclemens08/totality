@@ -52,7 +52,7 @@ public struct WebHomeTile: View {
                 .tileControl()
             Spacer(minLength: 0)
             if !marks.isEmpty {
-                HStack {
+                HStack(spacing: Space.s2) {
                     ForEach(marks) { mark($0, side: Space.s6 + Space.s1 + Space.s1 / 2, named: false) }
                     if marks.count < 3 { Spacer(minLength: 0) }
                 }
@@ -111,15 +111,10 @@ public struct WebHomeTile: View {
 
     private var emptyNote: some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s1) {
-            Text("No bookmarks yet")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Bookmark a page in Web to keep it here.")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        return Text("No bookmarks yet")
+            .font(Typeface.headline)
+            .foregroundStyle(theme.textPrimary.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -153,6 +148,8 @@ private struct WebTileSearch: View {
             .contentShape(Capsule())
         }
         .buttonStyle(SoftPress())
+        // Home's tiles keep their size, so their words stop growing too.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityLabel("Search the web")
     }
 }

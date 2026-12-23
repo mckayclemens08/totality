@@ -13,6 +13,9 @@ import Speech
 final class AIDictation {
     private(set) var isListening = false
     private(set) var problem: String?
+    /// Counts starts and stops, so an answer that comes late never touches a newer recording.
+    @ObservationIgnored private var turn = 0
+    @ObservationIgnored private var heard = false
 
     #if os(iOS)
     @ObservationIgnored private let recognizer = SFSpeechRecognizer()
@@ -30,18 +33,22 @@ final class AIDictation {
     }
 
     /// Starts listening. `onText` receives the transcript so far, each time it changes.
-    func start(onText: @escaping @MainActor (String) -> Void) async {
+    func start(onText: @escaping @MainActor @Sendable (String) -> Void) async {
         #if os(iOS)
         guard !isListening, let recognizer, recognizer.supportsOnDeviceRecognition else { return }
         problem = nil
-        let speech = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
-        }
+        turn += 1
+        heard = false
+        let mine = turn
+        let speech = await Self.speechAccess()
+        guard mine == turn else { return }
         guard speech == .authorized else {
             problem = "Allow Speech Recognition for Totality in Settings to dictate."
             return
         }
-        guard await AVAudioApplication.requestRecordPermission() else {
+        let microphone = await AVAudioApplication.requestRecordPermission()
+        guard mine == turn else { return }
+        guard microphone else {
             problem = "Allow the microphone for Totality in Settings to dictate."
             return
         }
@@ -55,22 +62,20 @@ final class AIDictation {
             request.shouldReportPartialResults = true
             request.addsPunctuation = true
             let input = engine.inputNode
-            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
-                request.append(buffer)
-            }
+            input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0), block: Self.feeding(request))
             engine.prepare()
             try engine.start()
             self.engine = engine
             self.request = request
             isListening = true
-            task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-                let text = result?.bestTranscription.formattedString
-                let done = error != nil || result?.isFinal == true
-                Task { @MainActor in
-                    if let text { onText(text) }
-                    if done { self?.stop() }
-                }
-            }
+            task = recognizer.recognitionTask(with: request, resultHandler: Self.hearing { [weak self] text, done in
+                guard let self, mine == self.turn else { return }
+                if let text { onText(text); heard = true }
+                guard done else { return }
+                // Stopping by hand never gets here, so nothing heard means it failed.
+                if !heard { problem = "Dictation couldn't start. Try again." }
+                stop()
+            })
         } catch {
             problem = "Dictation couldn't start. Try again."
             stop()
@@ -78,7 +83,32 @@ final class AIDictation {
         #endif
     }
 
+    // The system calls these back on its own threads. A closure written inside this main-actor class would check
+    // for the main thread there and crash, so they're made outside it.
+    #if os(iOS)
+    private nonisolated static func speechAccess() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
+        }
+    }
+
+    private nonisolated static func feeding(_ request: SFSpeechAudioBufferRecognitionRequest) -> AVAudioNodeTapBlock {
+        { buffer, _ in request.append(buffer) }
+    }
+
+    private nonisolated static func hearing(
+        _ onWords: @escaping @MainActor @Sendable (String?, Bool) -> Void
+    ) -> (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { result, error in
+            let text = result?.bestTranscription.formattedString
+            let done = error != nil || result?.isFinal == true
+            Task { @MainActor in onWords(text, done) }
+        }
+    }
+    #endif
+
     func stop() {
+        turn += 1
         #if os(iOS)
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)

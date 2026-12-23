@@ -36,7 +36,7 @@ struct GroupAgentsView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if let problem { StateBanner(problem, systemImage: "exclamationmark.circle").onTapGesture { self.problem = nil } }
             if !requests.isEmpty || !updateRequests.isEmpty {
-                sectionTitle("Requests for you")
+                SectionLabel("Requests for you")
                 ForEach(updateRequests) { job in
                     UpdateRequestCard(job: job, isBusy: busyJob == job.id, onReview: { sheet = .reply(job) }) {
                         Task { await decline(job) }
@@ -48,17 +48,13 @@ struct GroupAgentsView: View {
                     }
                 }
             }
-            HStack {
-                sectionTitle("Jobs")
-                Spacer(minLength: 0)
+            SideBySide(alignment: .center, spacing: Space.s2) {
+                SectionLabel("Jobs")
                 if model.askOn.contains(group.room) {
-                    Menu {
+                    PillMenu("New job", systemImage: "plus") {
                         Button("Find a time") { sheet = .newJob(nil) }
                         Button("Ask for an update") { sheet = .newUpdate }
-                    } label: {
-                        Label("New job", systemImage: "plus").font(Typeface.callout)
                     }
-                    .foregroundStyle(theme.accent.color)
                 }
             }
             if jobs.isEmpty && updates.isEmpty {
@@ -97,6 +93,7 @@ struct GroupAgentsView: View {
             }
             .buttonStyle(SoftPress())
         }
+        .task(id: model.privateMessageRevision) { await model.reloadAgents(in: group) }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .newJob(let draft):
@@ -164,24 +161,15 @@ struct GroupAgentsView: View {
         .itemCard()
     }
 
-    private func sectionTitle(_ text: String) -> some View {
-        Text(text)
-            .font(Typeface.headline)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .accessibilityAddTraits(.isHeader)
-    }
-
     private func jobRow(_ job: AgentJob) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(job.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 Text(AgentText.window(job.window)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Text(AgentText.status(job, model: model)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: 0)
-            Text(AgentText.status(job, model: model))
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
             Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
         }
         .itemCard()
@@ -216,13 +204,16 @@ struct AgentDraft: Equatable {
 enum AgentText {
     static func window(_ window: DateInterval) -> String {
         let day = window.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-        let time = Date.FormatStyle(date: .omitted, time: .shortened)
-        return "\(day) · \(window.start.formatted(time))–\(window.end.formatted(time)) · \(TimeZone.current.identifier)"
+        return "\(day) · \(slot(window))"
     }
 
+    /// The hours, then the short name of the zone they're in, such as "1:00 – 5:00 PM MST".
     static func slot(_ slot: DateInterval) -> String {
-        let time = Date.FormatStyle(date: .omitted, time: .shortened)
-        return "\(slot.start.formatted(time))–\(slot.end.formatted(time)) · \(TimeZone.current.identifier)"
+        [hours(slot), TimeZone.current.abbreviation(for: slot.start)].compactMap { $0 }.joined(separator: " ")
+    }
+
+    static func hours(_ slot: DateInterval) -> String {
+        (slot.start..<slot.end).formatted(.interval.hour().minute())
     }
 
     static func people(_ names: [String]) -> String {
@@ -235,7 +226,7 @@ enum AgentText {
     }
 
     @MainActor static func status(_ job: AgentJob, model: GroupsModel, now: Date = Date()) -> String {
-        if let invited = job.invited { return "Invite sent · " + invited.formatted(date: .omitted, time: .shortened) }
+        if let invited = job.invited { return (job.author == model.ownUsername ? "Invite sent · " : "Invited · ") + invited.formatted(date: .omitted, time: .shortened) }
         if !job.isOpen(at: now) { return "Closed" }
         let waiting = model.waitingOn(job).count
         if waiting > 0 { return "\(model.answeredCount(job)) of \(job.to.count) replies" }
@@ -345,15 +336,16 @@ struct NewAgentJobSheet: View {
                         .disabled(window == nil || chosen.isEmpty)
                 }
             }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     if reviewing, let window { review(window) } else { form }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -461,6 +453,9 @@ struct AgentJobSheet: View {
     @State private var working = false
     @State private var problem: String?
     @State private var confirmingInvite = false
+    /// The invitation as the person changed it. Kept while this sheet is open; nothing is sent until approved.
+    @State private var edited: AgentInviteDraft?
+    @State private var editing: AgentInviteDraft?
 
     private var job: AgentJob? { model.agentBoards[group.room]?.jobs[id] }
 
@@ -468,7 +463,8 @@ struct AgentJobSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader(job?.title ?? "Job", backTitle: "Done", onBack: onClose) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     if let job { content(job) } else {
@@ -476,13 +472,16 @@ struct AgentJobSheet: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
         .interactiveDismissDisabled(working)
+        .sheet(item: $editing) { draft in
+            AgentInviteDraftSheet(draft: draft) { edited = $0 }
+        }
     }
 
     @ViewBuilder private func content(_ job: AgentJob) -> some View {
@@ -493,8 +492,8 @@ struct AgentJobSheet: View {
             Text(AgentText.people([job.author] + job.to)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
         }
         .itemCard()
-        if let invited = job.invited {
-            stateCard("Invite sent", AgentText.slot(DateInterval(start: invited, duration: TimeInterval(job.minutes * 60))))
+        if let slot = job.invitedSlot {
+            stateCard(job.author == model.ownUsername ? "Invite sent" : "You’re invited", AgentText.slot(slot))
         } else if !job.isOpen(at: Date()) {
             stateCard("This search closed", "The requested time has started.")
         } else if !model.waitingOn(job).isEmpty {
@@ -517,7 +516,7 @@ struct AgentJobSheet: View {
         } else if let slot = model.opening(for: job) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("First time everyone is free").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                Text(AgentText.slot(slot)).font(Typeface.statNumber)
+                Text(AgentText.hours(slot)).font(Typeface.statNumber)
                 Text(slot.start.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
@@ -534,11 +533,20 @@ struct AgentJobSheet: View {
     private func inviteCard(_ job: AgentJob, _ slot: DateInterval) -> some View {
         let theme = Theme.current
         let guests = Array(model.counted(in: job).keys).filter { $0 != job.author }.sorted()
+        let draft = edited ?? AgentInviteDraft(title: job.title, slot: slot)
         return VStack(alignment: .leading, spacing: Space.s3) {
             Text("Send this invite?").font(Typeface.headline)
-            Text(job.title).font(Typeface.callout)
-            Text("\(slot.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(AgentText.slot(slot))")
+            Text(draft.title).font(Typeface.callout)
+            Text("\(draft.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())) · \(AgentText.slot(draft.slot))")
                 .font(Typeface.callout)
+            if !draft.place.isEmpty { Text(draft.place).font(Typeface.callout) }
+            if !draft.note.isEmpty { Text(draft.note).font(Typeface.callout) }
+            if !model.isFree(draft.slot, for: job) {
+                Label("Not everyone shared that they’re free then", systemImage: "exclamationmark.triangle")
+                    .labelStyle(.snug)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             if !guests.isEmpty {
                 Text("With \(AgentText.people(guests))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
@@ -548,9 +556,11 @@ struct AgentJobSheet: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             HeaderPill(working ? "Sending…" : "Approve and send invite", isProminent: true, expands: true) {
-                Task { await run { try await model.sendAgentInvite(job, slot: slot, in: group) } }
+                Task { await run { try await model.sendAgentInvite(job, slot: slot, draft: draft, in: group) } }
             }
-            .disabled(working)
+            .disabled(working || !draft.isReady(at: Date()))
+            HeaderPill("Edit draft", expands: true) { editing = draft }
+                .disabled(working)
             HeaderPill("Don’t send", expands: true) { onClose() }
                 .disabled(working)
         }
@@ -566,10 +576,14 @@ struct AgentJobSheet: View {
                     PersonFace(photo: nil, name: name, diameter: Metric.headerButton)
                     Text("@\(name)").font(Typeface.callout)
                     Spacer(minLength: 0)
-                    Text(skipped.contains(name) ? "Left out" : job.replies[name] != nil ? "Availability received"
-                         : job.declined.contains(name) ? "Declined" : "No reply yet")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                    if model.deliveryFailed(job.id, to: name, in: group) {
+                        AgentRetryButton(model: model, group: group, id: job.id, name: name)
+                    } else {
+                        Text(skipped.contains(name) ? "Left out" : job.replies[name] != nil ? "Availability received"
+                             : job.declined.contains(name) ? "Declined" : "No reply yet")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                 }
             }
         }
@@ -615,6 +629,65 @@ struct AgentJobSheet: View {
     }
 }
 
+extension AgentInviteDraft: Identifiable {
+    public var id: String { "\(title)\(start)" }
+}
+
+/// Changes an invitation before it's sent (approved mockup X74).
+private struct AgentInviteDraftSheet: View {
+    @State var draft: AgentInviteDraft
+    let onSave: (AgentInviteDraft) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    field("Title", $draft.title, limit: AgentInviteDraft.maxTitle)
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        DateTimeField("Starts", selection: $draft.start, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                            .onChange(of: draft.start) { old, new in
+                                // Moving the start keeps the length.
+                                draft.end = new.addingTimeInterval(max(0, draft.end.timeIntervalSince(old)))
+                            }
+                        DateTimeField("Ends", selection: $draft.end, in: draft.start..., displayedComponents: [.date, .hourAndMinute])
+                    }
+                    .font(Typeface.body)
+                    .itemCard()
+                    field("Place", $draft.place, limit: AgentInviteDraft.maxPlace)
+                    field("Note", $draft.note, limit: AgentInviteDraft.maxNote)
+                    Label("Updates this draft only. No new availability poll is sent.", systemImage: "lock")
+                        .labelStyle(.snug)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop().ignoresSafeArea())
+            .sheetHeader("Edit draft", close: "Cancel", onClose: { dismiss() }) {
+                HeaderPill("Save draft", isProminent: true) {
+                    onSave(draft)
+                    dismiss()
+                }
+                .disabled(!draft.isReady(at: Date()))
+            }
+        }
+        .foregroundStyle(theme.textPrimary.color)
+    }
+
+    private func field(_ name: String, _ text: Binding<String>, limit: Int) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            SectionLabel(name)
+            TextField("", text: Binding(get: { text.wrappedValue }, set: { text.wrappedValue = String($0.prefix(limit)) }), axis: .vertical)
+                .font(Typeface.body)
+                .lineLimit(1...4)
+                .raisedField()
+                .accessibilityLabel(name)
+        }
+    }
+}
+
 /// Groups this phone always shares free/busy with (mockup screens 9–10).
 struct AgentPermissionsSheet: View {
     let model: GroupsModel
@@ -625,7 +698,8 @@ struct AgentPermissionsSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("Sharing permissions", backTitle: "Done", onBack: onDone) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     Text("Always share").font(Typeface.headline)
                     if model.agentGrants.isEmpty {
@@ -650,9 +724,9 @@ struct AgentPermissionsSheet: View {
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         .confirmationDialog("Stop sharing free/busy?", isPresented: Binding(
@@ -675,7 +749,8 @@ struct AgentActivitySheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("Ask activity", backTitle: "Done", onBack: onDone) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if model.agentActivity.isEmpty {
                         Text("No activity yet").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
@@ -700,10 +775,32 @@ struct AgentActivitySheet: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+    }
+}
+
+struct AgentRetryButton: View {
+    let model: GroupsModel
+    let group: Group
+    let id: UUID
+    let name: String
+    @State private var reviewing = false
+    @State private var problem: String?
+
+    var body: some View {
+        HeaderPill("Failed · Try again") { reviewing = true }
+            .confirmationDialog("Send this request again to @\(name)?", isPresented: $reviewing, titleVisibility: .visible) {
+                Button("Send again") {
+                    Task {
+                        do { try await model.retryRequest(id, to: name, in: group) }
+                        catch { problem = GroupsModel.describe(error) }
+                    }
+                }
+            }
+        if let problem { Text(problem).font(Typeface.caption) }
     }
 }

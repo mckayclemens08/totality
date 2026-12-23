@@ -16,7 +16,7 @@ struct TagLine: View {
                     Button { model.showTag(tag) } label: {
                         Text("#" + tag).font(Typeface.caption).foregroundStyle(theme.accent.color).lineLimit(1)
                     }
-                    .buttonStyle(SoftPress())
+                    .buttonStyle(TextPress())
                     .accessibilityLabel("Tag \(tag)")
                     .accessibilityHint("Shows posts with this tag.")
                 }

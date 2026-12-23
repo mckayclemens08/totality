@@ -40,12 +40,9 @@ struct SourceCard: View {
 
     var body: some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("From")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
+        return GlassGroup {
             VStack(alignment: .leading, spacing: Space.s3) {
+                SectionLabel("From")
                 if let quote = source.quote, !isGone {
                     Text("“\(quote)”")
                         .font(Typeface.callout.weight(.regular))
@@ -58,6 +55,7 @@ struct SourceCard: View {
                     Image(systemName: source.module.sourceImage)
                         .font(Typeface.callout)
                         .foregroundStyle(isGone ? theme.textSecondary.color : theme.accent.color)
+                        .fixedIcon()
                         .frame(width: Space.s6)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
@@ -72,21 +70,17 @@ struct SourceCard: View {
                     }
                     Spacer(minLength: Space.s2)
                     if isGone {
-                        Button("Remove") { Task { await model.removeSource(of: task.id) } }
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
+                        HeaderPill("Remove") { Task { await model.removeSource(of: task.id) } }
                             .accessibilityLabel("Remove the link")
                     } else {
-                        Button("Open") { Task { await model.openSource(of: task) } }
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
+                        HeaderPill("Open") { Task { await model.openSource(of: task) } }
                             .accessibilityLabel("Open in \(source.module.sourceName)")
                     }
                 }
             }
-            .padding(Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .padding(.top, Space.s1)
+            .padding(.bottom, Space.s2)
             .opacity(isGone ? 0.75 : 1)
         }
     }
@@ -114,38 +108,28 @@ struct WaitingScreen: View {
     @Binding var openTask: UUID?
 
     var body: some View {
-        let theme = Theme.current
         let list = model.waitingList
         VStack(spacing: 0) {
-            HStack(spacing: Space.s3) {
-                HeaderButton("Back", systemImage: "chevron.left", action: onBack)
-                Spacer(minLength: 0)
-            }
-            .frame(minHeight: Metric.headerButton)
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
+            ModuleHeader("Waiting", backTitle: "Back", onBack: onBack)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    ScreenTitle("Waiting", subtitle: "Ticks itself off when someone replies")
                     if list.open.isEmpty, list.doneToday.isEmpty {
-                        Text("Nothing is waiting. In Mail, choose Add as waiting for reply on a message you sent.")
-                            .font(Typeface.callout.weight(.regular))
-                            .foregroundStyle(theme.textSecondary.color)
-                            .padding(.top, Space.s4)
+                        EmptyCard("Nothing is waiting", systemImage: "hourglass")
                     }
                     ForEach(list.open) { task in row(task) }
                     if !list.doneToday.isEmpty {
-                        Text("Done today")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .padding(.top, Space.s3)
-                            .accessibilityAddTraits(.isHeader)
+                        SectionLabel("Done today")
+                            .padding(.top, list.open.isEmpty ? 0 : Space.s3)
                         ForEach(list.doneToday) { task in row(task).opacity(0.6) }
                     }
                 }
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s4)
                 .padding(.bottom, Space.s8)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .edgeSwipeBack(onBack)
@@ -175,17 +159,11 @@ struct LinkedCard: View {
 
     var body: some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Linked")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
+        return GlassGroup {
             VStack(alignment: .leading, spacing: Space.s3) {
+                SectionLabel("Linked")
                 if task.links.isEmpty {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text("No linked items").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                        Text("Connect a message, document or task.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    }
+                    Text("No linked items").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                 } else {
                     ForEach(task.links, id: \.self) { link in row(link) }
                 }
@@ -193,9 +171,9 @@ struct LinkedCard: View {
                     HeaderPill("Add link", systemImage: "plus") { adding = true }
                 }
             }
-            .padding(Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .padding(.top, Space.s1)
+            .padding(.bottom, Space.s2)
         }
         .sheet(isPresented: $adding) {
             if let search = model.linkSearch?() {
@@ -224,6 +202,7 @@ struct LinkedCard: View {
             Image(systemName: link.module.sourceImage)
                 .font(Typeface.callout)
                 .foregroundStyle(gone ? theme.textSecondary.color : theme.accent.color)
+                .fixedIcon()
                 .frame(width: Space.s6)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
@@ -239,13 +218,9 @@ struct LinkedCard: View {
             }
             Spacer(minLength: Space.s2)
             if gone {
-                Button("Remove link") { Task { await model.removeLink(link, from: task.id) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
+                HeaderPill("Remove link") { Task { await model.removeLink(link, from: task.id) } }
             } else {
-                Button("Open") { Task { await model.openLink(link) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
+                HeaderPill("Open") { Task { await model.openLink(link) } }
                     .accessibilityLabel("Open \(link.title) in \(link.module.sourceName)")
             }
         }
@@ -256,3 +231,4 @@ struct LinkedCard: View {
         }
     }
 }
+

@@ -60,7 +60,7 @@ extension GroupsModel {
         guard let group = await current(shown) else {
             throw GroupInviteServiceError.failed("\(shown.name) didn't load just now. Try again in a moment.")
         }
-        guard !stale.contains(group.room), !group.hasUnreadable else {
+        guard !stale.contains(group.room), !group.listingIncomplete else {
             throw GroupInviteServiceError.failed("\(group.name) didn't load just now. Try again in a moment.")
         }
         guard ownRole(in: group)?.manages == true else {
@@ -405,7 +405,7 @@ extension GroupsModel {
 
         guard let ownIdentity = try? await signer.identity() else { return }
         let manageableGroups = groups.filter {
-            ownRole(in: $0)?.manages == true && !stale.contains($0.room) && !$0.hasUnreadable
+            ownRole(in: $0)?.manages == true && !stale.contains($0.room) && !$0.listingIncomplete
         }
 
         for group in manageableGroups {
@@ -435,7 +435,7 @@ extension GroupsModel {
         // Re-read authoritative group history right before acting so stale/demoted state stops immediately.
         guard let latestHistory = try? await rooms.history(of: roomId),
               let latestGroup = readGroup(latestHistory, room: roomId),
-              !latestGroup.hasUnreadable,
+              !latestGroup.listingIncomplete,
               ownRole(in: latestGroup)?.manages == true else {
             return
         }
@@ -629,7 +629,7 @@ extension GroupsModel {
             // Re-check latest local admin authority right before sending the Matrix invite.
             guard let liveHistory = try? await rooms.history(of: group.room),
                   let liveGroup = readGroup(liveHistory, room: group.room),
-                  !liveGroup.hasUnreadable,
+                  !liveGroup.listingIncomplete,
                   ownRole(in: liveGroup)?.manages == true,
                   let creatorHandle = Self.mxidLocalpart(req.creatorMxid),
                   liveGroup.role(of: creatorHandle)?.manages == true else {
@@ -693,7 +693,7 @@ extension GroupsModel {
         group: Group,
         service: any GroupInviteService
     ) async {
-        guard unchecked(in: group).isEmpty, !group.hasUnreadable else { return }
+        guard unchecked(in: group).isEmpty, !group.listingIncomplete else { return }
         guard await rooms.isRoomEncrypted(group.room) else { return }
 
         let targetLevel = GroupRole.member.rawValue

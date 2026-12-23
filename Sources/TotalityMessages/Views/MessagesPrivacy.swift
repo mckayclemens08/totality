@@ -12,9 +12,6 @@ struct MessagePrivacyView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Who can message me")
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textSecondary.color)
                     VStack(spacing: Space.s3) {
                         ForEach(MessageReach.allCases) { choice in
                             ReachChoice(choice: choice, isOn: model.reach == choice) {
@@ -36,13 +33,7 @@ struct MessagePrivacyView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Privacy")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader("Who can message me", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await model.loadPrivacy() }
@@ -105,17 +96,12 @@ struct MessageRequestRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            HStack(spacing: Space.s5) {
-                Button("Accept") { Task { await model.accept(request) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                Button("Delete") { Task { await model.decline(request) } }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
+            HStack(spacing: Space.s2) {
+                HeaderPill("Accept", isProminent: true) { Task { await model.accept(request) } }
+                HeaderPill("Delete") { Task { await model.decline(request) } }
             }
-            .buttonStyle(.plain)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
     }
@@ -133,41 +119,33 @@ struct RequestOffer: View {
                 Text("@\(username) hasn't let you message them yet. Send a request, and you can chat once they accept.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
-                HStack(spacing: Space.s5) {
+                HStack(spacing: Space.s2) {
                     if sending {
                         ProgressView()
                     } else {
-                        Button("Send request") {
+                        HeaderPill("Send request", isProminent: true) {
                             sending = true
                             Task {
                                 await model.sendRequest()
                                 sending = false
                             }
                         }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
                     }
-                    Button("Not now") { model.needsRequest = nil }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
+                    HeaderPill("Not now") { model.needsRequest = nil }
                 }
-                .buttonStyle(.plain)
             }
-            .padding(Space.s3)
+            .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
         } else if let username = model.sentRequestTo {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+            HStack(spacing: Space.s3) {
                 Text("Request sent. When @\(username) accepts, the chat opens here for you both.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: 0)
-                Button("OK") { model.sentRequestTo = nil }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
+                HeaderPill("OK") { model.sentRequestTo = nil }
             }
-            .padding(Space.s3)
+            .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
         }

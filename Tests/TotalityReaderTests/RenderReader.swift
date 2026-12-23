@@ -73,7 +73,7 @@ import TotalityUI
                     systemImage: "exclamationmark.triangle", title: "The writing page didn't start",
                     detail: "The writing page couldn't be shut off from the internet, so it didn't open."
                 )
-                WritingFormatBar(controller: WritingEditorController())
+                WritingFormatBar(controller: WritingEditorController(), onCommands: {})
             }
             .padding(.top, Space.s4)
             try write(writing, name: "writing-states-\(label).png", to: directory)
@@ -85,7 +85,7 @@ import TotalityUI
             let tools = VStack(alignment: .leading, spacing: Space.s4) {
                 WritingFindBar(controller: WritingEditorController(), onClose: {})
                 WritingCountsLine(stats: counts, docTarget: 80_000, goals: goals)
-                WritingOutline(headings: [], onJump: { _ in }, onFold: { _ in })
+                WritingOutline(headings: [], onJump: { _ in }, onFold: { _ in }, onClose: {})
                     .frame(height: 260)
             }
             .padding(.top, Space.s4)

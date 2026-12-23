@@ -36,6 +36,8 @@ public final class AccountModel {
     /// Runs just before signing out, while the session can still reach the server: this phone stops
     /// being registered for the account's pushes.
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
+    @ObservationIgnored public var signOutFailed: (@MainActor () -> Void)?
+    @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor () async -> Bool)?
     public private(set) var isWorking = false
     /// False after sign-in if this device could not be added. Signing in still counts.
     public private(set) var deviceRegistered = false
@@ -177,10 +179,13 @@ public final class AccountModel {
     }
 
     public func signOut() async {
-        await willSignOut?()
-        await sync?.stopForSignOut()
+        guard !isWorking else { return }
+        var signedOut = false
         await run {
+            await willSignOut?()
+            await sync?.stopForSignOut()
             let result = try await service.signOut()
+            signedOut = true
             rememberSignedInHere(false)
             phase = .signedOut
             deviceRegistered = false
@@ -190,7 +195,11 @@ public final class AccountModel {
                 notice = "You're signed out on this device, but the server couldn't be reached to end the session."
             }
         }
-        await backup?.accountSignedOut()
+        if signedOut {
+            await backup?.accountSignedOut()
+        } else {
+            signOutFailed?()
+        }
         sync?.resume()
     }
 
@@ -218,13 +227,21 @@ public final class AccountModel {
         }
         var succeeded = false
         await run {
+            // my_browsers only lists live sessions. Snapshot before Supabase revokes them.
+            let list = signOutOthers ? await browsers?.load() : nil
             try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers)
-            if signOutOthers, let browsers, case .loaded(let list) = browsers.phase {
-                for browser in list { await browsers.remove(browser) }
+            if signOutOthers, await finishOtherSignOuts(list) == false {
+                throw AccountError.passwordChangedSignOutFailed
             }
             succeeded = true
         }
         return succeeded
+    }
+
+    private func finishOtherSignOuts(_ list: [WebBrowser]?) async -> Bool {
+        let removed = await browsers?.removeAll(list ?? [])
+        let revoked = await revokeOtherMatrixSessions?()
+        return list != nil && removed == true && revoked == true
     }
 
     /// Decision B9: signs out every other device without signing out this phone.
@@ -232,11 +249,12 @@ public final class AccountModel {
     public func signOutOtherDevices() async -> Bool {
         var succeeded = false
         await run {
+            let list = await browsers?.load()
             try await service.signOutOtherDevices()
-            if let browsers, case .loaded(let list) = browsers.phase {
-                for browser in list { await browsers.remove(browser) }
+            succeeded = await finishOtherSignOuts(list)
+            if !succeeded {
+                notice = "Other account sessions ended, but some browser or Messages sign-outs couldn’t be confirmed. Try again."
             }
-            succeeded = true
         }
         return succeeded
     }

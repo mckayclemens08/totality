@@ -15,6 +15,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let lastMessage: String?
     public let lastActivity: Date?
     public let unread: Int
+    /// How many of the unread messages @mention you, counted on this phone.
+    public let mentions: Int
     /// A small group rather than a chat with one person.
     public let isGroup: Bool
     /// Where a group's photo is kept on the server. Group photos aren't end-to-end encrypted.
@@ -28,14 +30,22 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let isChannel: Bool
     /// Latest open-once status in the chat, so the Chats list can show its mark and label.
     public let lastOnce: LastOncePreview?
+    /// Nobody else is in it any more. Only used to choose between two chats with the same person. It's never
+    /// shown, because that would tell you what they did.
+    public let isEmptied: Bool
+    /// A chat of two that someone else was added to. It never stands for the person it was with.
+    public let isCrowded: Bool
 
     public init(
         id: String, title: String, isRequest: Bool = false, from: String? = nil,
         lastMessage: String? = nil, lastActivity: Date? = nil, unread: Int = 0, isGroup: Bool = false,
         photo: String? = nil, otherPerson: String? = nil, lastSender: String? = nil, isChannel: Bool = false,
-        lastOnce: LastOncePreview? = nil
+        lastOnce: LastOncePreview? = nil, mentions: Int = 0, isEmptied: Bool = false, isCrowded: Bool = false
     ) {
+        self.isEmptied = isEmptied
+        self.isCrowded = isCrowded
         self.isChannel = isChannel
+        self.mentions = mentions
         self.id = id
         self.lastSender = lastSender
         self.otherPerson = otherPerson
@@ -59,7 +69,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         ChatSummary(
             id: id, title: title, isRequest: isRequest, from: from, lastMessage: lastMessage,
             lastActivity: lastActivity, unread: unread, isGroup: isGroup, photo: photo,
-            otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel, lastOnce: lastOnce
+            otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel, lastOnce: lastOnce,
+            mentions: mentions, isEmptied: isEmptied, isCrowded: isCrowded
         )
     }
 
@@ -110,6 +121,9 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public enum OnceNoticeKind: Sendable, Equatable {
         case screenshot
         case saved(media: ViewOnce.MediaKind, targetSender: String)
+        /// Stands in for everything sent before this person joined. Those keys were never theirs, so the
+        /// messages won't open later either.
+        case beforeYouJoined
     }
 
     public enum Kind: Sendable, Equatable {
@@ -120,7 +134,7 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         case video(seconds: Double?)
         /// Removed by its sender. Only the fact that something was there remains.
         case deleted
-        /// Quiet status line in the chat for open-once screenshots or saving in chat.
+        /// Quiet status line in the chat: an open-once screenshot, saving in chat, or where your history starts.
         case onceNotice(OnceNoticeKind)
     }
 
@@ -376,6 +390,8 @@ public protocol MessagesService: AnyObject, Sendable {
     func observeChats(_ onChange: @escaping @Sendable ([ChatSummary]) -> Void) async throws
     func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void)
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void)
+    /// Says which app-owned room (a group, a shared list or doc) just got something from someone else.
+    func observeSharedRoomPosts(_ onPost: @escaping @Sendable (String) -> Void)
     func accept(_ chat: String) async throws
     func decline(_ chat: String) async throws
     /// Declines the request and ignores its sender, so nothing more arrives from them.
@@ -416,6 +432,7 @@ public protocol MessagesService: AnyObject, Sendable {
 public extension MessagesService {
     var composerStore: ComposerStore? { nil }
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
+    func observeSharedRoomPosts(_ onPost: @escaping @Sendable (String) -> Void) {}
     func wakeSync() async {}
     func pauseSync() async {}
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {}
@@ -473,6 +490,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     var otherPerson: String? { get }
     /// People in a one-to-one chat who aren't you or the person it's with. Anything sent reaches them too.
     var extraPeople: [String] { get }
+    /// False when the list of who's in a one-to-one chat couldn't be read, so `extraPeople` says nothing.
+    var knowsPeople: Bool { get }
     var isGroup: Bool { get }
     /// The chat's disappearing setting, now and whenever someone changes it.
     /// A group's name and photo. Matrix keeps both outside the encryption, which the screens say.
@@ -515,6 +534,7 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    var knowsPeople: Bool { true }
     var composerStore: ComposerStore? { nil }
     func downloadFile(_ message: String) async throws -> Data { throw MessagesError.offline }
     func upload(_ attachment: ComposerUpload, replyingTo: String?,
@@ -622,6 +642,9 @@ public enum LockedMessage {
             : "It will open once the sender's device shares the key, usually when they're next online."
     }
 
+    /// In place of everything sent before you were in the room.
+    public static let beforeYouJoined = "Messages from before you joined can't be opened"
+
     /// Restoring only helps your own messages, and only once a backup exists to restore from.
     public static func offersRestore(isOwn: Bool, keys: MessageKeys) -> Bool {
         isOwn && keys == .canRestore
@@ -634,11 +657,21 @@ public enum LockedMessage {
 public typealias MessagesConnector = @Sendable (_ account: String) async throws -> any MessagesService
 
 /// Read receipts and typing are on by default (owner, 2026-11-05), with one switch to stop sending yours.
+/// Each person on a device has their own, by their Matrix ID. One who hasn't chosen yet keeps what the device
+/// had from before they were apart.
 public enum MessagesPreferences {
     public static let shareReadAndTypingKey = "messages.shareReadAndTyping"
 
-    public static func shareReadAndTyping(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.object(forKey: shareReadAndTypingKey) as? Bool ?? true
+    public static func shareReadAndTyping(_ defaults: UserDefaults = .standard, user: String?) -> Bool {
+        value(shareReadAndTypingKey, defaults, user) as? Bool ?? true
+    }
+
+    static func setShareReadAndTyping(_ on: Bool, _ defaults: UserDefaults, user: String) {
+        defaults.set(on, forKey: shareReadAndTypingKey + "." + user)
+    }
+
+    private static func value(_ key: String, _ defaults: UserDefaults, _ user: String?) -> Any? {
+        user.flatMap { defaults.object(forKey: key + "." + $0) } ?? defaults.object(forKey: key)
     }
 }
 
@@ -646,8 +679,35 @@ extension MessagesPreferences {
     public static let newChatsDisappearKey = "messages.newChatsDisappear"
 
     /// What a chat you start gets for its timer. Off unless you pick one.
-    public static func newChatsDisappear(_ defaults: UserDefaults = .standard) -> Disappearing {
-        defaults.string(forKey: newChatsDisappearKey).flatMap(Disappearing.init(rawValue:)) ?? .off
+    public static func newChatsDisappear(_ defaults: UserDefaults = .standard, user: String?) -> Disappearing {
+        (value(newChatsDisappearKey, defaults, user) as? String).flatMap(Disappearing.init(rawValue:)) ?? .off
+    }
+
+    static func setNewChatsDisappear(_ setting: Disappearing, _ defaults: UserDefaults, user: String) {
+        defaults.set(setting.rawValue, forKey: newChatsDisappearKey + "." + user)
+    }
+}
+
+/// How far someone had read a chat when they last left it, for messages that go after viewing. Two people on
+/// one device can be in the same chat, so it's kept for each.
+public enum ViewedMark {
+    static func key(room: String, user: String?) -> String {
+        "messages.viewedUpTo." + (user.map { $0 + "." } ?? "") + room
+    }
+
+    public static func read(room: String, user: String?, _ defaults: UserDefaults = .standard) -> Date? {
+        let key = key(room: room, user: user)
+        // A mark from before they were apart goes to the first person to open the chat, and to nobody after.
+        let old = Self.key(room: room, user: nil)
+        if user != nil, let legacy = defaults.object(forKey: old) {
+            if defaults.object(forKey: key) == nil { defaults.set(legacy, forKey: key) }
+            defaults.removeObject(forKey: old)
+        }
+        return defaults.object(forKey: key) as? Date
+    }
+
+    static func save(_ date: Date, room: String, user: String?, _ defaults: UserDefaults) {
+        defaults.set(date, forKey: key(room: room, user: user))
     }
 }
 
@@ -1023,6 +1083,18 @@ public enum GroupName {
 public enum DirectChatRule {
     public static func isJustTheTwoOfYou(members: [String], own: String, other: String) -> Bool {
         Set(members) == [own, other] && members.count == 2
+    }
+
+    /// Of two chats with the same person, whether the first is the one to open: one with messages over an
+    /// empty one, then the most recently used.
+    public static func prefers(_ one: (hasMessages: Bool, used: Date), over other: (hasMessages: Bool, used: Date)) -> Bool {
+        one.hasMessages == other.hasMessages ? one.used > other.used : one.hasMessages
+    }
+
+    /// The person a one-to-one chat is with, out of everyone who was ever in it, when there's just one.
+    public static func onlyOther(in everyone: [String], own: String) -> String? {
+        let others = Set(everyone).subtracting([own])
+        return others.count == 1 ? others.first : nil
     }
 
     /// Anyone in a one-to-one chat besides you and the person it's with.

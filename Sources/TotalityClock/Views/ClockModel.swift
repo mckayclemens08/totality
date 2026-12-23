@@ -93,8 +93,18 @@ public final class ClockModel {
 
     private(set) var focus: FocusLog
     private(set) var focusNotificationIssue: String?
+    /// When the focus session running now ends. Breaks and paused sessions don't count.
+    public var focusingUntil: Date? {
+        guard focus.session.phase == .focus, focus.session.status == .running, let end = focus.session.endsAt, end > now else { return nil }
+        return end
+    }
     @ObservationIgnored private var focusNotificationTask: Task<Void, Never>?
     private static let focusKey = "clock.focus"
+    /// Sets a focus session's two notifications.
+    @ObservationIgnored var placeFocusAlerts: @Sendable (FocusSession, @Sendable () -> Date) async throws -> Void
+    @ObservationIgnored private let defaults: UserDefaults
+    /// The account left, so nothing more is set or saved from here.
+    @ObservationIgnored private var hasLeft = false
 
     @ObservationIgnored private let book: ClockBook?
     @ObservationIgnored let scheduler: any AlarmScheduling
@@ -104,14 +114,19 @@ public final class ClockModel {
 
     public init(
         book: ClockBook?, scheduler: any AlarmScheduling = SystemAlarms.make(), sounds: ClockSounds = ClockSounds(),
-        calendar: Calendar = .autoupdatingCurrent, now: @escaping @Sendable () -> Date = Date.init
+        calendar: Calendar = .autoupdatingCurrent, owner: String? = nil, defaults: UserDefaults = .standard,
+        now: @escaping @Sendable () -> Date = Date.init
     ) {
         self.book = book
         self.scheduler = scheduler
         self.sounds = sounds
         self.calendar = calendar
         clock = now
-        focus = UserDefaults.standard.data(forKey: Self.focusKey)
+        self.defaults = defaults
+        placeFocusAlerts = { session, now in
+            try await NotificationAlarms(owner: owner).replaceFocusNotifications(for: session, now: now)
+        }
+        focus = defaults.data(forKey: Self.focusKey)
             .flatMap { try? PropertyListDecoder().decode(FocusLog.self, from: $0) } ?? FocusLog()
     }
 
@@ -128,23 +143,52 @@ public final class ClockModel {
             return
         }
         do {
-            let stored = try await book.loadItems()
-            items = stored ?? ClockItems.starting(at: now)
-            if stored == nil { items = try await book.save(items) }
-            device = try await book.loadDevice() ?? ClockDevice()
+            var stored = try await book.loadItems()
+            if stored == nil, !hasLeft { stored = try await book.save(ClockItems.starting(at: now)) }
+            let saved = try await book.loadDevice()
+            // The account can leave while its records are being read.
+            guard !hasLeft else { return }
+            items = stored ?? ClockItems()
+            device = saved ?? ClockDevice()
             phase = .ready
         } catch {
-            phase = .failed
+            if !hasLeft { phase = .failed }
             return
         }
         access = await scheduler.access()
         await dropFinishedTimers()
+        guard !hasLeft else { return }
+        // Only this account's alarms may ring. A timer that was cancelled when it signed out starts again.
+        let set = await scheduler.keepOnly(Set(device.alarms.map(\.id) + device.timers.map(\.id) + [device.sleep.wakeAlarm.id]))
         await scheduleAll()
+        guard access == .allowed else { return }
+        for timer in activeTimers(at: now) where !timer.isPaused && !set.contains(timer.id) { await run(timer) }
+        if focus.session.status == .running, let end = focus.session.endsAt, end > now { setFocusAlerts(for: focus.session) }
+    }
+
+    /// The account signed out, or another took its place. Its alarms, timers, bedtime and focus stop ringing
+    /// here, and nothing of it stays in memory. `load()` sets them again when it signs back in.
+    public func stopForAccountChange() async {
+        hasLeft = true
+        let alerts = focusNotificationTask
+        focusNotificationTask = nil
+        alerts?.cancel()
+        await alerts?.value
+        await scheduler.cancelEverything()
+        phase = .loading
+        items = ClockItems()
+        device = ClockDevice()
+        focus = FocusLog()
+        failed = []
+        notice = nil
+        requestedRow = nil
+        requestedTab = nil
+        focusNotificationIssue = nil
     }
 
     /// Another device's cities, presets or stopwatch may have come in through sync.
     public func reload() async {
-        guard let book, phase == .ready, let stored = try? await book.loadItems() else { return }
+        guard let book, phase == .ready, let stored = try? await book.loadItems(), !hasLeft else { return }
         let merged = ClockItems.merged(stored, items)
         if merged != items { items = merged }
     }
@@ -174,17 +218,21 @@ public final class ClockModel {
         let changed = FocusLog.apply(action, to: &updated, at: now)
         keepFocus(updated)
         guard changed, focus == updated else { return }
+        setFocusAlerts(for: updated.session)
+    }
 
+    private func setFocusAlerts(for session: FocusSession) {
+        guard !hasLeft else { return }
         focusNotificationIssue = nil
         let previous = focusNotificationTask
         previous?.cancel()
-        let session = updated.session
         let clock = self.clock
+        let place = placeFocusAlerts
         focusNotificationTask = Task { [weak self] in
             await previous?.value
             guard !Task.isCancelled else { return }
             do {
-                try await NotificationAlarms().replaceFocusNotifications(for: session, now: clock)
+                try await place(session, clock)
             } catch {
                 if !Task.isCancelled, self?.focus.session == session {
                     self?.focusNotificationIssue = "Focus alerts couldn't be set. Check notification settings."
@@ -194,17 +242,17 @@ public final class ClockModel {
     }
 
     private func keepFocus(_ updated: FocusLog) {
-        guard updated != focus else { return }
+        guard !hasLeft, updated != focus else { return }
         guard let data = try? PropertyListEncoder().encode(updated) else {
             notice = "Your focus progress couldn't be saved on this device."
             return
         }
-        UserDefaults.standard.set(data, forKey: Self.focusKey)
+        defaults.set(data, forKey: Self.focusKey)
         focus = updated
     }
 
     private func scheduleAll() async {
-        guard access == .allowed else { return }
+        guard access == .allowed, !hasLeft else { return }
         for alarm in device.alarms { await place(alarm) }
         await placeSleep()
     }
@@ -297,6 +345,7 @@ public final class ClockModel {
     }
 
     private func place(_ alarm: ClockAlarm) async {
+        guard !hasLeft else { return }
         guard alarmsAllowed() else {
             await scheduler.cancelAlarm(alarm.id)
             failed.remove(alarm.id)
@@ -304,6 +353,8 @@ public final class ClockModel {
         }
         do {
             try await scheduler.schedule(alarm, sound: sounds.file(for: alarm.sound, own: device.sounds))
+            // The account left while iOS was setting it.
+            guard !hasLeft else { return await scheduler.cancelAlarm(alarm.id) }
             failed.remove(alarm.id)
         } catch {
             if alarm.isOn { failed.insert(alarm.id) } else { failed.remove(alarm.id) }
@@ -325,6 +376,7 @@ public final class ClockModel {
     }
 
     private func placeSleep() async {
+        guard !hasLeft else { return }
         let wake = device.sleep.wakeAlarm
         if device.sleep.isOn {
             await place(wake)
@@ -333,6 +385,7 @@ public final class ClockModel {
             failed.remove(wake.id)
         }
         await scheduler.bedtimeReminder(device.sleep.isOn ? device.sleep : nil)
+        if hasLeft { await scheduler.bedtimeReminder(nil) }
     }
 
     // MARK: Timers
@@ -394,6 +447,7 @@ public final class ClockModel {
     }
 
     private func run(_ timer: RunningTimer) async {
+        guard !hasLeft else { return }
         guard timersAllowed() else {
             await scheduler.cancelTimer(timer.id)
             failed.remove(timer.id)
@@ -401,6 +455,7 @@ public final class ClockModel {
         }
         do {
             try await scheduler.start(timer, sound: sounds.file(for: timer.sound, own: device.sounds), at: now)
+            guard !hasLeft else { return await scheduler.cancelTimer(timer.id) }
             failed.remove(timer.id)
         } catch {
             failed.insert(timer.id)
@@ -493,12 +548,12 @@ public final class ClockModel {
     // MARK: Keeping
 
     private func keepItems() async {
-        guard let book else { return }
+        guard let book, !hasLeft else { return }
         do { items = try await book.save(items) } catch { notice = "This change couldn't be saved on this iPhone." }
     }
 
     private func keepDevice() async {
-        guard let book else { return }
+        guard let book, !hasLeft else { return }
         device.updatedAt = now
         do { try await book.save(device) } catch { notice = "This change couldn't be saved on this iPhone." }
     }

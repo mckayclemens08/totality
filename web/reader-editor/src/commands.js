@@ -157,3 +157,11 @@ export function formatState(state) {
   if (link) result.link = link.url;
   return result;
 }
+
+/// Where the cursor goes for a tap at `pos`: the nearer edge of the word there, as iOS does. Null for no place.
+export function tapped(state, pos) {
+  if (pos === null) return null;
+  const word = state.wordAt(pos);
+  if (!word) return pos;
+  return pos - word.from < word.to - pos ? word.from : word.to;
+}

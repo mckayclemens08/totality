@@ -84,6 +84,7 @@ public struct HealthHomeView: View {
                 LoadingCard("Health", status: "Reading Apple Health")
                     .padding(Space.s4)
             }
+            .topScrollFade()
         case .failed:
             ScrollView {
                 ProblemCard(
@@ -95,7 +96,8 @@ public struct HealthHomeView: View {
         case .ready:
             VStack(spacing: 0) {
                 FilterPills(HealthModel.Tab.allCases, selection: $model.tab) { $0.name }
-                    .padding(.horizontal, Space.s2)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s2)
                 ScrollView {
                     Group {
                         switch model.tab {
@@ -124,13 +126,7 @@ public struct HealthHomeView: View {
             if !model.connected { connectCard }
             EatenCard(model: model)
             if !model.settings.goalsSet {
-                Button { showsSettings = true } label: {
-                    Label("These goals are a starting point. Set your own", systemImage: "target")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(SoftPress())
+                HeaderPill("Set your own goals", systemImage: "target", expands: true) { showsSettings = true }
             }
             if let workout = model.activeWorkout {
                 Button { showsWorkout = true } label: {
@@ -160,7 +156,7 @@ public struct HealthHomeView: View {
             Button { viewing = workout } label: {
                 workoutCard(
                     title: workout.title,
-                    detail: "\(workout.startedAt.formatted(.relative(presentation: .named)).capitalizedFirst) · \(HealthClock.minutes(workout.seconds)) · \(model.units.weight(workout.volume)) lifted",
+                    detail: "\(workout.startedAt.ago().capitalizedFirst) · \(HealthClock.minutes(workout.seconds)) · \(model.units.weight(workout.volume)) lifted",
                     records: model.records(in: workout).count
                 )
             }
@@ -174,7 +170,7 @@ public struct HealthHomeView: View {
             Image(systemName: "dumbbell")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textSecondary.color)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
@@ -206,8 +202,8 @@ public struct HealthHomeView: View {
     private var readings: some View {
         let day = model.day
         let units = model.units
-        return Grid(horizontalSpacing: Metric.tileGap, verticalSpacing: Metric.tileGap) {
-            GridRow {
+        return VStack(spacing: Space.s3) {
+            SideBySide {
                 StatTile(
                     "Steps", value: day?.steps.map { $0.formatted() } ?? "–",
                     detail: "goal \(model.goals.steps.formatted())"
@@ -217,7 +213,7 @@ public struct HealthHomeView: View {
                     detail: day?.activeAsOf.map { "\(units.energy.symbol) by \(HealthClock.time($0))" } ?? units.energy.symbol
                 )
             }
-            GridRow {
+            SideBySide {
                 StatTile(
                     "Sleep", value: day?.sleep.map { HealthClock.duration($0.asleep) } ?? "–",
                     detail: day?.sleep.map { "\(HealthClock.time($0.start)) – \(HealthClock.time($0.end))" } ?? "No sleep recorded"
@@ -242,7 +238,7 @@ struct EatenCard: View {
         let goals = model.goals
         let left = model.kilocaloriesLeft
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("EATEN TODAY")
                         .font(Typeface.tileLabel)
@@ -282,7 +278,7 @@ struct MacroColumn: View {
             Text(name)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s1 / 2) {
                 Text("\(Int(eaten.rounded()))")
                     .font(Typeface.headline)
                     .monospacedDigit()

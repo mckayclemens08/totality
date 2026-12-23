@@ -87,7 +87,7 @@ public struct ContactsHomeTile: View {
             .buttonStyle(SoftPress())
         } else {
             VStack(alignment: .leading, spacing: Space.s2) {
-                TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+                TileHeader("People", systemImage: "person.crop.circle")
                 ForEach(people.prefix(2)) { card in
                     Button { open(card) } label: {
                         HStack(spacing: Space.s2) {
@@ -115,7 +115,7 @@ public struct ContactsHomeTile: View {
         let theme = Theme.current
         return Button(action: onOpen) {
             VStack(alignment: .leading, spacing: Space.s1) {
-                TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+                TileHeader("People", systemImage: "person.crop.circle")
                 PersonFace(photo: model.photo(forCaller: call.name), name: call.name, diameter: Space.s7)
                     .padding(.top, Space.s2)
                 Spacer(minLength: 0)
@@ -137,7 +137,7 @@ public struct ContactsHomeTile: View {
     private func mediumCalls(_ call: CallRecord) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+            TileHeader("People", systemImage: "person.crop.circle")
             HStack(alignment: .top, spacing: Space.s2) {
                 ForEach(people) { card in
                     Button { open(card) } label: {
@@ -195,7 +195,7 @@ public struct ContactsHomeTile: View {
     private var medium: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+            TileHeader("People", systemImage: "person.crop.circle")
             HStack(alignment: .top, spacing: Space.s2) {
                 ForEach(people) { card in
                     VStack(spacing: Space.s1) {
@@ -315,9 +315,10 @@ struct SmallAction: View {
             Image(systemName: systemImage)
                 .font(Typeface.micro)
                 .foregroundStyle(Theme.current.accent.color)
+                .fixedIcon()
                 .frame(width: Space.s6, height: Space.s6)
                 .neumorphic(.subtle, in: Circle())
-                .contentShape(Circle())
+                .touchTarget(gap: Space.s1)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)

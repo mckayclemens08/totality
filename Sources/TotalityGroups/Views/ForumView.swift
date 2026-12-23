@@ -13,7 +13,7 @@ struct ForumView: View {
     @State private var opened: Forum.Item?
 
     var body: some View {
-        if !group.channels.contains(where: { $0.kind == .forum }) && !group.hasUnreadable {
+        if !group.channels.contains(where: { $0.kind == .forum }) && !group.listingIncomplete {
             if model.ownRole(in: group) == .owner {
                 HeaderPill("Set up the forum", isProminent: true) { Task { await model.setUpForum(in: group) } }
                     .disabled(model.isWorking)
@@ -35,6 +35,7 @@ struct ForumView: View {
                     LoadingCard("Forum", status: "Opening topics")
                 }
             }
+            .offersAdd("New topic", isShown: (model.ownRole(in: group) ?? .guest) >= .member) { model.makingTopic = true }
             .task(id: model.forumRevision) {
                 do {
                     let result = try await model.forum(in: group)
@@ -116,7 +117,7 @@ struct ForumView: View {
 
     private func metadata(_ topic: Forum.Item, count: Int) -> String {
         let replies = count == 1 ? "1 reply" : "\(count) replies"
-        var details = [topic.author] + topic.tags + [replies, topic.date.formatted(.dateTime.weekday(.abbreviated))]
+        var details = [topic.author] + topic.tags + [replies, ActivitySections.when(topic.date, now: .now)]
         if topic.edited { details.append("Edited") }
         return details.joined(separator: " · ")
     }
@@ -160,19 +161,17 @@ struct ForumEditor: View {
     var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-                Text(heading).font(Typeface.title)
-                Spacer()
+            ModuleHeader(heading, backTitle: "Cancel", onBack: { dismiss() }) {
                 HeaderPill(item == nil ? "Post" : "Save", isProminent: true) { post() }
                     .disabled(posting || !valid)
             }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if !isReply {
                         TextField("", text: $title, prompt: placeholder("Title"))
                             .font(Typeface.headline).raisedField()
-                        Text("TAGS").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+                        SectionLabel("Tags")
                         tagPicker
                     }
                     MentionEditor(text: $text, active: writing) { value in
@@ -187,9 +186,9 @@ struct ForumEditor: View {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         .interactiveDismissDisabled(posting)

@@ -208,7 +208,7 @@ import TotalityCore
         #expect(first == second)
     }
 
-    @Test("Saying it looks right sends the original to Recently Deleted, where it can come back")
+    @Test("Saying it looks right sends the original to Recently deleted, where it can come back")
     func confirming() async throws {
         let vault = try newVault()
         let old = try await oldNote(vault, body: "Literature review", mime: nil)
