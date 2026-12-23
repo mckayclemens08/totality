@@ -116,10 +116,10 @@ public struct AIModelView: View {
         switch model.localModelStatus {
         case .ready:
             if let installed = model.installedModel, installed != model.preferredModel {
-                Text("Ask continues using the installed model while the upgrade downloads. Both downloads stay on this device.")
+                Text("The new model follows requests far better and takes half the space. Your current one is removed once it's here.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                downloadButton("Download 3B upgrade (\(model.preferredModel.sizeLabel))")
+                downloadButton("Download new model (\(model.preferredModel.sizeLabel))")
             } else if model.installedModel == nil {
                 downloadButton("Download local model (\(model.preferredModel.sizeLabel))")
             }

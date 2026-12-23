@@ -143,6 +143,7 @@ import TotalityCore
                 if fails { throw SocialError.signedOut }
                 blocked.insert(name)
             }
+            func extendFromMessages(_ name: String) {}
             func unblock(_ name: String) { blocked.remove(name) }
         }
         let ana = device("ana"), eli = device("eli")

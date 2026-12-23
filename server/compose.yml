@@ -139,6 +139,8 @@ services:
       # Outside sending stays off until both are set in .env.
       MAIL_SEND_URL: ${MAIL_SEND_URL:-}
       MAIL_SEND_SECRET: ${MAIL_SEND_SECRET:-}
+      # Shared with push, so a phone is woken when its mailbox gets mail. 32 characters or more.
+      MAIL_PUSH_SECRET: ${MAIL_PUSH_SECRET:-}
       # Websites that may read a mailbox from a browser (read-only). Exact origins only, no wildcard.
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://app.usetotality.com}
     command: node /app/mail.mjs
@@ -280,6 +282,8 @@ services:
       PUSH_REFUSE_UNSTAMPED: ${PUSH_REFUSE_UNSTAMPED:-}
       # Shared with the alerts service, so only it can send the owner an alert. 32 characters or more.
       ALERT_SECRET: ${ALERT_SECRET:-}
+      # Shared with mail, so only it can say a mailbox got mail. 32 characters or more.
+      MAIL_PUSH_SECRET: ${MAIL_PUSH_SECRET:-}
     command: node /app/push.mjs
     logging:
       driver: none

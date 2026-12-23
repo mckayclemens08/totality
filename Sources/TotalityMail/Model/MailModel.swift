@@ -509,6 +509,27 @@ public final class MailModel {
         await keep(mailbox.settings)
     }
 
+    /// Blocking someone in Social or Messages covers their Totality address here. Unblocking leaves mail that
+    /// already went to Spam where it is.
+    public func setPersonBlocked(_ username: String, _ blocked: Bool) async {
+        await showStored()
+        if phase != .ready { await warmForHome() }
+        guard phase == .ready else { return }
+        let sender = MailAddress(name: "", address: "\(username.lowercased())@usetotality.com")
+        guard mailbox.settings.blockedSenders.contains(sender.key) != blocked else { return }
+        if blocked {
+            let changed = mailbox.marksAfterBlocking(sender)
+            change(changed)
+            mailbox.settings.blockedSenders.insert(sender.key)
+            settingsChanged()
+            await keep(changed)
+        } else {
+            mailbox.settings.blockedSenders.remove(sender.key)
+            settingsChanged()
+        }
+        await keep(mailbox.settings)
+    }
+
     /// Puts back what the action changed, where it's still as the action left it.
     public func undoLast() async {
         guard let undo else { return }

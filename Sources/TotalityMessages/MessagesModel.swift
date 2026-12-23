@@ -324,7 +324,21 @@ public final class MessagesModel {
 
     public func accept(_ request: ChatSummary) async { await act { try await $0.accept(request.id) } }
     public func decline(_ request: ChatSummary) async { await act { try await $0.decline(request.id) } }
-    public func block(_ request: ChatSummary) async { await act { try await $0.block(request.id) } }
+    public func block(_ request: ChatSummary) async {
+        guard let service else { return }
+        // Read before the request goes: only someone newly on the list was blocked by it.
+        let before = Set((try? await service.blocked()) ?? [])
+        await act { try await $0.block(request.id) }
+        guard let after = try? await service.blocked() else { return }
+        for person in after where !before.contains(person) { await extendBlock(person) }
+    }
+
+    /// Social and Mail follow. If they can't be reached, they catch up when the app next connects.
+    private func extendBlock(_ person: String) async {
+        do { try await blockList?.extendFromMessages(MessagesUsername.display(person).lowercased()) } catch {
+            notice = "Blocked. Social isn't connected, so it follows when it is."
+        }
+    }
 
     private enum ChatStart {
         case opened(String)
@@ -545,6 +559,7 @@ public final class MessagesModel {
         do {
             notice = nil
             try await service.block(person: person, leaving: chat)
+            await extendBlock(person)
             return true
         } catch {
             notice = Self.describe(error)

@@ -214,7 +214,9 @@ struct RootView: View {
         messages.blockList = AppBlockList(messages: messages)
         _messages = State(initialValue: messages)
         AppRefresh.shared.afterBackground = { await messages.pauseSync() }
-        _mail = State(initialValue: MailAccountModel { wiring.makeStore(account: $0) })
+        let mail = MailAccountModel { wiring.makeStore(account: $0) }
+        (messages.blockList as? AppBlockList)?.mail = mail
+        _mail = State(initialValue: mail)
     }
 
     private var launchAndSignIn: some View {

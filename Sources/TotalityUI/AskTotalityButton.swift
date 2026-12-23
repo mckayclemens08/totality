@@ -26,7 +26,8 @@ extension EnvironmentValues {
     }
 }
 
-/// Circular raised sparkles button placed in module headers (like an in-module AI quick trigger).
+/// Ask in a module's header. One place everywhere: the first button after the name, or, where the header already
+/// holds two of the module's own buttons, the first line of its menu (`AskTotalityMenuButton`).
 public struct AskTotalityButton: View {
     @Environment(\.askTotality) private var askTotality
     private let context: AIAskContext?

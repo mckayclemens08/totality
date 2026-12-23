@@ -172,6 +172,19 @@ describe('arrivals', () => {
 
   const sealedFiles = async () => (await readdir(folder)).filter((name) => name.endsWith('.sealed'))
 
+  test('push hears which mailbox got mail, never for spam, and never holds the mail up', async () => {
+    const told = []
+    const to = await fresh()
+    const gate = arrivals({ tellPush: async (account) => { told.push(account); throw new Error('push is down') } })
+    assert.equal(await send(gate, to), 201)
+    await gate.telling
+    assert.deepEqual(told, [mailbox])
+    const spam = arrivals({ tellPush: async (account) => told.push(account), checkSpam: async () => ({ score: 20, flagged: true }) })
+    assert.equal(await send(spam, to), 201)
+    await spam.telling
+    assert.equal(told.length, 1)
+  })
+
   test('a message is stored sealed, and the recipient can open it with its spam verdict', async () => {
     const to = await fresh()
     assert.equal(await send(arrivals(), to), 201)

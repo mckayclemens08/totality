@@ -307,6 +307,36 @@ describe("Google's Pub/Sub note", () => {
   })
 })
 
+describe('mail arriving', () => {
+  const SECRET = 'm'.repeat(32)
+  const mckay = '11111111-1111-4111-8111-111111111111'
+
+  test('wakes only that account, with an empty push', async () => {
+    const { gate, sent } = await newGate()
+    gate.mailSecret = SECRET
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: false } })
+    await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(2), sandbox: false } })
+    const account = await gate.store.accountNamed('dana_whitfield')
+    assert.equal((await call(gate, '/push/mail', { token: SECRET, body: { account } })).status, 204)
+    await gate.waking
+    assert.deepEqual(sent.map((s) => s.token), [phone(2)])
+    assert.deepEqual(JSON.parse(sent[0].body), JSON.parse(WAKE))
+  })
+
+  test('needs the mail server\'s secret, and is off without one', async () => {
+    const { gate, sent } = await newGate()
+    assert.equal((await call(gate, '/push/mail', { token: SECRET, body: { account: mckay } })).status, 401)
+    gate.mailSecret = SECRET
+    for (const token of [null, 'token-mckay', 'x'.repeat(32)]) {
+      assert.equal((await call(gate, '/push/mail', { token, body: { account: mckay } })).status, 401)
+    }
+    for (const account of ['dana_whitfield', 5, undefined]) {
+      assert.equal((await call(gate, '/push/mail', { token: SECRET, body: { account } })).status, 400)
+    }
+    assert.equal(sent.length, 0)
+  })
+})
+
 describe('pokes', () => {
   async function pokeGate() {
     let now = Date.now()

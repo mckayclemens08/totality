@@ -60,13 +60,13 @@ public struct LocalOpenModelStore: Sendable {
     private let verifier: GGUFVerifier
     private var usesBackgroundTransfer = false
 
-    public init(directory: URL? = nil, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
-        self.init(directory: directory, physicalMemory: physicalMemory, requirements: [:], downloader: nil)
+    public init(directory: URL? = nil) {
+        self.init(directory: directory, requirements: [:], downloader: nil)
     }
 
-    init(directory: URL?, physicalMemory: UInt64, requirements: [LocalOpenModel: GGUFVerification],
+    init(directory: URL?, requirements: [LocalOpenModel: GGUFVerification],
          downloader: ModelDownloader?) {
-        let preferredModel = LocalOpenModel.preferred(physicalMemory: physicalMemory)
+        let preferredModel = LocalOpenModel.preferred
         self.preferredModel = preferredModel
         self.directory = directory
         self.downloadURL = preferredModel.downloadURL
@@ -74,11 +74,9 @@ public struct LocalOpenModelStore: Sendable {
         self.verifier = GGUFVerifier(requirements: requirements, record: directory?.appendingPathComponent("verified-models.json"))
     }
 
-    public static func live(
-        directory: URL, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
-    ) -> LocalOpenModelStore {
-        let model = LocalOpenModel.preferred(physicalMemory: physicalMemory)
-        var store = LocalOpenModelStore(directory: directory, physicalMemory: physicalMemory, requirements: [:]) { source, destination, onProgress in
+    public static func live(directory: URL) -> LocalOpenModelStore {
+        let model = LocalOpenModel.preferred
+        var store = LocalOpenModelStore(directory: directory, requirements: [:]) { source, destination, onProgress in
             try await GGUFDownloadTransfer.download(
                 from: source,
                 to: destination,
@@ -113,7 +111,7 @@ public struct LocalOpenModelStore: Sendable {
     }
 
     private var candidateModels: [LocalOpenModel] {
-        preferredModel == .qwen3B ? [.qwen3B, .qwen1_5B] : [.qwen1_5B]
+        [.qwen1_5B, .qwen3B]
     }
 
     func verifiedModel(excluding skipped: URL? = nil) async -> VerifiedGGUF? {
@@ -126,20 +124,13 @@ public struct LocalOpenModelStore: Sendable {
         return nil
     }
 
-    /// The model that plans steps: the 1.5B its adapter was trained on when that's on this iPhone, even where the
-    /// larger model answers questions. Held out, the adapter took exact plans from 3% to 92% (2026-12-20).
-    func verifiedPlanner() async -> VerifiedGGUF? {
-        if let url = fileURL(for: .qwen1_5B), let trained = await verifier.verify(url, model: .qwen1_5B) { return trained }
-        return await verifiedModel()
-    }
-
     var installedModel: LocalOpenModel? {
         candidateModels.first { installedURL(for: $0) != nil }
     }
 
     var needsPreferredDownload: Bool { directory != nil && installedURL(for: preferredModel) == nil }
 
-    /// The preferred model, or the existing 1.5B download until the upgrade is installed.
+    /// The preferred model, or an earlier 3B download until it's installed.
     public var readyModelURL: URL? { installedModel.flatMap(fileURL(for:)) }
 
     public func status() -> LocalModelStatus {
@@ -158,6 +149,7 @@ public struct LocalOpenModelStore: Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if await verifier.verify(destination, model: preferredModel) != nil {
             onProgress(1)
+            removeReplacedModel()
             return status()
         }
         try Task.checkCancellation()
@@ -166,7 +158,15 @@ public struct LocalOpenModelStore: Sendable {
         guard await verifier.verify(destination, model: preferredModel) != nil else {
             throw NSError(domain: "TotalityAI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Downloaded model file was incomplete."])
         }
+        removeReplacedModel()
         return status()
+    }
+
+    /// The larger model this one replaced was 2 GB of the iPhone's storage.
+    private func removeReplacedModel() {
+        guard let old = fileURL(for: .qwen3B) else { return }
+        try? FileManager.default.removeItem(at: old)
+        try? FileManager.default.removeItem(at: old.appendingPathExtension("resume"))
     }
 
     public func removeDownloadedModel() throws -> LocalModelStatus {
@@ -301,7 +301,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         }
         if !proposable.isEmpty, AIIntentGuard.looksActionable(question) {
             var steps: [AIPlanStep] = []
-            if !isDirect, let planner = await modelStore.verifiedPlanner() {
+            if !isDirect, let planner = await modelStore.verifiedModel() {
                 try Task.checkCancellation()
                 let output = try? await plan(planner, AIPlanner.systemPrompt(now: now),
                                              AIPlanner.userPrompt(question: question, focused: focusedItem, context: authorizedContext))

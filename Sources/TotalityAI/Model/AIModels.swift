@@ -609,10 +609,9 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
 public enum LocalOpenModel: CaseIterable, Sendable {
     case qwen1_5B, qwen3B
 
-    public static func preferred(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Self {
-        // An 8 GiB device can report less than 8 GiB as physical memory.
-        physicalMemory >= 15 * (1 << 29) ? .qwen3B : .qwen1_5B
-    }
+    /// Every iPhone gets the 1.5B, the one the plan adapter was trained on: with it exact plans went from 3% to
+    /// 92%, which the 3B can't use. The 3B is only what 8 GB iPhones downloaded before 2026-12-23.
+    public static let preferred = Self.qwen1_5B
 
     private var parameterCount: String { self == .qwen3B ? "3B" : "1.5B" }
     public var name: String { "Qwen 2.5 \(parameterCount) Instruct · Q4_K_M" }

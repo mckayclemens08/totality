@@ -656,7 +656,7 @@ struct ChatView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Nothing more from them reaches you, and this chat closes. They aren't told. You can unblock them from Messages' menu.")
+            Text("You stop being friends, this chat closes, and nothing from them reaches you in Social, Messages or Mail. They aren't told. You can unblock them from Messages' menu.")
         }
         .confirmationDialog(
             model.isGroup ? "Leave this group?" : "Leave this chat?",

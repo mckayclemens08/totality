@@ -446,8 +446,8 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, mailSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, mailSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
@@ -460,6 +460,7 @@ export class PushGate {
   async respond({ method, path, headers = {}, body }) {
     if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), matrix: { ...this.matrixStats } }) : empty(405)
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
+    if (path === '/push/mail') return method === 'POST' ? this.mailArrived(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (path === '/push/alert') return method === 'POST' ? this.ownerAlert(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (!ROUTES.includes(path)) return empty(404)
     if (method !== 'POST') return empty(405)
@@ -660,6 +661,17 @@ export class PushGate {
     return await this.wakeDevices(await this.store.devices(account), false, alert) ? json(200, { sent: true }) : empty(503)
   }
 
+  /** The mail server's note that an account's own Totality mailbox got mail. It names only the account, and
+   *  the phone's wake is as empty as every other. Reached inside the server only: the tunnel has no route to it. */
+  async mailArrived(secret, body) {
+    if (!this.mailSecret || !secret || !sameSecret(secret, this.mailSecret)) return empty(401)
+    const request = await jsonBody(body, 256)
+    const account = request?.account
+    if (typeof account !== 'string' || !ID.test(account)) return empty(400)
+    this.waking = this.coalesce(`a:${account}`, () => this.wake([account]))
+    return empty(204)
+  }
+
   /** Wakes every phone of these accounts, and forgets any token Apple says is gone. */
   async wake(accounts) {
     if (!this.apns) return 0
@@ -739,7 +751,8 @@ function liveGate() {
   const nameKey = addressKey && addressKey.length >= 32 ? createHmac('sha256', addressKey).update('push names').digest() : null
   const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
   const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  const mailSecret = process.env.MAIL_PUSH_SECRET && process.env.MAIL_PUSH_SECRET.length >= 32 ? process.env.MAIL_PUSH_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, mailSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

@@ -78,8 +78,8 @@ public struct NewsHomeView: View {
             onBack: { if section == .today { onClose() } else { section = .today } }
         ) {
             if section == .today {
-                HeaderButton("Search", systemImage: "magnifyingglass") { section = .search }
                 AskTotalityButton(context: AIAskContext(module: .news))
+                HeaderButton("Search", systemImage: "magnifyingglass") { section = .search }
                 HeaderMenu("More News options", systemImage: "ellipsis") {
                     Button("Saved", systemImage: "bookmark") { section = .saved }
                     Button("Sections", systemImage: "list.bullet") { section = .following }

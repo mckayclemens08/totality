@@ -310,9 +310,10 @@ struct ReaderFolderView: View {
                     } else { switching = true }
                 }
                 HeaderMenu("More", systemImage: "ellipsis") {
+                    AskTotalityMenuButton(context: AIAskContext(module: .reader))
+                    Divider()
                     Button("Quick switcher", systemImage: "bolt") { switching = true }
                         .keyboardShortcut("p", modifiers: .command)
-                    AskTotalityMenuButton(context: AIAskContext(module: .reader))
                     Divider()
                     sortChoices
                 }
