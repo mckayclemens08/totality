@@ -160,3 +160,33 @@ test("a browser removed on the iPhone signs itself out and clears itself", () =>
   assert.match(main, /await signOutMessages\(\);[^]*await vault\.wipe\(\);[^]*net\.browserForget\(token\); await net\.signOut\(token\);/);
   assert.match(engine, /net\.browserMatrixDevice\(t, device\)/);
 });
+
+test("a private group reply shows its words and keeps Totality's line apart", () => {
+  const body = R.privatePostBody("Access approved", "!crew:x", '{"kind":"docAccessAnswer"}');
+  assert.equal(R.previewText("m.text", body), "Access approved");
+  assert.deepEqual(R.splitPrivatePost(body), { words: "Access approved", group: "!crew:x", post: '{"kind":"docAccessAnswer"}' });
+  for (const plain of ["Hello", "Hello\nTotality/1 is out", "Totality/1 !crew:x {}"]) assert.equal(R.previewText("m.text", plain), plain);
+});
+
+test("something shared from the app reads as what it is, not as its link", () => {
+  const id = "766f878f-7fb1-4d2a-83b2-04c7e7f2cc25";
+  for (const [body, line] of [[`totality://room/doc/${id}?id=!aNS2:x`, "Shared a doc"], [`totality://room/list/${id}?id=!aNS2`, "Shared a list"],
+    [`totality://share/social/post/${id}?by=ana`, "Shared a post"], [`totality://share/calendar/event/${id}`, "Shared an item"], [`totality://share/health/health_item/${id}`, "Shared an item"]]) assert.equal(R.previewText("m.text", body), line);
+  for (const plain of ["totality://room/doc/nope", `see totality://share/social/post/${id}`, `totality://room/note/${id}?id=!a`, `totality://share/unknown/post/${id}`, `totality://share/social/unknown/${id}`]) assert.equal(R.previewText("m.text", plain), plain);
+});
+
+test("the website knows every module and kind the app can share", () => {
+  const swift = readFileSync(new URL("../../../Sources/TotalityCore/Modules/ContentRef.swift", import.meta.url), "utf8");
+  const cases = (name) => {
+    const body = swift.slice(swift.indexOf(`enum ${name}:`)).split("\n}\n")[0];
+    return [...body.matchAll(/^ {4}case (.+)$/gm)].flatMap(([, line]) => line.split(", ").map((c) => c.match(/"(.+)"/)?.[1] ?? c.trim()));
+  };
+  assert.deepEqual(R.SHARED_MODULES, cases("ModuleID"));
+  assert.deepEqual(R.SHARED_KINDS, cases("ContentKind"));
+});
+
+test("a chat's address may name this server or none, and nothing else", () => {
+  assert.ok(R.isRoomID("!abc:usetotality.com"));
+  assert.ok(R.isRoomID("!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz"));
+  for (const bad of ["!abc", "!abc:evil.example", "abc", "!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyzx", "!<script>:usetotality.com"]) assert.ok(!R.isRoomID(bad), bad);
+});

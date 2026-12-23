@@ -1,33 +1,15 @@
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import test from "node:test";
 import { build } from "esbuild";
 
-await build({
-  entryPoints: ["src/bot-protection.ts"],
-  bundle: true,
-  format: "esm",
-  outfile: "dist-test/bot-protection.mjs",
-  platform: "node",
-  logLevel: "silent",
-});
-const { attachTurnstileHeader, isBotProtectionEnabled, isRateLimitedStatus, rateLimitMessage } =
-  await import("../dist-test/bot-protection.mjs");
+const { outputFiles } = await build({ entryPoints: ["src/bot-protection.ts"], bundle: true, format: "esm", write: false });
+const { checkAnswer } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
+const from = "https://invite.usetotality.com";
 
-test("B11 bot protection stays inactive until Cloudflare site key is configured", () => {
-  delete globalThis.__TOTALITY_TURNSTILE_SITE_KEY__;
-  assert.equal(isBotProtectionEnabled(), false);
-  assert.deepEqual(attachTurnstileHeader({ "Content-Type": "application/json" }, "tok-ignored"), { "Content-Type": "application/json" });
-});
-
-test("B11 attaches Turnstile header and recognizes 429 rate limits", () => {
-  globalThis.__TOTALITY_TURNSTILE_SITE_KEY__ = "0x4AAAAAAAexample";
-  assert.equal(isBotProtectionEnabled(), true);
-  assert.deepEqual(
-    attachTurnstileHeader({ Accept: "application/json" }, "tok-123"),
-    { Accept: "application/json", "CF-Turnstile-Response": "tok-123" },
-  );
-  assert.equal(isRateLimitedStatus(429), true);
-  assert.equal(isRateLimitedStatus(200), false);
-  assert.ok(rateLimitMessage("public_form").includes("Wait a moment"));
-  delete globalThis.__TOTALITY_TURNSTILE_SITE_KEY__;
+test("a pass is taken only from the check page, and only when it makes sense", () => {
+  assert.deepEqual(checkAnswer(from, { check: { state: "passed", token: "abc" } }), { state: "passed", token: "abc" });
+  assert.deepEqual(checkAnswer(from, { check: { state: "off", token: "x" } }), { state: "off" });
+  assert.equal(checkAnswer("https://elsewhere.example", { check: { state: "passed", token: "abc" } }), undefined);
+  for (const odd of [null, "passed", {}, { check: null }, { check: { state: "passed" } }, { check: { state: "passed", token: "" } },
+    { check: { state: "passed", token: "x".repeat(3_000) } }, { check: { state: "won" } }]) assert.equal(checkAnswer(from, odd), undefined);
 });

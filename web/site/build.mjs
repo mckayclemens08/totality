@@ -18,7 +18,7 @@ await build({
   outdir: "dist", entryNames: "[name]", legalComments: "none",
   // Messages (and its Matrix SDK) is its own chunk, loaded only when Messages opens. Its crypto WASM is a
   // hashed file from this site; the page compiles it under 'wasm-unsafe-eval' (docs/website-messages-spec.md).
-  splitting: true, chunkNames: "chunks/[name]-[hash]", assetNames: "assets/[name]-[hash]", publicPath: "/", loader: { ".wasm": "file" },
+  splitting: true, chunkNames: "chunks/[name]-[hash]", assetNames: "assets/[name]-[hash]", publicPath: "/", loader: { ".wasm": "file", ".ttf": "file" },
   // Supabase's public URL and publishable key (the same two the iPhone app is built with). Not secrets.
   define: { __SUPABASE_URL__: JSON.stringify(supabaseUrl), __SUPABASE_KEY__: JSON.stringify(process.env.SUPABASE_PUBLISHABLE_KEY ?? ""), __BLOB_URL__: JSON.stringify(blobUrl), __MAIL_URL__: JSON.stringify(mailUrl) },
 });

@@ -82,7 +82,7 @@ export function showCommandBar(ctx: Ctx, modules: Hit[]): void {
     if (!failed) { loaded = result.hits; kept = { userId: ctx.userId, hits: result.hits }; }
     draw();
   };
-  const retry = h("button", { type: "button", class: "quiet small-btn", hidden: true, onclick: () => void load() }, "Retry");
+  const retry = h("button", { type: "button", class: "quiet small-btn", hidden: true, onclick: () => void load() }, "Try again");
 
   field.addEventListener("input", () => { at = 0; draw(); });
   field.addEventListener("keydown", (e) => {

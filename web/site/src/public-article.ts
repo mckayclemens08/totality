@@ -1,4 +1,4 @@
-import { publicArticle } from "./net";
+import { articleCover, publicArticle } from "./net";
 import { h } from "./dom";
 
 const route = /^\/@([a-z0-9_]{1,40})\/(?:[a-z0-9-]+-)?([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
@@ -46,30 +46,55 @@ export function blocks(markdown: string): Node[] {
 export async function showPublicArticle(app: HTMLElement): Promise<boolean> {
   const match = route.exec(location.pathname);
   if (!match) return false;
-  const shell = h("main", { class: "public-article" }, h("a", { href: "/" }, "Totality"));
-  const status = h("p", { role: "status" }, "Loading article…");
-  shell.append(status);
+  const handle = (match[1] ?? "").toLowerCase(), id = (match[2] ?? "").toLowerCase();
+  const shell = h("main", { class: "public-article" });
+  const brand = (): HTMLElement => h("a", { class: "brand", href: "/" }, "Totality");
+  const state = (words: string, action: HTMLElement): void =>
+    shell.replaceChildren(brand(), h("div", { class: "public-article-state", role: "status" }, h("p", {}, words), action));
   app.replaceChildren(shell);
 
-  try {
-    const article = await publicArticle(match[1] ?? "", match[2] ?? "");
-    if (!article) {
-      status.textContent = "This article is unavailable.";
-      return true;
+  const load = async (): Promise<void> => {
+    shell.replaceChildren(brand(), h("div", { class: "public-article-skeleton", role: "status", "aria-label": "Loading article" },
+      ...Array.from({ length: 6 }, () => h("i", {}))));
+    try {
+      const article = await publicArticle(handle, id);
+      if (!article) {
+        document.title = "Totality";
+        state("This article is unavailable.", h("a", { class: "button-link", href: "/" }, "Back to Totality"));
+        return;
+      }
+      document.title = `${article.title} · Totality`;
+      const words = article.body.trim().split(/\s+/).length;
+      const stamp = new Date(article.edited_at ?? article.published_at).toLocaleDateString(undefined, { dateStyle: "medium" });
+      const details = `${article.author || article.handle} · ${Math.max(1, Math.ceil(words / 220))} min read · ${article.edited_at ? "Edited " : ""}${stamp}`;
+      const cover = article.cover_path ? h("div", { class: "public-article-cover" }) : undefined;
+      shell.replaceChildren(
+        brand(),
+        ...cover ? [cover] : [],
+        h("header", {}, h("h1", {}, article.title),
+          article.subtitle ? h("p", { class: "public-article-subtitle" }, article.subtitle) : null,
+          h("p", { class: "public-article-byline" }, details)),
+        h("article", {}, ...blocks(article.body)),
+        h("footer", {},
+          article.tags.length ? h("div", { class: "public-article-tags" }, ...article.tags.map(tag => h("span", {}, `#${tag}`))) : null,
+          h("p", {}, "Public article · not encrypted")),
+      );
+      // The words never wait for the picture, and a picture that won't load leaves no empty box.
+      if (cover) {
+        const picture = await articleCover(handle, id).catch(() => undefined);
+        if (picture) {
+          const address = URL.createObjectURL(picture);
+          const image = h("img", { src: address, alt: "", onload: () => URL.revokeObjectURL(address),
+            onerror: () => { URL.revokeObjectURL(address); cover.remove(); } });
+          cover.append(image);
+        } else {
+          cover.remove();
+        }
+      }
+    } catch {
+      state("Couldn’t load article", h("button", { onclick: () => { void load(); } }, "Try again"));
     }
-    status.remove();
-    document.title = `${article.title} · Totality`;
-    const words = article.body.trim().split(/\s+/).length;
-    const stamp = new Date(article.edited_at ?? article.published_at).toLocaleDateString(undefined, { dateStyle: "medium" });
-    const details = `${article.author || article.handle} · ${Math.max(1, Math.ceil(words / 220))} min read · ${article.edited_at ? "Edited " : ""}${stamp}`;
-    shell.append(
-      h("header", {}, h("h1", {}, article.title), ...article.subtitle ? [h("p", { class: "public-article-subtitle" }, article.subtitle)] : [],
-        h("p", { class: "public-article-byline" }, details)),
-      h("article", {}, ...blocks(article.body)),
-      h("footer", {}, article.tags.length ? article.tags.map(tag => `#${tag}`).join("  ") : "Public article"),
-    );
-  } catch {
-    status.textContent = "The article couldn’t load. Refresh to try again.";
-  }
+  };
+  await load();
   return true;
 }

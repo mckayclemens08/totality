@@ -20,7 +20,7 @@ import { cryptoPrefix, deleteCryptoStore, forgetMatrixSession, generationNow, ke
 import { encryptAttachment, decryptAttachment } from "./attach";
 import {
   DEVICE_NAME, MessagesErrors, RETENTION_EVENT, SHARED_ROOM, disappearingContent, disappearingFrom, displayName, isJustTheTwoOfYou, extraPeople,
-  isOwnMedia, isSharedRoom, LockedMessage, markingSeen, normalizedUsername, previewText, userId as toUserId,
+  isOwnMedia, isSharedRoom, LockedMessage, markingSeen, normalizedUsername, previewText, sharedLine, splitPrivatePost, userId as toUserId,
   type ChatMessage, type Disappearing, type DisappearingState, type Kind, type Reaction,
 } from "./rules";
 
@@ -495,7 +495,17 @@ export class Engine {
     const out: ChatMessage[] = [];
     const ids: string[] = [];
     const replies = new Map<string, number>();
-    for (const ev of events) {
+    const joined = events.reduce((last, ev, index) => ev.getType() === "m.room.member" && ev.getStateKey() === this.me
+      && ev.getContent().membership === "join" && ev.getPrevContent().membership !== "join" ? index : last, -1);
+    for (const [index, ev] of events.entries()) {
+      // Sent before this person was in the room: its key was never theirs, so it isn't "waiting" for one.
+      if (index < joined && ev.isDecryptionFailure() && ev.getSender() !== this.me) {
+        if (!out.some((m) => m.kind.type === "notice")) {
+          out.push({ id: "before-joining", sender: ev.getSender() ?? "", body: LockedMessage.beforeYouJoined, isOwn: false, time: ev.getTs(), state: "sent", decrypted: true, seen: false, kind: { type: "notice" }, reactions: [], replyTo: null, canReply: false });
+          ids.push("before-joining");
+        }
+        continue;
+      }
       const m = this.message(r, ev, reactions);
       if (!m) continue;
       const rel = ev.getType() === "m.room.message" ? (ev.getOriginalContent?.() ?? ev.getContent())["m.relates_to"] : null;
@@ -503,7 +513,7 @@ export class Engine {
       if (thread) replies.set(thread, (replies.get(thread) ?? 0) + 1);
       const change = edited.get(ev.getId() ?? "");
       const isText = m.kind.type === "text" && m.decrypted;
-      out.push({ ...m, thread, ...(change !== undefined && isText ? { body: change, edited: true } : {}), canEdit: m.isOwn && isText && m.state === "sent" });
+      out.push({ ...m, thread, ...(change !== undefined && isText ? { body: change, edited: true } : {}), canEdit: m.isOwn && isText && !(m.kind.type === "text" && m.kind.shared) && m.state === "sent" });
       ids.push(ev.getId() ?? "");
     }
     for (const m of out) m.replies = replies.get(m.id) ?? 0;
@@ -534,11 +544,12 @@ export class Engine {
     let body: string;
     if (c.msgtype === "m.image") { kind = { type: "photo", width: num(c.info?.w), height: num(c.info?.h) }; body = "Photo"; }
     else if (c.msgtype === "m.video") { const ms = num(c.info?.duration); kind = { type: "video", seconds: ms === undefined ? undefined : ms / 1000 }; body = "Video"; }
-    else { const t = previewText(c.msgtype, c.body); if (t === null) return null; kind = { type: "text" }; body = t; }
+    else { const t = previewText(c.msgtype, c.body); if (t === null) return null; kind = typeof c.body === "string" && sharedLine(c.body) ? { type: "text", shared: true } : { type: "text" }; body = t; }
     const mine = reactions.get(ev.getId() ?? "");
     const list: Reaction[] = mine ? [...mine].map(([key, who]) => ({ key, count: who.size, mine: who.has(this.me) })) : [];
     const replyId = c["m.relates_to"]?.["m.in_reply_to"]?.event_id;
-    return { ...base, body, decrypted: true, kind, reactions: list, replyTo: typeof replyId === "string" ? this.replyPreview(room, replyId) : null, canReply: state === "sent" };
+    const hidden: ReturnType<typeof splitPrivatePost> = typeof c.body === "string" ? splitPrivatePost(c.body) : { words: "" };
+    return { ...base, body, ...(hidden.post ? { privatePost: { group: hidden.group!, post: hidden.post } } : {}), decrypted: true, kind, reactions: list, replyTo: typeof replyId === "string" ? this.replyPreview(room, replyId) : null, canReply: state === "sent" };
   }
 
   private replyPreview(room: Room, eventId: string): { sender: string; text: string } {
@@ -597,6 +608,13 @@ export class Engine {
     await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: text, ...relation, ...mentions } as never));
   }
 
+  /** Sends one change to a group document, only into its encrypted room, in the form the iPhone sends it. */
+  async postDoc(roomId: string, body: string): Promise<void> {
+    this.sendable(roomId);
+    if ((this.ownLevel(roomId) ?? 0) < 50) fail("You can't edit this document.");
+    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: GROUP_ROOM.msgtype, body } as never));
+  }
+
   /** Changes one of your own sent text messages. */
   async edit(roomId: string, messageId: string, text: string): Promise<void> {
     const room = this.sendable(roomId);
@@ -627,8 +645,11 @@ export class Engine {
     const mine = users[this.me];
     return this.creators(room).has(this.me) || (typeof mine === "number" && mine >= MANAGE);
   }
-  /** Pin controls and role changes read so far per channel (oldest first), and where the newest page ended. */
-  private pinScans = new Map<string, { events: PinEvent[]; forward: string | null; opening: PinEvent | null }>();
+  /**
+   * Pin controls and role changes read so far per channel (oldest first), and the newest event among what was read.
+   * Not the server's own place marker: asked for the newest page it hands back one that nothing ever comes after.
+   */
+  private pinScans = new Map<string, { events: PinEvent[]; newest: string | null; opening: PinEvent | null }>();
   private pinEvent = async (raw: { event_id?: string; type?: string; sender?: string; content?: Record<string, unknown>; unsigned?: unknown }, mapper: ReturnType<MatrixClient["getEventMapper"]>): Promise<PinEvent | null> => {
     const redacted = !!(raw.unsigned as { redacted_because?: unknown } | undefined)?.redacted_because;
     if (raw.type === "m.room.power_levels" && (raw as { state_key?: string }).state_key === "") {
@@ -653,25 +674,30 @@ export class Engine {
     const room = this.room(roomId);
     if (!room) fail(MessagesErrors.refused);
     const mapper = this.client.getEventMapper();
-    let scan = this.pinScans.get(roomId);
-    if (!scan) {
-      const newestFirst: PinEvent[] = [];
-      const seen = new Set<string>(), tokens = new Set<string>();
-      let from: string | null = null, forward: string | null = null, reachedStart = false;
-      for (let page = 0; page < 40; page++) {
-        const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
-        if (page === 0) forward = res.start ?? null;
-        for (const raw of res.chunk) {
-          if (!raw.event_id || seen.has(raw.event_id)) continue;
-          seen.add(raw.event_id);
-          const ev = await this.pinEvent(raw, mapper);
-          if (ev) newestFirst.push(ev);
-        }
-        if (!res.end || res.chunk.length === 0) { reachedStart = true; break; }
-        if (tokens.has(res.end)) break;
-        tokens.add(res.end);
-        from = res.end;
+    const known = this.pinScans.get(roomId);
+    let scan = known;
+    const newestFirst: PinEvent[] = [];
+    const seen = new Set<string>(), tokens = new Set<string>();
+    let from: string | null = null, newest: string | null = null, reachedStart = false, caughtUp = false;
+    for (let page = 0; page < 40 && !caughtUp; page++) {
+      const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
+      if (page === 0) newest = res.chunk[0]?.event_id ?? null;
+      for (const raw of res.chunk) {
+        if (known?.newest && raw.event_id === known.newest) { caughtUp = true; break; }
+        if (!raw.event_id || seen.has(raw.event_id)) continue;
+        seen.add(raw.event_id);
+        const ev = await this.pinEvent(raw, mapper);
+        if (ev) newestFirst.push(ev);
       }
+      if (caughtUp) break;
+      if (!res.end || res.chunk.length === 0) { reachedStart = true; break; }
+      if (tokens.has(res.end)) break;
+      tokens.add(res.end);
+      from = res.end;
+    }
+    if (known && caughtUp) {
+      scan = { ...known, events: [...known.events, ...newestFirst.reverse()], newest };
+    } else {
       const events = newestFirst.reverse();
       const sawLevels = events.some((e) => e.type === "levels");
       let opening: PinEvent | null = null;
@@ -679,18 +705,7 @@ export class Engine {
         const users = (room!.currentState.getStateEvents("m.room.power_levels", "")?.getContent().users ?? {}) as Record<string, unknown>;
         opening = { type: "levels", levels: Object.fromEntries(Object.entries(users).filter(([, v]) => typeof v === "number")) as Record<string, number> };
       }
-      scan = { events, forward, opening };
-    } else if (scan.forward) {
-      let from: string | null = scan.forward;
-      const tokens = new Set<string>();
-      while (from && !tokens.has(from)) {
-        tokens.add(from);
-        const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Forward));
-        for (const raw of res.chunk) { const ev = await this.pinEvent(raw, mapper); if (ev) scan.events.push(ev); }
-        if (!res.end || res.chunk.length === 0) break;
-        scan.forward = res.end;
-        from = res.end;
-      }
+      scan = { events, newest, opening };
     }
     this.pinScans.set(roomId, scan);
     return pinTargets(scan.opening ? [scan.opening, ...scan.events] : scan.events, this.creators(room!));
