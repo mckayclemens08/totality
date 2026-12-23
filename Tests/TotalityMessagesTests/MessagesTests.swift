@@ -605,6 +605,37 @@ func pinningAndArchiving() {
     #expect(service.actions == ["block !req"])
 }
 
+/// A block made in Messages reaches Social and Mail, whether it was a chat or a request.
+@MainActor
+@Test func aBlockInMessagesReachesTheOtherPlaces() async {
+    final class List: BlockList {
+        var extended: [String] = []
+        var fails = false
+        func names() -> [String] { [] }
+        func block(_ name: String, by account: String) {}
+        func extendFromMessages(_ name: String) throws {
+            if fails { throw MessagesError.failed("offline") }
+            extended.append(name)
+        }
+        func unblock(_ name: String) {}
+    }
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
+        ChatSummary(id: "!dm", title: "mckay_test", lastMessage: "Hi", lastActivity: jan1),
+    ])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    let list = List()
+    model.blockList = list
+    await model.connect()
+    await settle()
+    #expect(await model.block(person: "@mckay_test:usetotality.com", leaving: "!dm"))
+    #expect(list.extended == ["mckay_test"])
+    #expect(model.notice == nil)
+    // Social being out of reach doesn't undo the block, and says so.
+    list.fails = true
+    #expect(await model.block(person: "@ana_ruiz:usetotality.com", leaving: nil))
+    #expect(model.notice != nil)
+}
+
 @MainActor
 @Test func aDifferentSignInGetsADifferentConnection() async {
     let first = FakeService(account: mckay, user: "mckay_clemens", chats: [ChatSummary(id: "!private", title: "ana_ruiz")])

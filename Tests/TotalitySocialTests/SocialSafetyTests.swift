@@ -162,6 +162,18 @@ import TotalityCore
         #expect(ana.notice != nil && ana.blockedAuthors == ["eli"])
     }
 
+    @Test func aBlockEndsTheFriendshipForGood() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); _ = await eli.setFollowing(true, "ana")
+        await ana.load(); _ = await ana.setFollowing(true, "eli")
+        #expect(world.follows == [["ana", "eli"], ["eli", "ana"]])
+        let profile = try await ana.profile("eli")
+        #expect(await ana.setBlocked(true, profile))
+        #expect(world.follows.isEmpty)
+        #expect(await ana.setBlocked(false, profile))
+        #expect(world.follows.isEmpty, "unblocking doesn't make you friends again")
+    }
+
     @Test func reportingAnEncryptedPostSendsNoPost() async throws {
         let ana = device("ana"), eli = device("eli")
         await eli.load(); _ = await eli.setFollowing(true, "ana")

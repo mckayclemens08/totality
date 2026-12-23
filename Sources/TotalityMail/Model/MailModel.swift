@@ -515,7 +515,7 @@ public final class MailModel {
         await showStored()
         if phase != .ready { await warmForHome() }
         guard phase == .ready else { return }
-        let sender = MailAddress(name: "", address: "\(username.lowercased())@usetotality.com")
+        let sender = MailAddress(name: "", address: MailDomain.address(for: username))
         guard mailbox.settings.blockedSenders.contains(sender.key) != blocked else { return }
         if blocked {
             let changed = mailbox.marksAfterBlocking(sender)
