@@ -26,8 +26,9 @@ public final class GroupsModel {
     public private(set) var failedJoins: Set<SharedRoomInvite> = []
     // A successful Matrix join can precede the keys for the group or its channels.
     // Retrying that step only refreshes history. Never join or decline the room twice.
-    private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole?)] = [:]
-    var pendingChannels: Set<SharedRoomInvite> { Set(partialJoins.values.map { $0.invite }) }
+    private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole?, link: PersistedJoinRequest?)] = [:]
+    /// Groups you have joined whose channels haven't all arrived.
+    public var pendingChannels: Set<SharedRoomInvite> { Set(partialJoins.values.map { $0.invite }) }
     private var pendingOpen: (group: String, channel: String)?
     private(set) var refreshing = false
 
@@ -596,7 +597,7 @@ public final class GroupsModel {
             // refresh both showed the invitation. Preserve its last verified details.
             for invite in failedJoins where partialJoins[invite.room] == nil {
                 if confirmedInvites.contains(invite), rooms.membership(in: invite.room) == .joined {
-                    partialJoins[invite.room] = (invite, inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil))
+                    partialJoins[invite.room] = (invite, inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil), verifiedLinkInvites[invite])
                 }
             }
             partialJoins = partialJoins.filter { room, _ in
@@ -623,7 +624,8 @@ public final class GroupsModel {
             let outstanding = waiting.filter { partialJoins[$0.room] == nil }
             failedJoins.formIntersection(outstanding)
             for partial in partialJoins.values where linkInvites[partial.invite] == nil {
-                roles[partial.invite] = partial.role
+                // Joined by a link: an admin's phone still has to add the channels, so it keeps saying so.
+                if let link = partial.link { linkInvites[partial.invite] = link } else { roles[partial.invite] = partial.role }
             }
             inviteRoles = roles
             confirmedInvites = confirmed.union(partialJoins.values.map(\.invite))
@@ -1769,7 +1771,7 @@ public final class GroupsModel {
                 return
             }
         }
-        partialJoins[invite.room] = (invite, role)
+        partialJoins[invite.room] = (invite, role, verifiedLinkInvites[invite])
         await load()
     }
 
