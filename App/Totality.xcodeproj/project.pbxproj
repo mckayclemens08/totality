@@ -109,6 +109,7 @@
 		C6B000000000000000000001 /* TotalityWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TotalityWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C6B000000000000000000002 /* TotalityWidgets-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "TotalityWidgets-Info.plist"; sourceTree = "<group>"; };
 		C6B000000000000000000003 /* TotalityWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TotalityWidgets.entitlements; sourceTree = "<group>"; };
+		D2E000000000000000000001 /* TotalityLiveTwoUserTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TotalityLiveTwoUserTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -116,6 +117,7 @@
 		B5E000000000000000000004 /* NotificationService */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = NotificationService; sourceTree = "<group>"; };
 		C5A000000000000000000004 /* ShareExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = ShareExtension; sourceTree = "<group>"; };
 		C6B000000000000000000004 /* TotalityWidgets */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = TotalityWidgets; sourceTree = "<group>"; };
+		D2E000000000000000000004 /* TotalityLiveTwoUserTests */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = TotalityLiveTwoUserTests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -178,6 +180,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		D2E000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -188,6 +197,7 @@
 				B5E000000000000000000004 /* NotificationService */,
 				C6B000000000000000000004 /* TotalityWidgets */,
 				C5A000000000000000000004 /* ShareExtension */,
+				D2E000000000000000000004 /* TotalityLiveTwoUserTests */,
 				A1B2C3D40000000000000010 /* Info.plist */,
 				B5E000000000000000000002 /* NotificationService-Info.plist */,
 				B5E000000000000000000003 /* NotificationService.entitlements */,
@@ -208,6 +218,7 @@
 				B5E000000000000000000001 /* NotificationService.appex */,
 				C6B000000000000000000001 /* TotalityWidgets.appex */,
 				C5A000000000000000000001 /* ShareExtension.appex */,
+				D2E000000000000000000001 /* TotalityLiveTwoUserTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -340,6 +351,26 @@
 			productReference = C6B000000000000000000001 /* TotalityWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		D2E000000000000000000008 /* TotalityLiveTwoUserTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D2E000000000000000000009 /* Build configuration list for PBXNativeTarget "TotalityLiveTwoUserTests" */;
+			buildPhases = (
+				D2E000000000000000000006 /* Sources */,
+				D2E000000000000000000005 /* Frameworks */,
+				D2E000000000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				D2E000000000000000000004 /* TotalityLiveTwoUserTests */,
+			);
+			name = TotalityLiveTwoUserTests;
+			productName = TotalityLiveTwoUserTests;
+			productReference = D2E000000000000000000001 /* TotalityLiveTwoUserTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -373,6 +404,7 @@
 				B5E000000000000000000008 /* NotificationService */,
 				C6B000000000000000000008 /* TotalityWidgets */,
 				C5A000000000000000000008 /* ShareExtension */,
+				D2E000000000000000000008 /* TotalityLiveTwoUserTests */,
 			);
 		};
 /* End PBXProject section */
@@ -400,6 +432,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		C6B000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2E000000000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -454,6 +493,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		C6B000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D2E000000000000000000006 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -716,6 +762,44 @@
 			};
 			name = Release;
 		};
+		D2E00000000000000000000A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 27QNV2A3Z7;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = app.totality.ios.livetwouser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Totality;
+				USES_XCTRUNNER = YES;
+			};
+			name = Debug;
+		};
+		D2E00000000000000000000B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 27QNV2A3Z7;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = app.totality.ios.livetwouser;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = Totality;
+				USES_XCTRUNNER = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -760,6 +844,15 @@
 			buildConfigurations = (
 				C6B00000000000000000000A /* Debug */,
 				C6B00000000000000000000B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D2E000000000000000000009 /* Build configuration list for PBXNativeTarget "TotalityLiveTwoUserTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D2E00000000000000000000A /* Debug */,
+				D2E00000000000000000000B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
