@@ -35,7 +35,8 @@ supabase/.temp/
 supabase/.branches/
 
 # Tooling
-node_modules/
+# No slash, so a link to another checkout's copy is ignored too.
+node_modules
 .venv/
 __pycache__/
 App/Local.xcconfig

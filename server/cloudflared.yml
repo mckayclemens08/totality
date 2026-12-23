@@ -15,9 +15,9 @@ ingress:
   - hostname: usetotality.com
     path: ^/\.well-known/matrix/
     service: http://tuwunel:8008
-  # Search, through the gateway. SearXNG itself is never reachable from here.
+  # Search and Health's food lookup, through the gateway. SearXNG itself is never reachable from here.
   - hostname: usetotality.com
-    path: ^/web/(search|image)$
+    path: ^/web/(search|image|food)$
     service: http://gateway:8080
   # Mail from Cloudflare's Worker, which has to present a secret, and a device publishing its key,
   # listing, fetching, deleting, and keeping its own sealed mail, or finding another account's key and
@@ -43,6 +43,10 @@ ingress:
   # removing from its own folder. Health stays private.
   - hostname: usetotality.com
     path: ^/social/(media|stories)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+    service: http://social-media:8080
+  # The cover of a public article, for its web page. The server asks the database which file that is.
+  - hostname: usetotality.com
+    path: ^/social/covers/[a-z0-9_]{1,40}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
     service: http://social-media:8080
   # Push: a signed-in phone registering or removing its push token, linking a Gmail address, or poking
   # other accounts awake after a like, comment or follow; and Google's Pub/Sub note that a Gmail inbox

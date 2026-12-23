@@ -4,6 +4,7 @@ import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { mediaAccess } from '../server/social-media/media.mjs'
 import { newDatabase, newUser, as } from './harness.js'
 
 const check = readFileSync(new URL('../scripts/check-schema-invariants.sql', import.meta.url), 'utf8')
@@ -35,6 +36,30 @@ describe('schema', () => {
 
 describe('video posts', () => {
   const postWith = (u, media) => rpc(u, `insert into public.social_posts (body, media) values ('Sunset from the Y trail.', $1) returning id`, [JSON.stringify(media)])
+
+  test('a removed follower loses both post and story file access through the reader policies', async () => {
+    const [maya, jonah] = await three()
+    const photo = file(maya, 'photo'), storyPhoto = shelf(maya, 'photo')
+    await postWith(maya, [photo])
+    await story(maya, { kind: 'photo', media: [storyPhoto] })
+    await rpc(maya, `select public.social_set_settings('anyone', 'anyone', true, false)`)
+    await follow(jonah, maya)
+    const check = mediaAccess('https://example.invalid', '', async url => {
+      const table = url.pathname.split('/').pop()
+      assert.ok(['social_posts', 'social_stories'].includes(table))
+      return Response.json(await rpc(jonah, `select id from public.${table} where owner_id = $1 and media @> $2::jsonb limit 1`,
+        [url.searchParams.get('owner_id').slice(3), url.searchParams.get('media').slice(3)]))
+    })
+    const visible = async expected => {
+      assert.equal(await check('', 'media', maya.id, photo.path.split('/')[1]), expected)
+      assert.equal(await check('', 'stories', maya.id, storyPhoto.path.split('/')[1]), expected)
+    }
+    await visible(false)
+    await rpc(maya, 'select public.social_approve_follower($1)', [jonah.handle])
+    await visible(true)
+    await rpc(maya, 'select public.social_remove_follower($1)', [jonah.handle])
+    await visible(false)
+  })
 
   test('a post can carry one video and its poster', async () => {
     const [maya] = await three()

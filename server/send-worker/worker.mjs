@@ -24,7 +24,29 @@ function sameSecret(given, secret) {
 
 const addresses = (value) => Array.isArray(value) && value.every((address) => typeof address === 'string')
 
+/** What the outside check asks: one page the server itself serves, and Messages through its guard. */
+export const OUTSIDE = ['https://usetotality.com/privacy', 'https://matrix.usetotality.com/_matrix/client/versions']
+
+/** Emails the owner when the whole server can't be reached, which nothing on the server could say. It runs
+ *  once an hour, so an outage brings an hourly email and this has nothing to remember. Off until the
+ *  ALERT_EMAIL secret is set. */
+export async function outsideCheck(env, load = fetch, wait = (ms) => new Promise((done) => setTimeout(done, ms))) {
+  if (!env.ALERT_EMAIL) return false
+  for (let tries = 0; tries < 3; tries += 1) {
+    if (tries) await wait(20_000)
+    const answers = await Promise.all(OUTSIDE.map((url) => load(url, { signal: AbortSignal.timeout(10_000) }).then((reply) => reply.ok, () => false)))
+    if (answers.some(Boolean)) return false
+  }
+  const text = 'Totality\'s server could not be reached from the internet, three times in a row.\n'
+  await env.EMAIL.send({ from: 'security@usetotality.com', to: [env.ALERT_EMAIL], subject: 'Totality: The server is unreachable', text })
+  return true
+}
+
 export default {
+  async scheduled(_event, env) {
+    await outsideCheck(env)
+  },
+
   async fetch(request, env) {
     if (!env.MAIL_SEND_SECRET) return answer(503, { code: 'E_NOT_SET_UP' })
     const authorization = request.headers.get('Authorization') ?? ''

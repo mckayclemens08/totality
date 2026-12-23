@@ -70,3 +70,15 @@ test('the check catches a function anon can call', async () => {
   const problems = (await db.query(check)).rows
   assert.deepEqual(problems, [{ table_name: 'open_rpc', problem: 'anon can execute this function' }])
 })
+
+test('a SELECT policy alone cannot satisfy the mutation rule', async () => {
+  const db = await newDatabase()
+  await db.exec(`create table public.read_only (id uuid);
+    alter table public.read_only enable row level security;
+    create policy read_only_select on public.read_only for select using (false)`)
+  const missing = async () => (await db.query(check)).rows.some(r =>
+    r.table_name === 'read_only' && r.problem === 'missing mutation policy')
+  assert.equal(await missing(), true)
+  await db.exec('create policy remove on public.read_only for delete using (false)')
+  assert.equal(await missing(), false)
+})

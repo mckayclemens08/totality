@@ -5,6 +5,10 @@ compatibility_date = "2026-10-01"
 workers_dev = true
 preview_urls = false
 
+# The outside check that the server is up (decision B8). ALERT_EMAIL is a secret, never in this file.
+[triggers]
+crons = ["0 * * * *"]
+
 # Nothing a message holds may reach a log.
 [observability]
 enabled = false

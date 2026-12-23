@@ -8,7 +8,9 @@
 // and a floor of free disk, so nobody can fill the disk.
 //
 // Every request needs a Totality sign-in, reading included, so a file can't be hotlinked from elsewhere on
-// the web. The account always comes from the sign-in: you can add or remove files only in your own folder,
+// the web. The one exception is the cover of an article that's public right now, which its web page shows to
+// anyone (`/social/covers/<username>/<article>`): the database says which file that is, so no other can be
+// asked for. The account always comes from the sign-in: you can add or remove files only in your own folder,
 // and nothing is ever overwritten. Nothing here logs a request, a path, or a size.
 //
 // Stories are kept on their own shelf, `/social/stories/<account>/<id>`, and every file there is deleted a
@@ -45,6 +47,9 @@ const DAY = 24 * 60 * 60 * 1000
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const TOKEN = /^Bearer ([A-Za-z0-9._-]{1,4096})$/
 const PATH = /^\/social\/(media|stories)\/([^/]+)\/([^/]+)$/
+// A public article's cover, for people reading it signed out. It names the article, never a file.
+const COVER = /^\/social\/covers\/([a-z0-9_]{1,40})\/([^/]+)$/
+const COVERS_REMEMBERED = 500
 
 /** What a post may hold, by the type a device says it's sending: its ending on disk, the type it's served
  *  as, and a check of its first bytes, so a file can't claim to be a photo when it isn't. */
@@ -288,9 +293,11 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
 export class MediaGate {
   /** `store` holds posts' files. `stories`, if given, is the shelf whose files expire. Each has its own cap
    *  and daily count; the disk floor is shared. */
-  constructor({ checkSignIn, store, stories = null, diskFree, cap = ACCOUNT_CAP, daily = DAILY_FILES, floor = DISK_FLOOR,
+  constructor({ checkSignIn, canRead, coverOf = async () => null, clock = Date.now, store, stories = null, diskFree, cap = ACCOUNT_CAP, daily = DAILY_FILES, floor = DISK_FLOOR,
                 storyCap = STORY_CAP, storyDaily = STORY_DAILY }) {
-    Object.assign(this, { checkSignIn, store, diskFree, floor })
+    Object.assign(this, { checkSignIn, canRead, coverOf, clock, store, diskFree, floor })
+    this.allowed = new Map()
+    this.covers = new Map()
     this.shelves = { media: { store, cap, daily } }
     if (stories) this.shelves.stories = { store: stories, cap: storyCap, daily: storyDaily }
     this.working = 0
@@ -300,6 +307,8 @@ export class MediaGate {
    *  the caller is proven. Returns `{ status, headers, body }`, where `body` is a Buffer or a stream. */
   async respond({ method, path, headers = {}, body }) {
     if (path === '/social/media/health') return method === 'GET' ? empty(200) : empty(405)
+    const article = COVER.exec(path)
+    if (article) return ['GET', 'HEAD'].includes(method) ? await this.cover(article[1], article[2]) : empty(405)
     const match = PATH.exec(path)
     if (!match || !ID.test(match[2]) || !ID.test(match[3])) return empty(404)
     const [, shelfName, owner, id] = match
@@ -318,7 +327,7 @@ export class MediaGate {
     if (!account || !ID.test(account.id)) return empty(401)
 
     try {
-      if (method === 'GET' || method === 'HEAD') return await this.read(shelf.store, owner, id)
+      if (method === 'GET' || method === 'HEAD') return await this.read(shelf.store, owner, id, shelfName, account.id, token)
       // Only your own folder can change.
       if (owner !== account.id) return empty(403)
       if (method === 'DELETE') {
@@ -331,9 +340,20 @@ export class MediaGate {
     }
   }
 
-  async read(store, owner, id) {
+  async read(store, owner, id, shelf, reader, token) {
     const found = await store.find(owner, id)
     if (!found || found.expired) return empty(404)
+    // Only the stored octet-stream suffix identifies Matrix ciphertext. Never trust a read header.
+    if (reader !== owner && found.ending !== 'sealed') {
+      const key = `${reader}/${shelf}/${owner}/${id}`
+      if (!(this.allowed.get(key) > this.clock())) {
+        const visible = await this.canRead(token, shelf, owner, id)
+        if (visible === false) return empty(403)
+        if (visible !== true) return empty(503)
+        if (this.allowed.size >= 1000) this.allowed.delete(this.allowed.keys().next().value)
+        this.allowed.set(key, this.clock() + 60_000)
+      }
+    }
     const file = await open(found.path, 'r')
     const { size } = await file.stat()
     return {
@@ -342,10 +362,45 @@ export class MediaGate {
         'Content-Type': SERVED[found.ending],
         'Content-Length': String(size),
         // A finished file never changes. Kept only by the device that asked, never by a shared cache, and a
-        // story's file only for its day.
+        // story's file only for its day. Losing access stops new downloads, not a copy the device already has.
         'Cache-Control': store.lifetime === null ? 'private, max-age=31536000, immutable' : 'private, max-age=86400',
       },
       body: size === 0 ? (await file.close(), Buffer.alloc(0)) : file.createReadStream({ autoClose: true }),
+    }
+  }
+
+  /** An unpublished article's cover stops being served within a minute, here and in a browser's own copy. */
+  async cover(handle, article) {
+    if (!ID.test(article)) return empty(404)
+    const key = `${handle}/${article}`
+    let known = this.covers.get(key)
+    if (!(known?.until > this.clock())) {
+      let path
+      try {
+        path = await this.coverOf(handle, article)
+      } catch {
+        return empty(503)
+      }
+      const parts = typeof path === 'string' ? path.split('/') : []
+      known = { file: parts.length === 2 && parts.every((part) => ID.test(part)) ? parts : null, until: this.clock() + 60_000 }
+      this.covers.delete(key)
+      if (this.covers.size >= COVERS_REMEMBERED) this.covers.delete(this.covers.keys().next().value)
+      this.covers.set(key, known)
+    }
+    if (!known.file) return empty(404)
+    try {
+      const { store } = this.shelves.media
+      const found = await store.find(...known.file)
+      if (!found || found.ending !== 'jpg') return empty(404)
+      const file = await open(found.path, 'r')
+      const { size } = await file.stat()
+      return {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg', 'Content-Length': String(size), 'Cache-Control': 'private, max-age=60' },
+        body: size === 0 ? (await file.close(), Buffer.alloc(0)) : file.createReadStream({ autoClose: true }),
+      }
+    } catch {
+      return empty(503)
     }
   }
 
@@ -378,6 +433,44 @@ function empty(status, headers = {}) {
   return { status, headers, body: Buffer.alloc(0) }
 }
 
+// PostgREST applies the reader's SELECT policies, including story expiry and unpublished articles.
+export function mediaAccess(supabase, publicKey, request = fetch) {
+  return async (token, shelf, owner, id) => {
+    const story = shelf === 'stories'
+    const url = new URL(`${supabase}/rest/v1/${story ? 'social_stories' : 'social_posts'}`)
+    url.search = new URLSearchParams({
+      select: 'id', owner_id: `eq.${owner}`, limit: '1',
+      media: 'cs.' + JSON.stringify([{ path: `${owner}/${id}`, store: story ? 'stories' : 'totality' }]),
+    })
+    const reply = await request(url, {
+      headers: { Authorization: `Bearer ${token}`, apikey: publicKey },
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!reply.ok) throw new Error('media access check failed')
+    const rows = await reply.json()
+    if (!Array.isArray(rows) || rows.length > 1 || (rows.length && !ID.test(rows[0]?.id))) {
+      throw new Error('invalid media access result')
+    }
+    return rows.length === 1
+  }
+}
+
+/** The file at the top of an article anyone may read now, or null. The database decides, asked as a signed-out reader. */
+export function articleCovers(supabase, publicKey, request = fetch) {
+  return async (handle, article) => {
+    const reply = await request(`${supabase}/rest/v1/rpc/public_article`, {
+      method: 'POST',
+      headers: { apikey: publicKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_handle: handle, p_id: article }),
+      signal: AbortSignal.timeout(6000),
+    })
+    if (!reply.ok) throw new Error('cover check failed')
+    const rows = await reply.json()
+    if (!Array.isArray(rows) || rows.length > 1) throw new Error('invalid cover result')
+    return rows[0]?.cover_path ?? null
+  }
+}
+
 function liveGate() {
   const supabase = process.env.SUPABASE_URL.replace(/\/+$/, '')
   const publicKey = process.env.SUPABASE_ANON_KEY
@@ -403,6 +496,8 @@ function liveGate() {
   setInterval(expire, 10 * 60 * 1000).unref()
   return new MediaGate({
     checkSignIn: rememberingSignIns(checkSignIn),
+    canRead: mediaAccess(supabase, publicKey),
+    coverOf: articleCovers(supabase, publicKey),
     store,
     stories,
     diskFree: async () => {

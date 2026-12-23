@@ -7,12 +7,17 @@ with allowlist(name) as (values
 tables as (
   select c.oid, c.relname, c.relrowsecurity
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'public' and c.relkind = 'r'
+  where n.nspname = 'public' and c.relkind in ('r', 'p')
 )
 select relname as table_name, 'RLS is off' as problem from tables where not relrowsecurity
 union all
 select t.relname, 'RLS is on but no policy exists' from tables t
 where not exists (select 1 from pg_policy p where p.polrelid = t.oid)
+union all
+-- Server configuration, audit events and retired names are written only by privileged code.
+select t.relname, 'missing mutation policy' from tables t
+where t.relname not in ('instance_config', 'audit_log', 'retired_handles')
+  and not exists (select 1 from pg_policy p where p.polrelid = t.oid and p.polcmd in ('a', 'w', 'd', '*'))
 union all
 select t.relname, 'missing column: ' || req.col
 from tables t
@@ -39,7 +44,7 @@ union all
 select p.proname, 'anon can execute this function'
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE')
-  -- The only signed-out access: published pages and public form links (owner, 2026-12-17;
-  -- docs/publishing-spec.md). Each returns published fields alone.
-  and p.oid::regprocedure::text not in ('public_page(text)', 'public_form(text)', 'public_form_submit(text,jsonb,text)')
+  -- The only signed-out access: published pages, public form links (owner, 2026-12-17;
+  -- docs/publishing-spec.md) and public articles (2026-12-22). Each returns published fields alone.
+  and p.oid::regprocedure::text not in ('public_article(text,uuid)', 'public_page(text)', 'public_form(text)', 'public_form_submit(text,jsonb,text,text)')
 order by 1, 2;

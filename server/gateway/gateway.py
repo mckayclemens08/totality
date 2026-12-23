@@ -142,7 +142,8 @@ def off_food(product, code=None):
     brands = product.get("brands") or ""
     # The newer search service sends brands as a list; the product API sends one string.
     first = brands[0] if isinstance(brands, list) and brands else brands
-    brand = (first if isinstance(first, str) else "").split(",")[0].strip()
+    # It also puts a language in front of some, as in "xx:Chiquita".
+    brand = re.sub(r"^[a-z]{2}:", "", (first if isinstance(first, str) else "").split(",")[0].strip())
     return {
         "id": f"off.{code}", "name": _name(name), "brand": brand[:100] or None, "per100g": per100g,
         "servings": [serving] if serving else [], "source": "openFoodFacts",

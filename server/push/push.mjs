@@ -250,7 +250,8 @@ export function apnsToken({ key, keyId, teamId, now = Date.now() }) {
 export const WAKE = Buffer.from(JSON.stringify({ aps: { 'content-available': 1 } }))
 
 // The shapes Matrix gives room and event IDs, so nothing else rides along in an alert.
-const ROOM_ID = /^![A-Za-z0-9._=\-\/+]{1,200}:[A-Za-z0-9.\-]{1,100}$/
+// Rooms made since room version 12 are a 43-character hash with no ":server" part.
+const ROOM_ID = /^!(?:[A-Za-z0-9._=\-\/+]{1,200}:[A-Za-z0-9.\-]{1,100}|[A-Za-z0-9_-]{43})$/
 const EVENT_ID = /^\$[A-Za-z0-9._=\-\/+]{1,200}(:[A-Za-z0-9.\-]{1,100})?$/
 
 /** A Messages alert for a phone with the notification extension: generic words, which the phone replaces
@@ -445,8 +446,8 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
@@ -459,6 +460,7 @@ export class PushGate {
   async respond({ method, path, headers = {}, body }) {
     if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), matrix: { ...this.matrixStats } }) : empty(405)
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
+    if (path === '/push/alert') return method === 'POST' ? this.ownerAlert(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (!ROUTES.includes(path)) return empty(404)
     if (method !== 'POST') return empty(405)
     const token = TOKEN.exec(headers.authorization ?? '')?.[1]
@@ -570,7 +572,11 @@ export class PushGate {
           // An old pusher, from before the guard stamped them. Refused after the changeover, so the
           // homeserver drops it and the phone sets a stamped one next time it opens.
           this.matrixStats.unstamped += 1
-          if (this.refuseUnstamped) { rejected.push(token); continue }
+          if (this.refuseUnstamped) {
+            rejected.push(token)
+            this.matrixStats.rejected += 1
+            continue
+          }
         } else if (typeof stamp !== 'string' || !sameSecret(stamp, this.pushGate)) {
           // Not from the homeserver. Nothing wakes, and the answer says nothing about the token.
           this.matrixStats.forged += 1
@@ -639,6 +645,19 @@ export class PushGate {
   wakeAddress(hash) {
     this.waking = this.store.linked(hash).then((accounts) => this.wake(accounts)).catch(() => 0)
     return this.waking
+  }
+
+  /** The alerts service telling the owner that something is wrong (decision B8). The tunnel doesn't carry
+   *  this path, so it's only reachable on this server, and it needs that service's secret as well. */
+  async ownerAlert(secret, body) {
+    if (!this.alertSecret || !secret || !sameSecret(secret, this.alertSecret)) return empty(401)
+    const request = await jsonBody(body, 2_048)
+    const { username, title, body: words } = request ?? {}
+    if (![username, title, words].every((value) => typeof value === 'string' && value)) return empty(400)
+    const account = await this.store.accountNamed(username)
+    if (!account || !this.apns) return empty(503)
+    const alert = Buffer.from(JSON.stringify({ aps: { alert: { title: title.slice(0, 80), body: words.slice(0, 200) }, sound: 'default' } }))
+    return await this.wakeDevices(await this.store.devices(account), false, alert) ? json(200, { sent: true }) : empty(503)
   }
 
   /** Wakes every phone of these accounts, and forgets any token Apple says is gone. */
@@ -719,7 +738,8 @@ function liveGate() {
   // Usernames are hashed with a key made from the address key, when there is one, so they last restarts.
   const nameKey = addressKey && addressKey.length >= 32 ? createHmac('sha256', addressKey).update('push names').digest() : null
   const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

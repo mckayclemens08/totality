@@ -61,7 +61,10 @@ Deno.test("canonical base64url rejects padding, non-canonical bits, and wrong le
   }
 
   assertEquals(decodeCanonicalBase64Url(good + "=", 32), null);
-  assertEquals(decodeCanonicalBase64Url(good.replace(/-/g, "+"), 32), null);
+  // A fixed value that has a "-" in it, since a random one may not.
+  const dashed = encodeBase64Url(new Uint8Array(32).fill(0xfb));
+  assert(dashed.includes("-"));
+  assertEquals(decodeCanonicalBase64Url(dashed.replace(/-/g, "+"), 32), null);
   assertEquals(decodeCanonicalBase64Url(good, 16), null);
   assertEquals(decodeCanonicalBase64Url("", 32), null);
 });
@@ -336,7 +339,7 @@ Deno.test("handler create, lookup, redeem, revoke, claim, complete, status end-t
   const preview = new Uint8Array(24).fill(6);
   const immut: ImmutableLinkFields = {
     linkId,
-    groupRoomId: "!club:usetotality.com",
+    groupRoomId: "!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz", // the form newer rooms have,
     creatorId: creator.id,
     creatorMxid: creator.mxid,
     role: "member",

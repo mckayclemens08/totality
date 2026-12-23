@@ -184,9 +184,11 @@ test('the homepage and privacy policy are fixed pages anyone can read', async ()
   assert.match(policy, /Everyone posts are public/)
   assert.match(policy, /Friends and Close-friends posts, and the likes and comments on them, go through Totality's Matrix server in end-to-end encrypted rooms/)
   assert.match(policy, /Reports are stored readable on the server/)
-  // Nothing is described that the app doesn't do: no calls exist, and no push is sent yet.
-  assert.doesNotMatch(policy, /calls go through/)
-  assert.match(policy, /doesn't send push notifications yet/)
+  // Pushes, published pages and public forms are live, and the policy has to say what each one shares.
+  assert.doesNotMatch(policy, /doesn't send push notifications/)
+  assert.match(policy, /The push never holds the words of a message/)
+  assert.match(policy, /a public copy that isn't encrypted/)
+  assert.match(policy, /without end-to-end encryption until your phone adds them/)
   assert.doesNotMatch(homePage(), /What you keep in Totality is sealed/)
   // Every open question was answered before the page went out.
   assert.doesNotMatch(policy, /\[OWNER/)

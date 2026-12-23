@@ -82,10 +82,50 @@ describe('publishing', () => {
     await q(ana, 'update public.public_forms set accepting = false where form_id = $1', [form])
     assert.equal(await submit(slug, { [id]: 'Rosa' }), 'closed')
     await q(ana, 'update public.public_forms set accepting = true where form_id = $1', [form])
-    for (let i = 0; i < 29; i += 1) await submit(slug, { [id]: `P${i}` })
+    for (let i = 0; i < 29; i += 1) assert.equal(await submitFrom(`192.0.2.${i + 1}`, slug, { [id]: `P${i}` }), 'sent')
     assert.equal(await submit(slug, { [id]: 'Late' }), 'busy', 'at most 30 a minute per form')
     await q(ana, 'delete from public.public_form_responses where form_id = $1', [form])
     assert.equal((await q(ana, 'select count(*)::int as c from public.public_form_responses')).at(0).c, 0)
+  })
+
+  test('typed answers follow the published controls', async () => {
+    const [ana] = await pair()
+    const slug = `typed-${n}/form`
+    const fields = ['select', 'number', 'date', 'checkbox', 'select'].map(kind => ({ ...question(randomUUID()), kind }))
+    fields[0].options = [' Red ', 'Blue']
+    await openForm(ana, slug, fields)
+    const [color, count, day, box, free] = fields.map(f => f.id)
+    for (const [id, value] of [[color, 'Green'], [count, 'NaN'], [count, '1e9999'], [day, '2025-02-29'],
+                               [day, 'today'], [box, 'false'], [box, 'yes']]) {
+      assert.equal(await submit(slug, { [id]: value }), 'invalid', value)
+    }
+    assert.equal(await submit(slug, { [color]: 'Red', [count]: '-.5e+2', [day]: '2024-02-29',
+      [box]: 'true', [free]: 'Other' }), 'sent')
+    assert.equal(await submit(slug, {}), 'sent')
+  })
+
+  test('missing addresses share a per-form limit and submissions lock before counting', async () => {
+    const [ana] = await pair()
+    const slug = `unknown-${n}/form`
+    const field = question(randomUUID())
+    await openForm(ana, slug, [field])
+    await openForm(ana, slug + 'b', [field])
+    for (let i = 0; i < 5; i++) assert.equal(await submit(slug, {}), 'sent')
+    assert.equal(await submit(slug, {}), 'busy')
+    assert.equal(await submit(slug + 'b', {}), 'sent')
+    const { rows } = await db.query("select prosrc from pg_proc where proname = 'public_form_submit'")
+    assert.match(rows[0].prosrc, /from public.public_forms .*for update;[\s\S]*count\(\*\)[\s\S]*insert into public.public_form_responses/i)
+  })
+
+  test('sender hashes require the private installation key', async () => {
+    const [ana] = await pair()
+    const slug = `keyed-${n}/form`
+    const form = await openForm(ana, slug, [question(randomUUID())])
+    assert.equal(await submitFrom('192.0.2.5', slug, {}), 'sent')
+    for (const user of [null, ana]) await assert.rejects(q(user, 'select secret from private.public_form_sender_key'))
+    const { rows } = await db.query(`select sender = extensions.hmac(convert_to(form_id::text || '|192.0.2.5', 'UTF8'),
+      secret, 'sha256') as keyed from private.public_form_senders cross join private.public_form_sender_key where form_id = $1`, [form])
+    assert.deepEqual(rows, [{ keyed: true }])
   })
 
   test('one account can publish at most 100 pages', async () => {
@@ -116,5 +156,42 @@ describe('publishing', () => {
     await q(ana, 'select public.unpublish_page_for_doc($1)', [doc])
     assert.deepEqual(await q(null, 'select * from public.public_page($1)', [`stuck-${n}/page`]), [])
     await assert.rejects(q(null, 'select public.unpublish_page_for_doc($1)', [doc]))
+  })
+})
+
+describe('the bot check on public forms', () => {
+  const pass = () => randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')
+  const add = (value) => db.query('select public.public_form_pass_add($1)', [value])
+  const send = (slug, answers, value) => as(db, null, async (run) =>
+    (await run('select public.public_form_submit($1, $2, $3, $4) as r', [slug, JSON.stringify(answers), '', value]))[0].r)
+
+  test('off, it changes nothing; on, each set of answers needs its own fresh pass', async () => {
+    const [ana] = await pair()
+    const name = randomUUID()
+    const slug = `checked-${n}/sign-up`
+    await openForm(ana, slug, [question(name, true)])
+    assert.equal(await submit(slug, { [name]: 'Eli' }), 'sent')
+    await db.query('update private.public_form_check set needed = true')
+    try {
+      assert.equal(await submit(slug, { [name]: 'Eli' }), 'unchecked')
+      assert.equal(await send(slug, { [name]: 'Eli' }, pass()), 'unchecked', 'a made-up pass')
+      const mine = pass()
+      await add(mine)
+      assert.equal(await send(slug, {}, mine), 'invalid')
+      assert.equal(await send(slug, { [name]: 'Eli' }, mine), 'sent', 'a mistake didn\'t spend it')
+      assert.equal(await send(slug, { [name]: 'Eli' }, mine), 'unchecked', 'it works once')
+      const old = pass()
+      await add(old)
+      await db.query(`update private.public_form_passes set made_at = now() - interval '11 minutes'`)
+      assert.equal(await send(slug, { [name]: 'Eli' }, old), 'unchecked', 'it runs out')
+    } finally {
+      await db.query('update private.public_form_check set needed = false')
+    }
+  })
+
+  test('nobody but the server can make a pass', async () => {
+    const [ana] = await pair()
+    await assert.rejects(q(null, 'select public.public_form_pass_add($1)', [pass()]))
+    await assert.rejects(q(ana, 'select public.public_form_pass_add($1)', [pass()]))
   })
 })
