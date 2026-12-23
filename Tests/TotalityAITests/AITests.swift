@@ -1171,6 +1171,11 @@ struct ModelDownloadHashTests {
         #expect(await store.verifiedModel()?.url == store.modelFileURL)
         #expect(!store.needsPreferredDownload)
         #expect(!FileManager.default.fileExists(atPath: larger.path))
+        // An iPhone that already had both when it updated is tidied when Ask opens.
+        try oldWeights.write(to: larger)
+        await store.tidyReplacedModel()
+        #expect(!FileManager.default.fileExists(atPath: larger.path))
+        #expect(store.readyModelURL == store.modelFileURL)
     }
 
     @Test func inferenceUsesOnlyVerifiedWeightsAndPrefersTheTrainedModel() async throws {

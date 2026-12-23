@@ -162,6 +162,13 @@ public struct LocalOpenModelStore: Sendable {
         return status()
     }
 
+    /// Clears the replaced model from an iPhone that had both before this version.
+    func tidyReplacedModel() async {
+        guard fileURL(for: .qwen3B).map({ FileManager.default.fileExists(atPath: $0.path) }) == true,
+              let preferred = modelFileURL, await verifier.verify(preferred, model: preferredModel) != nil else { return }
+        removeReplacedModel()
+    }
+
     /// The larger model this one replaced was 2 GB of the iPhone's storage.
     private func removeReplacedModel() {
         guard let old = fileURL(for: .qwen3B) else { return }

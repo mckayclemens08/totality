@@ -668,6 +668,11 @@ public struct RestSocialServer: SocialServer {
         }
     }
 
+    /// Works even for someone who blocked you first, whose profile you can't see.
+    public func setBlocked(_ blocked: Bool, username: String) async throws {
+        try await call("social_set_blocked", ["p_handle": username, "p_blocked": blocked])
+    }
+
     public func report(_ username: String, post: UUID?, comment: UUID?, reason: String) async throws {
         try await call("social_report", [
             "p_handle": username, "p_post": post?.uuidString.lowercased() ?? NSNull(),

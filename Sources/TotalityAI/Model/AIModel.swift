@@ -171,6 +171,7 @@ public final class AIModel {
         phase = .ready
         await checkSchedules()
         _ = await modelStore.verifiedModel()
+        await modelStore.tidyReplacedModel()
         if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
     }

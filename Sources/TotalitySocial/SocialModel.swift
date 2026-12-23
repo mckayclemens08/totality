@@ -1202,12 +1202,7 @@ public final class SocialModel {
         guard let id = profile.id else { return false }
         let account = me ?? ""
         do {
-            if blocked {
-                // The friendship ends too, both ways, so unblocking doesn't bring it back. First, because the
-                // server hides them from you once they're blocked.
-                try? await server.setFollowing(false, profile.username)
-                try? await server.removeFollower(profile.username)
-            }
+            // The server ends the friendship too, both ways, so unblocking doesn't bring it back.
             try await server.setBlocked(blocked, id)
             if blocked { blockedAuthors.insert(profile.username.lowercased()) } else { blockedAuthors.remove(profile.username.lowercased()) }
             invalidateSharedAudience()

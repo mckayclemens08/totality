@@ -613,7 +613,8 @@ func pinningAndArchiving() {
         var fails = false
         func names() -> [String] { [] }
         func block(_ name: String, by account: String) {}
-        func extendFromMessages(_ name: String) throws {
+        func extendFromMessages(_ name: String, by account: String) throws {
+            #expect(account == mckay)
             if fails { throw MessagesError.failed("offline") }
             extended.append(name)
         }
@@ -621,6 +622,7 @@ func pinningAndArchiving() {
     }
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
         ChatSummary(id: "!dm", title: "mckay_test", lastMessage: "Hi", lastActivity: jan1),
+        ChatSummary(id: "!req", title: "spammer", isRequest: true, from: "@spammer:usetotality.com"),
     ])
     let model = MessagesModel(account: { mckay }, connector: { _ in service })
     let list = List()
@@ -629,6 +631,8 @@ func pinningAndArchiving() {
     await settle()
     #expect(await model.block(person: "@mckay_test:usetotality.com", leaving: "!dm"))
     #expect(list.extended == ["mckay_test"])
+    await model.block(model.requests[0])
+    #expect(list.extended == ["mckay_test", "spammer"])
     #expect(model.notice == nil)
     // Social being out of reach doesn't undo the block, and says so.
     list.fails = true

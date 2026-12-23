@@ -265,6 +265,32 @@ describe('Social two-user test', () => {
     assert.deepEqual(await rpc(u1, 'select id from public.social_posts where id = $1', [u2post.id]), [])
   })
 
+  test('a block ends the friendship for good', async () => {
+    const [u1, u2] = await pair()
+    await follow(u1, u2); await follow(u2, u1)
+    await block(u1, u2)
+    await rpc(u1, 'select public.social_set_blocked($1, false)', [u2.handle])
+    const { rows } = await db.query('select 1 from public.social_follows where owner_id = any($1)', [[u1.id, u2.id]])
+    assert.deepEqual(rows, [])
+    await follow(u2, u1)
+    assert.equal(Number((await rpc(u1, 'select * from public.social_profile($1)', [u1.handle]))[0].followers), 1)
+  })
+
+  test('you can block someone who blocked you first, by username, and it outlasts theirs', async () => {
+    const [u1, u2] = await pair()
+    await block(u2, u1)
+    assert.deepEqual(await rpc(u1, 'select * from public.social_profile($1)', [u2.handle]), [])
+    await rpc(u1, 'select public.social_set_blocked($1, true)', [u2.handle])
+    await rpc(u1, 'select public.social_set_blocked($1, true)', [u2.handle])
+    await rpc(u2, 'select public.social_set_blocked($1, false)', [u1.handle])
+    assert.deepEqual(await rpc(u2, 'select * from public.social_profile($1)', [u1.handle]), [])
+    const { rows } = await db.query(`select count(*)::int as n from public.contacts where owner_id = $1 and state = 'blocked'`, [u1.id])
+    assert.equal(rows[0].n, 1)
+    // Nothing tells you whether a username exists.
+    assert.deepEqual(await rpc(u1, 'select public.social_set_blocked($1, true)', ['nobody_here_xyz']), await rpc(u1, 'select public.social_set_blocked($1, true)', [u2.handle]))
+    await assert.rejects(as(db, null, (q) => q('select public.social_set_blocked($1, true)', [u2.handle])))
+  })
+
   test('the server never holds a Friends or Close-friends post', async () => {
     const { rows } = await db.query(`select count(*)::int as n from public.social_posts where visibility <> 'public'`)
     assert.equal(rows[0].n, 0)
