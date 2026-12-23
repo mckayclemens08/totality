@@ -7,6 +7,7 @@ import { showCalendar, stopCalendar } from "./calendar/view";
 import { showTasks, stopTasks } from "./tasks/view";
 import { showPhotos, stopPhotos } from "./photos/view";
 import { showMail, stopMail } from "./mail/view";
+import { isRoomID } from "./messages/rules";
 import { showMessages, showGroups, stopMessages, endMessages } from "./messages/view";
 import { showWeather, stopWeather } from "./weather/view";
 import { showClock, stopClock } from "./clock/view";
@@ -84,10 +85,10 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
     if (current === "reader") { void showReader(main, ctx, id && /^[0-9a-f-]{36}$/.test(id) ? id : null); return; }
     if (current === "calendar") { void showCalendar(main, ctx); return; }
     if (current === "mail") { const [, , m = null] = location.hash.split("/"); void showMail(main, ctx, m && /^[0-9a-f-]{36}$/.test(m) ? m : null); return; }
-    if (current === "messages") { let room: string | null = null; try { room = id ? decodeURIComponent(id) : null; } catch { /* ignored */ } void showMessages(main, ctx, room && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(room) ? room : null); return; }
+    if (current === "messages") { let room: string | null = null; try { room = id ? decodeURIComponent(id) : null; } catch { /* ignored */ } void showMessages(main, ctx, room && isRoomID(room) ? room : null); return; }
     if (current === "groups") {
       const [, , g = null, c = null, d = null] = location.hash.split("/");
-      const room = (x: string | null) => { try { const r = x ? decodeURIComponent(x) : null; return r && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(r) ? r : null; } catch { return null; } };
+      const room = (x: string | null) => { try { const r = x ? decodeURIComponent(x) : null; return r && isRoomID(r) ? r : null; } catch { return null; } };
       if (c === "doc") { void showGroups(main, ctx, room(g), null, room(d) ?? ""); return; }
       void showGroups(main, ctx, room(g), room(c)); return;
     }

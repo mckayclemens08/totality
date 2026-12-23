@@ -2,6 +2,7 @@ import "./tokens.css";
 import "./styles.css";
 import { h, svg } from "./dom";
 import { isConfigured } from "./config";
+import { botCheck } from "./bot-protection";
 import { showPublicArticle } from "./public-article";
 import { showPublished } from "./published/pages";
 import * as net from "./net";
@@ -10,6 +11,7 @@ import { IdleLock } from "./idle";
 import { qrElement } from "./qr";
 import { renderShell, teardownShell } from "./shell";
 import { signOutMessages } from "./messages/session";
+import { forgetDatabaseViews } from "./groups/database-view";
 import { newBrowserKeys, openSealed, pairingCode, qrText, unb64, fromHex, PairingFailure } from "./pairing/protocol";
 
 // Signed out → (sign in) → pairing with the iPhone → unlocked. "Locked" is signed in with no key in memory.
@@ -82,13 +84,14 @@ function signInScreen(message = ""): Node {
     if (!isConfigured()) { status.textContent = "This site isn't connected to Totality's servers yet."; return; }
     go.disabled = true; status.textContent = "Signing in…";
     try {
-      session = await net.signIn(user.value, pass.value);
+      const check = await botCheck(form, "account");
+      session = await net.signIn(user.value, pass.value, check);
             pass.value = "";
       startPairing();
     } catch (err) {
       pass.value = "";
       const kind = err instanceof net.NetError ? err.kind : "failed";
-      status.textContent = kind === "wrongPassword" ? "That username and password don't match." : kind === "offline" ? "Couldn't reach Totality. Check your connection." : kind === "rateLimited" ? "Too many tries. Wait a minute and try again." : "Couldn't sign in. Try again.";
+      status.textContent = kind === "wrongPassword" ? "That username and password don't match." : kind === "offline" ? "Couldn't reach Totality. Check your connection." : kind === "rateLimited" ? "Too many tries. Wait a minute and try again." : kind === "notChecked" ? "Couldn’t check that you’re a person. Try again." : "Couldn't sign in. Try again.";
       go.disabled = false;
     }
   });
@@ -201,6 +204,7 @@ async function signOutNow(message = ""): Promise<void> {
   const token = session?.accessToken;
   session = null;
   teardownShell();
+  forgetDatabaseViews();
   await signOutMessages(); // logs this browser's Matrix device out and deletes its keys here
   await vault.wipe();
   if (token) { await net.browserForget(token); await net.signOut(token); }

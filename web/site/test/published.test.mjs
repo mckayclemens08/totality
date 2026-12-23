@@ -30,3 +30,7 @@ test("answers are trimmed, empties dropped, and missing required ones named", ()
 test("every server result has a message", () => {
   for (const r of ["sent", "closed", "busy", "invalid", "other"]) assert.ok(P.submitMessage(r).length > 5);
 });
+
+test("closed links use the same message before and after submission", () => {
+  assert.equal(P.submitMessage("closed"), "This form is closed");
+});

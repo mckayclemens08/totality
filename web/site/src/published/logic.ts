@@ -38,8 +38,9 @@ export function answers(qs: PublicQuestion[], raw: Record<string, string | boole
 export function submitMessage(result: string): string {
   switch (result) {
     case "sent": return "Thanks. Your answers were sent.";
-    case "closed": return "This form isn’t taking answers right now.";
+    case "closed": return "This form is closed";
     case "busy": return "This form is busy. Try again in a minute.";
+    case "unchecked": return "We couldn’t check that you’re a person. Try again.";
     default: return "Some answers don’t fit this form. Check them and try again.";
   }
 }

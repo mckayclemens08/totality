@@ -46,3 +46,14 @@ test('apple-app-site-association maps /g to 27QNV2A3Z7.app.totality.ios', () => 
   assert.deepEqual(details[0].appIDs, ['27QNV2A3Z7.app.totality.ios']);
   assert.deepEqual(details[0].components, [{ '/': '/g' }]);
 });
+
+test('the bot check page runs only its own script and Cloudflare Turnstile, and only the website may frame it', () => {
+  const rules = headers.slice(headers.indexOf('/check*'));
+  const csp = rules.match(/ Content-Security-Policy:\s*(.+)/)[1];
+  assert.match(csp, /script-src 'self' https:\/\/challenges\.cloudflare\.com;/);
+  assert.match(csp, /frame-ancestors https:\/\/app\.usetotality\.com;/);
+  assert.doesNotMatch(csp, /unsafe|\*/);
+  const script = read('check.js');
+  assert.match(script, /postMessage\(\{ check: message \}, PARENT\)/, 'a pass goes only to the website');
+  assert.doesNotMatch(script, /console\.|localStorage|cookie|fetch\(/);
+});

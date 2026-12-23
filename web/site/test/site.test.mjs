@@ -22,7 +22,7 @@ test("everything loads from our own domain, with integrity", () => {
     const body = readFileSync(`dist/${f}`, "utf8");
     const own = (process.env.SUPABASE_URL ?? "").replace(/^https?:\/\//, "");
     // matrix.to/# is a link prefix inside the Matrix SDK, never fetched (connect-src would refuse it anyway).
-    const allowed = ["www\\.w3\\.org", "usetotality\\.com/(blobs|mail)/", "matrix\\.usetotality\\.com", "matrix\\.to/#",
+    const allowed = ["www\\.w3\\.org", "usetotality\\.com/(blobs|mail)/", "invite\\.usetotality\\.com", "matrix\\.usetotality\\.com", "matrix\\.to/#",
       // Weather's forecast, and the credit link Open-Meteo's licence asks for (issue 203).
       "(api\\.)?open-meteo\\.com\\b"].concat(own ? [own.replace(/\./g, "\\.")] : []).join("|");
     const hit = body.match(new RegExp("https?://(?!" + allowed + ")[a-z0-9][^\"'`\\s)]{0,60}"));
@@ -41,11 +41,13 @@ test("CSP is strict", () => {
   assert.equal(csp.match(/script-src[^;]*/)[0], "script-src 'self' 'wasm-unsafe-eval'", "script stays strict");
   assert.match(csp, /style-src 'self' 'unsafe-inline';/, "inline styles only, for mail frames (owner, 2026-11-18)");
   // The page may talk to its own domain, the account server (when built with one) and the blob store. Nothing else.
-  const hosts = [...csp.matchAll(/https?:\/\/[^\s;]+/g)].map((m) => m[0]);
+  const hosts = [...csp.replace(/frame-src[^;]*/, "").matchAll(/https?:\/\/[^\s;]+/g)].map((m) => m[0]);
   assert.deepEqual(hosts.filter((h) => h !== "https://usetotality.com" && h !== "https://matrix.usetotality.com" && h !== "https://api.open-meteo.com"), process.env.SUPABASE_URL ? [process.env.SUPABASE_URL] : []);
   assert.ok(hosts.includes("https://matrix.usetotality.com"), "Messages talks to the Matrix server");
   assert.ok(hosts.includes("https://api.open-meteo.com"), "Weather fetches its forecast straight from Open-Meteo (issue 203)");
-  assert.doesNotMatch(csp.replace(/connect-src[^;]*/, ""), /https?:/, "only connect-src names another host");
+  // The bot check is a page on another address, in a frame, so its script never runs here (decision B11).
+  assert.match(csp, /frame-src https:\/\/invite\.usetotality\.com;/);
+  assert.doesNotMatch(csp.replace(/(connect|frame)-src[^;]*/g, ""), /https?:/, "no other rule names another host");
 });
 
 test("security headers are present", () => {
@@ -67,7 +69,7 @@ test("the password only goes to net.signIn, and nothing is logged or stored by i
   const main = readFileSync("src/main.ts", "utf8");
   const uses = (main.match(/pass\.value(?! = "")/g) ?? []);
   assert.equal(uses.length, 1, "the password field is read once, and the rest only clear it");
-  assert.match(main, /net\.signIn\(user\.value, pass\.value\)/);
+  assert.match(main, /net\.signIn\(user\.value, pass\.value, check\)/);
   // localStorage holds the theme name and, in Messages, two per-browser choices the iPhone keeps in its
   // settings: whether to share read receipts, and how far each chat had been read. Never content or keys.
   for (const f of files) {
@@ -98,7 +100,9 @@ test("blob: is allowed for images only, and every blob URL is tracked and revoke
   assert.equal((csp.match(/blob:/g) ?? []).length, 2, "images, and Messages' videos");
   const files = readdirSync("src", { recursive: true }).filter((f) => /\.ts$/.test(f));
   const makers = files.filter((f) => /createObjectURL/.test(readFileSync(`src/${f}`, "utf8")));
-  assert.deepEqual(makers.map((f) => f.replaceAll("\\", "/")).sort(), ["messages/media.ts", "photos/view.ts"]);
+  assert.deepEqual(makers.map((f) => f.replaceAll("\\", "/")).sort(), ["messages/media.ts", "photos/view.ts", "public-article.ts"]);
+  const article = readFileSync("src/public-article.ts", "utf8");
+  assert.match(article, /onload: \(\) => URL\.revokeObjectURL\(address\)/);
   const src = readFileSync("src/photos/view.ts", "utf8");
   assert.match(src, /urls\.add\(url\)/);
   assert.match(src, /revokeObjectURL/);

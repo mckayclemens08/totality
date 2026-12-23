@@ -143,3 +143,67 @@ test("locked links and pending requests stay out of Docs navigation", () => {
   assert.deepEqual(rows.filter(D.listedDoc), [rows[1], rows[3]]);
   assert.deepEqual([rows[0], rows[2]].filter(D.listedDoc), []);
 });
+
+test("restricted links send only a private view request to the current owner", async () => {
+  const group = { room: "!crew:x", members: [{ username: "ana", role: "owner" }, { username: "mia", role: "member" }],
+    docs: [{ room: "!doc:x", restricted: true }] };
+  const sent = [];
+  const messages = {
+    startChat: async name => { assert.equal(name, "ana"); return "!dm:x"; },
+    send: async (...args) => sent.push(args),
+  };
+  await D.sendAccessRequest(messages, group, "!doc:x", "mia", () => group);
+  assert.equal(sent[0][0], "!dm:x");
+  const prefix = "Access request\nTotality/1 !crew:x ";
+  assert.ok(sent[0][1].startsWith(prefix));
+  const body = JSON.parse(sent[0][1].slice(prefix.length));
+  assert.deepEqual(body, JSON.parse(D.requestBody("!doc:x", body.id)));
+  await assert.rejects(D.sendAccessRequest(messages, group, "!doc:x", "mia", () => null));
+  assert.equal(sent.length, 1);
+});
+
+// The app's SharedDocTests has the same cases: both must give the same words.
+test("two changes to one paragraph both stay", () => {
+  for (const [base, mine, theirs, together] of [
+    ["Bring the stove and two gas cans", "Bring the stove and two gas cans and matches", " for shade Bring the stove and two gas cans", " for shade Bring the stove and two gas cans and matches"],
+    ["a b c", "a b c d", "a b c e", "a b c d e"],
+    ["a b c", "a X c", "a b c d", "a X c d"],
+    ["one", "one two", "ONE", "ONE two"],
+    ["one", "uno", "ein", "ein"],
+    ["a b c", "a c", "a b c d", "a c d"],
+    ["", "mine", "theirs", "mine theirs"],
+    ["café at ten", "café at nine", "the café at ten", "the café at nine"],
+    ["red car", "blue car", "red", "blue"],
+    ["red car", "red", "blue car", "blue"],
+    ["a", "a b c", "a b", "a b c"],
+    ["one two", "ONE two", "two", "ONE two"],
+    ["a b c", "a b X c", "a c", "a X c"],
+    ["a", "a \u00e9", "a e\u0301", "a \u00e9 e\u0301"],
+    ["red blue", "red green blue", "red green black", "red green black"],
+    ["red blue", "red green black", "red green blue", "red green black"],
+    ["red blue", "red blue green", "red black green", "red black green"],
+    ["red blue", "red light green blue", "red green black", "red light green black"],
+    // Different words taken away by each: both are gone.
+    ["a b c d", "a c d", "a b d", "a d"],
+    ["a b c", "a c", "a b", "a "],
+    ["a b c d", "a d", "a b d", "a d"],
+    ["red blue", "red green blue", "red green", "red green"],
+    ["red", "red green", "green", "green"],
+    ["red blue", "red big green blue", "red green", "red big green"],
+  ]) assert.equal(D.mergeWords(base, mine, theirs), together);
+  const long = Array.from({ length: 1500 }, (_, i) => `w${i}`).join(" ");
+  assert.equal(D.mergeWords(long, `First ${long}`, `${long} last`), `First ${long} last`);
+  // Changed at both ends by one, and in the middle by the other.
+  const w = long.split(" "), ends = ["First", ...w.slice(1, -1), "last"].join(" "), middle = long.replace(` ${w[700]} `, " middle "), both = ends.replace(` ${w[700]} `, " middle ");
+  assert.equal(D.mergeWords(long, ends, middle), both);
+  assert.equal(D.mergeWords(long, middle, ends), both);
+  // One word over and over: nothing to split it at.
+  const xs = (changes) => Array.from({ length: 501 }, (_, i) => changes[i] ?? "x").join(" ");
+  assert.equal(D.mergeWords(xs({}), xs({ 0: "A", 500: "B" }), xs({ 250: "C" })), xs({ 0: "A", 250: "C", 500: "B" }));
+  const DOC_ID = "11111111-1111-4111-8111-111111111111", id = "22222222-2222-4222-8222-222222222222";
+  const post = (sender, kind, more) => ({ type: "post", sender, body: JSON.stringify({ v: 1, kind, docID: DOC_ID, ...more }) });
+  const block = (text, rev, was) => ({ id, order: 1, text, rev, deleted: false, was });
+  const r = D.readerDoc([{ type: "roles", levels: { ana: 100, ben: 50 } }, post("ana", "doc", { title: "T", titleRev: 1, blocks: [block("Bring rope", 1)] }),
+    post("ana", "blocks", { blocks: [block("Bring rope and tape", 2, "Bring rope")] }), post("ben", "blocks", { blocks: [block("Please Bring rope", 2, "Bring rope")] })]);
+  assert.deepEqual(r.blocks.map((b) => [b.text, "was" in b]), [["Please Bring rope and tape", false]]);
+});

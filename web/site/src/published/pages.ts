@@ -1,3 +1,4 @@
+import { botCheck } from "../bot-protection";
 import { h } from "../dom";
 import { publicForm, publicPage, submitPublicForm } from "../net";
 import { blocks } from "../public-article";
@@ -59,7 +60,7 @@ async function form(shell: HTMLElement, status: HTMLElement, slug: string): Prom
   status.remove();
   const qs = questions(found.questions);
   const header = h("header", {}, h("h1", {}, found.title), h("p", { class: "public-article-byline" }, `${found.group_name} · Shared by @${found.handle}`));
-  if (!found.accepting) { shell.append(header, h("p", {}, submitMessage("closed"))); return; }
+  if (!found.accepting) { shell.append(h("section", { class: "card public-article-state" }, h("h1", {}, submitMessage("closed")))); return; }
   // A field people never see; bots that fill it are dropped quietly.
   const trap = h("input", { name: "website", tabindex: "-1", autocomplete: "off", "aria-hidden": "true", class: "public-form-trap" }) as HTMLInputElement;
   const result = h("p", { role: "status" });
@@ -79,7 +80,8 @@ async function form(shell: HTMLElement, status: HTMLElement, slug: string): Prom
     send.disabled = true;
     result.textContent = "Sending…";
     try {
-      const outcome = await submitPublicForm(slug, built.answers, trap.value);
+      const check = await botCheck(formEl, "form");
+      const outcome = await submitPublicForm(slug, built.answers, trap.value, check);
       result.textContent = submitMessage(outcome);
       if (outcome === "sent") formEl.replaceChildren(result);
     } catch {

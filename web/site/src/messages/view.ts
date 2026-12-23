@@ -5,7 +5,8 @@ import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
 import { handle as handleOf, ownerOf, type Group, type Doc } from "../groups/rules";
-import { accessLabel, docRoomState, docTitle, listedDoc, ownAccess, ownRequests, readDatabase, readList, readerDoc, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
+import { databasePanel } from "../groups/database-view";
+import { accessLabel, docRoomState, docTitle, listedDoc, ownAccess, ownRequests, sendAccessRequest, readDatabase, readList, readerDoc, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
@@ -401,6 +402,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   };
 
   const bubble = (m: ChatMessage, group: boolean, lastOwn: boolean) => {
+    if (m.kind.type === "notice") return h("p", { class: "status", "data-id": m.id }, m.body);
     const isSel = selected === m.id;
     const wrap = h("div", { class: "msg" + (m.isOwn ? " own" : "") + (isSel ? " sel" : ""), "data-id": m.id });
     if (group && !m.isOwn) wrap.append(h("span", { class: "msg-who" }, displayName(m.sender)));
@@ -417,7 +419,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     if (m.reactions.length) wrap.append(h("div", { class: "reactions" }, ...m.reactions.map((r) =>
       h("button", { type: "button", class: "reaction" + (r.mine ? " mine" : ""), "aria-label": `${r.key} ${r.count}${r.mine ? ", including you" : ""}`, onclick: () => void act(() => e.toggleReaction(roomId, r.key, m.id)) }, `${r.key} ${r.count}`))));
     if (m.state === "failed") wrap.append(h("div", { class: "row" }, h("span", { class: "msg-meta danger-text" }, "Not sent"),
-      h("button", { type: "button", class: "quiet small-btn", onclick: () => void act(() => e.retry(roomId, m.id)) }, "Retry"),
+      h("button", { type: "button", class: "quiet small-btn", onclick: () => void act(() => e.retry(roomId, m.id)) }, "Try again"),
       h("button", { type: "button", class: "quiet small-btn", onclick: () => void act(() => e.delete(roomId, m.id)) }, "Remove")));
     else if (m.state === "sending") wrap.append(h("span", { class: "msg-meta" }, "Sending…"));
     else if (lastOwn) wrap.append(h("span", { class: "msg-meta" }, m.seen ? "Read" : "Delivered"));
@@ -883,7 +885,11 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     const owner = ownerOf(g);
     const gh = e.groupHistories.get(g.room);
     const people = new Set((gh?.members ?? []).filter((m) => !m.invited).map((m) => m.username.toLowerCase()));
-    const requests = gh ? ownRequests(gh, me, people) : { pending: new Set<string>(), approved: new Set<string>() };
+    const privatePosts = e.chats().filter(c => !c.isRequest && !c.isGroup && c.otherPerson && handleOf(c.otherPerson) === owner)
+      .flatMap(c => e.messages(c.id)).filter(m => m.decrypted && m.state === "sent" && m.privatePost?.group === g.room)
+      .sort((a, b) => a.time - b.time)
+      .map(m => ({ type: "post" as const, sender: handleOf(m.sender) ?? "", body: m.privatePost!.post }));
+    const requests = gh ? ownRequests({ ...gh, events: [...gh.events, ...privatePosts] }, me, people) : { pending: new Set<string>(), approved: new Set<string>() };
     const rows: DocRow[] = [];
     let trouble = false;
     try {
@@ -904,16 +910,16 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
           if (d.restricted && d.room === openDoc) rows.push({ doc: d, kind: d.docKind, status: waiting ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
           continue;
         }
-        let st;
+        let st, whole = true;
         // A doc joined just now that can't be confirmed as this group's is left again.
-        try { st = docRoomState(await e.groupHistory(d.room, true), g, d, owner); } catch { trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
+        try { const h = await e.groupHistory(d.room, true); whole = h.reachedStart; st = docRoomState(h, g, d, owner); } catch { trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
         if (st.binding !== "bound") { if (st.binding === "unknown") trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
         const comments = st.replay.comments.map((c) => ({ author: c.author, text: c.text }));
         if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
         const access = ownAccess(st, e.ownLevel(d.room));
         if (access === "noAccess") continue;
         if (d.docKind === "reader") { const r = readerDoc(st.replay.events); rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
-        else if (d.docKind === "database") { const b = readDatabase(st.replay.events); rows.push({ doc: d, kind: "database", status: "open", title: b.title || "Database", access, database: b, comments }); }
+        else if (d.docKind === "database") { const b = readDatabase(st.replay.events, whole); rows.push({ doc: d, kind: "database", status: "open", title: b.title || "Database", access, database: b, comments }); }
         else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
         if (st.replay.unreadable) trouble = true;
       }
@@ -931,10 +937,20 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     place(); draw(); showDoc();
   };
 
-  const askAccess = async (_row: DocRow) => {
-    // Decision A1 (X3): never post restricted doc access requests to the whole group room.
-    // Requesting on iPhone routes through an encrypted one-to-one Messages chat.
-    draw(); showDoc();
+  const askAccess = async (row: DocRow) => {
+    const g = group();
+    const room = row.doc.room;
+    if (!g || row.status !== "noAccess" || asking.get(room) === "sending") return;
+    asking.set(room, "sending");
+    showDoc();
+    try {
+      await sendAccessRequest(e, g, room, me, () => mine === run ? group() : undefined);
+      row.status = "pending";
+      asking.delete(room);
+    } catch {
+      asking.set(room, "failed");
+    }
+    if (mine === run) { draw(); showDoc(); }
   };
 
   const showDoc = (force = false) => {
@@ -955,7 +971,8 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       const card = row.status === "pending"
         ? h("div", { class: "card empty" }, icon(ICONS.check, 22), h("h2", {}, "Request sent"))
         : h("div", { class: "card empty" }, icon(ICONS.lock, 22), h("h2", {}, "You don't have access"),
-          h("p", { class: "status" }, "Request access on your iPhone to send it privately."));
+          h("button", { type: "button", disabled: asking.get(row.doc.room) === "sending", onclick: () => void askAccess(row) },
+            asking.get(row.doc.room) === "failed" ? "Try again" : asking.get(row.doc.room) === "sending" ? "Sending…" : "Request access"));
       chatPane.replaceChildren(h("div", { class: "chat-head" }, back, h("span", { class: "grow" }, h("div", { class: "chat-head-title" }, "Shared document"), h("div", { class: "chat-head-sub" }, "Private link"))), card);
       return;
     }
@@ -980,16 +997,9 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     else if (row.database) {
       const b = row.database;
       if (!b.complete) content.append(h("p", { class: "status" }, "Waiting for a copy"));
-      else if (!b.rows.length) content.append(h("p", { class: "status" }, "No rows yet"));
-      else {
-        const cell = (p: { id: string; kind: string }, r: { values: Record<string, string> }) => {
-          const v = r.values[p.id] ?? "";
-          return p.kind === "checkbox" ? (v === "true" ? "Yes" : "") : p.kind === "person" && v ? `@${v}` : v;
-        };
-        content.append(h("div", { class: "db-wrap" }, h("table", { class: "db-table" },
-          h("thead", {}, h("tr", {}, ...b.properties.map((p) => h("th", { scope: "col" }, p.name)))),
-          h("tbody", {}, ...b.rows.map((r) => h("tr", {}, ...b.properties.map((p) => h("td", {}, cell(p, r)))))))));
-      }
+      else content.append(databasePanel(b, {
+        room: row.doc.room, canEdit: row.access === "edit", post: (text) => e.postDoc(row.doc.room, text), changed: () => void loadDocs(),
+      }));
     }
     if (row.comments.length) content.append(h("div", { class: "panel-title" }, "Comments"), ...row.comments.map((c) => h("div", { class: "msg" }, h("span", { class: "msg-who" }, c.author === me ? "You" : `@${c.author}`), h("span", { class: "bubble static" }, c.text))));
     chatPane.replaceChildren(head, content);

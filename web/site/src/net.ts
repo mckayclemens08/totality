@@ -5,7 +5,7 @@ import { b64, toHex } from "./pairing/protocol";
 
 export interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; username: string }
 export class NetError extends Error {
-  constructor(readonly kind: "wrongPassword" | "offline" | "rateLimited" | "failed") { super(kind); }
+  constructor(readonly kind: "wrongPassword" | "offline" | "rateLimited" | "notChecked" | "failed") { super(kind); }
 }
 
 const headers = (token?: string): Record<string, string> => ({
@@ -26,11 +26,15 @@ function toSession(body: { access_token: string; refresh_token: string; expires_
   return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: Date.now() + body.expires_in * 1000, userId: body.user.id.toLowerCase(), username: (body.user.email ?? "").replace(config.domain, "") };
 }
 
-export async function signIn(username: string, password: string): Promise<Session> {
+export async function signIn(username: string, password: string, check?: string): Promise<Session> {
   const res = await call("/auth/v1/token?grant_type=password", {
-    method: "POST", headers: headers(), body: JSON.stringify({ email: username.trim().toLowerCase() + config.domain, password }),
+    method: "POST", headers: headers(), body: JSON.stringify({ email: username.trim().toLowerCase() + config.domain, password, ...(check ? { gotrue_meta_security: { captcha_token: check } } : {}) }),
   });
   if (res.status === 429) throw new NetError("rateLimited");
+  if (res.status === 400) {
+    const code = await res.json().then((body: { error_code?: unknown }) => body.error_code, () => undefined);
+    if (code === "captcha_failed") throw new NetError("notChecked");
+  }
   if (res.status === 400 || res.status === 401) throw new NetError("wrongPassword");
   if (!res.ok) throw new NetError("failed");
   return toSession(await res.json());
@@ -357,7 +361,7 @@ interface PublicArticle {
   author: string | null;
   tags: string[];
   published_at: string;
-  edited_at: string | null;
+  edited_at: string | null; cover_path?: string | null
 }
 
 export interface BoardRow { time_id: string; rank: number; handle: string; display_name: string | null; seconds: number; mine: boolean }
@@ -395,6 +399,15 @@ export async function publicArticle(handle: string, id: string): Promise<PublicA
   return rows[0];
 }
 
+/** The picture an article's author put at its top, which the media server hands over only while the article is public. */
+export async function articleCover(handle: string, id: string): Promise<Blob | undefined> {
+  const res = await fetch(new URL(`/social/covers/${encodeURIComponent(handle)}/${encodeURIComponent(id)}`, config.blobUrl), {
+    credentials: "omit", referrerPolicy: "no-referrer", signal: AbortSignal.timeout(20_000),
+  });
+  if (!res.ok || res.headers.get("content-type") !== "image/jpeg") return undefined;
+  return res.blob();
+}
+
 export interface PublicPage { title: string; group_name: string; body: string; published_at: string; updated_at: string; handle: string }
 export interface PublicFormRow { title: string; group_name: string; questions: unknown; accepting: boolean; handle: string }
 
@@ -424,8 +437,19 @@ export async function publicForm(slug: string): Promise<PublicFormRow | undefine
     && typeof row.handle === "string" ? row as PublicFormRow : undefined;
 }
 
-/** Sends answers through a public link: "sent", "closed", "invalid" or "busy". */
-export async function submitPublicForm(slug: string, answers: Record<string, string>, trap: string): Promise<string> {
-  const result = await anonRpc("public_form_submit", { p_slug: slug, p_answers: answers, p_trap: trap });
+/** Swaps the bot check's answer for a single-use pass that lets one set of answers in. */
+async function formPass(check: string): Promise<string | undefined> {
+  const res = await call("/functions/v1/form-check", {
+    method: "POST", headers: { apikey: config.key, "content-type": "application/json" }, body: JSON.stringify({ token: check }),
+  });
+  if (!res.ok) return undefined;
+  const { pass } = await res.json() as { pass?: unknown };
+  return typeof pass === "string" ? pass : undefined;
+}
+
+/** Sends answers through a public link: "sent", "closed", "invalid", "busy" or "unchecked". */
+export async function submitPublicForm(slug: string, answers: Record<string, string>, trap: string, check?: string): Promise<string> {
+  const pass = check ? await formPass(check) : undefined;
+  const result = await anonRpc("public_form_submit", { p_slug: slug, p_answers: answers, p_trap: trap, ...(pass ? { p_pass: pass } : {}) });
   return typeof result === "string" ? result : "invalid";
 }
