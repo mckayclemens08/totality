@@ -202,6 +202,7 @@ describe('contact requests', () => {
     // public accounts only); article_mail reads through social_posts' row-level security; social_unpublish_article
     // touches only the caller's own articles.
     // save_home_layout touches only the caller's own account_home_layouts row via owner_id = auth.uid().
+    // social_set_blocked changes only the caller's own block and returns nothing in every case (social.test.js).
     // Article reads honor blocks or return only already-public content. Post submission is author-scoped.
     // submit_hike_time writes only the caller's own time; hike_board and flag_hike_time hide blocks both ways
     // and show contacts times only to approved followers (hike-boards.test.js).
@@ -219,7 +220,7 @@ describe('contact requests', () => {
                              'social_people', 'social_post', 'social_posts_by', 'social_profile',
                              'social_remove_follower', 'social_report', 'social_repost_stats',
                              'social_reposts_by', 'social_reposts_feed', 'social_saved', 'social_search_people',
-                             'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
+                             'social_set_blocked', 'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
                              'social_unfollow', 'social_unpublish_article', 'social_view_story', 'submit_hike_time',
                              'unpublish_page_for_doc'])
   })
