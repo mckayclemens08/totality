@@ -190,16 +190,18 @@ struct GroupInvitesView: View {
                             let verifiedRole = model.inviteRoles[invite]
                             let partial = model.pendingChannels.contains(invite)
                             let verified = model.confirmedInvites.contains(invite)
+                            // An admin's phone adds a link joiner's channels after they join, so waiting isn't a failure.
+                            let waiting = model.waitsForAdmin(invite)
                             let failed = partial || model.failedJoins.contains(invite) || !verified
                             VStack(alignment: .leading, spacing: Space.s3) {
                                 if let linkInvite {
-                                    Text("You're invited to \(linkInvite.groupName).")
+                                    Text(partial ? "You joined \(linkInvite.groupName)." : "You're invited to \(linkInvite.groupName).")
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
                                     if let sender = invite.inviter {
                                         Text("@\(sender)").font(Typeface.callout)
                                     }
-                                    Text(invite.room).font(Typeface.caption).textSelection(.enabled)
+                                    if !partial { Text(invite.room).font(Typeface.caption).textSelection(.enabled) }
                                 } else if let handle = invite.inviter {
                                     Text("@\(handle) invited you" + (verifiedRole.map { " · \($0.name)" } ?? ""))
                                         .font(Typeface.headline)
@@ -207,6 +209,8 @@ struct GroupInvitesView: View {
                                 }
                                 if model.failedDecline == invite {
                                     StateBanner("Couldn’t decline this invitation.", systemImage: "exclamationmark.circle")
+                                } else if waiting {
+                                    StateBanner("Its channels appear once an admin's phone adds you.", systemImage: "clock")
                                 } else if partial {
                                     StateBanner("Couldn’t finish joining the group and its channels.", systemImage: "exclamationmark.circle")
                                 } else if model.failedJoins.contains(invite), verified {
@@ -218,7 +222,7 @@ struct GroupInvitesView: View {
                                     if !partial {
                                         HeaderPill("Decline") { Task { await model.decline(invite) } }
                                     }
-                                    let acceptLabel = failed ? "Try again" : (linkInvite != nil ? "Join" : "Accept")
+                                    let acceptLabel = waiting ? "Check again" : failed ? "Try again" : (linkInvite != nil ? "Join" : "Accept")
                                     HeaderPill(acceptLabel, isProminent: true) {
                                         Task {
                                             if !verified && !partial {

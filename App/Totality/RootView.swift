@@ -2815,7 +2815,7 @@ struct RootView: View {
         guard let model = groups else { return nil }
         return ChatGroupInvites(
             from: { handle in
-                model.invites.filter { $0.inviter?.lowercased() == handle.lowercased() }.map { invite in
+                model.invites.filter { $0.inviter?.lowercased() == handle.lowercased() && !model.pendingChannels.contains($0) }.map { invite in
                     // The server leaves the role out of most invitations, so a missing one doesn't make it unusable.
                     let role = model.inviteRoles[invite], link = model.verifiedLinkInvites[invite]
                     let usable = model.confirmedInvites.contains(invite)

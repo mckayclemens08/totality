@@ -199,6 +199,47 @@ struct InviteLinkTests {
         #expect(open(flipped, key: preview, b) == nil)
     }
 
+    // MARK: Waiting for the admin's phone
+
+    @Test func joiningByLinkWaitsForTheAdminsPhoneAndKeepsTheGroupsName() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let created = await owner.create(name: "Studio North", template: .family, showStatus: false)
+        let room = try #require(created)
+        let channel = try #require(owner.group(room)?.channels.first { $0.kind == .text })
+        // A link invites to the group alone. The channels come after the join, from an admin's phone.
+        try await rooms.invite("ana", level: 0, to: room)
+
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        model.pendingJoinRequests = [PersistedJoinRequest(
+            id: "request", linkId: "link", groupRoomId: room, code: Data(), authHash: Data(), challenge: "",
+            proofDeadlineSec: 0, status: "invited", receipt: nil, senderMxid: nil, groupInviteEventId: nil,
+            groupName: "Studio North", creatorHandle: "mckay", createdAt: .now, expiresAt: .distantFuture
+        )]
+        await model.load()
+        let invite = try #require(model.invites.first)
+        #expect(model.verifiedLinkInvites[invite]?.groupName == "Studio North")
+
+        await model.accept(invite)
+        #expect(rooms.membership(in: room) == .joined)
+        #expect(model.pendingChannels.contains(invite))
+        #expect(model.verifiedLinkInvites[invite]?.groupName == "Studio North")
+        #expect(!model.failedJoins.contains(invite))
+        #expect(model.waitsForAdmin(invite))
+
+        rooms.me = "mckay"
+        for listed in owner.group(room)?.channels ?? [] where listed.kind != .adminWiki {
+            try await rooms.invite("ana", level: GroupRole.member.rawValue, to: listed.room)
+        }
+        rooms.me = "ana"
+        #expect(!model.waitsForAdmin(invite))
+        await model.load()
+        #expect(model.pendingChannels.isEmpty)
+        #expect(model.invites.isEmpty)
+        #expect(rooms.membership(in: channel.room) == .joined)
+    }
+
     // MARK: Admin processing
 
     @Test func anExpiredOrForgedRequestIsCancelledAndNobodyIsInvited() async throws {
