@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock, pushGate, refuseUnstamped } = {}) {
+async function newGate({ answers, clock, pushGate, refuseUnstamped, alertSecret } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -431,6 +431,8 @@ describe('the Matrix push gateway', () => {
     const late = await matrix(refusing.gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
     assert.deepEqual(JSON.parse(late.body).rejected, [phone(1)])
     assert.equal(refusing.sent.length, 0)
+    const { matrix: counts } = JSON.parse((await refusing.gate.respond({ method: 'GET', path: '/push/health' })).body)
+    assert.deepEqual([counts.unstamped, counts.rejected, counts.woken], [1, 1, 0])
   })
 
   test('keeps nothing from the note', async () => {
@@ -462,6 +464,18 @@ describe('the Matrix push gateway', () => {
     }
     const text = await readFile(join(root, 'push.json'), 'utf8')
     assert.ok(!text.includes('!r:') && !text.includes('$e'))
+  })
+
+  test('a newer room, whose address names no server, gets visible alerts too', async () => {
+    const { gate, sent } = await newGate({ pushGate: secret })
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true, visible: true } })
+    const room = '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz'
+    const body = stampedNote()
+    body.notification.room_id = room
+    await matrix(gate, body)
+    await gate.waking
+    assert.equal(sent[0].headers['apns-push-type'], 'alert')
+    assert.equal(JSON.parse(sent[0].body).room_id, room)
   })
 
   test('visible alerts need the homeserver stamp and are limited per minute', async () => {
@@ -514,5 +528,35 @@ describe("Google's keys", () => {
     now += 61_000
     assert.equal(await keys('g2'), null)
     assert.equal(loads, 2)
+  })
+})
+
+describe('alerts to the owner', () => {
+  const alertSecret = 'a'.repeat(40)
+  const alert = { username: 'mckayclemens', title: 'Mail is down', body: 'It has not answered since 10:02 UTC.' }
+
+  test('only the alerts service can send one, never a signed-in account', async () => {
+    const { gate, sent } = await newGate({ alertSecret })
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: false } })
+    for (const token of [null, 'token-mckay', 'b'.repeat(40)]) assert.equal((await call(gate, '/push/alert', { token, body: alert })).status, 401)
+    const off = await newGate()
+    assert.equal((await call(off.gate, '/push/alert', { token: alertSecret, body: alert })).status, 401)
+    assert.equal(sent.length, 0)
+  })
+
+  test('it reaches every phone of the one account named, as a visible alert', async () => {
+    const { gate, sent } = await newGate({ alertSecret })
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: false } })
+    await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(2), sandbox: false } })
+    assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 200)
+    assert.deepEqual(sent.map((one) => one.token), [phone(1)])
+    assert.equal(JSON.parse(sent[0].body).aps.alert.title, 'Mail is down')
+    assert.equal(sent[0].headers['apns-push-type'], 'alert')
+  })
+
+  test('it says so when nothing could be sent', async () => {
+    const { gate } = await newGate({ alertSecret })
+    assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 503)
+    assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: { title: 'x' } })).status, 400)
   })
 })

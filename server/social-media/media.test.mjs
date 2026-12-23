@@ -5,7 +5,7 @@ import { mkdtemp, readdir, readFile, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { ACCOUNT_CAP, DISK_FLOOR, MAX_FILE, MAX_VIDEO, STORY_LIFETIME, MediaGate, MediaStore, accountFrom, corsHeaders, rememberingSignIns, serve } from './media.mjs'
+import { ACCOUNT_CAP, DISK_FLOOR, MAX_FILE, MAX_VIDEO, STORY_LIFETIME, MediaGate, MediaStore, articleCovers, mediaAccess, accountFrom, corsHeaders, rememberingSignIns, serve } from './media.mjs'
 
 const GiB = 1024 ** 3
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
@@ -17,10 +17,11 @@ const m4a = (size = 2_000) => Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffe
 const mp4 = (size = 2_000) => Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), randomBytes(size - 12)])
 const sealed = (size = 2_000) => randomBytes(size)
 
-async function newGate({ free = 40 * GiB, checkSignIn, cap, daily, clock } = {}) {
+async function newGate({ free = 40 * GiB, checkSignIn, canRead, coverOf, cap, daily, clock } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-media-'))
   const store = new MediaStore(root, { clock })
   const gate = new MediaGate({
+    canRead, coverOf, clock,
     checkSignIn: checkSignIn ?? (async (token) => tokens.get(token) ?? null),
     store, diskFree: async () => free, ...(cap && { cap }), ...(daily && { daily }),
   })
@@ -78,8 +79,8 @@ describe('sign-in', () => {
 })
 
 describe('reading', () => {
-  test('anyone signed in can read a file by its path, served as its type', async () => {
-    const { gate } = await newGate()
+  test('a reader with access can read a file by its path, served as its type', async () => {
+    const { gate } = await newGate({ canRead: async () => true })
     const id = randomUUID()
     const photo = jpeg()
     await put(gate, MCKAY, id, photo, 'image/jpeg')
@@ -207,7 +208,7 @@ describe('writing', () => {
 
 describe('over HTTP', () => {
   test('a stored file can never run as a page', async () => {
-    const { gate } = await newGate()
+    const { gate } = await newGate({ canRead: async () => true })
     const server = serve(gate, 0, '127.0.0.1', ['https://app.usetotality.com'])
     await new Promise((resolve) => server.once('listening', resolve))
     const base = `http://127.0.0.1:${server.address().port}`
@@ -240,8 +241,12 @@ describe('over HTTP', () => {
 test('the tunnel carries file paths only, never health', async () => {
   const tunnel = (await readFile(new URL('../cloudflared.yml', import.meta.url))).toString()
   const rules = [...tunnel.matchAll(/^ +path: (\^\/social\/.*)$/gm)].map((match) => new RegExp(match[1]))
-  assert.equal(rules.length, 1)
-  const [rule] = rules
+  assert.equal(rules.length, 2)
+  const [rule, cover] = rules
+  assert.match(`/social/covers/mckayclemens/${randomUUID()}`, cover)
+  for (const bad of ['/social/covers/health', `/social/covers/../${randomUUID()}`, `/social/covers/mckayclemens/${randomUUID()}/x`, path(MCKAY, randomUUID())]) {
+    assert.doesNotMatch(bad, cover)
+  }
   assert.match(`/social/media/${randomUUID()}/${randomUUID()}`, rule)
   assert.match(`/social/stories/${randomUUID()}/${randomUUID()}`, rule)
   for (const bad of ['/social/media/health', `/social/media/${randomUUID()}`, `/social/media/${randomUUID()}/${randomUUID()}/x`,
@@ -286,7 +291,7 @@ describe('stories', () => {
   const putStory = (gate, owner, id, body, token = 'token-mckay') => call(gate, 'PUT', storyPath(owner, id), { token, type: 'image/jpeg', body })
 
   test('a story file is read and written like a post file, on its own shelf', async () => {
-    const { gate } = await storyGate()
+    const { gate } = await storyGate({ canRead: async (_, shelf) => shelf === 'stories' })
     const id = randomUUID()
     assert.equal((await putStory(gate, MCKAY, id, jpeg())).status, 201)
     const got = await call(gate, 'GET', storyPath(MCKAY, id), { token: 'token-dana' })
@@ -333,4 +338,106 @@ describe('stories', () => {
     const { gate } = await newGate()
     assert.equal((await call(gate, 'GET', storyPath(MCKAY, randomUUID()))).status, 404)
   })
+})
+
+test('GET and HEAD enforce reader access, expire grants and fail closed without blocking ciphertext', async () => {
+  let now = 0, checks = 0
+  const id = randomUUID(), other = randomUUID()
+  const third = { id: randomUUID() }
+  const checkSignIn = async token => token === 'third' ? third : tokens.get(token)
+  const { gate } = await newGate({ checkSignIn, clock: () => now, canRead: async (token, shelf, owner, file) => {
+    checks++
+    if (file !== id) throw new Error()
+    return token === 'token-dana' && owner === MCKAY.id && shelf === 'media' && now === 0
+  } })
+  for (const file of [id, other]) await put(gate, MCKAY, file, jpeg(), 'image/jpeg')
+  const read = (method, file) => call(gate, method, path(MCKAY, file), { token: 'token-dana' })
+  for (const method of ['GET', 'HEAD']) {
+    const answer = await read(method, id)
+    assert.equal(answer.status, 200)
+    await readAll(answer.body)
+  }
+  assert.equal(checks, 1)
+  assert.equal((await call(gate, 'HEAD', path(MCKAY, id), { token: 'third' })).status, 403)
+  assert.equal((await read('GET', other)).status, 503)
+  now = 61_000
+  for (const method of ['GET', 'HEAD']) {
+    assert.equal((await read(method, id)).status, 403)
+    assert.equal((await read(method, other)).status, 503)
+  }
+  const encrypted = randomUUID(), bytes = sealed()
+  await put(gate, MCKAY, encrypted, bytes, 'application/octet-stream')
+  assert.deepEqual(await readAll((await read('GET', encrypted)).body), bytes)
+})
+
+test('PostgREST checks the exact shelf and owner with the reader token', async () => {
+  for (const shelf of ['media', 'stories']) {
+    const id = randomUUID()
+    const check = mediaAccess('https://example.invalid', '', async (url, { headers }) => {
+      assert.equal(headers.Authorization, 'Bearer token-dana')
+      assert.equal(url.pathname, shelf === 'stories' ? '/rest/v1/social_stories' : '/rest/v1/social_posts')
+      assert.equal(url.searchParams.get('owner_id'), 'eq.' + MCKAY.id)
+      assert.equal(url.searchParams.get('media'), 'cs.' + JSON.stringify([
+        { path: MCKAY.id + '/' + id, store: shelf === 'stories' ? 'stories' : 'totality' },
+      ]))
+      return Response.json([])
+    })
+    assert.equal(await check('token-dana', shelf, MCKAY.id, id), false)
+  }
+})
+
+test('a signed-out reader gets a public article\'s cover and nothing else', async () => {
+  const cover = randomUUID(), other = randomUUID(), note = randomUUID(), article = randomUUID()
+  const shown = new Map([[`mckayclemens/${article}`, `${MCKAY.id}/${cover}`]])
+  let now = Date.now(), asked = 0
+  const { gate } = await newGate({
+    clock: () => now,
+    coverOf: async (handle, id) => { asked += 1; return shown.get(`${handle}/${id}`) ?? null },
+  })
+  const picture = jpeg()
+  await put(gate, MCKAY, cover, picture, 'image/jpeg')
+  await put(gate, MCKAY, other, jpeg(), 'image/jpeg')
+  await put(gate, MCKAY, note, m4a(), 'audio/mp4')
+  const read = (at, method = 'GET') => call(gate, method, at, { token: null })
+
+  const found = await read(`/social/covers/mckayclemens/${article}`)
+  assert.equal(found.status, 200)
+  assert.equal(found.headers['Content-Type'], 'image/jpeg')
+  const parts = []
+  for await (const part of found.body) parts.push(part)
+  assert.deepEqual(Buffer.concat(parts), picture)
+
+  // The file itself still needs a sign-in, by either route, and an unknown article is just missing.
+  assert.equal((await read(path(MCKAY, cover))).status, 401)
+  assert.equal((await read(`/social/covers/mckayclemens/${other}`)).status, 404)
+  assert.equal((await read('/social/covers/mckayclemens/not-an-article')).status, 404)
+  assert.equal((await read(`/social/covers/mckayclemens/${article}`, 'DELETE')).status, 405)
+
+  // A cover that isn't a photo, or a path that isn't one of ours, is never opened.
+  for (const odd of [`${MCKAY.id}/${note}`, '../secrets', `${MCKAY.id}/../${cover}`, null, 7]) {
+    const id = randomUUID()
+    shown.set(`mckayclemens/${id}`, odd)
+    assert.equal((await read(`/social/covers/mckayclemens/${id}`)).status, 404)
+  }
+
+  // Asked once a minute at most, and an unpublished article's cover goes with it.
+  const before = asked
+  await read(`/social/covers/mckayclemens/${article}`).then(({ body }) => body.destroy())
+  assert.equal(asked, before)
+  shown.delete(`mckayclemens/${article}`)
+  now += 61_000
+  assert.equal((await read(`/social/covers/mckayclemens/${article}`)).status, 404)
+})
+
+test('the cover check asks as a signed-out reader and fails closed', async () => {
+  const seen = []
+  const reply = (body, ok = true) => async (url, options) => { seen.push([String(url), options]); return { ok, json: async () => body } }
+  const ask = (body, ok) => articleCovers('https://db.example', 'public-key', reply(body, ok))('mckayclemens', 'an-id')
+  assert.equal(await ask([{ cover_path: 'a/b' }]), 'a/b')
+  assert.equal(seen[0][0], 'https://db.example/rest/v1/rpc/public_article')
+  assert.equal(seen[0][1].headers.Authorization, undefined)
+  assert.equal(await ask([]), null)
+  assert.equal(await ask([{ cover_path: null }]), null)
+  await assert.rejects(ask([], false))
+  await assert.rejects(ask({ cover_path: 'a/b' }))
 })

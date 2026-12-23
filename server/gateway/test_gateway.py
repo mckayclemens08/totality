@@ -1,4 +1,6 @@
 import json
+import pathlib
+import re
 import unittest
 
 import gateway
@@ -297,9 +299,25 @@ class FoodTests(unittest.TestCase):
         })
         self.assertEqual(food["brand"], "Siggi's")
 
+    def test_search_service_language_prefix_is_dropped(self):
+        food = gateway.off_food({
+            "code": "0074904040110", "product_name": "Banana", "brands": ["xx:Chiquita"],
+            "nutriments": {"energy-kcal_100g": 89},
+        })
+        self.assertEqual(food["brand"], "Chiquita")
+
     def test_nonsense_numbers_count_as_none(self):
         food = gateway.off_food({"product_name": "X", "nutriments": {"energy-kcal_100g": "nan", "proteins_100g": -4, "fat_100g": 3}}, "0123456789")
         self.assertEqual(food["per100g"], {"kilocalories": 0, "protein": 0, "carbs": 0, "fat": 3})
+
+
+class Tunnel(unittest.TestCase):
+    def test_every_address_the_app_asks_for_is_let_through(self):
+        config = (pathlib.Path(__file__).parent.parent / "cloudflared.yml").read_text()
+        rule = re.search(r"path: (\^/web/\S+)", config).group(1)
+        for path in ("/web/search", "/web/image", "/web/food"):
+            self.assertRegex(path, rule)
+        self.assertNotRegex("/web/health", rule)
 
 
 if __name__ == "__main__":

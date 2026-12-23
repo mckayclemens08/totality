@@ -39,22 +39,22 @@ export const escapeHTML = (text) => String(text).replace(/[&<>"']/g, (c) => esca
 
 // The palette follows Sources/TotalityUI/Tokens.swift: pale surfaces, dark grey text, one accent.
 export const STYLE = `
-:root{--bg:#E8EBEF;--surface:#EDEFF2;--text:#15181D;--text2:#555C68;--accent:#1F5FBF;--light:#FFFFFF;--shade:#C3C9D3}
+:root{color-scheme:light dark;--bg:#ECECED;--surface:#FAFAFA;--text:#111111;--text2:#55555A;--accent:#111111;--on:#FFFFFF;--line:#DCDCDF;--shade:rgba(0,0,0,.08)}
+@media (prefers-color-scheme:dark){:root{--bg:#0E0E0F;--surface:#1B1B1D;--text:#F5F5F5;--text2:#B3B3B8;--accent:#F5F5F5;--on:#111111;--line:#2C2C30;--shade:rgba(0,0,0,.18)}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;
-background:var(--bg);color:var(--text);font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
-main{width:100%;max-width:380px;padding:40px 28px;border-radius:28px;background:var(--surface);text-align:center;
-box-shadow:-8px -8px 18px var(--light),8px 8px 18px var(--shade)}
-.photo{width:120px;height:120px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 20px;
-box-shadow:-5px -5px 12px var(--light),5px 5px 12px var(--shade)}
-.blank{display:flex;align-items:center;justify-content:center;font-size:44px;color:var(--text2);background:var(--surface)}
-h1{margin:0;font-size:26px;font-weight:700;overflow-wrap:anywhere}
+background:var(--bg);color:var(--text);font:17px/1.45 Geist,-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+main{width:100%;max-width:380px;padding:32px 24px;border-radius:28px;background:var(--surface);text-align:center;
+box-shadow:0 8px 24px var(--shade)}
+.photo{width:120px;height:120px;border-radius:50%;object-fit:cover;display:block;margin:0 auto 24px}
+.blank{display:flex;align-items:center;justify-content:center;font-size:44px;color:var(--text2);background:var(--line)}
+h1{margin:0;font-size:26px;font-weight:600;overflow-wrap:anywhere}
 .handle{margin:4px 0 0;color:var(--text2)}
-.bio{margin:20px 0 0;white-space:pre-line;overflow-wrap:anywhere}
-.open{display:inline-block;margin-top:28px;padding:14px 26px;border-radius:999px;color:var(--accent);
-font-weight:600;text-decoration:none;background:var(--surface);box-shadow:-5px -5px 12px var(--light),5px 5px 12px var(--shade)}
+.bio{margin:24px 0 0;white-space:pre-line;overflow-wrap:anywhere}
+.open{display:inline-block;margin-top:24px;padding:12px 24px;border-radius:999px;color:var(--on);
+font-weight:600;text-decoration:none;background:var(--accent)}
 .note{margin:22px 0 0;font-size:14px;color:var(--text2)}
-main.doc{max-width:680px;text-align:left;padding:36px 28px}
+main.doc{max-width:680px;text-align:left;padding:32px 24px}
 .doc h1{font-size:28px}.doc h2{margin:30px 0 8px;font-size:19px}
 .doc p,.doc li{margin:8px 0;color:var(--text)}.doc ul{padding-left:22px;margin:8px 0}
 .doc a{color:var(--accent)}.doc .lead{color:var(--text2);margin-top:10px}`
@@ -87,7 +87,7 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
 export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
-<p class="lead">Last updated 19 November 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
+<p class="lead">Last updated 22 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
@@ -106,7 +106,7 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 
 <h2>Social</h2>
 <p>When you post in Social, you choose who it's for: Everyone, Friends (people you follow who follow you back), or Close friends (a list you choose).</p>
-<p>Everyone posts are public. They're stored on Totality's server as readable text, not encrypted, so that other people can see them, For You can rank them, and search can find them. The same goes for their tags, the likes and comments on them, and who made each one. Anyone signed in to Totality can see them, unless one of you has blocked the other. If you make your account private, only followers you approve can see your posts. Who you follow and who follows you can also be seen by people signed in to Totality. Public posts aren't on the open web: you need a Totality account to see them.</p>
+<p>Everyone posts are public. They're stored on Totality's server as readable text, not encrypted, so that other people can see them, For You can rank them, and search can find them. The same goes for their tags, the likes and comments on them, and who made each one. Anyone signed in to Totality can see them, unless one of you has blocked the other. If you make your account private, only followers you approve can see your posts. Who you follow and who follows you can also be seen by people signed in to Totality. Public posts aren't on the open web: you need a Totality account to see them. The exception is an article you publish to Everyone from an account that isn't private, which anyone with its link can read.</p>
 <p>Friends and Close-friends posts, and the likes and comments on them, go through Totality's Matrix server in end-to-end encrypted rooms, so the server can't read them. It does know who is in each room and when something is posted, because it has to deliver it. It can't tell a Friends room from a Close-friends one.</p>
 <p>Your Social settings, such as whether your account is private and who can comment on your posts, can be read by people signed in to Totality, because they decide what others can do on your posts. They hold choices, not content.</p>
 
@@ -142,7 +142,11 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>You sign in to the website at app.usetotality.com by scanning a code with your iPhone, which hands your key to that browser sealed so only it can open it. On a computer you say is yours, the browser keeps the key and your sign-in. On a shared computer it keeps nothing once you close the tab or leave it idle for 30 minutes. You can remove any browser from your iPhone, and within five minutes it signs out and wipes what it kept.</p>
 
 <h2>Notifications</h2>
-<p>Task and calendar reminders are scheduled on your device by the app. Totality doesn't send push notifications yet.</p>
+<p>Reminders are scheduled on your device by the app. Other alerts start with a push: Totality's push server asks Apple to wake your phone, and the phone fetches what's new and writes the alert itself. The push never holds the words of a message, a post, or an email. For a message it holds the ID of the room and of the message.</p>
+<p>To do this the push server keeps your phone's push token from Apple, the account it belongs to, a keyed hash of your username, and when the phone last registered. If you turn on instant Gmail, it also keeps a keyed hash of that Gmail address. Google then tells the server that the address got mail, and when, and never what it was.</p>
+
+<h2>Docs and forms you publish</h2>
+<p>Publishing a doc makes a public copy that isn't encrypted. Anyone with the link can read it, and it shows the group's name and your username. The doc itself stays end-to-end encrypted. A form's public link works the same way for its title and questions. Answers sent through it are stored on Totality's server without end-to-end encryption until your phone adds them to your database. To stop floods of answers, the server also keeps a keyed hash of the sender's internet address. You can take a page or a form down at any time.</p>
 
 <h2>Public profile page</h2>
 <p>Your profile has a public web page at usetotality.com/@username only after you press Share. The page shows only your name, photo, and bio, and you can take it down at any time. Your posts are never on it.</p>

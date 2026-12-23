@@ -1515,7 +1515,10 @@ describe('the server setup', () => {
   test('outside sending is off unless the server is given both settings', async () => {
     const compose = (await readFile(new URL('../compose.yml', import.meta.url))).toString()
     assert.match(compose, /MAIL_SEND_URL: \$\{MAIL_SEND_URL:-\}/)
-    assert.equal(compose.match(/MAIL_SEND_SECRET/g).length, 2)
+    // Mail sends, and the alerts service writes to the owner through the same Worker. Nothing else has it.
+    const holders = compose.split(/^  (?=[a-z][a-z-]*:$)/m).filter((part) => part.includes('MAIL_SEND_SECRET')).map((part) => part.split(':')[0])
+    assert.deepEqual(holders.sort(), ['alerts', 'mail'])
+    assert.equal(compose.match(/MAIL_SEND_SECRET: \$\{MAIL_SEND_SECRET:-\}/g).length, 2)
   })
 
   test('the sending Worker keeps no logs and no preview copies', async () => {

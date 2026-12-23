@@ -278,6 +278,8 @@ services:
       # The same secret as matrix-guard's. Unstamped notes are refused only once PUSH_REFUSE_UNSTAMPED is 1.
       PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
       PUSH_REFUSE_UNSTAMPED: ${PUSH_REFUSE_UNSTAMPED:-}
+      # Shared with the alerts service, so only it can send the owner an alert. 32 characters or more.
+      ALERT_SECRET: ${ALERT_SECRET:-}
     command: node /app/push.mjs
     logging:
       driver: none
@@ -290,6 +292,32 @@ services:
       - ./push/push.mjs:/app/push.mjs:ro
       - ./push-data:/var/lib/totality-push
       - ./secrets/push:/run/secrets:ro
+
+  # Tells the owner when a service here stops answering or something looks like an attack (decision B8). It
+  # reads only health checks and counts. Off until ALERT_EMAIL or ALERT_USERNAME is set in .env, which is
+  # the only place they're kept. It logs nothing.
+  alerts:
+    image: node:24-alpine@sha256:e643984449ad25c88c0ff45094c74916806c9ee9dd1bc26c3593686ba2b853e4
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 96m
+    memswap_limit: 96m
+    ulimits:
+      core: 1
+    environment:
+      ALERT_EMAIL: ${ALERT_EMAIL:-}
+      ALERT_USERNAME: ${ALERT_USERNAME:-}
+      ALERT_SECRET: ${ALERT_SECRET:-}
+      MAIL_SEND_URL: ${MAIL_SEND_URL:-}
+      MAIL_SEND_SECRET: ${MAIL_SEND_SECRET:-}
+    command: node /app/alerts.mjs
+    logging:
+      driver: none
+    volumes:
+      - ./alerts/alerts.mjs:/app/alerts.mjs:ro
 
   # The spam check. Its network has no way out, so nothing about a message can leave this server, and
   # everything it writes stays in memory. That means no blocklists, so it judges by content alone.

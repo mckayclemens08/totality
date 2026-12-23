@@ -21,3 +21,7 @@ verify_jwt = false
 # Checks the caller's session token itself (for asymmetric JWT signing keys) and runs with service_role.
 [functions.group-invites]
 verify_jwt = false
+
+# The bot check for public forms, asked by signed-out visitors. It hands out only single-use passes.
+[functions.form-check]
+verify_jwt = false

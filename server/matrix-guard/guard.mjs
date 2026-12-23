@@ -48,7 +48,8 @@ export const ADMIN_POWER_LEVEL = 75
 export const OWNER_POWER_LEVEL = 100
 const MAX_PROOF_DEADLINE_SKEW_SECONDS = 300
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ROOM_ID = /^![^:\s]+:[^\s]+$/
+// Rooms made since room version 12 are a 43-character hash with no ":server" part.
+const ROOM_ID = /^!(?:[^:\s]+:[^\s]+|[A-Za-z0-9_-]{43})$/
 const B64URL = /^[A-Za-z0-9_-]+$/
 const GROUP_ROOM_NAME = 'Totality group'
 const GROUP_ROOM_TOPIC = 'app.totality.groups.v1'
@@ -206,6 +207,8 @@ function decodeCanonicalBase64Url(value, expectedBytes) {
 function isServerRoomId(roomId, serverName) {
   if (typeof roomId !== 'string' || !ROOM_ID.test(roomId)) return false
   const colon = roomId.indexOf(':')
+  // Names no server. Federation is off, so every room Tuwunel knows is its own, and an unknown one isn't found.
+  if (colon < 0) return true
   return colon > 1 && roomId.slice(colon + 1) === serverName
 }
 
@@ -1365,8 +1368,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     resolveMxid,
     dataDir: GROUP_INVITE_GUARD_DATA_DIR || null,
   })
+  // How many requests were refused since it started, for the alerts service. Counts only: never who or what.
+  const refusals = { refused: 0, limited: 0 }
   createServer((req, res) => {
-    if (req.url === '/guard/health') { res.writeHead(200); return res.end('ok') }
+    if (req.url === '/guard/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ ok: true, ...refusals }))
+    }
+    res.on('finish', () => {
+      if (res.statusCode === 403) refusals.refused += 1
+      if (res.statusCode === 429) refusals.limited += 1
+    })
     handler(req, res)
   }).listen(Number(process.env.PORT ?? 8080))
 }

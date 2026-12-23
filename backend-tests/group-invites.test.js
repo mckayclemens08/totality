@@ -264,6 +264,16 @@ describe('invite link lifecycle, idempotency, last-use contention, fencing, and 
     assert.equal(uses_count, 1)
   })
 
+  test('a link can be for a newer room, whose address names no server, but not for anything else', async () => {
+    const { creator } = await makeGroupUsers()
+    const roomId = '!' + 'Ab3_-'.repeat(8) + 'xyz'
+    const { link } = await createLink(creator, { roomId })
+    assert.equal(link.group_room_id, roomId)
+    for (const bad of ['!short', '!two words:totality.test', 'Ab3_-:totality.test', roomId + 'x']) {
+      await assert.rejects(createLink(creator, { roomId: bad }), /group_room_id_check|invalid/, bad)
+    }
+  })
+
   test('admin claim uses lease and monotonic generation fencing, and applicants see only their own status', async () => {
     const { creator, admin2, applicant1, applicant2 } = await makeGroupUsers()
     const { link, digest, roomId } = await createLink(creator, { maxUses: 5 })

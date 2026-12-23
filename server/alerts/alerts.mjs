@@ -1,36 +1,170 @@
-// Decision B8: security & downtime alerting helper (push + email).
-// Destination is SWITCHED OFF by default (ALERT_DESTINATION_ENABLED !== "true").
-// Never logs alert bodies or secrets.
+// Tells the owner when a service stops answering, or when something looks like an attack (decision B8).
+//
+// It asks each service's own health check once a minute, over the private network, and reads the counts
+// the push gateway and the Matrix guard keep. Those counts hold no names, addresses, tokens or rooms, so
+// an alert can't either. It sends a push through the push service and an email through the mail Worker.
+//
+// It's off until ALERT_EMAIL or ALERT_USERNAME is set in the server's .env, which is the only place either
+// one is kept. It logs nothing. The mail Worker also checks the server from outside, because this can't
+// say anything while the whole machine is off.
 
-export function shouldSendAlert(env = process.env) {
-  return env.ALERT_DESTINATION_ENABLED === "true";
+import { pathToFileURL } from 'node:url'
+
+const MINUTE = 60_000
+/** Checks in a row a service has to miss before anyone is told, so one slow answer isn't an outage. */
+export const MISSES = 3
+/** How long one problem stays quiet after it has been reported. */
+export const QUIET = 60 * MINUTE
+/** The most alerts in a day, whatever goes wrong. "Back up" notes count. */
+export const MOST_A_DAY = 30
+
+export const SERVICES = {
+  // Asked through the guard, because no other container may reach the Matrix server itself.
+  Messages: 'http://matrix-guard:8080/_matrix/client/versions',
+  'Message guard': 'http://matrix-guard:8080/guard/health',
+  Search: 'http://gateway:8080/web/health',
+  Mail: 'http://mail:8080/mail/health',
+  Profiles: 'http://profile:8080/profile/health',
+  'File storage': 'http://blobs:8080/blobs/health',
+  'Social media files': 'http://social-media:8080/social/media/health',
+  Push: 'http://push:8080/push/health',
 }
 
-export function buildSecurityAlert({ kind, service, summary, at = new Date().toISOString() }) {
-  const allowedKinds = new Set(["server_down", "attack_sign", "rate_limit_spike", "auth_anomaly"]);
-  if (!allowedKinds.has(kind)) throw new Error(`Unsupported alert kind: ${kind}`);
-  if (!service || typeof service !== "string") throw new Error("Missing service name");
-  if (!summary || typeof summary !== "string") throw new Error("Missing alert summary");
-  return {
-    kind,
-    service: service.slice(0, 64),
-    summary: summary.slice(0, 240),
-    at,
-    channels: ["push", "email"],
-  };
-}
+/** Counts that should stay near zero, and how many in ten minutes is worth saying something about. */
+export const SIGNS = [
+  { service: 'Push', count: (health) => health?.matrix?.forged, most: 5, title: 'Forged push requests' },
+  { service: 'Message guard', count: (health) => health?.limited, most: 200, title: 'Many requests over the invite limit' },
+  { service: 'Message guard', count: (health) => health?.refused, most: 500, title: 'Many refused message requests' },
+]
+const WINDOW = 10 * MINUTE
 
-export async function dispatchSecurityAlert(alert, { env = process.env, sendPush, sendEmail } = {}) {
-  const payload = buildSecurityAlert(alert);
-  if (!shouldSendAlert(env)) {
-    return { sent: false, reason: "destination_disabled", payload };
+export class Watch {
+  /** `check(url)` returns the health answer (an object, or null for plain text) and throws when a service
+   *  isn't well. `tell({ title, body })` returns true once at least one way of sending worked. */
+  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now }) {
+    Object.assign(this, { services, signs, check, tell, clock })
+    this.down = new Map()
+    this.told = new Map()
+    this.seen = new Map()
+    this.day = { start: 0, count: 0 }
   }
-  const results = { push: false, email: false };
-  const [pushOut, emailOut] = await Promise.allSettled([
-    typeof sendPush === "function" ? sendPush(payload) : Promise.reject("skipped"),
-    typeof sendEmail === "function" ? sendEmail(payload) : Promise.reject("skipped"),
-  ]);
-  results.push = pushOut.status === "fulfilled";
-  results.email = emailOut.status === "fulfilled";
-  return { sent: results.push || results.email, results, payload };
+
+  async round() {
+    await Promise.all(Object.entries(this.services).map(async ([name, url]) => {
+      let health
+      try {
+        health = await this.check(url)
+      } catch {
+        return this.missed(name)
+      }
+      await this.answered(name)
+      for (const sign of this.signs) if (sign.service === name) await this.read(sign, sign.count(health))
+    }))
+  }
+
+  async missed(name) {
+    const state = this.down.get(name) ?? { misses: 0, since: this.clock(), told: false }
+    state.misses += 1
+    this.down.set(name, state)
+    if (state.misses < MISSES || state.told) return
+    // Only a sent alert counts as told, so a failed one is tried again next minute.
+    state.told = await this.say(`${name} is down`, `It has not answered since ${when(state.since)}.`)
+  }
+
+  async answered(name) {
+    const state = this.down.get(name)
+    if (!state) return
+    if (state.told && !await this.say(`${name} is back`, `It was down for ${howLong(this.clock() - state.since)}.`)) return
+    this.down.delete(name)
+  }
+
+  async read(sign, value) {
+    if (!Number.isFinite(value)) return
+    const now = this.clock()
+    // A restart starts the service's count again from zero.
+    const kept = (this.seen.get(sign.title) ?? []).filter((point) => point.at >= now - WINDOW && point.value <= value)
+    kept.push({ at: now, value })
+    this.seen.set(sign.title, kept)
+    const more = value - kept[0].value
+    if (more < sign.most || now - (this.told.get(sign.title) ?? -Infinity) < QUIET) return
+    if (await this.say(sign.title, `${more} in the last ten minutes, at ${sign.service}.`)) this.told.set(sign.title, now)
+  }
+
+  async say(title, body) {
+    const now = this.clock()
+    if (now - this.day.start >= 24 * 60 * MINUTE) this.day = { start: now, count: 0 }
+    // Past the day's limit it counts as said, so nothing piles up to be sent tomorrow.
+    if (this.day.count >= MOST_A_DAY) return true
+    // Counted before it's sent: two services can fail in the same round.
+    const day = this.day
+    day.count += 1
+    let sent = false
+    try {
+      sent = Boolean(await this.tell({ title, body }))
+    } catch {}
+    if (!sent) day.count -= 1
+    return sent
+  }
+}
+
+const when = (at) => `${new Date(at).toISOString().slice(11, 16)} UTC`
+
+function howLong(ms) {
+  const minutes = Math.max(1, Math.round(ms / MINUTE))
+  if (minutes < 60) return minutes === 1 ? '1 minute' : `${minutes} minutes`
+  const hours = Math.round(minutes / 60)
+  return hours === 1 ? 'about an hour' : `about ${hours} hours`
+}
+
+/** The ways of telling the owner that are set up. Each is tried, and one working is enough. */
+export function senders(env, load = fetch) {
+  const ways = []
+  const { ALERT_EMAIL, ALERT_USERNAME, ALERT_SECRET, MAIL_SEND_URL, MAIL_SEND_SECRET } = env
+  const post = async (url, secret, body) => {
+    const reply = await load(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!reply.ok) throw new Error('not sent')
+  }
+  if (ALERT_EMAIL && MAIL_SEND_URL && MAIL_SEND_SECRET) {
+    // `security` is a reserved username, so nobody can have this address.
+    ways.push(({ title, body }) => post(MAIL_SEND_URL, MAIL_SEND_SECRET, {
+      from: 'security@usetotality.com', to: [ALERT_EMAIL], cc: [], bcc: [], subject: `Totality: ${title}`, text: `${title}. ${body}\n`,
+    }))
+  }
+  if (ALERT_USERNAME && ALERT_SECRET && ALERT_SECRET.length >= 32) {
+    ways.push(({ title, body }) => post('http://push:8080/push/alert', ALERT_SECRET, { username: ALERT_USERNAME, title, body }))
+  }
+  return ways
+}
+
+export function teller(ways) {
+  return async (alert) => (await Promise.allSettled(ways.map((way) => way(alert)))).some((sent) => sent.status === 'fulfilled')
+}
+
+export async function checkHealth(url, load = fetch) {
+  const reply = await load(url, { signal: AbortSignal.timeout(8_000) })
+  if (!reply.ok) throw new Error('not well')
+  const text = await reply.text()
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const ways = senders(process.env)
+  if (process.argv.includes('--test')) {
+    // One of each, so the owner can see both arrive: docker compose run --rm alerts node /app/alerts.mjs --test
+    const sent = await Promise.allSettled(ways.map((way) => way({ title: 'Test alert', body: 'Alerts are working.' })))
+    console.log(`${sent.filter((one) => one.status === 'fulfilled').length} of ${ways.length} ways worked`)
+    process.exit(ways.length && sent.every((one) => one.status === 'fulfilled') ? 0 : 1)
+  }
+  const watch = new Watch({ check: checkHealth, tell: teller(ways) })
+  // With nowhere to send, it stays up and does nothing, so the rest of the server isn't held back.
+  setInterval(() => { if (ways.length) watch.round().catch(() => {}) }, MINUTE)
 }

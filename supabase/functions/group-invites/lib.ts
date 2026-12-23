@@ -10,7 +10,8 @@ export const ALLOWED_TTL_SECONDS = new Set([24 * 60 * 60, 7 * 24 * 60 * 60, 30 *
 export const MAX_PROOF_DEADLINE_SKEW_SECONDS = 300;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ROOM_ID_RE = /^![^:\s]+:[^\s]+$/;
+// Rooms made since room version 12 are a 43-character hash with no ":server" part.
+const ROOM_ID_RE = /^!(?:[^:\s]+:[^\s]+|[A-Za-z0-9_-]{43})$/;
 const MXID_RE = /^@[a-z0-9_]{3,24}:[^\s]+$/;
 const EVENT_ID_RE = /^\$[^\s]+$/;
 const B64URL_RE = /^[A-Za-z0-9_-]+$/;
