@@ -111,8 +111,8 @@ public final class GroupsModel {
     @ObservationIgnored var leftBehind: [String: Set<String>] = [:]
     /// Offers whose new owner this phone, the old owner's, has let into everything.
     @ObservationIgnored var helpedHeirs: Set<UUID> = []
-    /// Handovers that came to nothing, once the owner's phone has put everything back.
-    @ObservationIgnored var endedHandovers: Set<UUID> = []
+    /// What this phone gave a new owner and hasn't since seen the move still wanted, by group.
+    @ObservationIgnored var lending: [String: GroupHandover.Lent] = [:]
     /// Handovers this phone asked the other admins' apps about.
     @ObservationIgnored var askedForHandover: Set<UUID> = []
     /// What this phone posted into each new room it's copying to, as digests, written down before it's sent. Only

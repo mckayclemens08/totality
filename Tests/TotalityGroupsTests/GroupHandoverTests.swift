@@ -76,7 +76,7 @@ struct GroupHandoverTests {
         #expect(!take(.cancel(id), "dana", in: &handover))
         take(.moved(id, from: gear, to: "!gear2:totality", device: phone), "dana", in: &handover)
         #expect(take(.cancel(id), "mckay", in: &handover))
-        #expect(handover.phase == .none && handover.wasCancelled)
+        #expect(handover.phase == .none && handover.cancelled == [id: "dana"])
         #expect(handover.abandoned == ["!gear2:totality"])
         // Dana's phone, still going, changes nothing.
         #expect(!take(.moved(id, from: group, to: "!crew2:totality", device: phone), "dana", in: &handover))
@@ -219,6 +219,32 @@ struct GroupHandoverTests {
         #expect(take(.returned(id), "mckay", in: &handover))
         #expect(handover.lent == nil)
         #expect(take(.offer(UUID(), to: "sam"), "mckay", in: &handover))
+    }
+
+    @Test func whatDeletingTookIsKeptUntilItsPutBack() {
+        var handover = GroupHandover(owner: "mckay", room: group)
+        let lock = UUID()
+        #expect(!take(.locked(lock, from: 75), "dana", in: &handover))
+        #expect(take(.locked(lock, from: 90), "mckay", in: &handover, after: 0))
+        // The first one stands, through any number of offers.
+        #expect(!take(.locked(UUID(), from: 100), "mckay", in: &handover, after: 0))
+        take(.offer(id, to: "dana"), "mckay", in: &handover, after: 0)
+        take(.decline(id), "dana", in: &handover)
+        #expect(handover.lockedFrom == 90 && handover.isOver(at: asked + 60))
+        #expect(!take(.unlocked(lock), "dana", in: &handover))
+        #expect(!take(.unlocked(id), "mckay", in: &handover))
+        #expect(take(.unlocked(lock), "mckay", in: &handover))
+        #expect(handover.lockID == nil && handover.lockedFrom == nil)
+    }
+
+    @Test func anOfferIsOverOnceNobodyCanAcceptIt() {
+        var handover = GroupHandover(owner: "mckay", room: group)
+        #expect(handover.isOver(at: asked))
+        take(.offer(id, to: "dana"), "mckay", in: &handover, after: 0)
+        #expect(!handover.isOver(at: asked + 60))
+        #expect(handover.isOver(at: asked + GroupHandover.answerTime))
+        take(.accept(id), "dana", in: &handover)
+        #expect(!handover.isOver(at: asked + GroupHandover.answerTime))
     }
 
     /// The app of today skips these posts.

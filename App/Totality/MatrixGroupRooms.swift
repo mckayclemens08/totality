@@ -117,7 +117,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
     /// Which handover a new room belongs to, and in an old room which one was accepted and by whom.
     private static let handoverType = "app.totality.handover"
 
-    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation {
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation {
         let service = try await groupRooms.service()
         let marker: RoomMarker = switch kind {
         case .group: SharedRoomMarker.group
@@ -132,8 +132,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 let id = MatrixTaskRooms.userID(name)
                 return id == service.userID ? nil : (id, min(level, GroupRole.admin.rawValue))
             })
-            // Raised in the old one only while it's handed over.
-            power["redact"] = GroupRole.manageLevel
+            if let redact { power["redact"] = redact }
             // The SDK can't say which room a new one follows, so this asks the server directly.
             var request = try MatrixMessagesService.freshRead(url, client: service.client)
             request.httpMethod = "POST"
@@ -186,9 +185,14 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                               isGroup: SharedRoomMarker.group.matches(name: info.rawName, topic: info.topic))
     }
 
-    func allowMove(by heir: String?, handover: UUID, in id: String) async throws {
+    func allowMove(by heir: String, handover: UUID, until: Date, in id: String) async throws {
+        try await sayMove(["id": handover.uuidString, "heir": MatrixTaskRooms.userID(heir), "expires": Int(until.timeIntervalSince1970 * 1000)], in: id)
+    }
+
+    func endMove(in id: String) async throws { try await sayMove([:], in: id) }
+
+    private func sayMove(_ content: [String: Any], in id: String) async throws {
         let service = try await groupRooms.service()
-        let content = heir.map { ["id": handover.uuidString, "heir": MatrixTaskRooms.userID($0)] } ?? [:]
         do {
             _ = try await roomState(Self.handoverType, in: id, service: service, writing: try JSONSerialization.data(withJSONObject: content))
         } catch {

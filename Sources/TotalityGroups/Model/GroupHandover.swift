@@ -8,6 +8,8 @@ struct HandoverStep: Codable, Equatable, Sendable {
         case offer, accept, decline, cancel
         /// What the new owner had before the old one let them into everything, and that they have it again.
         case lent, returned
+        /// What deleting someone else's post took before the owner's phone raised it, and that it's back.
+        case locked, unlocked
         /// Which of the new owner's devices is moving the group, and for how long.
         case lease
         /// One room and the new one that follows it.
@@ -28,7 +30,8 @@ struct HandoverStep: Codable, Equatable, Sendable {
     var links: Bool?
     var old: String?
     var new: String?
-    /// In `lent`: their level and role in the group, or what one doc's own list gave them, nil when it didn't name them.
+    /// In `locked`: what it took before. In `lent`: their level and role in the group, or what one doc's own list gave
+    /// them, nil when it didn't name them.
     var level: Int?
     var role: UUID?
     var access: GroupDocAccess?
@@ -45,6 +48,8 @@ struct HandoverStep: Codable, Equatable, Sendable {
     static func lent(_ id: UUID, level: Int, role: UUID?) -> Self { Self(handover: .lent, id: id, level: level, role: role) }
     static func lent(_ id: UUID, doc: String, access: GroupDocAccess?) -> Self { Self(handover: .lent, id: id, old: doc, access: access) }
     static func returned(_ id: UUID) -> Self { Self(handover: .returned, id: id) }
+    static func locked(_ id: UUID, from level: Int) -> Self { Self(handover: .locked, id: id, level: level) }
+    static func unlocked(_ id: UUID) -> Self { Self(handover: .unlocked, id: id) }
     static func lease(_ id: UUID, device: String) -> Self {
         Self(handover: .lease, id: id, device: device, seconds: Int(GroupHandover.leaseTime))
     }
@@ -75,6 +80,8 @@ public struct GroupHandover: Hashable, Sendable {
     static let copyTime: TimeInterval = 15 * 60
     /// How long a device that went quiet keeps the others from carrying on.
     static let leaseTime: TimeInterval = 10 * 60
+    /// How long the server lets people be brought along without counting. The owner's phone renews it at each start.
+    static let moveTime: TimeInterval = 7 * 24 * 60 * 60
 
     /// What the old owner's phone gave the new owner so they can make the copies, and what they had before.
     struct Lent: Hashable, Sendable {
@@ -105,12 +112,15 @@ public struct GroupHandover: Hashable, Sendable {
     private(set) var left: Set<String> = []
     /// New rooms of a move that was called off.
     private(set) var abandoned: Set<String> = []
-    /// A move was called off, so the phone that was making it may have empty rooms to leave.
-    private(set) var wasCancelled = false
+    /// Moves that were called off, by offer, and whose they were: that phone may have empty rooms to leave.
+    private(set) var cancelled: [UUID: String] = [:]
     private(set) var copyingAt: Date?
     private(set) var lease: Lease?
     /// Kept after a move is called off, until it's all been given back.
     private(set) var lent: Lent?
+    /// What deleting others' posts took before `locked`, until it's put back.
+    private(set) var lockedFrom: Int?
+    private(set) var lockID: UUID?
     /// The latest offer, whatever came of it.
     private(set) var lastID: UUID?
     /// A post by either of the two is missing since the offer. It may have been the one that called this off, so
@@ -137,6 +147,17 @@ public struct GroupHandover: Hashable, Sendable {
             (lastID, hasGap, lease) = (step.id, false, nil)
             return true
         }
+        if step.handover == .locked {
+            // Said before it's raised and before the offer, so a phone that stops in between knows what to put back.
+            guard sender == owner, phase != .finished, lockID == nil, let level = step.level else { return false }
+            (lockID, lockedFrom) = (step.id, level)
+            return true
+        }
+        if step.handover == .unlocked {
+            guard sender == owner, step.id == lockID else { return false }
+            (lockID, lockedFrom) = (nil, nil)
+            return true
+        }
         if step.handover == .returned {
             guard sender == owner, step.id == lastID, phase == .none, lent != nil else { return false }
             lent = nil
@@ -147,7 +168,7 @@ public struct GroupHandover: Hashable, Sendable {
         let isTurn = sender == heir && phase == .moving && step.device != nil && step.device == lease?.device
             && lease.map { date < $0.until } == true
         switch step.handover {
-        case .offer, .returned:
+        case .offer, .returned, .locked, .unlocked:
             return false
         case .lent:
             guard sender == owner, phase == .moving, let heir else { return false }
@@ -169,7 +190,7 @@ public struct GroupHandover: Hashable, Sendable {
             // Until it's finished the group is still the old owner's, and all of it still works. Without this, a new
             // owner whose phone never comes back would leave it stuck.
             guard sender == owner, phase == .asked || phase == .moving else { return false }
-            if phase == .moving { wasCancelled = true }
+            if phase == .moving, let heir { cancelled[step.id] = heir }
             abandoned.formUnion(moved.values)
             (phase, id, heir, askedAt, moved, left, copyingAt) = (.none, nil, nil, nil, [:], [], nil)
             (lease, hasGap) = (nil, false)
@@ -208,6 +229,9 @@ public struct GroupHandover: Hashable, Sendable {
     func hasExpired(at now: Date) -> Bool {
         askedAt.map { now.timeIntervalSince($0) >= Self.answerTime } ?? false
     }
+
+    /// It came to nothing, or there never was an offer.
+    func isOver(at now: Date) -> Bool { phase == .none || phase == .declined || (phase == .asked && hasExpired(at: now)) }
 
     /// Whole days left to answer, never below 1 while it can still be answered.
     func daysLeft(at now: Date) -> Int {
@@ -254,7 +278,7 @@ struct HandoverLinks {
 /// A group this phone followed to its new owner's rooms.
 struct GroupFollow: Codable, Equatable, Sendable {
     /// What's still to be brought along.
-    enum Chore: String, Codable, Sendable, CaseIterable { case mutes, answers, oldLinks, newLink }
+    enum Chore: String, Codable, Sendable, CaseIterable { case mutes, answers, oldLinks, newLink, allowance }
 
     /// Someone the new owner's phone couldn't bring along, and the level they had.
     struct Missing: Codable, Equatable, Sendable { let username: String, level: Int }

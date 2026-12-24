@@ -250,6 +250,7 @@ extension GroupsModel {
         do {
             let history = try await rooms.historyForAccessCheck(of: shown.room)
             guard let group = readGroup(history, room: shown.room), !group.listingIncomplete, !group.roles.isIncomplete,
+                  group.handover?.isCopying(at: .now) != true,
                   let own = await rooms.ownUsername, group.role(of: own) == .owner else { return false }
             guard let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return true }
             let state = try await readDoc(live, in: group)

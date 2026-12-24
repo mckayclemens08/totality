@@ -24,13 +24,14 @@ public protocol GroupRooms: AnyObject {
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
     /// Makes the empty room that follows `old` when a group is handed over: its settings, these levels and nobody
     /// invited. The new room names the old one and the handover, so a phone that stopped here finds it again. The server
-    /// can read both.
-    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation
+    /// can read both. `redact` is what deleting others' posts takes there, when it isn't what `old` asks now.
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation
     /// What a room, or an invitation to one, says it follows. Nil when it doesn't show all of it.
     func successor(_ room: String) async -> GroupSuccessor?
     /// Tells the server who accepted this handover, so it doesn't count the invitations into the rooms that follow.
-    /// Nil takes it back. Owner only: the server looks at who said it.
-    func allowMove(by heir: String?, handover: UUID, in room: String) async throws
+    /// It runs out by itself. Owner only: the server looks at who said it.
+    func allowMove(by heir: String, handover: UUID, until: Date, in room: String) async throws
+    func endMove(in room: String) async throws
     /// This device's own ID, which no other device has.
     var deviceID: String? { get async }
     /// The old room a joined room says it follows. Whoever made the room says so, which proves nothing by itself.

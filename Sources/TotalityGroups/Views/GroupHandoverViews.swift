@@ -185,8 +185,8 @@ struct NewOwnerView: View {
         \(name) gets full control, including removing you or deleting the group. You become an admin and can then leave. \
         Chats carry on in new encrypted rooms, and earlier messages stay readable.
 
-        Once \(name) accepts, they can open every channel and doc, so their phone can copy them. Cancelling gives them back the \
-        access they had, but not what they’ve already seen.
+        Once \(name) accepts, they can open every channel and doc, so their phone can copy them. If you cancel after that, your \
+        phone puts their access back to what it was. What they’ve already seen stays seen.
 
         Open requests end. Each invite link works until the phone that made it turns it off. Doc comments become copies made \
         by \(name), and earlier versions of docs stay in the old rooms. Everyone turns Ask and shared availability on again.

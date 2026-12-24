@@ -30,15 +30,24 @@ extension GroupsModel {
             return false
         }
         loadInviteLinks(for: group)
-        return await say(.offer(UUID(), to: member.username, links: activeInviteLinks[group.room]?.isEmpty == false), in: group) {
-            try await self.keepPosts(in: group.room)
+        if await say(.offer(UUID(), to: member.username, links: activeInviteLinks[group.room]?.isEmpty == false), in: group, after: {
+            try await self.keepPosts(in: group.room, isRecorded: group.handover?.lockID != nil)
+        }) {
+            // Another of the owner's phones may have put it back just before the offer arrived.
+            try? await keepPosts(in: group.room, isRecorded: self.group(group.room)?.handover?.lockID != nil)
+            return true
         }
+        // Now, or when the group is next opened.
+        await takeBack(group.room)
+        return false
     }
 
     /// From before the offer until it's over, nobody but the owner can delete someone else's post in the group's own
-    /// room. Admins could otherwise delete the one that calls it off.
-    private func keepPosts(in room: String) async throws {
-        guard try await rooms.power(of: room).rules.redact < GroupRole.owner.rawValue else { return }
+    /// room. Admins could otherwise delete the one that calls it off. What it took before is said first, to be put back.
+    private func keepPosts(in room: String, isRecorded: Bool) async throws {
+        let before = try await rooms.power(of: room).rules.redact
+        guard before < GroupRole.owner.rawValue else { return }
+        if !isRecorded { try await post(.locked(UUID(), from: before), in: room) }
         try await rooms.change(RoomLevelChange(redact: GroupRole.owner.rawValue), in: room)
         guard try await rooms.power(of: room).rules.redact >= GroupRole.owner.rawValue else {
             throw SharedRoomError.failed("The server didn’t take the change. Try again.")
@@ -213,6 +222,7 @@ extension GroupsModel {
         follow.oldOwner = handover.owner
         follow.isDone = true
         follow.chores.formUnion([.mutes, .answers, .oldLinks])
+        if own == handover.owner { follow.chores.insert(.allowance) }
         follow.asksToStay = own == handover.owner
         let ownLinks = inviteAccountID.flatMap { inviteKeychain?.createdLinks(account: $0, groupRoomId: old.room) } ?? []
         follow.hadLinks = !ownLinks.isEmpty
@@ -291,6 +301,7 @@ extension GroupsModel {
                 case .answers: await carryAnswers(follow, to: group)
                 case .oldLinks: await endOldLinks(follow)
                 case .newLink: (try? await createInviteLink(for: group)) != nil
+                case .allowance: await endAllowance(of: room)
                 }
                 if isDone { follows[room]?.chores.remove(chore) }
             }
@@ -348,6 +359,15 @@ extension GroupsModel {
         return true
     }
 
+    /// Nobody is brought along any more.
+    private func endAllowance(of room: String) async -> Bool {
+        var isDone = true
+        for old in follows[room]?.verified ?? [] where rooms.membership(in: old) == .joined {
+            if (try? await rooms.endMove(in: old)) == nil { isDone = false }
+        }
+        return isDone
+    }
+
     private func endOldLinks(_ follow: GroupFollow) async -> Bool {
         // Without these this phone can't end a link, or even tell whether it has one. It isn't done until it can.
         guard let account = inviteAccountID, let inviteKeychain, let inviteService else { return false }
@@ -383,12 +403,13 @@ extension GroupsModel {
         defer { movingGroups = false }
         for shown in groups where !stale.contains(shown.room) {
             guard !closed, !isWorking, let own = ownUsername?.lowercased(), let handover = shown.handover else { continue }
-            if own == handover.owner, handover.phase == .none || handover.phase == .declined
-                || (handover.phase == .asked && handover.hasExpired(at: .now)) { await takeBack(shown, handover) }
+            if own == handover.owner, handover.isOver(at: .now), handover.lent != nil || handover.lockID != nil || lending[shown.room] != nil {
+                await takeBack(shown.room)
+            }
+            if handover.phase != .finished, handover.cancelled.values.contains(own) { await cleanUp(shown, handover, own: own) }
             switch handover.phase {
             case .moving where own == handover.owner: await help(shown, handover)
             case .moving where own == handover.heir: await move(shown)
-            case .none, .asked, .declined: if handover.wasCancelled, own != handover.owner { await cleanUp(shown, handover, own: own) }
             default: break
             }
         }
@@ -396,89 +417,162 @@ extension GroupsModel {
     }
 
     /// The old owner's phone lets the new owner into everything as an admin. Only it can, for a doc that leaves them out,
-    /// and their phone has to read all of it to copy it. What they had is written down first, for `takeBack`.
+    /// and their phone has to read all of it to copy it. What they had is written down first, for `takeBack`. Another of
+    /// the owner's phones may cancel at any point, so the room is asked before and after each thing given.
     private func help(_ shown: Group, _ handover: GroupHandover) async {
-        guard let id = handover.id, let heir = handover.heir, !helpedHeirs.contains(id), !handover.hasGap,
-              let person = shown.members.first(where: { $0.username.lowercased() == heir && !$0.isInvited }) else { return }
-        let said = notice, report = accessReport
+        guard let id = handover.id, let heir = handover.heir, !helpedHeirs.contains(id), !handover.hasGap else { return }
+        let said = notice, report = accessReport, room = shown.room
         defer { (notice, accessReport) = (said, report) }
-        guard (try? await keepPosts(in: shown.room)) != nil else { return }
-        if handover.lent?.level == nil {
-            guard (try? await post(.lent(id, level: person.role.rawValue, role: person.customRole?.id), in: shown.room)) != nil else { return }
+        func live() async throws -> (group: Group, handover: GroupHandover) {
+            guard let group = readGroup(try await rooms.historyForAccessCheck(of: room), room: room), let now = group.handover,
+                  now.phase == .moving, now.id == id, !now.hasGap, !closed else { throw HandoverStop.ended }
+            return (group, now)
         }
-        // The server is told who accepted, or it would count everyone's invitations against the limit.
-        for room in [shown.room] + channels(of: shown).map(\.room) + docs(of: shown).map(\.room) {
-            guard (try? await rooms.allowMove(by: heir, handover: id, in: room)) != nil else { return }
+        /// Kept in mind until the room says the move was still wanted afterwards. If it wasn't, `takeBack` has it.
+        func lend(_ lent: GroupHandover.Lent, _ give: () async -> Bool) async throws {
+            _ = try await live()
+            lending[room] = lent
+            guard await give() else { throw HandoverStop.somethingChanged }
+            _ = try await live()
+            lending[room] = nil
         }
-        if person.role != .admin {
-            guard await setRole(.admin, for: person, in: shown) else { return }
-        }
-        guard let group = group(shown.room) else { return }
-        for doc in group.docs where !handover.left.contains(doc.room) && handover.moved[doc.room] == nil {
-            guard let history = try? await rooms.historyForAccessCheck(of: doc.room) else { return }
-            let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
-            if state.binding == .notBound || state.isVoided || state.isClosed {
-                guard (try? await post(.left(id, doc.room), in: group.room)) != nil else { return }
-                continue
+        do {
+            var (group, now) = try await live()
+            guard let person = group.members.first(where: { $0.username.lowercased() == heir && !$0.isInvited }) else { return }
+            try await keepPosts(in: room, isRecorded: now.lockID != nil)
+            var lent = now.lent ?? GroupHandover.Lent(to: heir)
+            if lent.level == nil {
+                (lent.level, lent.role) = (person.role.rawValue, person.customRole?.id)
+                try await post(.lent(id, level: person.role.rawValue, role: person.customRole?.id), in: room)
             }
-            // A database's editors' views follow the database's own access.
-            guard doc.restricted, doc.docKind?.isCompanion != true,
-                  !history.members.contains(where: { $0.username.lowercased() == heir && $0.level >= GroupRole.manageLevel }) else { continue }
-            guard state.binding == .bound, var grants = state.grants else { return }
-            if handover.lent?.docs[doc.room] == nil {
-                guard (try? await post(.lent(id, doc: doc.room, access: grants.userGrants[heir]), in: group.room)) != nil else { return }
+            // The server is told who accepted, or it would count everyone's invitations against the limit.
+            (group, now) = try await live()
+            for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) {
+                try await rooms.allowMove(by: heir, handover: id, until: .now + GroupHandover.moveTime, in: place)
             }
-            grants.userGrants[heir] = .edit
-            guard await syncEditorViews(after: await setDocAccess(doc, grants: grants, in: group), of: doc, in: group) else { return }
+            if person.role != .admin { try await lend(lent) { await self.setRole(.admin, for: person, in: group) } }
+            (group, now) = try await live()
+            for doc in group.docs where !now.left.contains(doc.room) && now.moved[doc.room] == nil {
+                let history = try await rooms.historyForAccessCheck(of: doc.room)
+                let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
+                if state.binding == .notBound || state.isVoided || state.isClosed {
+                    try await post(.left(id, doc.room), in: room)
+                    continue
+                }
+                // A database's editors' views follow the database's own access.
+                guard doc.restricted, doc.docKind?.isCompanion != true,
+                      !history.members.contains(where: { $0.username.lowercased() == heir && $0.level >= GroupRole.manageLevel }) else { continue }
+                guard state.binding == .bound, var grants = state.grants else { return }
+                if lent.docs[doc.room] == nil {
+                    let access = grants.userGrants[heir]
+                    try await post(.lent(id, doc: doc.room, access: access), in: room)
+                    lent.docs.updateValue(access, forKey: doc.room)
+                }
+                grants.userGrants[heir] = .edit
+                let given = grants
+                try await lend(lent) { await self.syncEditorViews(after: await self.setDocAccess(doc, grants: given, in: group), of: doc, in: group) }
+            }
+            // Finishes any room they aren't in yet, and sends them a copy of what came before they joined.
+            try await lend(lent) { await self.invite(heir, as: .admin, to: group) }
+            helpedHeirs.insert(id)
+        } catch {
+            // Called off meanwhile, so what was just given goes straight back.
+            if lending[room] != nil { await takeBack(room) }
         }
-        // Finishes any room they aren't in yet, and sends them a copy of what came before they joined.
-        if await invite(heir, as: .admin, to: group) { helpedHeirs.insert(id) }
     }
 
-    /// After a handover came to nothing, the old owner's phone gives the other person back exactly what they had, then
-    /// lets admins delete posts again. What they opened meanwhile they've seen: the sheet says so before they're asked.
-    private func takeBack(_ shown: Group, _ handover: GroupHandover) async {
-        guard let last = handover.lastID, !endedHandovers.contains(last) else { return }
+    /// After a handover came to nothing, the old owner's phone gives the other person back exactly what they had, and
+    /// lets people delete posts as before. What they opened meanwhile they've seen: the sheet says so before they're asked.
+    private func takeBack(_ room: String) async {
         let said = notice, report = accessReport
         defer { (notice, accessReport) = (said, report) }
-        if let lent = handover.lent {
-            if shown.members.contains(where: { $0.username.lowercased() == lent.to && !$0.isInvited }) {
-                for (room, access) in lent.docs.sorted(by: { $0.key < $1.key }) {
-                    guard let doc = shown.docs.first(where: { $0.room == room }), doc.restricted else { continue }
-                    guard let history = try? await rooms.historyForAccessCheck(of: room) else { return }
-                    let state = GroupDocRoomState.reading(room: room, history: history, in: shown, doc: doc)
-                    if state.binding == .notBound || state.isVoided || state.isClosed { continue }
-                    guard state.binding == .bound, var grants = state.grants else { return }
-                    guard grants.userGrants[lent.to] != access else { continue }
-                    grants.userGrants[lent.to] = access
-                    guard await syncEditorViews(after: await setDocAccess(doc, grants: grants, in: shown), of: doc, in: shown) else { return }
+        func over() async throws -> (group: Group, handover: GroupHandover) {
+            guard let group = readGroup(try await rooms.historyForAccessCheck(of: room), room: room), let now = group.handover,
+                  now.isOver(at: .now), !closed else { throw HandoverStop.somethingChanged }
+            return (group, now)
+        }
+        do {
+            var (group, now) = try await over()
+            if let lent = now.lent ?? lending[room] {
+                guard try await putBack(lent, in: group) else { return }
+                for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) where rooms.membership(in: place) == .joined {
+                    try await rooms.endMove(in: place)
                 }
-                if let level = lent.level, level < GroupRole.manageLevel, let now = group(shown.room),
-                   let person = now.members.first(where: { $0.username.lowercased() == lent.to }), person.role == .admin {
-                    if let role = lent.role, now.roles.role(role) != nil {
-                        guard await give(.custom(role), to: person, in: now) else { return }
-                    } else {
-                        guard await setRole(GroupRole(level: level) ?? .guest, for: person, in: now) else { return }
-                    }
-                }
+                if now.lent != nil, let last = now.lastID { try await post(.returned(last), in: room) }
+                lending[room] = nil
             }
-            for room in [shown.room] + channels(of: shown).map(\.room) + docs(of: shown).map(\.room) {
-                guard (try? await rooms.allowMove(by: nil, handover: last, in: room)) != nil else { return }
+            guard now.lockID != nil else { return await load() }
+            guard !isWorking, !closed else { return }
+            // Held while it's checked and changed, so an offer being made right now isn't left without it.
+            isWorking = true
+            defer { isWorking = false }
+            (group, now) = try await over()
+            if let level = now.lockedFrom, let id = now.lockID {
+                if try await rooms.power(of: room).rules.redact != level { try await rooms.change(RoomLevelChange(redact: level), in: room) }
+                guard try await rooms.power(of: room).rules.redact == level else { return }
+                try await post(.unlocked(id), in: room)
             }
-            guard (try? await post(.returned(last), in: shown.room)) != nil else { return }
             await load()
+        } catch {}
+    }
+
+    /// Whether everything is as it was before, read from the rooms again. It has to be so even if they've left the
+    /// group: a doc's list still names them then, and every room still remembers their level.
+    private func putBack(_ lent: GroupHandover.Lent, in shown: Group) async throws -> Bool {
+        guard unchecked(in: shown).isEmpty, uncheckedDocsForRemoval(in: shown).isEmpty else { return false }
+        for (room, before) in lent.docs.sorted(by: { $0.key < $1.key }) {
+            guard let doc = shown.docs.first(where: { $0.room == room }), doc.restricted else { continue }
+            func list() async throws -> GroupDocGrants? {
+                let state = GroupDocRoomState.reading(room: room, history: try await rooms.historyForAccessCheck(of: room), in: shown, doc: doc)
+                if state.binding == .notBound || state.isVoided || state.isClosed { return nil }
+                guard state.binding == .bound, let grants = state.grants else { throw HandoverStop.somethingChanged }
+                return grants
+            }
+            guard var grants = try await list() else { continue }
+            // A list can't give anything to someone who isn't in the group, so for them only a refusal is put back.
+            // Everyone else who has left is dropped for the same reason.
+            let here = Set(try await rooms.freshMembers(of: shown.room).map { $0.username.lowercased() })
+            let access = here.contains(lent.to) || before == .noAccess ? before : nil
+            if grants.userGrants[lent.to] != access {
+                grants.userGrants = grants.userGrants.filter { here.contains($0.key) || $0.value == .noAccess }
+                grants.userGrants[lent.to] = access
+                guard await syncEditorViews(after: await setDocAccess(doc, grants: grants, in: shown), of: doc, in: shown),
+                      try await list()?.userGrants[lent.to] == access else { return false }
+            }
         }
-        // Held while it's checked and lowered, so an offer being made right now isn't left without it.
-        guard !isWorking, !closed else { return }
-        isWorking = true
-        defer { isWorking = false }
-        guard let history = try? await rooms.historyForAccessCheck(of: shown.room),
-              let now = readGroup(history, room: shown.room)?.handover, now.lastID == last, now.phase == handover.phase, now.lent == nil,
-              let rules = try? await rooms.power(of: shown.room).rules else { return }
-        if rules.redact > GroupRole.manageLevel {
-            guard (try? await rooms.change(RoomLevelChange(redact: GroupRole.manageLevel), in: shown.room)) != nil else { return }
+        // An admin already, they keep that.
+        guard let level = lent.level, level < GroupRole.manageLevel else { return true }
+        if let now = readGroup(try await rooms.historyForAccessCheck(of: shown.room), room: shown.room),
+           let person = now.members.first(where: { $0.username.lowercased() == lent.to }), person.role == .admin {
+            if let role = lent.role, now.roles.role(role) != nil {
+                guard await give(.custom(role), to: person, in: now) else { return false }
+            } else {
+                // Without their role they'd be a Member, with more than it gave.
+                guard await setRole(lent.role == nil ? GroupRole(level: level) ?? .guest : .guest, for: person, in: now) else { return false }
+            }
         }
-        endedHandovers.insert(last)
+        // Whatever a change that stopped partway left. In a doc they start from nothing, and `raiseDocLevels` gives them
+        // what they should have.
+        let inDocs = Set((docs(of: shown) + poolDocs(of: shown) + retiredDocs(of: shown)).map(\.room))
+        let isMember = try await rooms.freshMembers(of: shown.room).contains { $0.username.lowercased() == lent.to }
+        for room in [shown.room] + (channels(of: shown) + retiredChannels(of: shown)).map(\.room) + inDocs.sorted()
+        where rooms.membership(in: room) == .joined {
+            func held() async throws -> (level: Int, isInside: Bool) {
+                let power = try await rooms.power(of: room)
+                return (power.rules.users.first { $0.key.lowercased() == lent.to }?.value ?? 0, power.members.contains { $0.username.lowercased() == lent.to })
+            }
+            var now = try await held()
+            guard now.level >= GroupRole.manageLevel else { continue }
+            if now.isInside, !isMember {
+                guard await removeAndRotate(lent.to, from: room) else { return false }
+                now = try await held()
+            }
+            guard !now.isInside || room != shown.room else { return false }
+            let before = !now.isInside || inDocs.contains(room) ? 0 : lent.role == nil ? level : shown.roles.role(lent.role)?.level(inChannel: room) ?? 0
+            try await rooms.change(RoomLevelChange(users: [lent.to: before]), in: room)
+            guard try await held().level == before else { return false }
+        }
+        return true
     }
 
     private enum HandoverStop: Error {
@@ -578,6 +672,27 @@ extension GroupsModel {
         if ContinuousClock.now.duration(to: ends) < .seconds(GroupHandover.leaseTime / 2) { _ = try await takeTurn(room, heir: heir) }
     }
 
+    /// Asks the room as well, right before something is taken from someone: whether the move is still wanted, and
+    /// still this device's.
+    private func checkTurn(_ room: String, heir: String) async throws {
+        try await keepTurn(room, heir: heir)
+        let (_, now, _) = try await movingGroup(room, heir: heir)
+        guard let device = await rooms.deviceID, now.lease?.device == device else { throw HandoverStop.otherDevice }
+    }
+
+    /// The rooms this account made for these offers, by the room of the group's each one follows. A room says which it
+    /// follows, so the offer and the maker have to match as well.
+    private func roomsMade(for offers: Set<UUID>, following old: Set<String>, by own: String) async throws -> [String: [String]] {
+        var found: [String: [String]] = [:]
+        for (from, made) in try await rooms.successors(of: old) {
+            for room in made {
+                guard let shown = await rooms.successor(room), shown.maker.lowercased() == own, shown.old == from, offers.contains(shown.handover) else { continue }
+                found[from, default: []].append(room)
+            }
+        }
+        return found
+    }
+
     private func places(in old: Group, _ handover: GroupHandover) -> [HandoverPlace] {
         let channels = old.channels.map {
             HandoverPlace(room: $0.room, kind: .channel, name: $0.kind == .text ? "#\($0.name)" : "the \($0.name.replacingOccurrences(of: "-", with: " "))", channel: $0)
@@ -599,13 +714,14 @@ extension GroupsModel {
         let places = places(in: old, handover)
         guard places.allSatisfy({ open.contains($0.room) && rooms.membership(in: $0.room) == .joined }) else { throw HandoverStop.waitsForOwner }
 
-        let made = try await rooms.successors(of: Set([room] + places.map(\.room)))
+        let made = try await roomsMade(for: [id], following: Set([room] + places.map(\.room)), by: own)
         func following(_ place: HandoverPlace, _ people: [String: Int]) async throws -> (room: String, isNew: Bool) {
             if let known = handover.moved[place.room] { return (known, false) }
             // One this phone made before it stopped.
             if let known = made[place.room]?.first(where: { !handover.abandoned.contains($0) }) { return (known, false) }
             try await keepTurn(room, heir: own)
-            let new = try await rooms.allocate(place.kind, following: place.room, handover: id, levels: people)
+            let new = try await rooms.allocate(place.kind, following: place.room, handover: id, levels: people,
+                                                redact: place.kind == .group ? handover.lockedFrom.map { max($0, GroupRole.manageLevel) } : nil)
             try new.requireArrival()
             return (new.id, true)
         }
@@ -615,13 +731,13 @@ extension GroupsModel {
         let home = HandoverPlace(room: room, kind: .group, name: old.name)
         let everyone = try await people(of: home, in: old, handover)
         let newHome = try await following(home, everyone)
-        _ = try await align(newHome.room, with: everyone, for: room, asks: false, isNew: newHome.isNew)
+        _ = try await align(newHome.room, with: everyone, for: room, by: own, asks: false, isNew: newHome.isNew)
         for place in places {
             handoverWork[room]?.place = place.name
             let people = try await people(of: place, in: old, handover)
             let next = try await following(place, people)
             try await keepTurn(room, heir: own)
-            _ = try await align(next.room, with: people, for: room, asks: true, isNew: next.isNew)
+            _ = try await align(next.room, with: people, for: room, by: own, asks: true, isNew: next.isNew)
             if handover.moved[place.room] == nil { try await post(.moved(id, from: place.room, to: next.room, device: device), in: room) }
             if place.channel != nil { handoverWork[room]?.moved += 1 }
         }
@@ -633,10 +749,40 @@ extension GroupsModel {
         try await copyAndFinish(home, heir: own, device: device, made: made)
     }
 
+    /// Everything a copy was made from. Which posts, not how many: one deleted and one written since is a change too.
+    /// What someone may do decides which posts count, so that's in it as well.
+    private struct HandoverSource: Equatable {
+        var posts: [String] = []
+        var levels: [[String: Int]] = []
+        var people: [String: Int]
+        var grants: GroupDocGrants?
+        var accepted: Set<String> = []
+        var editors: Set<String> = []
+    }
+
+    private func source(of place: HandoverPlace, _ history: SharedRoomHistory?, people: [String: Int], in old: Group) async throws -> HandoverSource {
+        var source = HandoverSource(people: people)
+        guard let history else { return source }
+        for event in history.events {
+            switch event {
+            case .post(let id, _, _, _), .unreadable(let id, _, _): source.posts.append(id)
+            case .roles(let levels): source.levels.append(levels)
+            }
+        }
+        guard let doc = place.doc else { return source }
+        let state = GroupDocRoomState.reading(room: doc.room, history: history, in: old, doc: doc)
+        (source.grants, source.accepted) = (state.grants, state.replay.acceptedEventIDs)
+        if doc.docKind?.isCompanion == true {
+            source.grants = try await editorViewsAudience(of: doc, in: old).grants
+            guard let database = old.docs.first(where: { editorViewsRoom(for: $0, in: old)?.room == doc.room }) else { throw HandoverStop.waitsForOwner }
+            source.editors = try await databaseEditors(of: database, in: old)
+        }
+        return source
+    }
+
     /// Copies until a whole look at the old rooms finds nothing new, so what an older app wrote meanwhile comes too.
     private func copyAndFinish(_ home: HandoverPlace, heir: String, device: String, made: [String: [String]]) async throws {
-        // Which posts a copy was made from, not how many: one deleted and one written since is a change too.
-        var copied: [String: [String]] = [:], gone = Set<String>(), details: GroupPost?
+        var copied: [String: HandoverSource] = [:], gone = Set<String>(), details: GroupPost?
         for _ in 0..<5 {
             let (old, handover, id) = try await movingGroup(home.room, heir: heir)
             guard tooOld(in: old, handover).isEmpty else { throw HandoverStop.oldApps }
@@ -647,21 +793,16 @@ extension GroupsModel {
             var isSame = true
             handoverWork[home.room]?.place = nil
             let everyone = try await people(of: home, in: old, handover)
-            if try await align(newHome, with: everyone, for: home.room, asks: true, isNew: false) { details = nil }
+            if try await align(newHome, with: everyone, for: home.room, by: heir, asks: true, isNew: false) { details = nil }
             for place in places {
                 guard let next = handover.moved[place.room] else { continue }
                 handoverWork[home.room]?.place = place.name
                 let people = try await people(of: place, in: old, handover)
-                if try await align(next, with: people, for: home.room, asks: true, isNew: false) { copied[place.room] = nil }
+                if try await align(next, with: people, for: home.room, by: heir, asks: true, isNew: false) { copied[place.room] = nil }
                 let isChat = place.channel?.kind == .text || place.channel?.kind == .voice
                 let history = try await isChat ? nil : rooms.historyForAccessCheck(of: place.room)
-                let posts = (history?.events ?? []).compactMap { event in
-                    switch event {
-                    case .post(let id, _, _, _), .unreadable(let id, _, _): id
-                    case .roles: nil
-                    }
-                }
-                guard copied[place.room] != posts else { continue }
+                let source = try await source(of: place, history, people: people, in: old)
+                guard copied[place.room] != source else { continue }
                 isSame = false
                 // Whatever a try that stopped partway left there would stand in for what's true now.
                 try await clear(next, for: home.room, by: heir)
@@ -669,7 +810,7 @@ extension GroupsModel {
                     gone.remove(place.room)
                     for part in parts { try await write(part, to: next, for: home.room, by: heir) }
                 } else { gone.insert(place.room) }
-                copied[place.room] = posts
+                copied[place.room] = source
             }
             handoverWork[home.room]?.place = nil
             let now = GroupPost.snapshot(of: newGroup(after: old, handover, without: gone))
@@ -713,17 +854,21 @@ extension GroupsModel {
         for room in Set(made.values.flatMap { $0 }).subtracting(handover.moved.values) { try? await rooms.leave(room) }
     }
 
-    /// After a move is called off, the phone that was making it empties and leaves the rooms it made.
+    /// After a move is called off, the phone that was making it empties and leaves the rooms it made for that very
+    /// offer, to follow rooms it has seen are this group's.
     private func cleanUp(_ old: Group, _ handover: GroupHandover, own: String) async {
-        let all = Set([old.room] + (old.channels + old.retired).map(\.room) + (old.docs + old.retiredDocs).map(\.room))
-        guard let made = try? await rooms.successors(of: all) else { return }
+        let known = Set([old.room] + (channels(of: old) + retiredChannels(of: old)).map(\.room) + (docs(of: old) + retiredDocs(of: old)).map(\.room))
+        let offers = Set(handover.cancelled.filter { $0.value == own }.keys)
+        guard let made = try? await roomsMade(for: offers, following: known, by: own) else { return }
         for room in made.values.flatMap({ $0 }) {
             if await empty(room, except: own) { try? await rooms.leave(room) }
         }
+        for room in made.values.flatMap({ $0 }) where handoverCopies[room] != nil { handoverCopies[room] = nil }
+        // A new move under way keeps what it has.
+        guard handover.phase != .moving else { return }
         handoverWork[old.room] = nil
         leftBehind[old.room] = nil
         leaseEnds[old.room] = nil
-        for room in made.values.flatMap({ $0 }) where handoverCopies[room] != nil { handoverCopies[room] = nil }
         if follows.contains(where: { $0.value.old == old.room && !$0.value.isDone }) {
             follows = follows.filter { $0.value.old != old.room || $0.value.isDone }
         }
@@ -840,11 +985,12 @@ extension GroupsModel {
 
     /// Makes a new room hold just these people at these levels. Says whether anyone was asked in, because they can't
     /// open what was posted before.
-    private func align(_ room: String, with people: [String: Int], for old: String, asks: Bool, isNew: Bool) async throws -> Bool {
+    private func align(_ room: String, with people: [String: Int], for old: String, by heir: String, asks: Bool, isNew: Bool) async throws -> Bool {
         let power = try await rooms.power(of: room)
         let own = await resolvedOwnUsername()?.lowercased()
         let here = Set(power.members.map { $0.username.lowercased() })
         for person in here.subtracting(people.keys) where person != own {
+            try await checkTurn(old, heir: heir)
             guard await removeAndRotate(person, from: room) else { throw SharedRoomError.notAllowed }
         }
         let listed = Dictionary(power.rules.users.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: max)
@@ -852,12 +998,16 @@ extension GroupsModel {
         for (person, level) in people where listed[person] != level { change.users[person] = level }
         // A room keeps the level of someone who isn't in it.
         for (person, level) in listed where people[person] == nil && person != own && level != 0 { change.users[person] = 0 }
-        if !change.isEmpty { try await rooms.change(change, in: room) }
+        if !change.isEmpty {
+            try await checkTurn(old, heir: heir)
+            try await rooms.change(change, in: room)
+        }
         guard asks else { return false }
         var asked = false
         for person in people.keys.sorted() where !here.contains(person) && leftBehind[old]?.contains(person) != true {
             // Someone who turned the new room down, or left it, isn't asked again.
             if !isNew, try await rooms.lastMembershipEvent(of: person, in: room) != nil { continue }
+            try await keepTurn(old, heir: heir)
             switch try await rooms.bringAlong(person, to: room) {
             case .invited: asked = true
             case .refused: leftBehind[old, default: []].insert(person)
@@ -899,6 +1049,7 @@ extension GroupsModel {
             default: break
             }
         }
+        if !ids.isEmpty { try await checkTurn(old, heir: heir) }
         for id in ids {
             try await keepTurn(old, heir: heir)
             try await rooms.redact(id, in: room)

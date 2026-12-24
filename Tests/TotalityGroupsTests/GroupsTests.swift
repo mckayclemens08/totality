@@ -168,7 +168,7 @@ final class FakeRooms: GroupRooms {
     /// Invitations to these show less than it takes to check them.
     var showsLittle: Set<String> = []
     /// What each old room says about who accepted, and who wrote that.
-    private(set) var allowedMoves: [String: (heir: String, id: UUID, by: String)] = [:]
+    private(set) var allowedMoves: [String: (heir: String, id: UUID, by: String, until: Date)] = [:]
     /// Each person's device, when they have more than one.
     var devices: [String: String] = [:]
     var deviceID: String? { get async { devices[me] ?? "\(me)-phone" } }
@@ -179,18 +179,23 @@ final class FakeRooms: GroupRooms {
         return GroupSuccessor(maker: r.creator, old: old, handover: id, isEncrypted: true, isGroup: r.kind == .group)
     }
 
-    func allowMove(by heir: String?, handover: UUID, in room: String) async throws {
+    func allowMove(by heir: String, handover: UUID, until: Date, in room: String) async throws {
         guard let r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
-        allowedMoves[room] = heir.map { ($0, handover, me) }
+        allowedMoves[room] = (heir, handover, me, until)
     }
 
-    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation {
+    func endMove(in room: String) async throws {
+        guard let r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        allowedMoves[room] = nil
+    }
+
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation {
         guard let before = rooms[old], before.joined.contains(me) else { throw SharedRoomError.notAllowed }
         let people = levels.filter { $0.key != me }
         let made = try await allocate(kind, inviting: people)
         rooms[made.id]?.invited = []
         rooms[made.id]?.rules = before.rules
-        rooms[made.id]?.rules.redact = 75
+        if let redact { rooms[made.id]?.rules.redact = redact }
         if var settings = before.powerSettingsHistory.last {
             settings.users = people
             settings.sender = me

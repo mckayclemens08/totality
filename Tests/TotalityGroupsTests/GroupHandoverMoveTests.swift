@@ -11,9 +11,11 @@ private extension Crew {
         model.copyDelay = .zero
         for _ in 0..<2 {
             await model.load()
+            await model.docLevelsTask?.value
             await model.settleRoles()
             await model.moveGroups()
             await model.poolTopUpTask?.value
+            await model.docLevelsTask?.value
         }
         return model
     }
@@ -285,6 +287,116 @@ struct GroupHandoverMoveTests {
         let group = try crew.group("mckay"), doc = try #require(group.docs.first { $0.room == room })
         #expect(try await crew.phone("mckay").readDoc(doc, in: group).grants?.userGrants["sam"] == .comment)
         #expect(crew.phones["mckay"]?.canHandOver(group) == true)
+    }
+
+    private func says(_ kind: HandoverStep.Kind, in crew: Crew) -> Int {
+        (crew.rooms.rooms[crew.room]?.timeline ?? []).count { if case .post(_, _, _, let body) = $0 { HandoverStep.decode(body)?.handover == kind } else { false } }
+    }
+
+    @Test func someoneWhoLeftIsLeftWithNothingLent() async throws {
+        let crew = try await Crew()
+        let grants = GroupDocGrants(roleGrants: [.member: .view], userGrants: [:])
+        let room = try #require(await crew.phone("mckay").createHostedDoc(kind: .reader, title: "Budget 2027", restricted: true, grants: grants, in: try crew.group("mckay")))
+        await crew.fillPool()
+        for name in ["dana", "sam", "leo", "mckay"] { await crew.open(name) }
+        try await crew.startHandover(to: "sam")
+        await crew.turn("mckay")
+        #expect(crew.rooms.rooms[room]?.levels["sam"] == 75)
+        #expect(await crew.phone("sam").leave(try crew.group("sam")))
+        #expect(await crew.turn("mckay").cancelHandover(in: try crew.group("mckay")))
+        await crew.turn("mckay")
+        let group = try crew.group("mckay"), doc = try #require(group.docs.first { $0.room == room })
+        #expect(try await crew.phone("mckay").readDoc(doc, in: group).grants?.userGrants["sam"] == nil)
+        // The rooms would remember their level if they came back.
+        for (name, held) in crew.rooms.rooms where held.creator == "mckay" { #expect(held.levels["sam"] ?? 0 < 75, "\(name)") }
+        #expect(says(.returned, in: crew) == 1)
+        #expect(crew.phones["mckay"]?.canHandOver(group) == true)
+    }
+
+    @Test func nothingIsSaidToBeBackUntilItIs() async throws {
+        let crew = try await Crew()
+        try await crew.startHandover(to: "sam")
+        await crew.turn("mckay")
+        #expect(await crew.phone("mckay").cancelHandover(in: try crew.group("mckay")))
+        crew.rooms.failLevel = [crew.room]
+        await crew.turn("mckay")
+        #expect(says(.returned, in: crew) == 0 && crew.rooms.rooms[crew.room]?.rules.redact == 100)
+        crew.rooms.failLevel = []
+        await crew.turn("mckay")
+        #expect(says(.returned, in: crew) == 1 && crew.rooms.rooms[crew.room]?.levels["sam"] == 50)
+    }
+
+    @Test func aPhoneThatHasntSeenTheCancelGivesNothingMore() async throws {
+        let crew = try await Crew()
+        try await crew.startHandover(to: "sam")
+        let mckay = crew.phone("mckay")
+        await mckay.load()
+        let id = try #require(try crew.group("mckay").handover?.id)
+        // Called off on the owner's other phone.
+        crew.rooms.post(try HandoverStep.cancel(id).encoded(), to: crew.room, as: "mckay")
+        await mckay.moveGroups()
+        #expect(crew.rooms.rooms[crew.room]?.levels["sam"] == 50)
+        #expect(crew.rooms.allowedMoves.isEmpty)
+    }
+
+    // MARK: What deleting a post takes
+
+    @Test func whatDeletingTookComesBackExactlyAndGoesAlong() async throws {
+        for finishes in [false, true] {
+            let crew = try await Crew()
+            crew.rooms.rooms[crew.room]?.rules.redact = 90
+            guard finishes else {
+                try await crew.startHandover(to: "dana")
+                #expect(crew.rooms.rooms[crew.room]?.rules.redact == 100)
+                #expect(await crew.turn("mckay").cancelHandover(in: try crew.group("mckay")))
+                await crew.turn("mckay")
+                #expect(crew.rooms.rooms[crew.room]?.rules.redact == 90)
+                continue
+            }
+            let new = try await crew.finishHandover(to: "dana")
+            #expect(crew.rooms.rooms[new.room]?.rules.redact == 90)
+        }
+    }
+
+    @Test func anOfferThatNeverWentPutsItBack() async throws {
+        let crew = try await Crew()
+        await crew.turn("mckay")
+        // The app stopped after raising it, before the offer.
+        crew.rooms.post(try HandoverStep.locked(UUID(), from: 75).encoded(), to: crew.room, as: "mckay")
+        crew.rooms.rooms[crew.room]?.rules.redact = 100
+        crew.reopen("mckay")
+        await crew.turn("mckay")
+        #expect(crew.rooms.rooms[crew.room]?.rules.redact == 75)
+        #expect(try crew.group("mckay").handover?.lockID == nil)
+    }
+
+    // MARK: Rooms of a move that was called off
+
+    @Test func onlyRoomsOfThatVeryMoveAreEmptied() async throws {
+        let crew = try await Crew()
+        try await crew.startHandover(to: "dana")
+        crew.rooms.invitesLeft = 5
+        for name in ["mckay", "dana"] { await crew.turn(name) }
+        crew.phone("dana")
+        // Dana made another room that says it follows the same one, for something else.
+        let other = try await crew.rooms.allocate(.group, following: crew.room, handover: UUID(), levels: ["leo": 50], redact: nil).id
+        try await crew.rooms.inviteOnly("leo", to: other)
+        #expect(await crew.turn("mckay").cancelHandover(in: try crew.group("mckay")))
+        await crew.turn("dana")
+        crew.phone("dana")
+        #expect(try await crew.rooms.successors(of: Set(crew.rooms.rooms.keys)).values.flatMap { $0 } == [other])
+        #expect(crew.isIn("leo", other))
+    }
+
+    @Test func theServersAllowanceRunsOutAndIsEnded() async throws {
+        let crew = try await Crew()
+        try await crew.startHandover(to: "dana")
+        await crew.turn("mckay")
+        let until = try #require(crew.rooms.allowedMoves[crew.room]?.until)
+        #expect(until > .now && until <= .now + GroupHandover.moveTime)
+        for name in ["dana", "mckay"] { await crew.turn(name) }
+        #expect(try crew.group("mckay").owner == "dana")
+        #expect(crew.rooms.allowedMoves.isEmpty)
     }
 
     // MARK: What a phone does without asking
