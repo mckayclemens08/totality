@@ -47,7 +47,7 @@ Name, settings, channels, custom roles and their exceptions, doc access, the for
 `matrix-guard` allows 30 invitations an hour. An invitation doesn't count when the new room names a predecessor, the homeserver says both people are in that old room now, and the inviter is an admin there. Each old room and person gets this once a day. Blocks and "Who can message me" still apply. **Until the updated guard is deployed, a large group's move pauses at the limit and carries on every ten minutes.**
 
 ## Older apps
-They skip the posts and keep working in the old rooms. Their owners get an ordinary invitation to the new group, possibly before the move is finished, and see both groups. Something they change in the last seconds can stay in the old rooms. A new owner on an older app never sees the request, so it runs out after 7 days. Someone who joined after the offer can't read it, and may see both groups too.
+They skip the posts and keep working in the old rooms. People on them get an ordinary invitation to the new group, possibly before the move is finished, and see both groups. Something they change in the last seconds can stay in the old rooms. A new owner on an older app never sees the request, so it runs out after 7 days. Someone who joined after the offer can't read it, and may see both groups too.
 
 ## To prove on two real phones
 - The server accepts the raw `createRoom` with `predecessor`, and phones follow in the background.

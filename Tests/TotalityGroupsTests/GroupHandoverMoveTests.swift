@@ -139,10 +139,8 @@ struct GroupHandoverMoveTests {
         try await crew.startHandover(to: "dana")
         crew.rooms.invitesLeft = 4
         let dana = await crew.turn("dana")
-        guard case .moving(_, _, nil, isPaused: true, canCancel: false) = dana.handoverCard(for: try crew.group("dana")) else {
-            Issue.record("It should say it's paused.")
-            return
-        }
+        #expect(dana.handoverWork[crew.room]?.state == .paused)
+        #expect(try crew.group("dana").owner == "mckay")
         crew.rooms.invitesLeft = nil
         dana.handoverWork[crew.room]?.retry = nil
         await crew.turn("dana")

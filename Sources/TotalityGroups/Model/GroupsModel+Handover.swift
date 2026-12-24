@@ -490,7 +490,7 @@ extension GroupsModel {
                 let people = try await people(of: place, in: old, handover)
                 if try await align(next, with: people, for: home.room, asks: true, isNew: false) { copied[place.room] = nil }
                 let isChat = place.channel?.kind == .text || place.channel?.kind == .voice
-                let history = isChat ? nil : try await rooms.historyForAccessCheck(of: place.room)
+                let history = try await isChat ? nil : rooms.historyForAccessCheck(of: place.room)
                 let size = history?.events.count ?? 0
                 guard copied[place.room] != size else { continue }
                 isSame = false
@@ -535,7 +535,9 @@ extension GroupsModel {
     private func cleanUp(_ old: Group, _ handover: GroupHandover, own: String) async {
         let all = Set([old.room] + (old.channels + old.retired).map(\.room) + (old.docs + old.retiredDocs).map(\.room))
         guard let made = try? await rooms.successors(of: all) else { return }
-        for room in made.values.flatMap({ $0 }) where await empty(room, except: own) { try? await rooms.leave(room) }
+        for room in made.values.flatMap({ $0 }) {
+            if await empty(room, except: own) { try? await rooms.leave(room) }
+        }
         handoverWork[old.room] = nil
         leftBehind[old.room] = nil
         if follows.contains(where: { $0.value.old == old.room && !$0.value.isDone }) {
