@@ -1368,6 +1368,8 @@ extension GroupsModel {
 
     /// Starts an asynchronous file upload so the UI can show progress and cancel immediately.
     public func startFileUpload(_ sourceURL: URL, caption: String? = nil, in shown: Group) {
+        // Try again is for the newest one, whatever came from the Reader before it.
+        readerUploads[shown.room] = nil
         docUploadTasks[shown.room]?.cancel()
         docUploadTasks[shown.room] = Task { @MainActor [weak self] in
             guard let self else { return nil }
@@ -1378,8 +1380,14 @@ extension GroupsModel {
     /// Adds something from the Reader: a plain copy is made for the upload to seal, then removed.
     public func startReaderUpload(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) {
         docUploadTasks[shown.room]?.cancel()
+        let id = UUID()
+        readerAdds[shown.room] = ReaderAdd(id: id, item: item.id, isDone: false)
         docUploadTasks[shown.room] = Task { @MainActor [weak self] in
-            await self?.uploadFromReader(item, source: source, in: shown)
+            let room = await self?.uploadFromReader(item, source: source, in: shown)
+            guard let self, readerAdds[shown.room]?.id == id else { return room }
+            // A failed one stays, with its card and Try again. Anything else that didn't finish is put away.
+            if room != nil { readerAdds[shown.room]?.isDone = true } else if docUploadState[shown.room] == nil { readerAdds[shown.room] = nil }
+            return room
         }
     }
 
@@ -1569,6 +1577,7 @@ extension GroupsModel {
     public func dismissUploadFailure(in shown: Group) {
         if case .failed = docUploadState[shown.room] {
             readerUploads[shown.room] = nil
+            readerAdds[shown.room] = nil
             docUploadState[shown.room] = nil
         }
     }

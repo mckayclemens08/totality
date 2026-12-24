@@ -52,6 +52,7 @@ final class FakeRooms: GroupRooms {
     var failCreateAfter: Int?
     var onCreate: (() -> Void)?
     var beforePost: (() -> Void)?
+    var afterPost: (() -> Void)?
     var failPostTo: Set<String> = []
     var delayed: Set<String> = []
     var failListing: Set<String> = []
@@ -317,6 +318,7 @@ final class FakeRooms: GroupRooms {
         let eid = UUID().uuidString
         rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
         if let kind = post?.kind, loseReceipt.remove(kind) != nil { throw SharedRoomError.deliveryUnknown }
+        afterPost?()
     }
 
     func post(_ body: String, msgtype: String, to room: String) async throws {

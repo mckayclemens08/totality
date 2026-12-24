@@ -103,6 +103,8 @@ struct RootView: View {
     /// Groups (issue 350), over Messages' Matrix connection, and the one shown on Home, if any.
     @State private var groups: GroupsModel?
     @State private var homeGroup: String?
+    /// The latest alert or link still looking for the group it's about.
+    @State private var roomRequest: UUID?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -2726,6 +2728,8 @@ struct RootView: View {
         if groups == nil { groups = makeGroups() }
         guard let groups else { return }
         open = nil
+        let request = UUID(), group = homeGroup
+        roomRequest = request
         switch place {
         case .module(let module):
             prepareContent()
@@ -2736,11 +2740,12 @@ struct RootView: View {
                 Task { await groups.load() }
                 let deadline = ContinuousClock.now + .seconds(20)
                 while ContinuousClock.now < deadline {
-                    guard session == contentSession, open == nil else { return }
+                    // A newer alert, or going somewhere else meanwhile, wins.
+                    guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }
                     if showRoom(room, in: groups) { return }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                guard session == contentSession, open == nil else { return }
+                guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }
                 homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
             }
         case .chat, .request, .missing:

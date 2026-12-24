@@ -175,6 +175,7 @@ struct GroupDocsUITests {
         #expect(await owner.docUploadTasks[room]?.value != nil)
         #expect(await library.copies.count == 3)
         #expect(owner.docUploadState[room] == nil && owner.readerUploads[room] == nil)
+        #expect(owner.readerAdds[room]?.isDone == true)
     }
 
     @Test func titlesNeverAppearInAnyGroupRoomPost() async throws {

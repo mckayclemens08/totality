@@ -21,6 +21,9 @@ public final class GroupsModel {
     /// The Reader, for adding what's in it to a group's Docs.
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
     /// What's on its way from the Reader, by group, so a failed one can be made again.
+    /// What was last added from the Reader to each group, and whether it's there yet.
+    struct ReaderAdd: Equatable { let id: UUID; let item: UUID; var isDone: Bool }
+    var readerAdds: [String: ReaderAdd] = [:]
     @ObservationIgnored var readerUploads: [String: (item: ReaderAttachment, source: any ReaderAttachmentSource)] = [:]
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
@@ -1092,6 +1095,7 @@ public final class GroupsModel {
         guard let name = validatedName(typed, kind: .text, in: group, excluding: channel.room) else { return false }
         if name == channel.name { return true }
         do {
+            let earlier = group.renameIDs[channel.room]
             var listing = GroupPost.channel(channel.room, name: name, order: channel.order)
             let edit = UUID()
             listing.renameID = edit
@@ -1109,6 +1113,11 @@ public final class GroupsModel {
                         if latest.renameIDs[channel.room] == edit { return true }
                         if finished, latest.channels.contains(where: { $0.room != channel.room && $0.kind == .text && $0.name == name }) {
                             notice = "A channel named \(name) already exists."
+                            return false
+                        }
+                        if finished, let theirs = latest.renameIDs[channel.room], theirs != earlier,
+                           let now = latest.channels.first(where: { $0.room == channel.room })?.name, now != name {
+                            notice = "Someone else just renamed this channel to #\(now)."
                             return false
                         }
                     }

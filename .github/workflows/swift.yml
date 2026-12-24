@@ -1,6 +1,8 @@
 name: swift
+# After a merge, not on pull requests: GitHub has few Macs with this Xcode, and often none turns up for a
+# quarter of an hour, which failed the check without running a single test (2026-12-23).
 on:
-  pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 concurrency:

@@ -11,7 +11,6 @@ public struct AddToGroupSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// The group it's on its way to, or that has it.
     @State private var chosen: Group?
-    @State private var isAdded = false
     @State private var problem: String?
 
     public init(model: GroupsModel, item: ReaderAttachment, source: any ReaderAttachmentSource, onOpen: @escaping (Group) -> Void) {
@@ -21,6 +20,12 @@ public struct AddToGroupSheet: View {
         self.onOpen = onOpen
     }
 
+    /// Read from Groups rather than kept here, so Try again and closing this sheet change nothing about it.
+    private var progress: GroupsModel.ReaderAdd? {
+        chosen.flatMap { model.readerAdds[$0.room] }.flatMap { $0.item == item.id ? $0 : nil }
+    }
+    private var isAdded: Bool { progress?.isDone == true }
+
     private var groups: [Group] { model.groups.filter { model.canCreateDocs(in: $0) } }
 
     public var body: some View {
@@ -28,7 +33,7 @@ public struct AddToGroupSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.triangle") }
-                    if let chosen {
+                    if let chosen, progress != nil {
                         if isAdded { added(to: chosen) } else { adding(to: chosen) }
                     } else if model.phase == .loading {
                         LoadingCard("Groups", status: "Opening your groups")
@@ -41,9 +46,14 @@ public struct AddToGroupSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Add to a group", close: isAdded ? "Done" : "Cancel", onClose: { dismiss() })
+            .sheetHeader("Add to a group", close: isAdded ? "Done" : progress == nil ? "Cancel" : "Close", onClose: { dismiss() })
         }
         .halfSheet()
+        .onChange(of: progress) { _, now in
+            guard now == nil, chosen != nil else { return }
+            chosen = nil
+            problem = model.notice
+        }
         .task { if model.groups.isEmpty { await model.load() } }
     }
 
@@ -70,37 +80,15 @@ public struct AddToGroupSheet: View {
     }
 
     private func add(to group: Group) {
-        guard chosen == nil else { return }
+        guard progress == nil else { return }
         guard model.hasAvailablePoolRoom(in: group) else {
             problem = GroupsModel.poolEmptyMessage
             return
         }
         problem = nil
+        model.notice = nil
         chosen = group
-        Task { await follow(group) }
-    }
-
-    /// To the end of it: added, tried again after failing, or put away and back to choosing. Closing the
-    /// sheet doesn't stop it, and the group's Docs shows how it's going.
-    private func follow(_ group: Group) async {
-        var room = await model.addFromReader(item, source: source, in: group)
-        let hadProblem = model.docUploadState[group.room] == nil
-        while room == nil, hasFailed(in: group) {
-            while hasFailed(in: group) {
-                guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
-            }
-            room = await model.docUploadTasks[group.room]?.value ?? nil
-        }
-        if room != nil {
-            isAdded = true
-        } else {
-            chosen = nil
-            if hadProblem { problem = model.notice }
-        }
-    }
-
-    private func hasFailed(in group: Group) -> Bool {
-        if case .failed = model.docUploadState[group.room] { return true }
-        return false
+        // It carries on if this closes, and the group's Docs shows how it's going.
+        model.startReaderUpload(item, source: source, in: group)
     }
 }
