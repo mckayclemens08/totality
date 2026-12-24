@@ -434,10 +434,15 @@ button.grp-channel { padding: 8px 10px; gap: 8px; }
 /* The bot check takes no room unless it needs an answer from the person. */
 .bot-check { border: 0; width: 1px; height: 1px; opacity: 0; position: absolute; pointer-events: none; }
 .bot-check.asking { width: 100%; height: 5rem; opacity: 1; position: static; pointer-events: auto; }
-.public-form { display: grid; gap: 1rem; margin-block: 2rem; }
-.public-form-field { display: grid; gap: .35rem; }
-.public-form-field input, .public-form-field select { font: inherit; padding: .6rem .75rem; border-radius: .6rem; border: 1px solid currentColor; background: transparent; color: inherit; }
-.public-form-check { display: flex; gap: .5rem; align-items: center; }
-.public-form-note { font-size: .9rem; }
-.public-form button { justify-self: start; font: inherit; padding: .6rem 1.2rem; border-radius: 999px; color: inherit; background: none; border: 1px solid currentColor; }
+.public-form { display: flex; flex-direction: column; gap: 20px; }
+.public-form p { margin: 0; }
+.public-form-field { display: flex; flex-direction: column; gap: 8px; }
+.public-form label { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+.public-form-field input, .public-form-field select { font: inherit; min-height: 48px; padding: 12px 16px; border-radius: 16px; border: 0; background: var(--raised); color: inherit; box-shadow: var(--lift-small); }
+.public-form-field select { border-inline-end: 14px solid transparent; padding-inline-end: 2px; }
+.public-form-field input:focus-visible, .public-form-field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.public-form-check { display: flex; gap: 12px; align-items: center; min-height: 44px; }
+.public-form-check input { width: 20px; height: 20px; margin: 0; box-shadow: none; accent-color: var(--accent); }
+.public-form-note { font-size: 14px; color: var(--text-secondary); }
+.public-form button { align-self: flex-start; }
 .public-form-trap { position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0; }

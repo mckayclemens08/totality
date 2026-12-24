@@ -48,9 +48,6 @@ final class FakeRooms: GroupRooms {
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
-    /// The real server's behaviour: a doc's room lets only its creator change a level, and an invitation that
-    /// gives a level changes one. Older doc tests were written without it.
-    var pinsDocLevels = false
     var failRotate: Set<String> = []
     var rotatedRooms: [String] = []
     var beforeFreshMembers: (@MainActor (String) async -> Void)?
@@ -71,6 +68,8 @@ final class FakeRooms: GroupRooms {
     var beforePost: (() -> Void)?
     var afterPost: (() -> Void)?
     var failPostTo: Set<String> = []
+    /// Refuses only some of what's posted to a doc's room, by its words.
+    var failDocPost: ((String) -> Bool)?
     var delayed: Set<String> = []
     var failListing: Set<String> = []
     var loseReceipt: Set<GroupPost.Kind> = []
@@ -222,7 +221,7 @@ final class FakeRooms: GroupRooms {
         return .invited
     }
 
-    private func mayChangeLevels(in r: Room) -> Bool { power(me, in: r) >= (pinsDocLevels && r.kind == .doc ? 100 : 75) }
+    private func mayChangeLevels(in r: Room) -> Bool { power(me, in: r) >= (r.kind == .doc ? 100 : 75) }
 
     func power(of room: String) async throws -> GroupRoomPower {
         let members = try await freshMembers(of: room)
@@ -271,8 +270,11 @@ final class FakeRooms: GroupRooms {
 
     func invite(_ username: String, level: Int, to room: String) async throws {
         guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
-        guard var r = rooms[room], mayChangeLevels(in: r) else { throw SharedRoomError.notAllowed }
-        r.levels[username] = level
+        guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        // An admin can't change a doc's levels, so whoever they invite keeps theirs.
+        let changesLevels = r.kind != .doc || power(me, in: r) >= 100
+        guard changesLevels || r.levels[username] ?? 0 <= level else { throw SharedRoomError.notAllowed }
+        if changesLevels { r.levels[username] = level }
         r.invited.insert(username)
         changed(username, in: room)
         sentInvites.append((room, username, me))
@@ -287,8 +289,15 @@ final class FakeRooms: GroupRooms {
         rooms[room] = r
     }
 
+    func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState? {
+        guard let r = rooms[room], let name = mxid.dropFirst().split(separator: ":").first.map(String.init) else { return nil }
+        let membership = r.joined.contains(name) ? "join" : r.invited.contains(name) ? "invite" : "leave"
+        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r))
+    }
+
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
         guard !failLevel.contains(room) else { throw SharedRoomError.failed("Level failed.") }
+        // A doc's levels take its maker, as on the server. Any other room's take an admin.
         guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
@@ -476,6 +485,7 @@ final class FakeRooms: GroupRooms {
     func post(_ body: String, msgtype: String, to room: String) async throws {
         try countPost()
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
+        if failDocPost?(body) == true { throw SharedRoomError.failed("Couldn’t send it.") }
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
         if r.kind == .doc, power(me, in: r) < 25 { throw SharedRoomError.notAllowed }
         let eid = UUID().uuidString

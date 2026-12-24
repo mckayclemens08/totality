@@ -618,7 +618,6 @@ private struct ExportTwoUserMissing: Error {}
         let rooms = FakeRooms()
         rooms.hidesRedacted = true
         rooms.hidesEarlierPosts = true
-        rooms.pinsDocLevels = true
         let owner = GroupsModel(rooms: rooms), member = GroupsModel(rooms: rooms)
         member.copyDelay = .zero
         func turn(_ model: GroupsModel, _ name: String) async {

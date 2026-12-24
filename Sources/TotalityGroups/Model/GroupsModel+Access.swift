@@ -123,10 +123,11 @@ extension GroupDocAccess {
 }
 
 extension GroupsModel {
-    /// Whether the caller may open a doc's Access screen: the owner, or an admin who manages that doc room.
+    /// Whether the caller may open a doc's Access screen: whoever made it, if they still manage the group. The
+    /// server lets nobody else change a doc's levels, so an admin's change to another's doc could only fail.
     public func canManageAccess(of doc: GroupDoc, in group: Group, accessLevel: Int) -> Bool {
         guard !doc.pool, let role = ownRole(in: group) else { return false }
-        return role.manages && accessLevel >= GroupRole.manageLevel
+        return role.manages && accessLevel >= GroupRole.owner.rawValue
     }
 
     /// Reads a doc's access from fresh server state. Fails closed offline.

@@ -306,7 +306,13 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             return Self.findTime(request, question: question, context: authorizedContext,
                                  canMessage: grantedPropose.contains(.messages), usages: usages, now: now)
         }
-        if !proposable.isEmpty, AIIntentGuard.looksActionable(question) {
+        // A change asked of a part of the app that's only readable says how to allow it.
+        if focusedItem == nil, proposable.isEmpty, !isDirect,
+           let module = AIIntentGuard.instructions(question).lazy.compactMap({ AIStepResolver.changedModule(by: $0.tool) }).first,
+           grantedRead.contains(module) {
+            return AIEngineReply(answer: AIStepResolver.needsAct(AIAccessGrant.emptyGrants[module]?.name ?? "that module"), readSummary: usages)
+        }
+        if !proposable.isEmpty || isDirect, AIIntentGuard.looksActionable(question) {
             var steps: [AIPlanStep] = []
             if !isDirect, let planner = await modelStore.verifiedModel() {
                 try Task.checkCancellation()

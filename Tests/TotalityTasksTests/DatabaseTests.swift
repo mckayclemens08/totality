@@ -758,7 +758,8 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         moved.wasForEveryone = true
         let mine = DBView(name: "Needs watering")
         let read = try replay([(opening([moved]), "mckay"), (DatabasePost(kind: .dbView, docID: roomID, view: mine), "ana")])
-        let copy = try #require(DatabasePost.decode(try #require(try host.snapshotPayloads(room: "", replay: read).first)))
+        let payload = try #require(try host.snapshotPayloads(room: "", replay: read).first)
+        let copy = try #require(DatabasePost.decode(payload))
         #expect(copy.docID == roomID)
         #expect(copy.schema?.views == [moved, mine])
         // It's never made from the docs list, and never exported.
@@ -789,6 +790,15 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         var changed = watering
         changed.name = "Watering"
         #expect(DatabaseDocView.safelyMoved([watering], in: [changed]).isEmpty)
+        // It moves beside the other as a second view, the same one from every phone, and only once.
+        let apart = DatabaseDocView.apart([(watering, watering), (plants, plants)], from: [plants, changed])
+        let second2 = try #require(apart.first?.moved)
+        #expect(second2.id != watering.id)
+        #expect(second2.name == "Needs watering 2")
+        #expect(apart.last?.moved == plants)
+        #expect(DatabaseDocView.unmoved(apart.map(\.moved), in: [plants, changed]) == [second2])
+        #expect(DatabaseDocView.apart([(watering, watering)], from: [plants, changed, second2]).first?.moved == second2)
+        #expect(DatabaseDocView.safelyMoved([second2], in: [plants, changed, second2]) == [second2])
         #expect(DatabaseDocView.views(in: nil).isEmpty)
     }
 

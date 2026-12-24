@@ -103,8 +103,15 @@ struct ContactEditor: View {
                                     set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
                                 ))
                                 if hasBirthday {
-                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date)
-                                    Toggle("I know the year", isOn: $knowsYear)
+                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date).showingYear(knowsYear)
+                                    Toggle("I know the year", isOn: Binding(
+                                        get: { knowsYear },
+                                        set: { value in
+                                            knowsYear = value
+                                            // Without a year, 29 February has to be on offer.
+                                            if !value { birthdayDate = Birthdays.withoutYear(birthdayDate, calendar: model.calendar) }
+                                        }
+                                    ))
                                 }
                             }
                             .tint(theme.accent.color)

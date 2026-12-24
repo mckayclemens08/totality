@@ -32,8 +32,9 @@ extension GroupsModel {
     }
 
     static let editorViewsLate = SharedRoomError.failed("The editors’ views haven’t reached this phone yet.")
-    static let editorViewsNeedAdmin = SharedRoomError.failed("Editors’ views can’t be shown until the group’s owner opens this database.")
-    static let editorViewsStillOpen = "Access didn’t change. Someone couldn’t be taken out of the editors’ views yet. Try again."
+    static let editorViewsNeedAdmin = SharedRoomError.failed(editorViewsNeedAdminMessage)
+    private static let editorViewsNeedAdminMessage = "Editors’ views can’t be shown until the group’s owner opens this database."
+    static let editorViewsStillOpen = "Access didn’t change. The editors’ views couldn’t be updated yet. Try again."
 
     // MARK: - For the database's screen
 
@@ -41,7 +42,8 @@ extension GroupsModel {
     public func editorViewsStore(for database: GroupDoc, accessLevel: Int, in shown: Group) -> EditorViewsStore? {
         guard database.docKind == .database, let databaseID = database.docID, accessLevel >= GroupRole.member.rawValue else { return nil }
         let live = group(shown.room) ?? shown
-        let manages = canManageAccess(of: database, in: live, accessLevel: accessLevel)
+        // Any admin in the database can make the editors' room: it's then theirs to let people into.
+        let manages = !database.pool && ownRole(in: live)?.manages == true && accessLevel >= GroupRole.manageLevel
         // Below zero until this phone is in the room, so the screen reads again when it is.
         let changes = joinedEditorViews(for: database, in: live).map { docChanges[$0.room] ?? 0 } ?? -1
         return EditorViewsStore(
@@ -306,9 +308,15 @@ extension GroupsModel {
         for handle in leaving {
             guard await removeAndRotate(handle, from: room.room) else { return false }
         }
-        // While what they saved still counts, a copy keeps it. Taking them out matters more if it can't be sent.
+        // While what they saved still counts, a copy keeps it. They're out already, so a change that can wait does until
+        // the copy is sent. Views that count for nothing until the owner opens them have nothing to keep.
         unfinishedDocCopies.insert(room.room)
-        _ = try? await settleEditorViews(room, of: database, in: live)
+        do {
+            _ = try await settleEditorViews(room, of: database, in: live)
+        } catch SharedRoomError.failed(Self.editorViewsNeedAdminMessage) {
+        } catch {
+            return false
+        }
         return true
     }
 
@@ -397,7 +405,9 @@ extension GroupsModel {
             for (handle, level) in audience.levels.sorted(by: { $0.key < $1.key }) where present[handle] != level {
                 // Asked again each time, before and after: another admin's phone may be taking this person out.
                 guard try await mayEnterEditorViews(handle, room, of: database, in: fresh) else { isDone = false; continue }
-                if present[handle] != nil {
+                if let held = present[handle] {
+                    // Only the owner's phone can raise someone. Until it does, they see the views and can't change them.
+                    if !audience.callerIsOwner, held < level { continue }
                     try await rooms.setLevel(level, for: handle, in: room.room)
                     continue
                 }

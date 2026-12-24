@@ -263,6 +263,29 @@ struct InviteLinkTests {
         #expect((rooms.rooms[room]?.invited ?? []) == invitedBefore)
     }
 
+    /// The server keeps a level after someone leaves, so a link would otherwise bring a former admin back as one.
+    @Test func aFormerAdminComingBackByLinkIsLoweredFirst() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let created = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(created)
+        for name in ["ana", "priya"] {
+            try await rooms.invite(name, level: GroupRole.admin.rawValue, to: room)
+            rooms.rooms[room]?.invited.remove(name)
+        }
+        rooms.rooms[room]?.joined.insert("ana")
+        let priya = "@priya:usetotality.com"
+        let left = try #require(try await rooms.roomMemberState(for: priya, in: room))
+        #expect(left == GroupRoomMemberState(membership: "leave", sender: nil, eventId: nil, powerLevel: 75))
+
+        // Another admin can't lower her, so nothing is sent.
+        rooms.me = "ana"
+        #expect(await GroupsModel(rooms: rooms).hasNoOldLevel("priya", mxid: priya, state: left, in: room) == false)
+        rooms.me = "mckay"
+        #expect(await owner.hasNoOldLevel("priya", mxid: priya, state: left, in: room))
+        #expect(rooms.rooms[room]?.levels["priya"] == 0)
+    }
+
     private static func claim(room: String, requestId: String, expiresAtSec: Int64) -> ClaimedJoinRequest {
         ClaimedJoinRequest(
             requestId: requestId, linkId: "6F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44", groupRoomId: room,

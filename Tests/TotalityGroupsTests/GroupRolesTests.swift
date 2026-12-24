@@ -11,7 +11,6 @@ final class Crew {
     var room = ""
 
     init() async throws {
-        rooms.pinsDocLevels = true
         let owner = phone("mckay")
         room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
         await fillPool()

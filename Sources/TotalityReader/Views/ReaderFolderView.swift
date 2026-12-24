@@ -418,21 +418,27 @@ struct ReaderFolderView: View {
         let crumbs = model.library.path(to: folder)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s1) {
-                Button("Reader") { path = [] }
+                crumbButton("Library") { path = [] }
                 ForEach(Array(crumbs.dropLast().enumerated()), id: \.element.id) { index, crumb in
                     Image(systemName: "chevron.right")
                         .font(Typeface.micro)
                         .foregroundStyle(theme.textTertiary.color)
                         .accessibilityHidden(true)
-                    Button(crumb.displayTitle) {
+                    crumbButton(crumb.displayTitle) {
                         path = crumbs.prefix(index + 1).map { .folder($0.id) }
                     }
                 }
             }
             .font(Typeface.caption)
             .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s2)
         }
+    }
+
+    private func crumbButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(minHeight: Metric.headerButton).contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
     }
 
     private var searchResults: some View {

@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 import TotalityCore
+import TotalityUI
 import UniformTypeIdentifiers
 @testable import TotalityReader
 

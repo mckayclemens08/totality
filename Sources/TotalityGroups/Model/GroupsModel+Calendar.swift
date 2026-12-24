@@ -138,6 +138,9 @@ extension GroupsModel: GroupEventSource {
         poolTopUpTask?.cancel()
         poolTopUpTask = nil
         handoverRetry?.cancel()
+        docLevelsTask?.cancel()
+        docLevelsTask = nil
+        levelledDocs = [:]
         for task in docUploadTasks.values { task.cancel() }
         docUploadTasks.removeAll()
         docsLoadState.removeAll()

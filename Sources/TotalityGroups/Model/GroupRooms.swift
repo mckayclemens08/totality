@@ -39,7 +39,8 @@ public protocol GroupRooms: AnyObject {
     func successors(of old: Set<String>) async throws -> [String: [String]]
     /// Invites someone from an old room to the one following it, and tells a refusal from a limit.
     func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong
-    /// Gives someone a level, then invites them. They never hold more than given.
+    /// Gives someone a level, then invites them. They never hold more than given. Only a doc room's maker can change
+    /// its levels, so an admin's invitation to one leaves theirs as it is, and is refused if that's more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
     /// Who's in a room and its rules, both straight from the server. Fails closed offline.

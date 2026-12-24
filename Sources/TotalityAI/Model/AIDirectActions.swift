@@ -39,6 +39,8 @@ enum AIDirectActions {
         if matches(#"add .+ to .+"#), !matches(#"add (a |an |new )?(tasks?|todo|to-do)\b"#), let tail = listName(q),
            tail.firstMatch(of: /^(?:tasks|(?:the )?calendar|reader|bookmarks|queue|playlist|contacts|people)\b/) == nil,
            q.firstMatch(of: /\b(?:event|bookmark|note|photo|photos|song|track|contact)\b/) == nil { return "add_to_list" }
+        // "Add buy stove fuel to my tasks" has the whole task in it. "Add this to my tasks" is about what's open.
+        if matches(#"add (?!(?:a |an |new )?(?:tasks?|todo|to-do)\b|(?:this|it|that|these|those)\b).+ to .+"#), let tail = listName(q), isAllTasks(tail) { return "add_to_list" }
         return nil
     }
 
@@ -62,6 +64,9 @@ enum AIDirectActions {
     private static func pointsAtOpen(_ words: String) -> Bool {
         words.firstMatch(of: /(?i)\b(?:this|it|these|that)\b/) != nil
     }
+
+    /// The words for tasks in general rather than one list.
+    private static func isAllTasks(_ name: String) -> Bool { name.lowercased().wholeMatch(of: /(?:tasks?|to-?dos?|inbox)(?: list)?/) != nil }
 
     private static func isDay(_ text: String) -> Bool {
         AIDateResolver.find(in: text, now: Date(), calendar: .current) != nil || AIDateResolver.needsMeridiem("at " + text)
@@ -118,16 +123,18 @@ enum AIDirectActions {
             guard let name = listName(text), let cut = text.range(of: " to ", options: [.backwards, .caseInsensitive]) else { return note("Which list?") }
             let title = text[..<cut.lowerBound].replacing(/(?i)^.*?\badd\s+/, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { return note("What should the task say?") }
-            let lists = lists(named: name, in: context)
+            var lists = lists(named: name, in: context)
+            if lists.isEmpty, isAllTasks(name) { lists = [AIContextItem(id: "", module: .tasks, title: "Inbox")] }
             guard !lists.isEmpty else { return noList(name) }
             guard title.firstMatch(of: /(?i)^(?:this|it|that|these)$/) == nil else { return note("What should the task say?") }
             let found = AIDateResolver.find(in: String(title), now: now, calendar: calendar)
             return offer(lists.map { list in
-                var metadata = ["listID": list.id, "reason": reason]
+                var metadata = ["reason": reason]
+                if !list.id.isEmpty { metadata["listID"] = list.id }
                 if let found, found.hasDay { metadata["when"] = String(found.date.timeIntervalSince1970) }
                 let day = metadata["when"].map { AIStepResolver.dayText($0, calendar: calendar) }
                 return AIProposedAction(kind: .createTask, module: .tasks, title: "Add task?", recipientOrTarget: "Tasks",
-                                        subtitle: ["List: \(list.title)", day].compactMap { $0 }.joined(separator: " · "), body: title.capitalizedFirst, metadata: metadata)
+                                        subtitle: [list.id.isEmpty ? list.title : "List: \(list.title)", day].compactMap { $0 }.joined(separator: " · "), body: title.capitalizedFirst, metadata: metadata)
             }, "Which list?")
 
         case "move_tasks":
@@ -157,7 +164,13 @@ enum AIDirectActions {
             }
             guard !tasks.isEmpty else { return note("No tasks match that.") }
             guard tasks.count <= 25 else { return note("That’s \(tasks.count) tasks. Say which ones, 25 or fewer.") }
-            return offer(lists.map { list in
+            // What's already in that list has nowhere to go.
+            let moves = lists.compactMap { list in
+                let elsewhere = tasks.filter { ($0.metadata["list"] ?? "Inbox").localizedCaseInsensitiveCompare(list.title) != .orderedSame }
+                return elsewhere.isEmpty ? nil : (list, elsewhere)
+            }
+            guard !moves.isEmpty else { return note("Already in \(lists[0].title).") }
+            return offer(moves.map { list, tasks in
                 let from = Set(tasks.map { $0.metadata["list"] ?? "Inbox" })
                 return AIProposedAction(
                     kind: .moveTasks, module: .tasks, title: "Move \(tasks.count == 1 ? "1 task" : "\(tasks.count) tasks")?",
@@ -175,11 +188,14 @@ enum AIDirectActions {
                 docs = named.isEmpty ? (context[.reader] ?? []).filter { AIIntentGuard.mentions($0.title, in: phrase) } : named
             }
             guard !docs.isEmpty else { return note("Which doc should I share? Use its title.") }
+            // A file goes whole in a chat. Only a doc can be worked on together.
+            let files = docs.filter { $0.metadata["file"] == "1" }
+            if files.count == docs.count { return note("“\(files[0].title)” is a file. Send it from the Reader or a chat’s + menu.") }
             guard let person = person(in: text, after: "with", context) else { return note("Who should I share it with? Use their @username.") }
             // Only the words after who it's for: a title can hold "to edit" too.
             let ending = text.range(of: " with ", options: [.caseInsensitive, .backwards]).map { String(text[$0.upperBound...]) } ?? ""
             let edits = ending.contains(/(?i)\b(?:as (?:an )?editor|can edit|to edit)\b/)
-            return offer(docs.prefix(5).map { doc in
+            return offer(docs.filter { $0.metadata["file"] != "1" }.prefix(5).map { doc in
                 AIProposedAction(kind: .shareDoc, module: .reader, title: "Share document?", recipientOrTarget: "@" + person.handle,
                                  subtitle: edits ? "Can edit" : "Can view", body: doc.title,
                                  metadata: ["itemID": doc.id, "handle": person.handle, "role": edits ? "edit" : "view", "reason": reason])

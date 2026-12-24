@@ -321,7 +321,7 @@ extension GroupsModel {
         }
     }
 
-    /// Open requests across the group for docs this account manages (joined at Admin or above), newest last.
+    /// Open requests across the group for docs whose access this account can change, newest last.
     public func reviewableRequests(in shown: Group) async -> [GroupDocAccessRequest] {
         guard let own = await rooms.ownUsername, ownRole(in: shown)?.manages == true,
               let history = try? await rooms.historyForAccessCheck(of: shown.room) else { return [] }
@@ -336,7 +336,7 @@ extension GroupsModel {
             if managed[request.room] == nil {
                 guard rooms.membership(in: request.room) == .joined,
                       let inDoc = try? await rooms.freshMembers(of: request.room),
-                      inDoc.contains(where: { !$0.isInvited && $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.manageLevel }) else {
+                      inDoc.contains(where: { !$0.isInvited && $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.owner.rawValue }) else {
                     managed[request.room] = .some(nil)
                     continue
                 }

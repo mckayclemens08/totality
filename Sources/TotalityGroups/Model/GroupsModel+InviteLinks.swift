@@ -636,14 +636,12 @@ extension GroupsModel {
                 return
             }
 
-            // A role or a level from an earlier time in the group doesn't come back with them.
+            // A role from an earlier time in the group doesn't come back with them, and neither does a level.
             if liveGroup.roles.everExisted {
-                guard liveGroup.roles.removed[applicantHandle.lowercased()] == nil else { return }
-                do {
-                    try await endEarlierRole(of: applicantHandle.lowercased(), in: liveGroup)
-                    if (state?.powerLevel ?? 0) > 0 { try await rooms.setLevel(0, for: applicantHandle, in: liveGroup.room) }
-                } catch { return }
+                guard liveGroup.roles.removed[applicantHandle.lowercased()] == nil,
+                      (try? await endEarlierRole(of: applicantHandle.lowercased(), in: liveGroup)) != nil else { return }
             }
+            guard await hasNoOldLevel(applicantHandle, mxid: req.applicantMxid, state: state, in: liveGroup.room) else { return }
 
             let eventId: String
             do {
@@ -693,6 +691,15 @@ extension GroupsModel {
                 // Lease remains on `.claimed`; next claim will reconcile `reconciled.sender == ownIdentity.mxid`.
             }
         }
+    }
+
+    /// Leaving keeps a person's level, so a former admin would come back as one. It's lowered first, and checked.
+    /// An admin can't lower another admin, so that request waits for the owner's phone.
+    func hasNoOldLevel(_ username: String, mxid: String, state: GroupRoomMemberState?, in room: String) async -> Bool {
+        guard let state, state.powerLevel > 0 else { return true }
+        try? await rooms.setLevel(0, for: username, in: room)
+        guard let now = try? await rooms.roomMemberState(for: mxid, in: room) else { return false }
+        return now.powerLevel == 0 && now.membership != "join" && now.membership != "invite"
     }
 
     private func finalizeJoinedMember(

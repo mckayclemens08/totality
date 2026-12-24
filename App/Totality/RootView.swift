@@ -3171,6 +3171,14 @@ struct RootView: View {
             social?.requestedPost = ref.id
             bringUp(.social)
         case .reader:
+            if let from = open, from != .reader, !showingSearch {
+                let chat = from == .messages ? messages.openedChat : nil
+                reader?.goBack = {
+                    guard open == .reader else { return }
+                    if let chat { messages.requestedChat = chat }
+                    open = from
+                }
+            }
             reader?.requestedItem = ref.id
             bringUp(.reader)
         case .contacts:
