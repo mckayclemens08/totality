@@ -16,10 +16,18 @@ const ACCOUNT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_NAME = 50
 const MAX_BIO = 160
 
+/** Whether this sign-in got past the account's second step, if it has one (docs/two-factor-security.md).
+ *  Supabase has already checked the token's signature and that its session is live. It lists the account's
+ *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
+export function passedSecondStep(user, token) {
+  if (!user?.factors?.some((factor) => factor?.status === 'verified')) return true
+  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
+}
+
 /** The account behind a sign-in: its username and ID, or null. */
-export function accountFrom(user) {
+export function accountFrom(user, token) {
   const name = /^([a-z0-9_]{3,24})@totality\.invalid$/.exec(user?.email ?? '')?.[1]
-  if (!name || !ACCOUNT.test(user?.id ?? '')) return null
+  if (!name || !ACCOUNT.test(user?.id ?? '') || !passedSecondStep(user, token)) return null
   return { name, id: user.id }
 }
 
@@ -263,7 +271,7 @@ function liveProfiles() {
     const reply = await fetch(`${supabase}/auth/v1/user`, { headers: headers(token), signal: AbortSignal.timeout(6_000) })
     if (reply.status >= 400 && reply.status < 500) return null
     if (!reply.ok) throw new Error('sign-in check failed')
-    return accountFrom(await reply.json())
+    return accountFrom(await reply.json(), token)
   }
 
   // The owner's own sign-in reads the row, so the database's rules decide what this server can see.

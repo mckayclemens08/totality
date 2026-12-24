@@ -66,10 +66,18 @@ const DEVICE = /^[0-9a-f]{64,200}$/
 const TOKEN = /^Bearer ([A-Za-z0-9._-]{1,4096})$/
 const NAME = /^[a-z0-9_]{3,24}$/
 
+/** Whether this sign-in got past the account's second step, if it has one (docs/two-factor-security.md).
+ *  Supabase has already checked the token's signature and that its session is live. It lists the account's
+ *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
+export function passedSecondStep(user, token) {
+  if (!user?.factors?.some((factor) => factor?.status === 'verified')) return true
+  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
+}
+
 /** The account behind a sign-in, or null if it doesn't look like a Totality account. */
-export function accountFrom(user) {
+export function accountFrom(user, token) {
   const name = /^([a-z0-9_]{3,24})@totality\.invalid$/.exec(user?.email ?? '')?.[1]
-  if (!name || !ID.test(user?.id ?? '')) return null
+  if (!name || !ID.test(user?.id ?? '') || !passedSecondStep(user, token)) return null
   return { name, id: user.id }
 }
 
@@ -726,7 +734,7 @@ function liveGate() {
     })
     if (reply.status >= 400 && reply.status < 500) return null
     if (!reply.ok) throw new Error('sign-in check failed')
-    return accountFrom(await reply.json())
+    return accountFrom(await reply.json(), token)
   }
 
   let apns = null

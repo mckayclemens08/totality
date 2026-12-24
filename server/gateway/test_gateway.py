@@ -1,10 +1,11 @@
+import base64
 import json
 import pathlib
 import re
 import unittest
 
 import gateway
-from gateway import Gateway, signature
+from gateway import Gateway, account_from, signature
 
 SECRET = "not-a-real-secret"
 ALICE = "Bearer alice.token"
@@ -309,6 +310,20 @@ class FoodTests(unittest.TestCase):
     def test_nonsense_numbers_count_as_none(self):
         food = gateway.off_food({"product_name": "X", "nutriments": {"energy-kcal_100g": "nan", "proteins_100g": -4, "fat_100g": 3}}, "0123456789")
         self.assertEqual(food["per100g"], {"kilocalories": 0, "protein": 0, "carbs": 0, "fat": 3})
+
+
+class SecondStep(unittest.TestCase):
+    def test_a_password_alone_is_refused_once_two_factor_is_on(self):
+        def token(claims):
+            return "h." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".s"
+
+        user = {"id": "0f0e0d0c-0b0a-4908-8706-050403020100"}
+        on = user | {"factors": [{"status": "verified"}]}
+        self.assertEqual(account_from(user, token({"aal": "aal1"})), user["id"])
+        self.assertEqual(account_from(user | {"factors": [{"status": "unverified"}]}, token({"aal": "aal1"})), user["id"])
+        self.assertEqual(account_from(on, token({"aal": "aal2"})), user["id"])
+        for bad in (token({"aal": "aal1"}), token({}), token(None), "not-a-token", "a.!.c"):
+            self.assertIsNone(account_from(on, bad), bad)
 
 
 class Tunnel(unittest.TestCase):

@@ -590,3 +590,13 @@ describe('alerts to the owner', () => {
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: { title: 'x' } })).status, 400)
   })
 })
+
+test('a password alone is refused once two-factor is on (docs/two-factor-security.md)', () => {
+  const token = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`
+  const user = { id: '0f0e0d0c-0b0a-4908-8706-050403020100', email: 'mckayclemens@totality.invalid' }
+  const on = { ...user, factors: [{ status: 'verified', factor_type: 'totp' }] }
+  assert.ok(accountFrom(user, token({ aal: 'aal1' })), 'off: a password is enough')
+  assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
+  assert.ok(accountFrom(on, token({ aal: 'aal2' })))
+  for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})

@@ -320,10 +320,18 @@ function sameSecret(given, secret) {
   return timingSafeEqual(left, right)
 }
 
+/** Whether this sign-in got past the account's second step, if it has one (docs/two-factor-security.md).
+ *  Supabase has already checked the token's signature and that its session is live. It lists the account's
+ *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
+export function passedSecondStep(user, token) {
+  if (!user?.factors?.some((factor) => factor?.status === 'verified')) return true
+  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
+}
+
 /** Who a Supabase user is, as far as mail is concerned, or null if they don't look like an account. */
-export function accountFrom(user) {
+export function accountFrom(user, token) {
   const name = /^([a-z0-9_]{3,24})@totality\.invalid$/.exec(user?.email ?? '')?.[1]
-  if (!name || !MAILBOX.test(user?.id ?? '')) return null
+  if (!name || !MAILBOX.test(user?.id ?? '') || !passedSecondStep(user, token)) return null
   // When the account was made, for the new-account rule. Unknown counts as brand new.
   const created = Date.parse(user.created_at ?? '')
   return { name, mailbox: user.id, created: Number.isFinite(created) ? created : null }
@@ -807,7 +815,7 @@ function liveArrivals() {
     })
     if (reply.status >= 400 && reply.status < 500) return null
     if (!reply.ok) throw new Error('sign-in check failed')
-    return accountFrom(await reply.json())
+    return accountFrom(await reply.json(), token)
   }
 
   async function checkSpam(raw) {
