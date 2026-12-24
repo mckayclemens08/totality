@@ -61,6 +61,12 @@ struct ChannelEditor: View {
                         .disabled(model.groupMuted(group) || model.updatingMutes)
                         .itemCard()
                     }
+                    if let channel, channel.kind == .text, let earlier = model.earlierRoom(of: channel, in: group) {
+                        HeaderPill("Earlier messages", systemImage: "clock", expands: true) {
+                            dismiss()
+                            model.openChannel?(earlier, "Earlier in #\(channel.name)")
+                        }
+                    }
                     if canEdit && !retired {
                         SectionLabel("Channel name")
                         HStack(spacing: Space.s2) {

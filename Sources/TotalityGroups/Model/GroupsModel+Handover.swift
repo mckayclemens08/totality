@@ -205,8 +205,8 @@ extension GroupsModel {
     }
 
     /// The room that follows this one now, or the room itself.
-    public func latestRoom(_ room: String) -> String {
-        var room = room
+    public func latestRoom(_ asked: String) -> String {
+        var room = asked
         // A group can be handed over more than once.
         for _ in 0..<follows.count {
             guard let next = follows.values.first(where: { $0.isDone && $0.rooms[room] != nil })?.rooms[room] else { break }
@@ -219,6 +219,9 @@ extension GroupsModel {
     func earlierRoom(of channel: GroupChannel, in group: Group) -> String? {
         follows[group.room]?.rooms.first { $0.value == channel.room && rooms.membership(in: $0.key) == .joined }?.key
     }
+
+    /// Said where links are managed, and only to someone whose own links ended.
+    func oldLinksEnded(in group: Group) -> Bool { follows[group.room]?.hadLinks == true }
 
     private func finishFollowing() async {
         for (room, follow) in follows where follow.isDone && !closed {

@@ -2508,6 +2508,10 @@ struct RootView: View {
             inviteKeyStore: inviteKeyStore
         )
         model.settlesRoles = true
+        model.movesGroups = true
+        model.groupMoved = { old, new in
+            if homeGroup == old { homeGroup = new }
+        }
         messages.onSharedRoomPost = { [weak model] room in
             model?.posted(in: room)
             sharedLists?.posted(in: room)
@@ -2539,7 +2543,9 @@ struct RootView: View {
         messages.backToGroup = { [weak model] channel in
             guard let model else { return }
             open = nil
-            homeGroup = model.groups.first { $0.channels.contains { $0.room == channel } }?.room ?? homeGroup
+            // An earlier chat goes back to the group that followed it.
+            let current = model.latestRoom(channel)
+            homeGroup = model.groups.first { $0.channels.contains { $0.room == current } }?.room ?? homeGroup
         }
         return model
         #else
@@ -2777,7 +2783,9 @@ struct RootView: View {
     }
 
     /// Goes to a group, one of its docs or channels, or its invitation. False while it isn't listed.
-    private func showRoom(_ room: String, in groups: GroupsModel) -> Bool {
+    private func showRoom(_ asked: String, in groups: GroupsModel) -> Bool {
+        // A link from before a handover opens what followed.
+        let room = groups.latestRoom(asked)
         if groups.invites.contains(where: { $0.room == room }) {
             homeGroup = nil
             groups.answeringInvites = true

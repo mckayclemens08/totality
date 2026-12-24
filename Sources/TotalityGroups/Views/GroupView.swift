@@ -18,7 +18,7 @@ public struct GroupView: View {
     @State private var linkOpens: String?
 
     enum Sheet: String, Identifiable {
-        case members, availability, settings, ownerLeave, search, export, deleting
+        case members, availability, settings, ownerLeave, search, export, deleting, newOwner
         var id: String { rawValue }
     }
 
@@ -67,6 +67,9 @@ public struct GroupView: View {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
                         Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
                     }
+                    if model.canHandOver(group) {
+                        Button("Hand over group", systemImage: "arrow.left.arrow.right") { sheet = .newOwner }
+                    }
                     if ownRole == .owner {
                         Button("Delete group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                     }
@@ -76,6 +79,8 @@ public struct GroupView: View {
                     }
                 }
             }
+
+            GroupHandoverBanner(model: model, group: group, onChoose: { sheet = .newOwner }, onLeave: { confirmingLeave = true })
 
             WordTabs(tabs, selection: openTab) { $0 }
 
@@ -120,15 +125,19 @@ public struct GroupView: View {
                             .font(Typeface.screenTitle)
                             .foregroundStyle(theme.textPrimary.color)
                             .accessibilityAddTraits(.isHeader)
-                        Text("An owner can’t leave, and ownership can’t be given to someone else yet. To close the group for everyone, delete it.")
+                        Text("An owner can’t leave. Hand the group to someone else first, or delete it for everyone.")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
+                        if model.canHandOver(group) {
+                            HeaderPill("Hand over group", isProminent: true, expands: true) { self.sheet = .newOwner }
+                        }
                         HeaderPill("Close", expands: true) { self.sheet = nil }
                     }
                     .padding(Space.s4)
                 }
                 .background(Backdrop().ignoresSafeArea())
                 .halfSheet()
+            case .newOwner: NewOwnerView(model: model, group: group, onInvite: { self.sheet = .members }) { self.sheet = nil }
             case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
             case .availability: GroupAvailabilityView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }

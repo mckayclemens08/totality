@@ -6,6 +6,17 @@ public struct StateBanner: View {
     private let systemImage: String
     private let detail: String?
     private let retry: (() -> Void)?
+    private var isProblem = false
+    private var actions: AnyView?
+
+    /// For a state with an answer of its own, such as Accept and Decline.
+    public init<Actions: View>(
+        _ title: String, systemImage: String, detail: String? = nil, isProblem: Bool, @ViewBuilder actions: () -> Actions
+    ) {
+        self.init(title, systemImage: systemImage, detail: detail)
+        self.isProblem = isProblem
+        self.actions = AnyView(actions())
+    }
 
     public init(
         _ title: String, systemImage: String = "wifi.slash", detail: String? = nil, retry: (() -> Void)? = nil
@@ -22,7 +33,7 @@ public struct StateBanner: View {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Image(systemName: systemImage)
                     .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle((isProblem ? theme.danger : theme.textSecondary).color)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(title)
@@ -39,6 +50,7 @@ public struct StateBanner: View {
             if let retry {
                 HeaderPill("Try again", isProminent: true, action: retry)
             }
+            actions
         }
         .itemCard()
     }
@@ -78,12 +90,12 @@ public struct LoadingCard: View {
                     .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
             }
             VStack(alignment: .leading, spacing: Space.s2) {
-                line(height: Space.s5, fraction: 0.60)
-                line(height: Space.s3, fraction: 0.85)
-                line(height: Space.s3, fraction: 0.70)
-                placeholderRow(first: 0.80, second: 0.50)
+                PlaceholderLine(height: Space.s5, fraction: 0.60)
+                PlaceholderLine(height: Space.s3, fraction: 0.85)
+                PlaceholderLine(height: Space.s3, fraction: 0.70)
+                PlaceholderRow(first: 0.80, second: 0.50)
                     .padding(.top, Space.s2)
-                placeholderRow(first: 0.70, second: 0.40)
+                PlaceholderRow(first: 0.70, second: 0.40)
             }
             .accessibilityHidden(true)
             if let detail {
@@ -96,23 +108,41 @@ public struct LoadingCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    private func line(height: CGFloat, fraction: CGFloat) -> some View {
+}
+
+private struct PlaceholderLine: View {
+    let height: CGFloat
+    let fraction: CGFloat
+
+    var body: some View {
         RoundedRectangle(cornerRadius: Radius.sm)
             .fill(Theme.current.textPrimary.color.opacity(Glass.chip))
             .frame(height: height)
             .scaleEffect(x: fraction, y: 1, anchor: .leading)
     }
+}
 
-    private func placeholderRow(first: CGFloat, second: CGFloat) -> some View {
+/// A person or item that hasn't loaded yet. Decorative.
+public struct PlaceholderRow: View {
+    private let first: CGFloat
+    private let second: CGFloat
+
+    public init(first: CGFloat, second: CGFloat) {
+        self.first = first
+        self.second = second
+    }
+
+    public var body: some View {
         HStack(spacing: Space.s3) {
             Circle()
                 .fill(Theme.current.textPrimary.color.opacity(Glass.chip))
                 .frame(width: Space.s6, height: Space.s6)
             VStack(spacing: Metric.tileBleed) {
-                line(height: Space.s3, fraction: first)
-                line(height: Space.s3, fraction: second)
+                PlaceholderLine(height: Space.s3, fraction: first)
+                PlaceholderLine(height: Space.s3, fraction: second)
             }
         }
+        .accessibilityHidden(true)
     }
 }
 

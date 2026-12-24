@@ -366,8 +366,8 @@ public final class GroupsModel {
 
     /// A room from before a handover finds the group as it is now, so links and open pages carry on.
     public func group(_ room: String) -> Group? {
-        let room = latestRoom(room)
-        return groups.first { $0.room == room }
+        let current = latestRoom(room)
+        return groups.first { $0.room == current }
     }
 
     public func ownRole(in group: Group) -> GroupRole? { group.role(of: ownUsername) }
