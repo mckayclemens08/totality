@@ -1115,8 +1115,9 @@ public final class GroupsModel {
                             notice = "A channel named \(name) already exists."
                             return false
                         }
-                        if finished, let theirs = latest.renameIDs[channel.room], theirs != earlier,
-                           let now = latest.channels.first(where: { $0.room == channel.room })?.name, now != name {
+                        let theirs = latest.renameIDs[channel.room]
+                        if finished, let now = latest.channels.first(where: { $0.room == channel.room })?.name, now != name,
+                           now != channel.name || (theirs != nil && theirs != earlier) {
                             notice = "Someone else just renamed this channel to #\(now)."
                             return false
                         }

@@ -1383,7 +1383,7 @@ extension GroupsModel {
         let id = UUID()
         readerAdds[shown.room] = ReaderAdd(id: id, item: item.id, isDone: false)
         docUploadTasks[shown.room] = Task { @MainActor [weak self] in
-            let room = await self?.uploadFromReader(item, source: source, in: shown)
+            let room = await self?.uploadFromReader(item, source: source, attempt: id, in: shown)
             guard let self, readerAdds[shown.room]?.id == id else { return room }
             // A failed one stays, with its card and Try again. Anything else that didn't finish is put away.
             if room != nil { readerAdds[shown.room]?.isDone = true } else if docUploadState[shown.room] == nil { readerAdds[shown.room] = nil }
@@ -1397,7 +1397,7 @@ extension GroupsModel {
         return await docUploadTasks[shown.room]?.value
     }
 
-    private func uploadFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) async -> String? {
+    private func uploadFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, attempt: UUID, in shown: Group) async -> String? {
         guard !closed else { return nil }
         let preparing = UUID()
         docUploadState[shown.room] = .uploading(id: preparing, filename: item.filename, progress: 0)
@@ -1409,7 +1409,7 @@ extension GroupsModel {
             notice = "\(item.filename) couldn’t be read from the Reader. Try again."
             return nil
         }
-        guard !Task.isCancelled, !closed else {
+        guard !Task.isCancelled, !closed, readerAdds[shown.room]?.id == attempt else {
             ReaderCopies.remove(copy)
             if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
             return nil
@@ -1419,7 +1419,10 @@ extension GroupsModel {
         defer { ReaderCopies.remove(copy) }
         readerUploads[shown.room] = (item, source)
         let room = await uploadFile(copy, in: shown)
-        if case .failed = docUploadState[shown.room] {} else { readerUploads[shown.room] = nil }
+        // A newer one that replaced this keeps its own.
+        if readerAdds[shown.room]?.id == attempt {
+            if case .failed = docUploadState[shown.room] {} else { readerUploads[shown.room] = nil }
+        }
         return room
     }
 
@@ -1522,15 +1525,15 @@ extension GroupsModel {
         } catch is CancellationError {
             if case .uploading(let currentID, _, _) = docUploadState[shown.room], currentID == uploadID {
                 docUploadState[shown.room] = nil
+                docUploadTasks[shown.room] = nil
             }
-            docUploadTasks[shown.room] = nil
             return nil
         } catch {
             if Task.isCancelled {
                 if case .uploading(let currentID, _, _) = docUploadState[shown.room], currentID == uploadID {
                     docUploadState[shown.room] = nil
+                    docUploadTasks[shown.room] = nil
                 }
-                docUploadTasks[shown.room] = nil
                 return nil
             }
             docUploadTasks[shown.room] = nil
