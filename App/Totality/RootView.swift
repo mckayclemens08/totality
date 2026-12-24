@@ -141,6 +141,18 @@ struct RootView: View {
         Task { await voiceCalls.dial(chat) }
     }
 
+    private var voiceWatchKey: VoiceWatchKey {
+        VoiceWatchKey(
+            service: voiceService.map(ObjectIdentifier.init),
+            chats: Dictionary(voiceChats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }),
+            blocked: messages.blockedPeople
+        )
+    }
+
+    private var chatCallRows: [String: [ChatCallRow]] {
+        Dictionary(grouping: contacts?.calls ?? [], by: \.room).mapValues { $0.compactMap(\.chatRow) }
+    }
+
     private var voiceService: MatrixMessagesService? {
         messages.connectedService as? MatrixMessagesService
     }
@@ -523,10 +535,10 @@ struct RootView: View {
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
         .environment(\.chatGroupInvites, chatGroupInvites)
-        .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), chats: Dictionary(voiceChats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }), blocked: messages.blockedPeople)) {
+        .task(id: voiceWatchKey) {
             await voiceCalls.watch(voiceService, chats: voiceChats, blocked: messages.blockedPeople)
         }
-        .environment(\.chatCalls, Dictionary(grouping: contacts?.calls ?? [], by: \.room).mapValues { $0.compactMap(\.chatRow) })
+        .environment(\.chatCalls, chatCallRows)
         // A call tapped in the Phone app's Recents.
         .onContinueUserActivity("INStartCallIntent") { activity in
             guard let handle = CallRinger.handle(in: activity),

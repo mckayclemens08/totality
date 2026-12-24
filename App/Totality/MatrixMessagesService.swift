@@ -77,7 +77,11 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     @MainActor private static func claimOrConnect(account: String, pass: @escaping @Sendable () async throws -> String) async throws -> MatrixMessagesService {
         if let early = openedForCall, early.account == account {
             openedForCall = nil
-            if let service = try? await early.task.value, latest === service { return service }
+            if let service = try? await early.task.value, latest === service {
+                // Paused if the call ended with Totality in the background.
+                await service.syncForCall()
+                return service
+            }
         }
         let task = Task { try await connect(account: account, pass: pass) }
         opening = (account, task)

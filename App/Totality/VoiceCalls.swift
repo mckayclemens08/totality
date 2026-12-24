@@ -74,6 +74,7 @@ final class VoiceCalls {
     /// a call that rang before Messages opened.
     func watch(_ next: MatrixMessagesService?, chats: [ChatSummary], blocked: [String] = [], leaving: Bool = false) async {
         if next == nil, !leaving, call != nil { return }
+        if leaving { reset() }
         if service !== next {
             // Messages has taken over the connection a pushed call is still waiting for.
             if service != nil || next == nil || call?.pushed != true { reset() }
@@ -86,19 +87,22 @@ final class VoiceCalls {
         }
         let direct = chats.filter(\.canLinkCalendarCall)
         desiredRooms = Set(direct.map(\.id))
-        for id in Array(watchers.keys) where !desiredRooms.contains(id) {
+        for id in Array(watchers.keys) where !isWanted(id) {
             watchers.removeValue(forKey: id)?.subscription.cancel()
         }
         // The chats may still be loading when a pushed call is up. It checks its own chat before it connects.
         if let call, !call.pushed, !desiredRooms.contains(call.chat.id) { reset() }
         guard let next else { return }
-        if !direct.isEmpty {
+        // Asked for again, since Messages may not have loaded its own list yet.
+        let refused = Set((try? await next.blocked()) ?? blocked)
+        // Not after signing out has cleared it.
+        if !direct.isEmpty, SharedContainer.account == next.account {
             CallerBook(
                 account: next.account,
                 callers: Dictionary(direct.compactMap { chat in
                     chat.otherPerson.map { (chat.id, CallerBook.Caller(name: chat.title, person: $0)) }
                 }, uniquingKeysWith: { first, _ in first }),
-                blocked: Set(direct.filter { $0.otherPerson.map(blocked.contains) ?? false }.map(\.id))
+                blocked: Set(direct.filter { $0.otherPerson.map(refused.contains) ?? false }.map(\.id))
             ).save()
         }
         for chat in direct {
@@ -196,7 +200,11 @@ final class VoiceCalls {
         }
         guard let room else { return nil }
         var found = chat
-        if chat.otherPerson == nil {
+        // It rang before the first unlock, and the names can be read now.
+        if case .book(let book) = CallerBook.read(), book.account == service.account, let caller = book.callers[chat.id] {
+            found = ChatSummary(id: chat.id, title: caller.name, otherPerson: caller.person)
+        }
+        if found.otherPerson == nil {
             guard let members = try? await room.members() else { return nil }
             var others: [String] = []
             while let chunk = members.nextChunk(chunkSize: 100) {
@@ -283,9 +291,10 @@ final class VoiceCalls {
             }
             return false
         }
+        // Hung up while iOS was asking.
+        guard call?.id == id, self.service === service else { return false }
         hold(service)
         do {
-            try requireCurrent(id)
             let room = try await eligibleRoom(chat, service: service)
             try requireCurrent(id)
             let peer = try await makePeer(id, service: service)
@@ -346,23 +355,27 @@ final class VoiceCalls {
         // iOS may suspend the app the moment the call is gone, before the other person is told.
         let time = BackgroundTime("End a voice call")
         defer { time.end() }
-        var service = service
+        var matrix = self.service
         declining = call.phase == .incoming
-        service?.holdForCall()
-        reset()
-        defer { if let service { release(service) } }
+        matrix?.holdForCall()
+        reset(call.phase == .dialing ? .unanswered : .failed)
+        defer { if let matrix { release(matrix) } }
         // They never heard of a call whose invitation didn't go, so there's nothing to end.
         guard !call.outgoing || call.invited else { return }
         // Declined before Messages had connected: it connects to say so.
-        if service == nil, call.pushed {
-            service = await connected()
-            service?.holdForCall()
-            await service?.syncForCall()
-            if self.service == nil { self.service = service }
+        if matrix == nil, call.pushed {
+            matrix = await connected()
+            matrix?.holdForCall()
+            await matrix?.syncForCall()
+            if self.service == nil { self.service = matrix }
         }
-        guard let service, self.service === service,
-              let chat = call.chat.otherPerson == nil ? await resolve(call.chat, service: service) : call.chat,
-              let room = try? await eligibleRoom(chat, service: service),
+        guard let service = matrix, self.service === service else { return }
+        var chat = call.chat
+        if chat.otherPerson == nil {
+            guard let found = await resolve(chat, service: service) else { return }
+            chat = found
+        }
+        guard let room = try? await eligibleRoom(chat, service: service),
               self.service === service else { return }
         let kind: VoiceSignal.Kind = call.phase == .incoming ? .decline : .end
         try? await send(.init(id: call.id, kind: kind, sdp: nil), to: room)
@@ -426,7 +439,8 @@ final class VoiceCalls {
                 if ringing.phase == .connecting { await accept(signal.id) }
                 return
             }
-            guard timestamp.timeIntervalSinceNow > -45, seen[signal.id] == nil, finished[signal.id] == nil else { return }
+            guard call?.id != signal.id, timestamp.timeIntervalSinceNow > -45,
+                  seen[signal.id] == nil, finished[signal.id] == nil else { return }
             seen[signal.id] = Date()
             guard call == nil, limit.allows(signal.id, in: chat.id) else {
                 missed(signal.id, room: chat.id, name: chat.title, at: timestamp)
@@ -624,7 +638,7 @@ final class VoiceCalls {
             finished[call.id] = Date()
             // Closed or locked, nobody is looking, and an old notice would be waiting when Totality next opens.
             if UIApplication.shared.applicationState == .background { notice = nil }
-            if usesCallKit { ringer.ended(call.id, why) }
+            ringer.ended(call.id, why)
             if log, !call.outgoing || call.invited { self.log(Self.record(call, declined: declining)) }
             else { Task { await MessagesNotifications.clearCallAlerts(room: call.chat.id) } }
         }

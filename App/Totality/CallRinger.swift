@@ -181,9 +181,8 @@ final class CallRinger: NSObject {
     /// Starts an outgoing call. False when iOS won't, such as with another call it can't hold.
     func start(_ id: UUID, to chat: ChatSummary) async -> Bool {
         let action = CXStartCallAction(call: id, handle: Self.handle(name: chat.title, person: chat.otherPerson))
-        action.contactIdentifier = nil
         live.insert(id)
-        guard await request(action) else {
+        guard await request(action), live.contains(id) else {
             live.remove(id)
             return false
         }
@@ -363,13 +362,20 @@ extension CallRinger: @preconcurrency CXProviderDelegate {
 
     func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
         guard calls.call?.id == action.callUUID else { return action.fail() }
+        prepareAudio()
         action.fulfill()
         provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+    }
+
+    /// Set before iOS turns the audio on, as CallKit asks.
+    private func prepareAudio() {
+        try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
     }
 
     /// Fulfilled once the two phones are connected. Until then iOS shows "connecting…".
     func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
         guard calls.call?.id == action.callUUID else { return action.fail() }
+        prepareAudio()
         answering[action.callUUID] = action
         Task { await calls.answer() }
     }
