@@ -29,6 +29,8 @@ public struct AccountView: View {
                     model: model, username: username, activity: activity,
                     onOpenActivity: onOpenActivity, onClose: onClose
                 )
+            } else if model.signInStep != .password {
+                SignInSecondStep(model: model)
             } else {
                 signIn
             }

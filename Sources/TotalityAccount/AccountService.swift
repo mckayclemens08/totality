@@ -672,7 +672,7 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             case .invalidCredentials: return .wrongPassword
             case .userAlreadyExists, .emailExists: return .usernameTaken
             case .weakPassword: return .weakPassword
-            case .overRequestRateLimit: return .rateLimited
+            case .overRequestRateLimit, .mfaVerificationRejected: return .rateLimited
             case .captchaFailed: return .notChecked
             case .mfaVerificationFailed:
                 if case .api(_, _, _, let response) = error, ClockCheck.isOff(serverDate: response.value(forHTTPHeaderField: "Date")) {

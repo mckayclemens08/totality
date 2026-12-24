@@ -10,6 +10,7 @@ struct AccountPage: View {
     let onOpenActivity: ((ModuleID) -> Void)?
     let onClose: () -> Void
     @State private var editing = false
+    @State private var settingUpTwoFactor = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,6 +41,10 @@ struct AccountPage: View {
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
         }
+        .navigationDestination(isPresented: $settingUpTwoFactor) {
+            if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
+        }
+        .task { await model.twoFactor?.load() }
     }
 
     private var settings: some View {
@@ -49,6 +54,10 @@ struct AccountPage: View {
                 ProfileCard(profile: model.profile, username: username)
             }
             .buttonStyle(SoftPress())
+
+            if let twoFactor = model.twoFactor, twoFactor.showsPrompt {
+                TwoFactorPrompt(model: twoFactor) { settingUpTwoFactor = true }
+            }
 
             SettingsGroup("Security") {
                 if let backup = model.backup {
@@ -65,8 +74,10 @@ struct AccountPage: View {
                 NavigationLink { ChangePasswordScreen(model: model) } label: {
                     SettingsRow("Change password", value: nil)
                 }
-                NavigationLink { TwoFactorScreen() } label: {
-                    SettingsRow("Two-factor authentication", value: "Not yet")
+                if let twoFactor = model.twoFactor {
+                    NavigationLink { TwoFactorScreen(model: twoFactor) } label: {
+                        SettingsRow("Two-factor authentication", value: twoFactor.statusLabel)
+                    }
                 }
             }
 
@@ -109,9 +120,9 @@ struct AccountPage: View {
         .buttonStyle(.plain)
     }
 
-    private static func recoveryValue(_ phase: BackupModel.Phase) -> String? {
+    static func recoveryValue(_ phase: BackupModel.Phase) -> String? {
         switch phase {
-        case .ready: "Saved"
+        case .ready: "Made"
         case .notSetUp: "Not set up"
         case .needsKey: "Needed"
         case .checking, .working: nil
@@ -318,15 +329,6 @@ private struct DevicesScreen: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This signs out other phones, paired browsers and Messages sessions. This device stays signed in.")
-        }
-    }
-}
-
-private struct TwoFactorScreen: View {
-    var body: some View {
-        DetailScreen(title: "Two-factor") {
-            StateBanner("Two-factor sign-in isn't available yet", systemImage: "lock.shield")
-            AccountDetail(text: TwoFactorPolicy.requirementMessage(isPublicGroupManager: false))
         }
     }
 }

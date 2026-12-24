@@ -173,6 +173,15 @@ public struct SignInPage: View {
     }
 
     public var body: some View {
+        if model.signInStep == .password {
+            form
+        } else {
+            SignInSecondStep(model: model)
+                .tint(Theme.current.accent.color)
+        }
+    }
+
+    private var form: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 ScrollView {

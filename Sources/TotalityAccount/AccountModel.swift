@@ -228,7 +228,9 @@ public final class AccountModel {
     /// over on the server, so it asks for a sign-in rather than failing at everything. Being offline changes nothing.
     public func leaveIfSessionEnded() async {
         let checked = phase
-        guard case .signedIn = checked, !isWorking, await service.sessionEnded(), phase == checked, !isWorking else { return }
+        // Turning two-factor on swaps this device's own session for a new one, so it isn't asked about then.
+        guard case .signedIn = checked, !isWorking, twoFactor?.isWorking != true,
+              await service.sessionEnded(), phase == checked, !isWorking else { return }
         phase = .signedOut
         deviceRegistered = false
         forgetProfile()

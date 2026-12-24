@@ -198,7 +198,10 @@ extension SupabaseAccountService: TwoFactorService {
         do {
             let user = try await client.auth.user()
             guard let token = client.auth.currentSession?.accessToken else { return true }
-            return !user.confirmedFactors.isEmpty && JWTClaims.level(token) != "aal2"
+            guard !user.confirmedFactors.isEmpty, JWTClaims.level(token) != "aal2" else { return false }
+            // Every server refuses this session, so it isn't kept.
+            try? await client.auth.signOut(scope: .local)
+            return true
         } catch AuthError.sessionMissing {
             return true
         } catch {
