@@ -95,6 +95,8 @@ public struct GroupDocRoomState: Equatable, Sendable {
     public let room: String
     public let binding: Group.Binding
     public let grants: GroupDocGrants?
+    /// The access is the doc's first, or the owner's. Later changes from an admin aren't the owner's phone's to act on.
+    let grantsAreFirstOrOwners: Bool
     public let replay: GroupDocReplay
 
     public var isVoided: Bool { replay.isVoided }
@@ -123,6 +125,7 @@ public struct GroupDocRoomState: Equatable, Sendable {
 
         // Extract latest valid encrypted grants post inside the doc room.
         var replayedGrants: GroupDocGrants?
+        var firstOrOwners = false, sawEarlier = false
         var levels: [String: Int] = [:]
         for (index, event) in history.events.enumerated() {
             switch event {
@@ -136,8 +139,11 @@ public struct GroupDocRoomState: Equatable, Sendable {
                 }
                 if touchesAdmin && senderLevel < GroupRole.owner.rawValue { continue }
                 replayedGrants = post.grants
+                firstOrOwners = !sawEarlier || senderLevel >= GroupRole.owner.rawValue
+                sawEarlier = true
             case .unreadable:
                 replayedGrants = nil
+                sawEarlier = true
             }
         }
         let effectiveGrants = explicitGrants ?? replayedGrants
@@ -216,6 +222,6 @@ public struct GroupDocRoomState: Equatable, Sendable {
             }
         )
 
-        return GroupDocRoomState(room: room, binding: binding, grants: effectiveGrants, replay: replay)
+        return GroupDocRoomState(room: room, binding: binding, grants: effectiveGrants, grantsAreFirstOrOwners: firstOrOwners, replay: replay)
     }
 }

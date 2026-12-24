@@ -160,6 +160,10 @@ public struct Group: Hashable, Sendable, Identifiable {
     var emptiedRooms: Set<String> = []
     var renameIDs: [String: UUID] = [:]
     var maxHistoricalLevels: [String: Int] = [:]
+    /// The default access the owner set last. An admin's post repeats it but can't change what the owner's phone hands out.
+    var ownerDocDefault: GroupDocAccess?
+    /// Docs whose access an admin's post changed after they were listed. The owner's phone raises nobody in these.
+    var docsChangedByAdmin: Set<String> = []
 
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
     /// sent them; anything else is ignored. Nil until a group post has come from one.
@@ -168,6 +172,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         var levels: [String: Int] = [:]
         var maxHistorical: [String: Int] = [:]
         var header: GroupPost?
+        var ownerDocDefault: GroupDocAccess?
+        var changedByAdmin = Set<String>()
         var channels: [String: GroupChannel] = [:]
         var retired: [String: GroupChannel] = [:]
         var docsByRoom: [String: GroupDoc] = [:]
@@ -198,6 +204,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 switch post.kind {
                 case .group:
                     header = post
+                    if (levels[sender] ?? 0) >= GroupRole.owner.rawValue { ownerDocDefault = post.docDefault ?? .edit }
                 case .channel:
                     if let channelRoom = post.room, !removed.contains(channelRoom), let name = post.name, let order = post.order {
                         // Decoding requires canonical names. Resolve collisions in timeline order.
@@ -218,6 +225,11 @@ public struct Group: Hashable, Sendable, Identifiable {
                             // First claim in timeline order wins; only restricted toggles with matching identity count.
                             guard existing.docKind == docKind,
                                   (existing.docID == nil && post.docID == nil) || existing.docID == post.docID else { continue }
+                            if (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
+                                changedByAdmin.remove(docRoom)
+                            } else if existing.restricted != restricted {
+                                changedByAdmin.insert(docRoom)
+                            }
                             docsByRoom[docRoom] = GroupDoc(
                                 room: docRoom, docKind: docKind, restricted: restricted, pool: false,
                                 order: order, docID: existing.docID ?? post.docID
@@ -280,6 +292,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                             continue
                         } else if docsByRoom[id] == nil {
                             docsByRoom[id] = doc
+                            if fromOwner { changedByAdmin.remove(id) } else if !doc.restricted { changedByAdmin.insert(id) }
                         }
                     }
                 }
@@ -320,6 +333,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.emptiedRooms = emptied
         group.renameIDs = renameIDs
         group.maxHistoricalLevels = maxHistorical
+        group.ownerDocDefault = ownerDocDefault
+        group.docsChangedByAdmin = changedByAdmin
         group.adminTags = header.adminTags ?? false
         group.isPublic = header.isPublic ?? false
         group.summary = String((header.summary ?? "").prefix(GroupPost.summaryLimit))

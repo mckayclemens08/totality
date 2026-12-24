@@ -134,6 +134,81 @@ struct GroupDocsTests {
         #expect(anaModel.notice == "New docs are ready again once the owner's phone is online.")
     }
 
+    /// The owner's phone raises people only for access the owner set, or that the doc started with. Otherwise an admin could
+    /// post any access and have the owner's phone hand it out.
+    @Test func theOwnersPhoneNeverRaisesAnyoneForAnAdminsLaterChange() async throws {
+        for change in ["none", "grants", "restricted", "default"] {
+            let rooms = FakeRooms()
+            let owner = GroupsModel(rooms: rooms)
+            let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+            #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+            #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+            #expect(await owner.topUpDocPool(in: try current(owner, room)))
+            let isDefault = change == "default"
+            if isDefault { #expect(await owner.setDocDefault(.view, in: try current(owner, room))) }
+
+            rooms.me = "ana"
+            try await rooms.accept(room)
+            let ana = GroupsModel(rooms: rooms)
+            await ana.load()
+            let first = GroupDocGrants(roleGrants: [.member: change == "none" ? .edit : .view])
+            let made = await ana.createDoc(
+                kind: .reader, restricted: !isDefault, grants: isDefault ? nil : first,
+                initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room)
+            )
+            let doc = try #require(made)
+            let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+            switch change {
+            case "grants":
+                rooms.post(try GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .edit])).encoded(), to: doc, as: "ana")
+            case "restricted":
+                let open = GroupPost.doc(doc, docKind: .reader, restricted: false, order: listed.order, docID: listed.docID)
+                rooms.post(try open.encoded(), to: room, as: "ana")
+            case "default":
+                let header = GroupPost.group(name: "Studio North", template: .empty, showStatus: false, docDefault: .edit)
+                rooms.post(try header.encoded(), to: room, as: "ana")
+            default: break
+            }
+
+            rooms.me = "mckay"
+            await owner.load()
+            await owner.docLevelsTask?.value
+            #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == (change == "none" ? GroupRole.member.rawValue : 0), "\(change)")
+        }
+    }
+
+    /// A restriction made on the owner's other phone while this one is raising people wins.
+    @Test func aRestrictionMadeMeanwhileWinsOverRaising() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+
+        rooms.me = "mckay"
+        var restricted = false
+        rooms.beforeFreshMembers = { asked in
+            guard asked == doc, !restricted else { return }
+            restricted = true
+            let view = GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .view]))
+            rooms.post(try! view.encoded(), to: doc, as: "mckay")
+            let post = GroupPost.doc(doc, docKind: .reader, restricted: true, order: listed.order, docID: listed.docID)
+            rooms.post(try! post.encoded(), to: room, as: "mckay")
+        }
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(restricted)
+        #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
+    }
+
     /// X80: one person who can't be changed doesn't stop the others, and trying again finishes the job.
     @Test func aPartlySavedAccessChangeNamesWhoFailedAndRetriesOnlyThem() async throws {
         let rooms = FakeRooms()
