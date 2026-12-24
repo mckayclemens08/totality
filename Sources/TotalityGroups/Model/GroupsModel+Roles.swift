@@ -73,6 +73,16 @@ extension GroupsModel {
         return group
     }
 
+    /// The group once a post of ours shows in it. A post can take a moment to come back to this phone.
+    private func group(_ shown: Group, showing isThere: (GroupRoles) -> Bool) async -> Group? {
+        for attempt in 1...4 {
+            guard let now = await current(shown), !closed else { return nil }
+            if isThere(now.roles) { return now }
+            if attempt < 4 { try? await Task.sleep(for: renameRecheck * attempt) }
+        }
+        return nil
+    }
+
     @discardableResult
     public func saveRole(_ role: GroupCustomRole, in shown: Group) async -> Bool {
         guard !isWorking, let group = await rolesGroup(shown), !isWorking else { return false }
@@ -89,6 +99,12 @@ extension GroupsModel {
         role.name = name
         if case .role(let id) = role.joinAs, group.roles.role(id).map({ $0.people != .neither }) ?? true { role.joinAs = .member }
         role = role.tidied(for: group)
+        // Every role has to fit in the one post that brings someone new up to date.
+        let size = (group.roles.list.filter { $0.id != role.id } + [role]).reduce(0) { $0 + ((try? JSONEncoder().encode($1).count) ?? 0) }
+        guard size <= 24_000 else {
+            notice = "These roles have too many channels and docs that differ. Change some back to the default."
+            return false
+        }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -104,7 +120,7 @@ extension GroupsModel {
             notice = Self.describe(error)
             return false
         }
-        guard let saved = await current(group), saved.roles.role(role.id) == role else {
+        guard let saved = await self.group(group, showing: { $0.role(role.id) == role }) else {
             if notice == nil { notice = "Couldn’t confirm the change to \(role.name). Try again." }
             return false
         }
@@ -136,7 +152,7 @@ extension GroupsModel {
             notice = Self.describe(error)
             return false
         }
-        guard let left = await current(group), left.roles.role(role.id) == nil else {
+        guard let left = await self.group(group, showing: { $0.role(role.id) == nil }) else {
             if notice == nil { notice = "Someone was just given \(role.name). Try again." }
             return false
         }
@@ -166,9 +182,12 @@ extension GroupsModel {
         // An admin becomes a Member first, which also takes them out of what only admins open. The role is
         // already posted, so they're never shown as holding more than it gives.
         if member.role == .admin, !(await setRole(.member, for: member, in: group, keepingCustomRole: true)) { return false }
-        guard let updated = await current(group) else { return false }
         isWorking = true
         defer { isWorking = false }
+        guard let updated = await self.group(group, showing: { $0.assigned[handle] == id }) else {
+            if notice == nil { notice = "Couldn’t confirm @\(member.username)’s role. Try again." }
+            return false
+        }
         return await settle(updated, title: "Giving @\(member.username) \(role.name)")
     }
 
@@ -277,12 +296,20 @@ extension GroupsModel {
 
     // MARK: Bringing the rooms in line
 
-    /// Run after a load: says this phone understands roles, and on the owner's and admins' phones finishes
+    public func retryRoles(in shown: Group) async {
+        guard !isWorking, let group = await current(shown), !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        _ = await settle(group, title: roleWork[group.room]?.title ?? "Finishing role changes")
+    }
+
+    /// Runs after each load in the app: says this phone understands roles, and on the owner's and admins' phones finishes
     /// whatever is left. Does nothing to a group that never had a custom role.
     public func settleRoles() async {
         guard !closed, phase == .ready, !settlingRoles else { return }
         settlingRoles = true
         defer { settlingRoles = false }
+        let announced = announcedRoles.count
         for shown in groups where !stale.contains(shown.room) {
             guard !closed, !isWorking, let own = ownUsername?.lowercased(), let role = ownRole(in: shown) else { continue }
             if !shown.roles.supports.contains(own), !announcedRoles.contains(shown.room) {
@@ -302,8 +329,9 @@ extension GroupsModel {
                 for request in shown.roles.requests { await make(request, in: shown) }
             }
             guard !isWorking, let group = group(shown.room), settledRoles[group.room] != Self.state(of: group) else { continue }
-            _ = await settle(group, title: roleWork[group.room]?.title ?? "Finishing role changes")
+            _ = await settle(group, title: "Finishing role changes")
         }
+        if announcedRoles.count > announced { await load() }
     }
 
     private func make(_ request: GroupChannelRequest, in group: Group) async {

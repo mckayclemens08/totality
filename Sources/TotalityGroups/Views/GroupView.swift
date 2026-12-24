@@ -84,7 +84,9 @@ public struct GroupView: View {
                     .onTapGesture { model.notice = nil }
             }
 
-            if model.showingForum == group.room {
+            if let closed = closedTab {
+                EmptyCard("Your role can’t open \(closed)", systemImage: "lock")
+            } else if model.showingForum == group.room {
                 ForumView(model: model, group: group).id(group.room)
             } else if calendarRoom == group.room {
                 GroupCalendarView(model: model, group: group).id(group.room)
@@ -208,7 +210,14 @@ public struct GroupView: View {
     private var summary: String {
         let people = group.members.filter { !$0.isInvited }.count
         let label = people == 1 ? "1 member" : "\(people) members"
-        return [label, ownRole?.name].compactMap { $0 }.joined(separator: " · ")
+        return [label, model.customRole(in: group)?.name ?? ownRole?.name].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// The open tab, when this person's role has no access to it.
+    private var closedTab: String? {
+        let kind: ChannelKind? = model.showingForum == group.room ? .forum : calendarRoom == group.room ? .calendar : wikiRoom == group.room ? .wiki : nil
+        guard let kind, let channel = group.channels.first(where: { $0.kind == kind }), !model.opens(channel, in: group) else { return nil }
+        return "the \(kind.rawValue)"
     }
 
     /// Which tab is open. Each is kept by room, so another group starts at its chat.
@@ -232,7 +241,8 @@ public struct GroupView: View {
     @ViewBuilder
     private var channelList: some View {
         let theme = Theme.current
-        let channels = model.channels(of: group).filter { $0.kind == .text }
+        let channels = model.channels(of: group).filter { $0.kind == .text && model.opens($0, in: group) }
+        let closed = group.channels.filter { $0.kind == .text && !model.opens($0, in: group) }
         VStack(alignment: .leading, spacing: Space.s2) {
             SectionLabel("Text")
             ForEach(model.pendingDeletions(in: group)) { channel in
@@ -259,10 +269,24 @@ public struct GroupView: View {
                     HeaderPill("Try again", isProminent: true) { Task { await model.load() } }
                 }
             case .ready:
-                if channels.isEmpty {
+                if channels.isEmpty && closed.isEmpty && group.roles.requests.isEmpty {
                     EmptyCard(group.channels.contains { $0.kind == .text } ? "No channels for you yet" : "No channels yet",
                               systemImage: "number")
                 }
+            }
+            ForEach(group.roles.requests) { request in
+                HStack(spacing: Space.s2) {
+                    channelTag(request.name, tag: "Waiting for @\(group.owner ?? "the owner")’s phone", systemImage: "clock")
+                    if model.canCancel(request, in: group) {
+                        Button { Task { await model.cancelChannelRequest(request, in: group) } } label: {
+                            Image(systemName: "xmark").font(Typeface.body).fixedIcon().padding(Space.s2)
+                        }
+                        .buttonStyle(TextPress())
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Don’t add #\(request.name)")
+                    }
+                }
+                .itemCard()
             }
             ForEach(channels) { channel in
                 HStack(spacing: Space.s2) {
@@ -276,6 +300,7 @@ public struct GroupView: View {
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                             Spacer(minLength: Space.s2)
+                            if !model.canPost(in: channel, of: group) { tag("Read only", systemImage: "eye") }
                             if let count = model.unread[channel.room], count > 0 {
                                 Text(count > 99 ? "99+" : "\(count)")
                                     .font(Typeface.micro)
@@ -290,7 +315,7 @@ public struct GroupView: View {
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(channelLabel(channel))
-                    if ownRole?.manages == true || model.muting != nil {
+                    if model.canRenameChannels(in: group) || model.muting != nil {
                         Button { editingChannel = channel } label: {
                             Image(systemName: model.groupMuted(group) || model.channelMuted(channel) ? "bell.slash" : "ellipsis")
                                 .font(Typeface.body).fixedIcon()
@@ -303,15 +328,37 @@ public struct GroupView: View {
                 }
                 .itemCard()
             }
-            if ownRole == .owner {
+            // Everyone sees every channel's name, whether or not their role opens it (owner, 2026-12-23).
+            ForEach(closed) { channel in
+                channelTag(channel.name, tag: "No access", systemImage: "lock").itemCard()
+            }
+            if model.canRenameChannels(in: group) {
                 HeaderPill("Channel", systemImage: "plus") { addingChannel = true }
                     .disabled(model.isWorking)
             }
         }
     }
 
+    private func channelTag(_ name: String, tag words: String, systemImage: String) -> some View {
+        HStack(spacing: Space.s3) {
+            Image(systemName: "number").font(Typeface.body).fixedIcon().accessibilityHidden(true)
+            Text(name).font(Typeface.body)
+            Spacer(minLength: Space.s2)
+            tag(words, systemImage: systemImage)
+        }
+        .foregroundStyle(Theme.current.textSecondary.color)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tag(_ words: String, systemImage: String) -> some View {
+        Label(words, systemImage: systemImage)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+    }
+
     private func channelLabel(_ channel: GroupChannel) -> String {
         let count = model.unread[channel.room] ?? 0
-        return count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)"
+        return (count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)")
+            + (model.canPost(in: channel, of: group) ? "" : ", read only")
     }
 }

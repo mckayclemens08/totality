@@ -54,7 +54,7 @@ extension GroupsModel: GroupEventSource {
 
     func send(_ post: CalendarPost, in shown: Group) async throws {
         guard !closed, let group = group(shown.room), let role = ownRole(in: group), role >= .member,
-              let channel = channels(of: group).first(where: { $0.kind == .calendar }),
+              let channel = channels(of: group).first(where: { $0.kind == .calendar }), canPost(in: channel, of: group),
               rooms.membership(in: group.room) == .joined, rooms.membership(in: channel.room) == .joined,
               let current = calendars[group.room] else { throw SharedRoomError.notAllowed }
         if let id = post.id, post.kind == .cancel || current.items[id] != nil {

@@ -56,6 +56,7 @@ public enum ChannelLabels {
     public static let inviteOnly = "Channels are invite-only. You invite people by username, and they accept to join."
     public static func followers(_ count: Int) -> String { count == 1 ? "1 follower" : "\(count) followers" }
     public static func messageOwner(_ name: String) -> String { "Message \(name) privately" }
+    public static let readOnly = "You can read this channel but not post"
     public static let followerNote = "Only the owner and admins post here. You can react, or message them privately."
 }
 

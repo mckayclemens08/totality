@@ -66,7 +66,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     public let showStatus: Bool
     /// Every channel the group lists, in order. Whether you're in each is separate.
     public let channels: [GroupChannel]
-    public let members: [GroupMember]
+    public internal(set) var members: [GroupMember]
     /// Channels the group took away. Their rooms still exist, so removing someone still cleans them up.
     public var retired: [GroupChannel] = []
     /// Default access for Members on inherited docs.

@@ -698,6 +698,10 @@ extension GroupsModel {
 
         let targetLevel = GroupRole.member.rawValue
         var promotedHere = false
+        // A custom role from an earlier time in the group doesn't come back with them.
+        if (state?.powerLevel ?? 0) < targetLevel, group.roles.assigned[applicantHandle.lowercased()] != nil {
+            do { try await rooms.post(GroupPost.roleAssigned(nil, to: applicantHandle).encoded(), to: group.room) } catch { return }
+        }
         if (state?.powerLevel ?? 0) < targetLevel {
             do {
                 try await rooms.setLevel(targetLevel, for: applicantHandle, in: group.room)

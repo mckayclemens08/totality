@@ -2504,6 +2504,7 @@ struct RootView: View {
             inviteSigner: inviteSigner,
             inviteKeyStore: inviteKeyStore
         )
+        model.settlesRoles = true
         messages.onSharedRoomPost = { [weak model] room in
             model?.posted(in: room)
             sharedLists?.posted(in: room)

@@ -202,15 +202,15 @@ struct GroupRoleDifference: Equatable {
         }
     }
 
-    /// "@leo no longer opens #budget and can no longer post in #gear. What’s already on their phones may stay there."
-    func sentence(for who: String) -> String {
+    /// "@leo loses #budget and can no longer post in #gear. What’s already on their phone may stay there."
+    func sentence(for who: String, several: Bool = false) -> String {
         var parts: [String] = []
         func named(_ names: [String]) -> String {
             guard names.count > 3 else { return names.formatted(.list(type: .and)) }
             return (names.prefix(2) + ["\(names.count - 2) more"]).formatted(.list(type: .and))
         }
         let lost = losesChannels + losesDocs, gained = gainsChannels + gainsDocs
-        if !lost.isEmpty { parts.append("no longer opens \(named(lost))") }
+        if !lost.isEmpty { parts.append("\(several ? "lose" : "loses") \(named(lost))") }
         if !losesPosting.isEmpty { parts.append("can no longer post in \(named(losesPosting))") }
         if lowersDocs > 0 { parts.append("can do less in \(lowersDocs) \(lowersDocs == 1 ? "doc" : "docs")") }
         if !gained.isEmpty { parts.append("can open \(named(gained))") }
@@ -218,6 +218,6 @@ struct GroupRoleDifference: Equatable {
         if raisesDocs > 0 { parts.append("can do more in \(raisesDocs) \(raisesDocs == 1 ? "doc" : "docs")") }
         guard !parts.isEmpty else { return "" }
         return "\(who) \(parts.formatted(.list(type: .and)))."
-            + (loses ? " What’s already on their phones may stay there." : "")
+            + (loses ? " What’s already on their \(several ? "phones" : "phone") may stay there." : "")
     }
 }

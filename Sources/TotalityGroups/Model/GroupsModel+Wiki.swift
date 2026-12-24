@@ -49,7 +49,7 @@ extension GroupsModel {
 
     func send(_ post: WikiPost, in shown: Group, channel: GroupChannel, editing: Bool = false) async throws {
         guard let group = group(shown.room), let role = ownRole(in: group),
-              post.kind != .contentSnapshot else { throw SharedRoomError.notAllowed }
+              post.kind != .contentSnapshot, canPost(in: channel, of: group) else { throw SharedRoomError.notAllowed }
         try await checkAudience(channel, in: group)
         let wiki = try await readWiki(channel, in: group)
         if post.kind == .page {

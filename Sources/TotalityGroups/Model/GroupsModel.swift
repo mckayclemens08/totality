@@ -90,6 +90,8 @@ public final class GroupsModel {
     public internal(set) var unfinishedRoles: [String: [String: [String]]] = [:]
     /// How far a change to a group's custom roles has got, by group.
     public internal(set) var roleWork: [String: GroupRoleWork] = [:]
+    /// Set by the app: finish custom role changes after each load.
+    @ObservationIgnored public var settlesRoles = false
     @ObservationIgnored var settlingRoles = false
     @ObservationIgnored var settledRoles: [String: Int] = [:]
     @ObservationIgnored var announcedRoles: Set<String> = []
@@ -438,6 +440,7 @@ public final class GroupsModel {
     public func load() async {
         _ = await refresh(checking: nil)
         scheduleOwnedDocPoolTopUps()
+        if settlesRoles, !settlingRoles { Task { await settleRoles() } }
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
@@ -1178,7 +1181,7 @@ public final class GroupsModel {
 
     /// Whether "/event" can open here: there's a calendar, or this person can set one up.
     public func canAddEvent(in group: Group) -> Bool {
-        guard let role = ownRole(in: group), role >= .member else { return false }
+        guard let role = ownRole(in: group), role >= .member, canPost(to: .calendar, in: group) else { return false }
         return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
     }
 
@@ -1518,7 +1521,7 @@ public final class GroupsModel {
     /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.
     func send(_ post: ForumPost, in shown: Group) async throws {
         guard let group = group(shown.room), let role = ownRole(in: group), role >= .member,
-              let channel = channels(of: group).first(where: { $0.kind == .forum }) else { throw SharedRoomError.notAllowed }
+              let channel = channels(of: group).first(where: { $0.kind == .forum }), canPost(in: channel, of: group) else { throw SharedRoomError.notAllowed }
         var redact: [String] = []
         if post.kind == .remove, let id = post.id {
             let forum = try await forum(in: group)
