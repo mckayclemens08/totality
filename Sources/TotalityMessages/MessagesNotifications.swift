@@ -156,6 +156,21 @@ public final class MessagesNotifications: NotificationSource {
         return info["room_id"] as? String
     }
 
+    /// Takes down the quiet "Voice call" alerts a chat's calls came with. The missed-call alert the app posts
+    /// stays: its identifier is the app's own.
+    public nonisolated static func clearCallAlerts(room: String) async {
+        let center = UNUserNotificationCenter.current()
+        let stale = await center.deliveredNotifications().map(\.request).filter {
+            isCallAlert($0.content.userInfo, room: room) && !$0.identifier.hasPrefix("totality.")
+        }.map(\.identifier)
+        if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
+    }
+
+    nonisolated static func isCallAlert(_ info: [AnyHashable: Any], room: String) -> Bool {
+        guard let target = NotificationTarget(userInfo: info) else { return false }
+        return target.module == .messages && target.kind == "call" && target.item == room
+    }
+
     private nonisolated static func clearDelivered(readChats: Set<String>) async {
         let center = UNUserNotificationCenter.current()
         let stale = await center.deliveredNotifications().map(\.request).filter {
@@ -166,7 +181,7 @@ public final class MessagesNotifications: NotificationSource {
     }
 
     public func prepareToOpen(_ target: NotificationTarget) {
-        guard target.kind == "chat", !target.item.isEmpty else { return }
+        guard target.kind == "chat" || target.kind == "call", !target.item.isEmpty else { return }
         model.requestedChat = target.item
     }
 

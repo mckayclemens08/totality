@@ -25,14 +25,36 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     public let startedAt: Date
     /// How long it was connected. Nil when it never connected.
     public let duration: TimeInterval?
+    /// Whether it was cut off, not hung up. Nil in calls kept before this was noted.
+    public let dropped: Bool?
 
-    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?) {
+    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?, dropped: Bool? = nil) {
         self.id = id
         self.room = room
         self.name = name
         self.direction = direction
         self.startedAt = startedAt
         self.duration = duration
+        self.dropped = dropped
+    }
+
+    /// The row the chat itself shows. Only a missed call and one that was cut off get one, since those are the
+    /// ones to call back.
+    public var chatRow: ChatCallRow? {
+        if dropped == true, let duration {
+            return ChatCallRow(id: id, title: "Call dropped", detail: Self.minutes(duration) + " · No connection",
+                               symbol: "exclamationmark.triangle", at: startedAt.addingTimeInterval(duration))
+        }
+        guard isMissed else { return nil }
+        return ChatCallRow(id: id, title: "Missed voice call", detail: startedAt.formatted(date: .omitted, time: .shortened),
+                           symbol: "phone", at: startedAt)
+    }
+
+    /// "42 sec", "3 min", "1 hr 2 min".
+    static func minutes(_ duration: TimeInterval) -> String {
+        let total = Int(duration.rounded())
+        if total < 60 { return "\(total) sec" }
+        return total < 3600 ? "\(total / 60) min" : "\(total / 3600) hr \(total / 60 % 60) min"
     }
 
     public var isMissed: Bool { direction == .missed }

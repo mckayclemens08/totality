@@ -113,7 +113,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         content.threadIdentifier = alert.thread
         content.categoryIdentifier = alert.category
         content.userInfo = alert.userInfo
-        if alert.isQuiet {
+        // The phone is ringing for this one already.
+        if alert.isQuiet || (item.message == .call && SharedContainer.ringsCalls) {
             content.interruptionLevel = .passive
         } else {
             content.sound = .default
@@ -174,6 +175,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                 let date = Date(timeIntervalSince1970: TimeInterval(timeline.timestamp()) / 1000)
                 let content = try? timeline.content()
+                // An answer, a decline or the end of a call is nothing to alert about.
+                if case .messageLike(.roomMessage(let type, _)) = content, let signal = voice(type), signal.kind != .invite {
+                    return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
+                                 ownUserID: nil, date: date, replacement: true)
+                }
                 if case .messageLike(.roomMessage(.other(let type, let body), _)) = content,
                    ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) {
                     return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
@@ -188,6 +194,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
     }
 
+    /// The step of a voice call a message carries, if it's one.
+    private static func voice(_ type: MessageType) -> VoiceSignal? {
+        guard case .notice(let notice) = type, let formatted = notice.formatted,
+              case .unknown(let format) = formatted.format else { return nil }
+        return VoiceSignal(type: format, payload: formatted.body)
+    }
+
     private static func message(_ content: TimelineEventContent?) -> PushedMessage {
         guard case .messageLike(let like) = content else { return .unknown }
         switch like {
@@ -199,6 +212,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 if let formatted = notice.formatted, case .unknown(OnceEvent.messageType) = formatted.format {
                     return .onceStatus(formatted.body)
                 }
+                if let signal = voice(type) { return signal.kind == .invite ? .call : .unknown }
                 return .text(notice.body)
             case .image(let image): return .image(filename: image.filename, caption: image.caption)
             case .video(let video): return .video(filename: video.filename, caption: video.caption)

@@ -103,6 +103,7 @@ struct ChatView: View {
     let onGone: () -> Void
     @Environment(\.askTotality) private var askTotality
     @Environment(\.startVoiceCall) private var startVoiceCall
+    @Environment(\.chatCalls) private var chatCalls
     @Environment(\.chatGroupInvites) private var groupInvites
     @Environment(\.calendarHandoffs) private var calendarHandoffs
     @FocusState private var writing: Bool
@@ -208,6 +209,7 @@ struct ChatView: View {
                                 .padding(.top, Space.s3)
                         }
                     }
+                    if history.isEmpty, model.loaded { callRows(after: nil, before: nil) }
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, message in
                         let previous = index > history.startIndex ? history[index - 1] : nil
                         let next = index + 1 < history.endIndex ? history[index + 1] : nil
@@ -229,6 +231,7 @@ struct ChatView: View {
                                 .buttonStyle(.plain)
                                 .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
                             }
+                            callRows(after: message, before: next)
                         }
                         .id(message.id)
                     }
@@ -715,6 +718,29 @@ struct ChatView: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("It's removed from this chat on every device that still has it. Someone may already have seen it.")
+        }
+    }
+
+    /// Missed and dropped calls, where they happened, each with Call back.
+    @ViewBuilder private func callRows(after message: ChatMessage?, before next: ChatMessage?) -> some View {
+        if model.threadRoot == nil, let calls = chatCalls[model.chatID] {
+            ForEach(ChatTranscript.calls(calls, after: message, before: next)) { call in
+                HStack(spacing: Space.s3) {
+                    Image(systemName: call.symbol)
+                        .foregroundStyle(Theme.current.danger.color)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                        Text(call.title).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                        Text(call.detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                    if let startVoiceCall {
+                        HeaderPill("Call back", isProminent: true) { startVoiceCall(model.chatID) }
+                    }
+                }
+                .itemCard()
+            }
         }
     }
 

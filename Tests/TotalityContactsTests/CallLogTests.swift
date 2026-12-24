@@ -41,6 +41,28 @@ import TotalityCore
         #expect(!kept.contains(older))
     }
 
+    /// Only a missed call and one that was cut off show in the chat.
+    @Test func theChatShowsMissedAndDroppedCalls() throws {
+        let missed = try #require(call(.missed, hoursAgo: 1).chatRow)
+        #expect(missed.title == "Missed voice call" && missed.at == Self.now.addingTimeInterval(-3600))
+        let cut = CallRecord(id: UUID(), room: "!room:usetotality.com", name: "Carter Nielson", direction: .outgoing,
+                             startedAt: Self.now, duration: 190, dropped: true)
+        let row = try #require(cut.chatRow)
+        #expect(row.title == "Call dropped" && row.detail == "3 min · No connection" && row.at == Self.now.addingTimeInterval(190))
+        for direction in [CallRecord.Direction.outgoing, .unanswered, .incoming, .declined] {
+            #expect(call(direction, hoursAgo: 1, duration: 60).chatRow == nil)
+        }
+        #expect(CallRecord.minutes(42) == "42 sec" && CallRecord.minutes(3729) == "1 hr 2 min")
+    }
+
+    @Test func callsKeptBeforeDroppedWasNotedStillOpen() throws {
+        let kept = call(.incoming, hoursAgo: 1, duration: 60)
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+        json["dropped"] = nil
+        let opened = try JSONDecoder().decode(CallRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(opened == kept && opened.dropped == nil)
+    }
+
     @Test func mergingKeepsEveryCallOnce() {
         let a = call(.outgoing, hoursAgo: 1, duration: 30), b = call(.missed, hoursAgo: 2)
         let merged = CallHistory.merged(CallHistory(calls: [a]), CallHistory(calls: [b, a]))

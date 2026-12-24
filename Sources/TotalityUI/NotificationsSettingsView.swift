@@ -9,6 +9,7 @@ import UIKit
 /// grouping, previews and badges. Everything here stays on this device.
 public struct NotificationsSettingsView: View {
     @Bindable private var hub: NotificationHub
+    @Bindable private var calls = CallSettings.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
 
@@ -38,6 +39,16 @@ public struct NotificationsSettingsView: View {
 
                 SnoozedView { target in
                     Task { await hub.respond(to: target, action: nil, text: nil) }
+                }
+
+                if calls.isAvailable {
+                    group("Calls") {
+                        toggle("Ring like a phone call", detail: nil, isOn: $calls.ringsLikePhone)
+                        if calls.ringsLikePhone {
+                            toggle("Show in the Phone app’s Recents", detail: "Recents can sync through your iCloud account",
+                                   isOn: $calls.showsInRecents)
+                        }
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: Space.s3) {

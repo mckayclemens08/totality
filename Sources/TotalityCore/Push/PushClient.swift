@@ -41,6 +41,16 @@ public struct PushClient: Sendable {
         try await post("push/device/remove", ["token": Self.hex(device)])
     }
 
+    /// This phone's call token, which only a voice call uses. The push service keeps it apart from the
+    /// ordinary one, under the same rules.
+    public func registerCalls(device: Data, sandbox: Bool) async throws {
+        try await post("push/voip", ["token": Self.hex(device), "sandbox": sandbox])
+    }
+
+    public func removeCalls(device: Data) async throws {
+        try await post("push/voip/remove", ["token": Self.hex(device)])
+    }
+
     /// Asks the server to wake these people's phones, after a like, comment or follow (issue 232). It says
     /// nothing about what happened: their phones ask Social themselves.
     public func poke(_ usernames: [String]) async throws {

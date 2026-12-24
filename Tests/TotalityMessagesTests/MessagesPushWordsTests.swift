@@ -32,6 +32,48 @@ import TotalityCore
         #expect(plain.kind == MessagesNotifications.message && plain.title == "Carter")
     }
 
+    @Test func aCallSaysWhoAndOpensTheChat() {
+        let ringing = words(.call)
+        #expect(ringing.title == "Carter" && ringing.body == "Voice call" && ringing.subtitle == "")
+        let id = UUID()
+        let missed = MessagesPushWords.missedCall(from: "Carter", room: room, call: id, date: date)
+        #expect(missed.title == "Carter" && missed.body == "Missed voice call")
+        #expect(missed.id == "messages.call.\(id.uuidString.lowercased())")
+        #expect(missed.target.item == room && missed.kind == MessagesNotifications.message)
+        // Reading the chat clears its message alerts and leaves this one.
+        let info = missed.target.userInfo
+        #expect(MessagesNotifications.chat(ofPush: info) == nil)
+        #expect(MessagesNotifications.chat(ofAlert: "totality." + missed.id) == nil)
+        #expect(MessagesNotifications.isCallAlert(info, room: room))
+        #expect(!MessagesNotifications.isCallAlert(info, room: "!other:usetotality.com"))
+        #expect(!MessagesNotifications.isCallAlert(words(.text("Hi")).target.userInfo, room: room))
+    }
+
+    @Test func aCallSignalIsReadOnlyFromItsOwnKindOfNote() throws {
+        let signal = VoiceSignal(id: UUID(), kind: .invite, sdp: "v=0")
+        let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
+        #expect(VoiceSignal(type: VoiceSignal.messageType, payload: payload) == signal)
+        #expect(VoiceSignal(type: OnceEvent.messageType, payload: payload) == nil)
+        #expect(VoiceSignal(type: VoiceSignal.messageType, payload: "{}") == nil)
+        let long = VoiceSignal(id: UUID(), kind: .invite, sdp: String(repeating: "a", count: 24_000))
+        #expect(VoiceSignal(type: VoiceSignal.messageType, payload: String(decoding: try JSONEncoder().encode(long), as: UTF8.self)) == nil)
+    }
+
+    @Test func callsSitBetweenTheMessagesAroundThem() {
+        func message(_ id: String, _ offset: TimeInterval) -> ChatMessage {
+            ChatMessage(id: id, sender: "@carter:usetotality.com", body: "Hi", isOwn: false, time: date.addingTimeInterval(offset))
+        }
+        func call(_ offset: TimeInterval) -> ChatCallRow {
+            ChatCallRow(id: UUID(), title: "Missed voice call", detail: "", symbol: "phone", at: date.addingTimeInterval(offset))
+        }
+        let first = message("1", 0), second = message("2", 100)
+        let old = call(-50), between = call(50), latest = call(200), later = call(300)
+        let all = [later, latest, between, old]
+        #expect(ChatTranscript.calls(all, after: first, before: second) == [between])
+        #expect(ChatTranscript.calls(all, after: second, before: nil) == [latest, later])
+        #expect(ChatTranscript.calls(all, after: nil, before: nil) == [old, between, latest, later])
+    }
+
     @Test func openOnceCaptionsNeverCountAsMentions() {
         #expect(words(.image(filename: "totality-once-10s.jpg", caption: "@sam")).kind == MessagesNotifications.message)
     }
