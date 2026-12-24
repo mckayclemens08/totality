@@ -377,7 +377,8 @@ struct GroupRolesTests {
     @Test func invitingWaitsWhileAFormerAdminsLevelIsLeft() async throws {
         let roster = [GroupMember(username: "mckay", role: .owner), GroupMember(username: "leo", role: .admin)]
         var roles = GroupRoles()
-        #expect(roles.take(.role(GroupCustomRole(name: "Trail lead", people: .invite)), from: "mckay", levels: ["mckay": 100]))
+        _ = roles.take(.role(GroupCustomRole(name: "Trail lead", people: .invite)), from: "mckay", levels: ["mckay": 100])
+        #expect(roles.list.count == 1)
         let rules = RoomPowerSettings(eventsDefault: 0, users: ["leo": 75, "dana": 75])
         let admin = GroupRolePlan.groupRoom(roster, levels: ["mckay": 100, "leo": 75], rules: rules, roles: roles, mine: 75)
         #expect(admin.needsOwner && admin.change.invite == nil)
