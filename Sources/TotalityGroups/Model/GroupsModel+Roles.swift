@@ -554,6 +554,11 @@ extension GroupsModel {
             guard try await readDoc(doc, in: group).grants == lists[doc.room] else { throw RolesChanged() }
         }
         var touchedDatabase = false
+        /// An admin's phone only took out someone who's gone. Bringing the views in line would take out people whose own
+        /// change still waits for the owner's phone.
+        func reopenViews() async {
+            if own == .owner { _ = await syncEditorViews(after: true, in: group) } else { await releaseEditorViews(in: group) }
+        }
         if !isQuiet { roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: 0, total: list.count)) }
 
         for (index, room) in list.enumerated() {
@@ -576,22 +581,25 @@ extension GroupsModel {
                     }
                 }
                 let power = try await rooms.power(of: room.id)
+                // Only the owner's phone decides who's in a doc, and in the editors' views that follow it. Someone removed from
+                // the whole group is the exception: any admin's phone takes them out at once.
+                var isMine = true
+                if case .doc = room, own != .owner { isMine = false }
+                func leaving(_ plan: GroupRolePlan) -> [String] { plan.remove.filter { isMine || group.roles.removed[$0] != nil } }
                 let todo = plan(power)
                 var isDone = true
-                if !todo.isSettled {
+                if !todo.isSettled, isMine || !leaving(todo).isEmpty {
                     if case .doc(let doc) = room { try await checkList(of: doc) }
                     if case .doc(let doc) = room, doc.docKind == .database {
                         touchedDatabase = true
                         let now = Self.occupants(power)
-                        let losing = Set(todo.remove).union(todo.change.users.filter { $0.value < now[$0.key] ?? 0 }.keys)
+                        let losing = Set(leaving(todo)).union(isMine ? todo.change.users.filter { $0.value < now[$0.key] ?? 0 }.map(\.key) : [])
                         if !(await closeEditorViews(of: doc, to: { losing.contains($0.username.lowercased()) }, in: group)) {
                             throw SharedRoomError.failed("A database’s editors’ views haven’t changed.")
                         }
                     }
                     // Taking away comes first, so stopping half way never leaves someone with more than before.
-                    for handle in todo.remove { _ = await takeOut(handle, from: room.id, in: group) }
-                    var isMine = true
-                    if case .doc = room, own != .owner { isMine = false }
+                    for handle in leaving(todo) { _ = await takeOut(handle, from: room.id, in: group) }
                     if isMine {
                         // Nobody gets anything on the strength of a role that has just been changed or taken back.
                         if todo.opens {
@@ -600,10 +608,12 @@ extension GroupsModel {
                         }
                         try await apply(todo, in: room, group: group)
                     }
+                }
+                if !todo.isSettled {
                     let left = plan(try await rooms.power(of: room.id))
                     if !left.isSettled {
                         isDone = false
-                        if own != .owner, left.isEmpty || (!isMine && left.remove.isEmpty) {
+                        if own != .owner, left.isEmpty || (!isMine && leaving(left).isEmpty) {
                             if case .doc = room { waitingDocs += 1 } else { waitingChannels += 1 }
                             waitingPeople.formUnion(left.people)
                         } else {
@@ -661,7 +671,7 @@ extension GroupsModel {
             throw RolesChanged()
         } catch {
             // Without that last look nothing is said to be right, here or to anyone else.
-            if touchedDatabase { _ = await syncEditorViews(after: true, in: group) }
+            if touchedDatabase { await reopenViews() }
             settledRoles[group.room] = nil
             roleWork[group.room] = GroupRoleWork(title: title, phase: .failed(Self.describe(error)))
             await load()
@@ -681,7 +691,7 @@ extension GroupsModel {
         // Others can't look at every room, so this phone tells them which ones it found right.
         let news = settled.filter { group.roles.confirmed[$0] != group.roles.revision }
         if !news.isEmpty { try? await rooms.post(GroupPost.rolesSettled(news, revision: group.roles.revision).encoded(), to: group.room) }
-        if touchedDatabase { _ = await syncEditorViews(after: true, in: group) }
+        if touchedDatabase { await reopenViews() }
 
         let owner = group.owner ?? "the owner"
         if let first = failures.first {
@@ -725,6 +735,8 @@ extension GroupsModel {
             if !sentNow, let event = try await rooms.lastMembershipEvent(of: handle, in: group.room) {
                 isTheirs = owedRoleSteps[group.room]?.contains(sent + event) == true
             }
+            // The role may have been changed since. One that lets people invite or remove is never given this way.
+            if isTheirs { isTheirs = try await latest(group.room).roles.role(id)?.people == .neither }
             if isTheirs {
                 try await rooms.post(GroupPost.roleAssigned(id, to: handle).encoded(), to: group.room)
             } else { try await finish(handle) }

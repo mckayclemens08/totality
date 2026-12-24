@@ -54,7 +54,7 @@ A room remembers the level of someone who left, so an admin who left would come 
 3. sets their level to a Member's, or a Guest's when they're to have a custom role, then invites them. If their old level was an Admin's, only the owner's phone can;
 4. gives them the custom role with `roleAssigned` once the server has taken the invitation. Only then does their level follow the role.
 
-If the phone stops after 2, the next one compares the membership event. The same one means the invitation never went, so it's sent. Another means it was used: they joined and left, or said no, and it's never sent again. Being in the group proves nothing, since someone else may have let them in. The phone that sent the invitation writes down its event, and only that phone, seeing that same event, still gives the role. Any other ends the request, and they stay what the room says until someone gives them the role. Naming someone who's already in the group does nothing. One role can have 20 requests waiting.
+If the phone stops after 2, the next one compares the membership event. The same one means the invitation never went, so it's sent. Another means it was used: they joined and left, or said no, and it's never sent again. Being in the group proves nothing, since someone else may have let them in. The phone that sent the invitation writes down its event, and only that phone, seeing that same event, still gives the role. If the role was changed meanwhile to let people invite or remove, it isn't given, and every phone ignores a post that says it was. Any other ends the request, and they stay what the room says until someone gives them the role. Naming someone who's already in the group does nothing. One role can have 20 requests waiting.
 
 ## Changing the rooms
 
@@ -68,7 +68,9 @@ The post goes out first, then `GroupsModel.settle` compares every room with the 
 
 ## Docs
 
-Doc rooms let only their creator, the owner, change levels. An admin's phone can take someone out of a doc, and can invite people only at the level they already hold, so changes made for a role wait for the owner's phone and the page says so. The owner's phone also raises anyone below what their role gives (`raiseDocLevels`).
+Decided: admins decide what a custom role gets in docs that follow the group, so an admin's role change reaches those docs, through the owner's phone (`ownerRaises`).
+
+Doc rooms let only their creator, the owner, change levels. For a role, an admin's phone changes nothing in a doc: it neither lowers, raises or adds anyone nor takes anyone out, and it leaves a database's editors' views alone. The change waits for the owner's phone and the page says so. Taking someone out of the whole group is different: any admin's phone takes them out of every doc at once. The owner's phone also raises anyone below what their role gives (`raiseDocLevels`).
 
 Until then the room still has the person's old level. `GroupRoles.earlier` keeps what that person could do in docs before each change, and when it ended. A level counts as a leftover only if this same person really had it in this doc, and even then every phone holds them to what they may do now: what they post after the change is refused, by the server's dates. Any other level that's too high voids the doc, as in a group without roles. A doc with its own list still needs its list to be readable.
 

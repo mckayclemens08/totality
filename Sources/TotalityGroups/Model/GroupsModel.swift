@@ -1638,7 +1638,11 @@ public final class GroupsModel {
     }
 
     func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {
-        await syncEditorViews(after: await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole), in: shownGroup)
+        let now = group(shownGroup.room) ?? shownGroup
+        // Ending a custom role goes through `settle`, where docs and the editors' views wait for the owner's phone.
+        let waits = !keepingCustomRole && !role.manages && ownRole(in: now) != .owner && now.roles.assigned[shown.username.lowercased()] != nil
+        let changed = await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole)
+        return waits ? changed : await syncEditorViews(after: changed, in: shownGroup)
     }
 
     private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {

@@ -942,6 +942,55 @@ struct GroupRolesTests {
         #expect(crew.isIn("jo", try crew.channel("gear")) && !crew.isIn("jo", try crew.channel("budget")))
     }
 
+    @Test func aRoleChangedToInvitePeopleIsNotGivenByAnOlderInvitation() async throws {
+        let (crew, editor) = try await askedInAsEditor()
+        var changed = editor
+        changed.people = .inviteAndRemove
+        // Saving it also sends what's waiting.
+        #expect(await crew.phone("mckay").saveRole(changed, replacing: editor, in: try crew.group("mckay")))
+        for name in ["dana", "mckay"] { await crew.open(name) }
+        #expect(crew.rooms.rooms[crew.room]?.invited.contains("jo") == true)
+        #expect(crew.rooms.rooms[crew.room]?.levels["jo"] == 10)
+        #expect(try crew.group("mckay").roles.assigned["jo"] == nil && crew.group("mckay").roles.adding.isEmpty)
+        // An admin can still give it on purpose.
+        #expect(await crew.phone("mckay").give(.custom(editor.id), to: try crew.member("jo", on: "mckay"), in: try crew.group("mckay")))
+        #expect(try crew.member("jo", on: "mckay").customRole == changed)
+    }
+
+    @Test func aRoleGivenAsItWasBeingChangedCountsForNothing() async throws {
+        let (crew, editor) = try await askedInAsEditor()
+        var changed = editor
+        changed.people = .invite
+        try crew.say(.role(changed, version: 1), as: "mckay")
+        // Dana's phone hadn't seen the change.
+        try crew.say(.roleAssigned(editor.id, to: "jo"), as: "dana")
+        await crew.phone("dana").load()
+        #expect(try crew.group("dana").roles.role(editor.id)?.people == .invite)
+        #expect(try crew.group("dana").roles.assigned["jo"] == nil)
+        #expect(try crew.group("dana").roles.adding["jo"]?.joinAs == .guest)
+    }
+
+    @Test func anAdminsPhoneTakesNobodyOutOfADocForARole() async throws {
+        let crew = try await Crew()
+        await crew.everyoneUpdates()
+        let doc = try await crew.makeDoc()
+        let packer = GroupCustomRole(name: "Packer", docs: .noAccess)
+        #expect(await crew.phone("mckay").saveRole(packer, in: try crew.group("mckay")))
+        let dana = await crew.open("dana")
+        _ = await dana.give(.custom(packer.id), to: try crew.member("sam", on: "dana"), in: try crew.group("dana"))
+        _ = await dana.saveRole(GroupCustomRole(name: "Scout"), in: try crew.group("dana"))
+        #expect(crew.isIn("sam", doc))
+        guard case .waiting(let detail)? = dana.roleWork[crew.room]?.phase else { Issue.record("Not waiting"); return }
+        #expect(detail.contains("@sam") && detail.contains("1 doc") && detail.contains("@mckay"))
+        // Someone taken out of the whole group is out of its docs at once, from the same phone.
+        #expect(await dana.remove(try crew.member("leo", on: "dana"), from: try crew.group("dana")))
+        #expect(!crew.isIn("leo", doc) && crew.isIn("sam", doc))
+        await crew.open("mckay")
+        #expect(!crew.isIn("sam", doc))
+        await crew.open("dana")
+        #expect(dana.roleWork[crew.room] == nil)
+    }
+
     @Test func anAdminsRoleChangeWaitsForTheOwnerInDocs() async throws {
         let crew = try await Crew()
         await crew.everyoneUpdates()

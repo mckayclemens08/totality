@@ -541,6 +541,24 @@ private struct Garden {
         #expect(garden.inside(views) == ["mckay"])
     }
 
+    @Test func anAdminsRoleChangeLeavesTheViewsToTheOwnersPhone() async throws {
+        let garden = try await Garden(restricted: false, people: ["ana": .admin, "priya": .member])
+        let views = try await garden.makeViews()
+        let owner = garden.owner
+        await owner.askAboutRoles(in: try garden.group(owner))
+        for name in ["ana", "priya", "mckay"] { await (try await garden.use(name)).settleRoles() }
+        let reader = GroupCustomRole(name: "Reader", docs: .view)
+        #expect(await owner.saveRole(reader, in: try garden.group(owner)))
+        let ana = try await garden.use("ana")
+        func priya(on phone: GroupsModel) throws -> GroupMember {
+            try #require(try garden.group(phone).members.first { $0.username == "priya" })
+        }
+        _ = await ana.give(.custom(reader.id), to: try priya(on: ana), in: try garden.group(ana))
+        #expect(garden.inside(views) == ["mckay", "ana", "priya"])
+        await (try await garden.use("mckay")).settleRoles()
+        #expect(garden.inside(views) == ["mckay", "ana"])
+    }
+
     @Test("Two-user live: editors' views reach an editor and never a viewer",
           .disabled("Waits for the second account on another iPhone."))
     func live() {}

@@ -451,7 +451,13 @@ public struct GroupRoles: Codable, Hashable, Sendable {
             // Only for people below the sender: never an admin's own role, another admin's or the owner's.
             guard manages, let target, Self.level(target, in: levels) < senderLevel, target != by else { return false }
             if let id = post.roleID {
-                guard role(id) != nil else { return false }
+                guard let role = role(id) else { return false }
+                // The role was changed to let people invite or remove since this invitation was asked for. An invitation
+                // never gives that, so they stay a Guest until an admin gives them a role themselves.
+                if let started = adding[target], started.isInvitation, started.joinAs == .role(id), assigned[target] != id, role.people != .neither {
+                    adding[target] = GroupRoleAdding(joinAs: .guest, isInvitation: true, before: started.before)
+                    return true
+                }
                 // Their invitation went through, but their channels may still have to open.
                 if adding[target]?.joinAs != .role(id) { adding[target] = nil }
                 assigned[target] = id
