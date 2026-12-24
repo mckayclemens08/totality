@@ -140,6 +140,7 @@ extension GroupsModel: GroupEventSource {
         docUploadTasks.removeAll()
         docsLoadState.removeAll()
         docUploadState.removeAll()
+        readerUploads.removeAll()
         pendingIncompleteDocs.removeAll()
         clearGroupNames()
         calendars = [:]

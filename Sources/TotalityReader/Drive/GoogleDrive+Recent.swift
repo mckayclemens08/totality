@@ -74,6 +74,17 @@ extension GoogleDrive {
         return listedFiles(in: try loadState())[Self.key(account, fileID)]
     }
 
+    /// Every file this device knows of in the linked folders of accounts connected here.
+    public func files() throws -> [DriveListedFile] {
+        guard !isClosed else { throw ReaderError.closed }
+        let state = try loadState()
+        let accounts = searchableAccounts(state)
+        return listedFiles(in: state).compactMap { key, place in
+            let account = String(key[..<(key.lastIndex(of: "/") ?? key.endIndex)])
+            return accounts.contains(account) ? DriveListedFile(account: account, folderID: place.folderID, entry: place.entry) : nil
+        }
+    }
+
     /// Every file in a kept listing inside a linked folder, or inside `roots`, by `"account/fileID"`.
     func listedFiles(in state: State, under roots: [String]? = nil) -> [String: (folderID: String, entry: DriveEntry)] {
         var found: [String: (folderID: String, entry: DriveEntry)] = [:]

@@ -230,6 +230,7 @@ public final class ReaderModel {
     public func search() async {
         guard isSearching else {
             hits = []
+            driveHits = []
             searched = nil
             searchFailed = false
             return
@@ -238,9 +239,14 @@ public final class ReaderModel {
         do {
             let found = try await vault.search(asked)
             guard asked == query else { return }
+            // Names in linked Drive folders are on this device, so they come with the library's own.
+            let names = await drive?.namesMatching(asked) ?? []
+            guard asked == query else { return }
             hits = found
+            driveHits = names
             searched = asked
             searchFailed = false
+            askedGoogle = nil
         } catch is CancellationError {
             // The person kept typing, and the newer search takes over.
         } catch {
@@ -253,6 +259,22 @@ public final class ReaderModel {
 
     /// The last search stopped partway, which isn't the same as finding nothing.
     public private(set) var searchFailed = false
+
+    /// The words Google was asked to look for inside files. Only when the person chose it: a search of your
+    /// own library never goes to Google by itself.
+    private(set) var askedGoogle: String?
+
+    func searchInsideDrive() async {
+        let asked = query
+        guard isSearching, let drive, askedGoogle != asked else { return }
+        askedGoogle = asked
+        let inside = await drive.contentsMatching(asked)
+        guard asked == query else { return }
+        driveHits += inside.filter { hit in !driveHits.contains { $0.account == hit.account && $0.entry.id == hit.entry.id } }
+    }
+
+    /// What matched in linked Google Drive folders.
+    private(set) var driveHits: [DriveSearchHit] = []
 
     /// The query the hits answer. Until it's the one typed, the search is still running.
     public private(set) var searched: String?

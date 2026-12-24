@@ -106,6 +106,20 @@ public final class ReaderFile: ByteSource, @unchecked Sendable {
         }
     }
 
+    /// A plain copy, written a piece at a time.
+    func write(to place: URL) throws {
+        try Data().write(to: place, options: .completeFileProtectionUnlessOpen)
+        let handle = try FileHandle(forWritingTo: place)
+        defer { try? handle.close() }
+        let step = 4 * 1024 * 1024
+        var start = 0
+        while start < count {
+            let end = min(count, start + step)
+            try handle.write(contentsOf: read(start..<end))
+            start = end
+        }
+    }
+
     /// Opens every piece once, so a file damaged anywhere is refused before it's kept.
     func verify() throws {
         if case .pieces(let reader) = source { try reader.verifyAll() }

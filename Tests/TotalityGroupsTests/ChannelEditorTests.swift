@@ -162,6 +162,24 @@ extension ChannelEditorTests {
         #expect(updated.channels.contains(second))
     }
 
+    /// The rename's own post makes the phone look again, and that newer look takes over from the rename's.
+    @Test func aRenameOvertakenByAnotherRefreshStillSucceeds() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        model.renameRecheck = .milliseconds(1)
+        let id = try #require(await model.create(name: "The Party", template: .empty, showStatus: false))
+        let group = try #require(model.group(id))
+        let channel = try #require(model.channels(of: group).first { $0.kind == .text })
+        rooms.beforePost = {
+            rooms.beforePost = nil
+            Task { @MainActor in for _ in 0..<3 { await model.load() } }
+        }
+        #expect(await model.renameChannel(channel, to: "Inauguration", in: group))
+        #expect(model.notice == nil)
+        await model.load()
+        #expect(model.group(id)?.channels.contains { $0.room == channel.room && $0.name == "inauguration" } == true)
+    }
+
     @Test func refreshDuringGroupMuteReconcilesNewChannelAndHonorsManualChanges() async throws {
         let rooms = FakeRooms()
         let mutes = Mutes()

@@ -17,4 +17,6 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - run: swift test --only-use-versions-from-resolved-file
+      # One at a time: the Reader's hold threads while they wait, and these Macs have three cores, so side by
+      # side they hung for the whole hour (2026-12-23).
+      - run: swift test --only-use-versions-from-resolved-file --no-parallel

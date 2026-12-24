@@ -36,6 +36,18 @@ import TotalityCore
         #expect(words(.image(filename: "totality-once-10s.jpg", caption: "@sam")).kind == MessagesNotifications.message)
     }
 
+    /// Totality's own rooms carry a marker for a name, which nobody should read (2026-12-23).
+    @Test func invitationsToAGroupSaySo() {
+        func note(_ message: PushedMessage, _ name: String) -> AppNotification {
+            MessagesPushWords.note(message, sender: "@carter:usetotality.com", senderName: "Carter", roomID: room, roomName: name,
+                                   isDirect: false, ownUserID: "@sam:usetotality.com", date: date)
+        }
+        #expect(note(.invite, SharedRoomMarker.group.name).title == "Carter invited you to a group")
+        #expect(note(.invite, SharedRoomMarker.tasks.name).title == "Carter shared a list with you")
+        #expect(note(.invite, "Boulder crew").title == "Message request from Carter")
+        #expect(note(.text("hi"), SharedRoomMarker.groupChannel.name).title == "Carter in a group")
+    }
+
     @Test func aGroupNamesTheChat() {
         #expect(words(.text("hi"), isDirect: false).title == "Carter in Boulder crew")
         #expect(words(.text("hi"), name: nil).title == "carter")

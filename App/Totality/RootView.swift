@@ -213,7 +213,16 @@ struct RootView: View {
         let messages = AccountSetup.makeMessages()
         messages.blockList = AppBlockList(messages: messages)
         _messages = State(initialValue: messages)
-        AppRefresh.shared.afterBackground = { await messages.pauseSync() }
+        AppRefresh.shared.afterBackground = {
+            #if os(iOS)
+            guard UIApplication.shared.applicationState != .active else { return }
+            await messages.pauseSync()
+            // Opened meanwhile, so the return to the app found the sync still running and left it alone.
+            if UIApplication.shared.applicationState == .active { await messages.wakeSync() }
+            #else
+            await messages.pauseSync()
+            #endif
+        }
         let mail = MailAccountModel { wiring.makeStore(account: $0) }
         (messages.blockList as? AppBlockList)?.mail = mail
         _mail = State(initialValue: mail)
@@ -565,6 +574,10 @@ struct RootView: View {
         .onChange(of: messages.phase == .ready) { _, ready in
             if ready, let groups = groups?.groups { ShareSetup.writeDirectory(groups) }
             if ready { (messages.blockList as? AppBlockList)?.catchUp() }
+            #if os(iOS)
+            // Left before it had connected, so there was nothing to pause then.
+            if ready, UIApplication.shared.applicationState == .background { pauseMessagesBeforeSuspend() }
+            #endif
         }
         .onChange(of: showingAccount) {
             if !showingAccount {
@@ -591,7 +604,12 @@ struct RootView: View {
                     await ai?.checkSchedules()
                     await syncHomeLayoutFromAccount()
                     await account?.sync?.syncNow()
+                    // Left again while that ran: the sync is paused by now and stays so.
+                    #if os(iOS)
+                    if UIApplication.shared.applicationState != .background { await messages.wakeSync() }
+                    #else
                     await messages.wakeSync()
+                    #endif
                     // An account whose Matrix address couldn't be made at sign-up gets another try.
                     await account?.setUpMessagesIfNeeded()
                 }
@@ -1292,7 +1310,7 @@ struct RootView: View {
             #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
             .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls, isTop: isTop))
             #endif
-            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver))
+            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter))
             // On whatever is on top, so a date tapped in a full-screen chat still asks.
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
                 dateMentionActions
@@ -1944,6 +1962,14 @@ struct RootView: View {
             photosWiring.connect(content.photos)
             mail.receiver = content.registry.receiver(for: .mail)
             mail.readerAttachments = content.registry.readerAttachments
+            messages.readerAttachments = content.registry.readerAttachments
+            messages.readerReceiver = content.registry.receiver(for: .messages)
+            messages.onOpenInReader = { ref in
+                Task { await reader?.load() }
+                show(ref)
+            }
+            messages.openElsewhere = { room, place in openRoom(room, place) }
+            groups?.readerAttachments = content.registry.readerAttachments
             mail.onSentToReader = { Task { await reader?.load() } }
             mail.onOpenInReader = { ref in
                 if open == .mail { show(ref) }
@@ -2213,6 +2239,10 @@ struct RootView: View {
         messages.requestedChat = nil
         mail.people = nil
         mail.readerAttachments = nil
+        messages.readerAttachments = nil
+        messages.readerReceiver = nil
+        messages.onOpenInReader = nil
+        messages.openElsewhere = nil
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
@@ -2475,6 +2505,7 @@ struct RootView: View {
             bringUp(.messages)
             return true
         }
+        model.readerAttachments = registry?.readerAttachments
         model.openChannel = { [messages] room, name in
             messages.managedChats[room] = name
             messages.requestedChat = room
@@ -2636,6 +2667,11 @@ struct RootView: View {
     }
 
     private func resolveContentLink(_ url: URL) -> ContentLinkOutcome {
+        // A Totality link tapped inside Totality opens here. As a web page it could only say to open the app.
+        if opensInTotality(url) {
+            openURL(url)
+            return .handled
+        }
         switch ContentLink.resolvedDestination(for: url, preference: LinkPreferences.shared.destination) {
         case .web:
             if SharePolicy.publicPostID(in: url) != nil {
@@ -2674,6 +2710,45 @@ struct RootView: View {
             return .systemAction
         case .discarded:
             return .discarded
+        }
+    }
+
+    /// Links the app opens itself: a group's invitation or doc, and someone's profile.
+    private func opensInTotality(_ url: URL) -> Bool {
+        guard contentSession != nil else { return false }
+        if url.host == InviteLink.host { return InviteLink.parse(url) != nil }
+        return url.scheme == "totality" && url.host == GroupDocLink.host
+    }
+
+    /// An alert or link named a room that isn't a chat, so the app goes to where it is.
+    private func openRoom(_ room: String, _ place: RoomPlace) {
+        guard let session = contentSession else { return }
+        if groups == nil { groups = makeGroups() }
+        guard let groups else { return }
+        open = nil
+        switch place {
+        case .module(let module):
+            prepareContent()
+            bringUp(module)
+        case .groupInvite, .group, .groupChannel:
+            Task {
+                await groups.load()
+                guard session == contentSession, open == nil else { return }
+                if let group = groups.groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
+                    homeGroup = group.room
+                } else if let group = groups.groups.first(where: { $0.channels.contains { $0.room == room } }),
+                          let channel = groups.channels(of: group).first(where: { $0.room == room }) {
+                    homeGroup = group.room
+                    if channel.kind == .text { groups.openChannel?(room, "#\(channel.name)") }
+                } else if groups.invites.contains(where: { $0.room == room }) {
+                    homeGroup = nil
+                    groups.answeringInvites = true
+                } else {
+                    homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
+                }
+            }
+        case .chat, .request, .missing:
+            break
         }
     }
 
@@ -3149,6 +3224,18 @@ struct RootView: View {
                 messages: messages, request: request, session: session,
                 isCurrent: { contentSession == session && open == presenter }, openDraft: stageDraft
             ))
+        }
+    }
+
+    /// Puts a book, file or doc in one of your groups' Docs. Nil when you don't run a group.
+    private var groupFilePresenter: GroupFilePresenter? {
+        guard let session = contentSession, let groups, let source = registry?.readerAttachments,
+              groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
+        return { item in
+            AnyView(AddToGroupSheet(model: groups, item: item, source: source) { group in
+                guard contentSession == session else { return }
+                homeChatNotice = "Added to \(group.name)."
+            })
         }
     }
 

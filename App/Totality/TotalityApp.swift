@@ -26,6 +26,7 @@ struct TotalityApp: App {
         BundledFonts.register()
         MessagesStorePaths.sweepVideoStaging()
         GroupDocAttachmentCrypto.sweepDecryptedStaging()
+        ReaderCopies.sweep()
         PlainLeftovers.sweep()
         #if canImport(UIKit)
         SystemAppearance.apply()

@@ -18,6 +18,10 @@ public final class GroupsModel {
     public private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
     public internal(set) var verifiedLinkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
     public var incomingInviteURL: URL?
+    /// The Reader, for adding what's in it to a group's Docs.
+    @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    /// What's on its way from the Reader, by group, so a failed one can be made again.
+    @ObservationIgnored var readerUploads: [String: (item: ReaderAttachment, source: any ReaderAttachmentSource)] = [:]
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
     public internal(set) var processingInviteLinks = false
@@ -236,6 +240,8 @@ public final class GroupsModel {
     @ObservationIgnored private var catchingUp: Task<Void, Never>?
     /// Several posts at once, as when a wiki page and its move arrive together, make one reload.
     @ObservationIgnored var catchUpDelay = Duration.milliseconds(600)
+    /// How long a rename waits before looking for itself again.
+    @ObservationIgnored var renameRecheck = Duration.milliseconds(500)
 
     /// Someone else posted in one of the groups' own rooms: a forum, calendar, wiki or the group itself.
     /// Text channels keep themselves up to date.
@@ -610,7 +616,7 @@ public final class GroupsModel {
                     partialJoins[invite.room] = (invite, inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil), verifiedLinkInvites[invite])
                 }
             }
-            partialJoins = partialJoins.filter { room, _ in
+            partialJoins = partialJoins.filter { room, partial in
                 switch rooms.membership(in: room) {
                 case nil: return true
                 case .left: return false
@@ -624,7 +630,9 @@ public final class GroupsModel {
                       let role = ownRole(in: group) else { return true }
                 return group.channels.contains { channel in
                     if channel.kind == .adminWiki && !role.manages { return false }
-                    if role == .guest {
+                    // A link always joins as a member. Until an admin's phone gives them their role they look
+                    // like a guest with no channels, which isn't a finished join.
+                    if role == .guest, partial.link == nil {
                         let membership = rooms.membership(in: channel.room)
                         guard membership == .invited || membership == .joined else { return false }
                     }
@@ -1088,13 +1096,22 @@ public final class GroupsModel {
             let edit = UUID()
             listing.renameID = edit
             try await rooms.post(listing.encoded(), to: group.room)
-            await load()
-            guard !closed, !stale.contains(group.room), let latest = self.group(group.room),
-                  !latest.listingIncomplete, latest.renameIDs[channel.room] == edit,
-                  latest.channels.contains(where: { $0.room == channel.room && $0.name == name }) else {
-                notice = "Couldn’t confirm this rename. Check the channel names and try again."
-                return false
+            // The rename's own post starts another refresh, which takes over from this one, so what's on
+            // screen can still be the old list (2026-12-23). It's looked at again until the new one is here.
+            for attempt in 1...4 {
+                await load()
+                while refreshing, !closed { try? await Task.sleep(for: .milliseconds(100)) }
+                guard !closed else { return false }
+                if !stale.contains(group.room), let latest = self.group(group.room), !latest.listingIncomplete {
+                    if latest.renameIDs[channel.room] == edit { return true }
+                    if latest.channels.contains(where: { $0.room != channel.room && $0.kind == .text && $0.name == name }) {
+                        notice = "A channel named \(name) already exists."
+                        return false
+                    }
+                }
+                if attempt < 4 { try? await Task.sleep(for: renameRecheck * attempt) }
             }
+            // The server took it and nothing beat it, so it's renamed. The list catches up at the next refresh.
             return true
         } catch {
             notice = Self.describe(error)

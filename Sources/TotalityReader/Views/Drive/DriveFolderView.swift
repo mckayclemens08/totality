@@ -171,44 +171,6 @@ struct DriveEntryRow: View {
     }
 }
 
-/// The linked folders, at the top of the Reader.
-struct DriveLinksSection: View {
-    let drive: DriveModel
-
-    var body: some View {
-        let theme = Theme.current
-        let count = drive.links.count + drive.elsewhere.count
-        ForEach(Array(drive.links.enumerated()), id: \.element.id) { index, link in
-            NavigationLink(value: ReaderRoute.drive(DriveLocation(account: link.account, folderID: link.folderID, name: link.name))) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    DriveLinkRow(link: link)
-                    if let problem = drive.problem(link.folderID, account: link.account), !problem.isPassing {
-                        Text(problem.message)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.danger.color)
-                    } else if drive.needsAllowing.contains(link.account) {
-                        Text(DriveProblem.notAllowed.message)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.danger.color)
-                    }
-                }
-            }
-            .glassGroupRow(GlassGroupPosition(index: index, count: count))
-        }
-        ForEach(Array(drive.elsewhere.enumerated()), id: \.element.id) { index, link in
-            NavigationLink(value: ReaderRoute.drive(DriveLocation(account: link.account, folderID: link.folderID, name: link.name))) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    DriveLinkRow(link: link)
-                    Text("Connect to see")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .glassGroupRow(GlassGroupPosition(index: drive.links.count + index, count: count))
-        }
-    }
-}
-
 /// Starts the usual Google sign-in for one account, for folders linked on another device.
 /// Reads the Google sign-ins again, for when the Keychain couldn't be read. Never offers to connect.
 struct DriveRetryButton: View {

@@ -39,7 +39,8 @@ struct ChatScreen: View {
                             MessagesStateView(systemImage: "number", title: "Opening channel…", detail: "", busy: true)
                         }
                     } else if let problem {
-                        MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem)
+                        MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem,
+                                          action: MessagesStateAction(label: "Try again") { attempt += 1 })
                     } else {
                         MessagesStateView(systemImage: "bubble.left", title: "Opening chat…", detail: "", busy: true)
                     }
@@ -53,6 +54,7 @@ struct ChatScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .task(id: "\(chatID):\(attempt)") {
+            problem = nil
             appointmentMessageID = messages.takeAppointmentMessage(in: chatID)
             do {
                 let opened = try await messages.open(chatID)
@@ -69,6 +71,11 @@ struct ChatScreen: View {
                     messages.searchTarget = nil
                 }
                 chat = opened
+            } catch MessagesError.notAChat(let place) {
+                guard !Task.isCancelled else { return }
+                goBack()
+                if place != .request { messages.openElsewhere?(chatID, place) }
+            } catch is CancellationError {
             } catch {
                 problem = MessagesModel.describe(error)
             }
@@ -135,6 +142,7 @@ struct ChatView: View {
     @State private var showingCamera = false
     @State private var showingCameraForCompose = false
     @State private var showingPhotos = false
+    @State private var showingReader = false
     @State private var showingFiles = false
     @State private var importing = false
     @State private var reviewing = false
@@ -1061,6 +1069,7 @@ struct ChatView: View {
             onCamera: { showingCameraForCompose = false; showingCamera = true },
             onPhotos: { showingPhotos = true },
             onFiles: { showingFiles = true },
+            onReader: messages.readerAttachments == nil ? nil : { showingReader = true },
             hasAttachments: !model.delivery.sendableItems.isEmpty && !(model.isManaged && ChannelCommand.parse(model.draft) != nil),
             onOnce: model.threadRoot == nil && model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
@@ -1081,6 +1090,18 @@ struct ChatView: View {
                     for url in urls { await model.attachFile(url) }
                 }
             case .failure: model.notice = "Couldn’t open the selected files."
+            }
+        }
+        .sheet(isPresented: $showingReader) {
+            if let source = messages.readerAttachments {
+                ReaderFileSheet("Send from Reader", action: "Add", source: source, tooLarge: "Chats take files up to 64 MB",
+                                fits: { $0.fits(in: ReaderAttachment.largest) }) { item in
+                    let data = try await source.mailAttachment(item, maxBytes: ReaderAttachment.largest)
+                    try Task.checkCancellation()
+                    guard model.delivery.add(name: item.filename, data: data, kind: .file(item.mimeType)) != nil else {
+                        throw ReaderAttachmentError.missing
+                    }
+                }
             }
         }
         .sheet(isPresented: $reviewing, onDismiss: {
@@ -1219,6 +1240,7 @@ struct ChatComposer: View {
     let onCamera: () -> Void
     let onPhotos: () -> Void
     let onFiles: () -> Void
+    var onReader: (() -> Void)? = nil
     let hasAttachments: Bool
     var onOnce: (() -> Void)? = nil
     var onQuickCamera: (() -> Void)? = nil
@@ -1236,6 +1258,7 @@ struct ChatComposer: View {
                 }
                 Button(.photos, action: onPhotos)
                 Button(.files, action: onFiles)
+                if let onReader { Button(.reader, action: onReader) }
                 if let onOnce {
                     Button("Open-once photo or video", systemImage: "1.circle", action: onOnce)
                 }

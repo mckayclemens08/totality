@@ -1375,6 +1375,46 @@ extension GroupsModel {
         }
     }
 
+    /// Adds something from the Reader: a plain copy is made for the upload to seal, then removed.
+    public func startReaderUpload(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) {
+        docUploadTasks[shown.room]?.cancel()
+        docUploadTasks[shown.room] = Task { @MainActor [weak self] in
+            await self?.uploadFromReader(item, source: source, in: shown)
+        }
+    }
+
+    /// The same, waiting for it. The new doc's room, or nil when it didn't get there.
+    public func addFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) async -> String? {
+        startReaderUpload(item, source: source, in: shown)
+        return await docUploadTasks[shown.room]?.value
+    }
+
+    private func uploadFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) async -> String? {
+        guard !closed else { return nil }
+        let preparing = UUID()
+        docUploadState[shown.room] = .uploading(id: preparing, filename: item.filename, progress: 0)
+        let copy: URL
+        do {
+            copy = try await source.copy(item)
+        } catch {
+            if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
+            notice = "\(item.filename) couldn’t be read from the Reader. Try again."
+            return nil
+        }
+        guard !Task.isCancelled, !closed else {
+            ReaderCopies.remove(copy)
+            if case .uploading(preparing, _, _) = docUploadState[shown.room] { docUploadState[shown.room] = nil }
+            return nil
+        }
+        docUploadState[shown.room] = nil
+        // The plain copy never outlives its upload. Try again makes another from the Reader.
+        defer { ReaderCopies.remove(copy) }
+        readerUploads[shown.room] = (item, source)
+        let room = await uploadFile(copy, in: shown)
+        if case .failed = docUploadState[shown.room] {} else { readerUploads[shown.room] = nil }
+        return room
+    }
+
     /// Encrypts `sourceURL` on-device with a fresh per-file key, uploads only ciphertext, then claims a pool room
     /// and creates the Reader doc referencing it. Cancellation claims no pool room; failure keeps the local original.
     @discardableResult
@@ -1512,6 +1552,7 @@ extension GroupsModel {
         guard case .failed(_, _, let caption, let sourceURL, _) = docUploadState[shown.room] else {
             return
         }
+        if let (item, source) = readerUploads[shown.room] { return startReaderUpload(item, source: source, in: shown) }
         startFileUpload(sourceURL, caption: caption, in: shown)
     }
 
@@ -1527,6 +1568,7 @@ extension GroupsModel {
     /// Clears a failed upload notice without touching the local original file.
     public func dismissUploadFailure(in shown: Group) {
         if case .failed = docUploadState[shown.room] {
+            readerUploads[shown.room] = nil
             docUploadState[shown.room] = nil
         }
     }

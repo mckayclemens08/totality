@@ -145,11 +145,14 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     func upload(_ attachment: ComposerUpload, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         progress(0.5)
+        if case .file(_, let name, _) = attachment { lock.withLock { uploaded.append(name) } }
         try await uploadAction?(attachment)
     }
     let title = "mckay_test"
     private let lock = NSLock()
     private(set) var sent: [String] = []
+    /// The files sent, by name.
+    private(set) var uploaded: [String] = []
     private(set) var edits: [String: String] = [:]
     func edit(eventID: String, text: String) async throws {
         if failSending { throw MessagesError.offline }

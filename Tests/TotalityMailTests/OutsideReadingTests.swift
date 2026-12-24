@@ -311,7 +311,9 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         // The next open downloads only what's new.
         fake.inbox.insert(("18f3a2b4c5d6e800", mail("Thursday works"), true, today), at: 0)
         _ = await store.downloadOutside { _ in }
-        #expect(fake.fetched == ["18f3a2b4c5d6e7f8", "18f3a2b4c5d6e7f9", "18f3a2b4c5d6e800"])
+        // The first two come side by side, in either order.
+        #expect(Set(fake.fetched.prefix(2)) == ["18f3a2b4c5d6e7f8", "18f3a2b4c5d6e7f9"])
+        #expect(Array(fake.fetched.dropFirst(2)) == ["18f3a2b4c5d6e800"])
         #expect(added.provider == .gmail)
     }
 
@@ -571,7 +573,9 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         fake.unreadNow["18f3a2b4c5d6e7f8"] = false
         let mailbox = try #require(await store.downloadOutside { _ in }?.mailbox)
         #expect(fake.listings == listings && fake.requests(to: "/gmail/v1/users/me/history") == 1)
-        #expect(fake.fetched == ["18f3a2b4c5d6e7f8", "18f3a2b4c5d6e7f9", "18f3a2b4c5d6e800"])
+        // The first two come side by side, in either order.
+        #expect(Set(fake.fetched.prefix(2)) == ["18f3a2b4c5d6e7f8", "18f3a2b4c5d6e7f9"])
+        #expect(Array(fake.fetched.dropFirst(2)) == ["18f3a2b4c5d6e800"])
         #expect(try message(mailbox, "Countertop quote").marks.isUnread)
         #expect(try message(mailbox, "Tile samples").marks.folder == .archive)
         #expect(try !message(mailbox, "Kitchen drawings").marks.isUnread)

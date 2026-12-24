@@ -72,3 +72,11 @@ extension DriveModel {
         [DriveSearcher(drive: drive, part: .names), DriveSearcher(drive: drive, part: .contents)]
     }
 }
+
+extension DriveModel {
+    func namesMatching(_ query: String) async -> [DriveSearchHit] { (try? await drive.searchNames(query)) ?? [] }
+
+    func contentsMatching(_ query: String) async -> [DriveSearchHit] {
+        links.isEmpty ? [] : await drive.searchContents(query)
+    }
+}

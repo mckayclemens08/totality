@@ -264,6 +264,42 @@ public final class MessagesModel {
     /// Why Start new backup didn't work, shown in its sheet. The backup itself stays as it was reported.
     public var backupProblem: String?
 
+    /// How long opening a chat waits for one this device hasn't heard of yet.
+    @ObservationIgnored var arrival = Duration.seconds(12)
+    /// Goes to a room an alert named that isn't a chat: a group's invitation, or one of its channels.
+    @ObservationIgnored public var openElsewhere: (@MainActor (_ room: String, RoomPlace) -> Void)?
+    /// The Reader, for sending what's in it and keeping what arrives.
+    @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    @ObservationIgnored public var readerReceiver: (any ContentReceiver)?
+    @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)?
+
+    /// Keeps a received file in the Reader and opens it. One already kept opens that copy.
+    func openInReader(_ message: ChatMessage, named name: String, from chat: ChatModel) async -> Bool {
+        guard let service, let receiver = readerReceiver else { return false }
+        let account = service.account, key = "messages.readerCopies.\(account)"
+        var copies = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        do {
+            if let id = copies[message.id].flatMap(UUID.init(uuidString:)) {
+                let kept = ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: name))
+                if let current = try await receiver.current(kept) {
+                    guard self.service === service else { return false }
+                    onOpenInReader?(current)
+                    return true
+                }
+            }
+            guard let bytes = await chat.downloadFile(message) else { return false }
+            let ref = try await receiver.receive(file: bytes, named: name)
+            guard self.service === service else { return false }
+            copies[message.id] = ref.id.uuidString
+            defaults.set(copies, forKey: key)
+            onOpenInReader?(ref)
+            return true
+        } catch {
+            chat.notice = "Couldn’t open this in the Reader. Try again."
+            return false
+        }
+    }
+
     /// Ensures the sync service is running when woken in the background by a push notification.
     public func wakeSync() async {
         await service?.wakeSync()
@@ -622,8 +658,25 @@ public final class MessagesModel {
     }
 
     public func open(_ chat: String) async throws -> ChatModel {
-        guard let service else { throw MessagesError.notSignedIn }
+        // An alert can open a chat before Messages has connected.
+        if service == nil || phase != .ready { await connect() }
+        guard let service else {
+            if case .failed(let reason) = phase { throw MessagesError.failed(reason) }
+            throw MessagesError.notSignedIn
+        }
         let generation = self.generation
+        // A chat an alert names may still be on its way here.
+        let deadline = ContinuousClock.now + arrival
+        var place = await service.place(of: chat)
+        while place == .missing, ContinuousClock.now < deadline, self.generation == generation {
+            try await Task.sleep(for: .milliseconds(300))
+            place = await service.place(of: chat)
+        }
+        switch place {
+        case .chat, .missing: break
+        case .groupChannel where managedChats[chat] != nil: break
+        case .request, .groupInvite, .groupChannel, .group, .module: throw MessagesError.notAChat(place)
+        }
         let channel = try await service.openChat(chat)
         guard self.generation == generation else {
             channel.close()

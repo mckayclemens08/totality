@@ -101,6 +101,18 @@ extension MessagesModel {
             }
         }
 
+        var contents: Data?
+        if let file = delivery.request.file, targets.contains(where: { delivery.progress[$0, default: .item] == .item }) {
+            do {
+                guard let source = readerAttachments else { throw ReaderAttachmentError.missing }
+                contents = try await source.mailAttachment(file, maxBytes: ReaderAttachment.largest)
+            } catch {
+                let reason = error as? ReaderAttachmentError == .tooLarge ? "Chats take files up to 64 MB." : "The original couldn’t be read. Try again."
+                for chat in targets { result.failed[chat] = reason }
+                return result
+            }
+        }
+
         let note = ShareRequest.sentNote(note)
         for chat in targets {
             var part = delivery.progress[chat, default: .item]
@@ -129,7 +141,11 @@ extension MessagesModel {
                     guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {
                         throw MessagesError.notSignedIn
                     }
-                    try await channel.sendSharedText(delivery.request.messageText)
+                    if let file = delivery.request.file, let contents {
+                        try await channel.upload(.file(contents, name: file.filename, mime: file.mimeType), replyingTo: nil) { _ in }
+                    } else {
+                        try await channel.sendSharedText(delivery.request.messageText)
+                    }
                     part = .note
                     delivery.progress[chat] = part
                 }

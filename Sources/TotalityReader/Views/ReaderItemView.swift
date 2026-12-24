@@ -36,6 +36,8 @@ struct ReaderItemView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingTypography = false
     @State private var readingSection: String?
+    @State private var groupFile: ReaderAttachment?
+    @Environment(\.groupFilePresenter) private var groupFilePresenter
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
     @State private var sharingWithPeople = false
@@ -74,6 +76,7 @@ struct ReaderItemView: View {
         }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
         .chatShareSheet(item: $chatShare)
+        .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
         .sheet(isPresented: $sharingWithPeople) {
             if let shared = model.shared {
                 ShareDocSheet(model: model, shared: shared, target: .item(item)) { room in
@@ -88,6 +91,8 @@ struct ReaderItemView: View {
                 let request = try await model.vault.messageShare(of: item.id)
                 guard !Task.isCancelled else { return }
                 chatShare = request
+            } catch ReaderAttachmentError.tooLarge {
+                if !Task.isCancelled { model.notice = "Chats take files up to 64 MB. Add it to a group instead." }
             } catch {
                 if !Task.isCancelled { model.notice = "This item couldn’t be read for sharing. Try again." }
             }
@@ -139,10 +144,14 @@ struct ReaderItemView: View {
         }
         if chatSharePresenter != nil, item.journal == nil, item.kind == .note || item.kind == .file,
            model.items.contains(where: { $0.id == item.id }) {
-            Button(preparingShare ? "Preparing preview…" : "Send in a chat", systemImage: "bubble.left") {
+            Button(preparingShare ? "Preparing…" : ShareWords.chat, systemImage: "bubble.left") {
                 preparingShare = true
             }
             .disabled(preparingShare)
+        }
+        if groupFilePresenter != nil, let file = ReaderModule.mailAttachment(for: item),
+           model.items.contains(where: { $0.id == item.id }) {
+            Button("Add to a group", systemImage: "person.3") { groupFile = file }
         }
         if let askTotality {
             Button("Ask Totality", systemImage: "sparkles") {

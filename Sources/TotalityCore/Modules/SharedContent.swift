@@ -128,11 +128,14 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     /// Context under the exact payload, when the source provides a reviewed share.
     public let disclosure: String?
     public let roomLink: SharedRoomLink?
+    /// Something from the Reader, sent as the file itself.
+    public let file: ReaderAttachment?
 
     public var id: UUID { ref.id }
 
     public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?, text: String? = nil,
-                disclosure: String? = nil, roomLink: SharedRoomLink? = nil) {
+                disclosure: String? = nil, roomLink: SharedRoomLink? = nil, file: ReaderAttachment? = nil) {
+        self.file = file
         self.ref = ref
         self.author = author
         self.authorName = authorName
@@ -154,6 +157,12 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
             disclosure: "Only people who already have access can open this \(roomLink.kind.noun).",
             roomLink: roomLink
         )
+    }
+
+    /// A whole file from the Reader.
+    public init(file: ReaderAttachment) {
+        self.init(ref: file.ref, author: "", authorName: "", snippet: "", link: nil, linkReason: nil,
+                  disclosure: "They get their own copy of this file, end-to-end encrypted.", file: file)
     }
 
     /// A reviewed standalone message. The source reference is only for the local picker.

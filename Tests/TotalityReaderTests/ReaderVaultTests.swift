@@ -61,6 +61,29 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         _ = try await vault.delete(note.id)
         await #expect(throws: ReaderAttachmentError.missing) { try await ReaderModule(vault: vault).mailAttachment(candidate, maxBytes: 100_000) }
     }
+    /// A book goes to a chat or a group whole, under a name that says what it is.
+    @Test func aBookIsSharedAsTheFile() async throws {
+        let vault = try newVault()
+        let bytes = try makePDF("Grading the V5 boulder problem")
+        let book = try await vault.importFile(bytes, filename: "Guide.pdf")
+        try await vault.rename(book.id, to: "Climbing guide")
+        let request = try await vault.messageShare(of: book.id)
+        let file = try #require(request.file)
+        #expect(file.filename == "Climbing guide.pdf" && file.mimeType == "application/pdf" && request.text == nil)
+        let module = ReaderModule(vault: vault)
+        let copy = try await module.copy(file)
+        #expect(copy.lastPathComponent == "Climbing guide.pdf")
+        #expect(try Data(contentsOf: copy) == bytes)
+        ReaderCopies.remove(copy)
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        // Only its own copies: a file of the person's is never touched.
+        let mine = FileManager.default.temporaryDirectory.appendingPathComponent("mine-\(UUID().uuidString).txt")
+        try Data("x".utf8).write(to: mine)
+        ReaderCopies.remove(mine)
+        #expect(FileManager.default.fileExists(atPath: mine.path))
+        try FileManager.default.removeItem(at: mine)
+    }
+
     @Test func noteRoundTrips() async throws {
         let vault = try newVault()
         let note = try await vault.createNote()

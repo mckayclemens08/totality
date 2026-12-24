@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 
 @Suite struct LibraryFlowTests {
     @Test func libraryPillsAndSearchKeepEveryLocalKindReachable() {
-        #expect(ReaderFilter.libraryPills == [.all, .books, .docs, .articles, .shared, .drive])
+        #expect(ReaderFilter.libraryPills == [.all, .books, .docs, .articles, .shared])
         for filter in ReaderFilter.allCases {
             #expect(!filter.emptyMessage.localizedCaseInsensitiveContains("+ button"))
         }

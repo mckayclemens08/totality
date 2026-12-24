@@ -270,10 +270,13 @@ public actor ReaderVault {
     func messageShare(of id: UUID) throws -> ShareRequest {
         let item = try attachedItem(id)
         guard held[id] == nil, let attachment = ReaderModule.mailAttachment(for: item) else { throw ReaderError.notFound }
+        // A book or a file goes whole. A doc of your own goes as its words, and Share… keeps it live.
+        if item.kind == .file {
+            guard attachment.fits(in: ReaderAttachment.largest) else { throw ReaderAttachmentError.tooLarge }
+            return ShareRequest(file: attachment)
+        }
         let excerpt: String
-        if item.mime == "application/pdf" {
-            excerpt = try pdfExcerpt(of: id, startingAt: 0)
-        } else if item.kind == .note || item.mime?.hasPrefix("text/") == true {
+        if item.kind == .note {
             let file = try file(of: id)
             let data = try file.read(0..<min(file.count, 8_192))
             let prefix = String(decoding: data, as: UTF8.self)
@@ -300,6 +303,10 @@ public actor ReaderVault {
         }
         guard current == selection else { throw ReaderAttachmentError.changed }
         return item
+    }
+
+    func attachmentFile(_ selection: ReaderAttachment) throws -> ReaderFile {
+        try file(of: mailAttachmentItem(selection).id)
     }
 
     func mailAttachmentContents(_ selection: ReaderAttachment, maxBytes: Int) throws -> (ReaderItem, Data) {
