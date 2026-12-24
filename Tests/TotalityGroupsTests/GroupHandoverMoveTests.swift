@@ -289,6 +289,31 @@ struct GroupHandoverMoveTests {
         #expect(crew.phones["mckay"]?.canHandOver(group) == true)
     }
 
+    /// A phone that was off when the move was called off, and still has it written down, leaves later decisions alone.
+    @Test func whatTheOwnerTookAwaySinceStaysAway() async throws {
+        let crew = try await Crew()
+        let owner = crew.phone("mckay")
+        let grants = GroupDocGrants(roleGrants: [.member: .view], userGrants: ["sam": .comment])
+        let room = try #require(await owner.createHostedDoc(kind: .reader, title: "Budget 2027", restricted: true, grants: grants, in: try crew.group("mckay")))
+        await crew.fillPool()
+        for name in ["dana", "sam", "leo", "mckay"] { await crew.open(name) }
+        try await crew.startHandover(to: "sam")
+        await crew.turn("mckay")
+        let id = try #require(try crew.group("mckay").handover?.id)
+        #expect(await crew.phone("mckay").cancelHandover(in: try crew.group("mckay")))
+        await crew.turn("mckay")
+        #expect(says(.returned, in: crew) == 1)
+
+        let doc = try #require(try crew.group("mckay").docs.first { $0.room == room })
+        let out = GroupDocGrants(roleGrants: [.member: .view], userGrants: ["sam": .noAccess])
+        #expect(await crew.phone("mckay").setDocAccess(doc, grants: out, in: try crew.group("mckay")))
+        crew.phone("mckay").writeDown(.init(to: "sam", level: 50, docs: [room: .comment]), for: id, in: crew.room)
+        await crew.turn("mckay")
+        #expect(crew.phones["mckay"]?.lending.isEmpty == true)
+        let group = try crew.group("mckay"), now = try #require(group.docs.first { $0.room == room })
+        #expect(try await crew.phone("mckay").readDoc(now, in: group).grants?.userGrants["sam"] == .noAccess)
+    }
+
     private func says(_ kind: HandoverStep.Kind, in crew: Crew) -> Int {
         (crew.rooms.rooms[crew.room]?.timeline ?? []).count { if case .post(_, _, _, let body) = $0 { HandoverStep.decode(body)?.handover == kind } else { false } }
     }
