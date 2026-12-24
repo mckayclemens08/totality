@@ -1202,6 +1202,7 @@ public final class SocialModel {
         guard let id = profile.id else { return false }
         let account = me ?? ""
         do {
+            // The server ends the friendship too, both ways, so unblocking doesn't bring it back.
             try await server.setBlocked(blocked, id)
             if blocked { blockedAuthors.insert(profile.username.lowercased()) } else { blockedAuthors.remove(profile.username.lowercased()) }
             invalidateSharedAudience()
@@ -1209,12 +1210,7 @@ public final class SocialModel {
                 do { try await blockList?.block(profile.username.lowercased(), by: account) } catch {
                     notice = "Blocked. Messages isn't connected, so it follows when it is."
                 }
-                followingSet.remove(profile.username)
-                forYou.removeAll { $0.author == profile.username }
-                following.removeAll { $0.author == profile.username }
-                stories.removeAll { Self.same($0.author, profile.username) }
-                privateFeed.removeAll { Self.same($0.author, profile.username) }
-                privateStories.removeAll { Self.same($0.author, profile.username) }
+                hide(profile.username)
                 if let privatePosts, privateReason == nil {
                     if closeFriends.contains(profile.username) { _ = await setCloseFriends(closeFriends.subtracting([profile.username])) }
                     try? await privatePosts.setMembers(Set(try await server.friends()), of: .friends)
@@ -1228,6 +1224,27 @@ public final class SocialModel {
     }
 
     /// A block lifted from the Blocked people list. Following each other again is up to both of you.
+    /// A block made in Messages, already on the server.
+    public func blockMade(_ username: String) async {
+        blockedAuthors.insert(username.lowercased())
+        invalidateSharedAudience()
+        hide(username)
+        if let privatePosts, privateReason == nil {
+            if let close = closeFriends.first(where: { Self.same($0, username) }) { _ = await setCloseFriends(closeFriends.subtracting([close])) }
+            if let left = try? await server.friends() { try? await privatePosts.setMembers(Set(left), of: .friends) }
+        }
+    }
+
+    private func hide(_ username: String) {
+        if let followed = followingSet.first(where: { Self.same($0, username) }) { followingSet.remove(followed) }
+        if let friend = friends.first(where: { Self.same($0, username) }) { friends.remove(friend) }
+        forYou.removeAll { Self.same($0.author, username) }
+        following.removeAll { Self.same($0.author, username) }
+        stories.removeAll { Self.same($0.author, username) }
+        privateFeed.removeAll { Self.same($0.author, username) }
+        privateStories.removeAll { Self.same($0.author, username) }
+    }
+
     public func blockLifted(_ username: String) async {
         blockedAuthors.remove(username.lowercased())
         invalidateSharedAudience()

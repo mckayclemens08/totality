@@ -19,6 +19,8 @@ struct GroupDocsView: View {
     @State private var creatingDoc = false
     @State private var pendingFilePick = false
     @State private var pickingFile = false
+    @State private var pendingReaderPick = false
+    @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
     @State private var showingAccess = false
@@ -39,10 +41,6 @@ struct GroupDocsView: View {
         model.canCreateDocs(in: group)
     }
 
-    private var uploadState: GroupDocUploadState? {
-        model.docUploadState[group.room]
-    }
-
     private var listState: GroupDocsListState {
         model.docsLoadState[group.room] ?? .loading
     }
@@ -55,9 +53,7 @@ struct GroupDocsView: View {
                 requestCard(request)
             }
 
-            if let uploadState {
-                uploadCard(uploadState)
-            }
+            GroupUploadCard(model: model, group: group)
 
             if let openError {
                 Text(openError)
@@ -138,6 +134,10 @@ struct GroupDocsView: View {
                 pendingFilePick = false
                 pickingFile = true
             }
+            if pendingReaderPick {
+                pendingReaderPick = false
+                pickingFromReader = true
+            }
         }) {
             newSheet
         }
@@ -152,6 +152,14 @@ struct GroupDocsView: View {
             }
         }) { opened in
             openedSheet(opened)
+        }
+        .sheet(isPresented: $pickingFromReader) {
+            if let source = model.readerAttachments {
+                // It carries on in the Docs page, where its progress shows.
+                ReaderFileSheet("Add from Reader", action: "Add", source: source) { item in
+                    model.startReaderUpload(item, source: source, in: group)
+                }
+            }
         }
         .fileImporter(
             isPresented: $pickingFile,
@@ -228,57 +236,6 @@ struct GroupDocsView: View {
         }
     }
 
-    // MARK: - Upload Card
-
-    @ViewBuilder
-    private func uploadCard(_ state: GroupDocUploadState) -> some View {
-        let theme = Theme.current
-        switch state {
-        case .uploading(_, let filename, let progress):
-            let percent = Int((min(max(progress, 0), 1) * 100).rounded())
-            VStack(alignment: .leading, spacing: Space.s3) {
-                HStack(spacing: Space.s3) {
-                    Text("Uploading \(filename)")
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text("\(percent)%")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .monospacedDigit()
-                }
-                ProgressView(value: min(max(progress, 0), 1))
-                    .tint(theme.accent.color)
-                HStack(spacing: Space.s2) {
-                    Spacer(minLength: 0)
-                    HeaderPill("Cancel upload") {
-                        model.cancelUpload(in: group)
-                    }
-                    .disabled(progress >= 1)
-                }
-            }
-            .itemCard()
-
-        case .failed(_, let filename, _, _, _):
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Text("\(filename) couldn’t upload. The original is still on your phone.")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Space.s2) {
-                    HeaderPill("Try the upload again", isProminent: true) {
-                        model.startRetryUpload(in: group)
-                    }
-                    HeaderPill("Dismiss") {
-                        model.dismissUploadFailure(in: group)
-                    }
-                }
-            }
-            .itemCard()
-        }
-    }
-
     // MARK: - New in <group name> Sheet
 
     private var newSheet: some View {
@@ -336,6 +293,18 @@ struct GroupDocsView: View {
                     ) {
                         pendingFilePick = true
                         showingNew = false
+                    }
+
+                    if model.readerAttachments != nil {
+                        newOptionRow(
+                            title: "From Reader",
+                            subtitle: "A book, file or doc",
+                            systemImage: "book",
+                            disabled: !hasPool
+                        ) {
+                            pendingReaderPick = true
+                            showingNew = false
+                        }
                     }
                 }
                 .padding(Space.s4)
@@ -586,4 +555,63 @@ struct GroupDocsView: View {
 
 extension GroupDocKind: Identifiable {
     public var id: String { rawValue }
+}
+
+/// A file on its way into a group's Docs, or one that didn't make it.
+struct GroupUploadCard: View {
+    let model: GroupsModel
+    let group: Group
+
+    var body: some View {
+        if let state = model.docUploadState[group.room] { card(state) }
+    }
+
+    @ViewBuilder
+    private func card(_ state: GroupDocUploadState) -> some View {
+        let theme = Theme.current
+        switch state {
+        case .uploading(_, let filename, let progress):
+            let percent = Int((min(max(progress, 0), 1) * 100).rounded())
+            VStack(alignment: .leading, spacing: Space.s3) {
+                HStack(spacing: Space.s3) {
+                    Text("Uploading \(filename)")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text("\(percent)%")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .monospacedDigit()
+                }
+                ProgressView(value: min(max(progress, 0), 1))
+                    .tint(theme.accent.color)
+                HStack(spacing: Space.s2) {
+                    Spacer(minLength: 0)
+                    HeaderPill("Cancel upload") {
+                        model.cancelUpload(in: group)
+                    }
+                    .disabled(progress >= 1)
+                }
+            }
+            .itemCard()
+
+        case .failed(_, let filename, _, _, _):
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Text("\(filename) couldn’t upload. The original is still on your phone.")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Try the upload again", isProminent: true) {
+                        model.startRetryUpload(in: group)
+                    }
+                    HeaderPill("Dismiss") {
+                        model.dismissUploadFailure(in: group)
+                    }
+                }
+            }
+            .itemCard()
+        }
+    }
 }

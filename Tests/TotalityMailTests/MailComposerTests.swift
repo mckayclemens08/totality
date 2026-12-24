@@ -550,6 +550,8 @@ private actor ReaderAttachmentStub: ReaderAttachmentSource {
         return Data("%PDF-1.7\nTrail log".utf8)
     }
 
+    func copy(_ item: ReaderAttachment) throws -> URL { throw ReaderAttachmentError.missing }
+
     private static func item(_ name: String, kind: ContentKind, bytes: Int) -> ReaderAttachment {
         let id = UUID()
         let ref = ContentRef(module: .reader, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: name))

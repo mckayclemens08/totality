@@ -110,6 +110,39 @@ private func open(_ id: String, _ setup: DriveSetup) async throws -> DriveOpened
         DriveModel(drive: setup.drive, vault: vault, settings: UserDefaults(suiteName: "drive-\(UUID())")!)
     }
 
+    /// Drive isn't a place of its own in the Reader (owner, 2026-12-23): its folders sit with the library's, and
+    /// its files come up under Books and Docs and in the Reader's own search.
+    @MainActor @Test func driveIsPartOfTheLibrary() async throws {
+        let fake = FakeDrive()
+        let setup = try await folder(fake)
+        fake.children["1notes"]?.append(driveFile("1pdf", "Atlas.pdf", mime: "application/pdf", size: 9))
+        try await setup.drive.refresh("1notes", account: driveOwner)
+        let vault = try newVault()
+        let drive = model(setup, vault: vault)
+        let reader = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        reader.drive = drive
+        _ = try await vault.createFolder(title: "Archive")
+        await reader.load()
+        await drive.load()
+
+        #expect(reader.entries(in: nil, sortedBy: .name).map(\.title) == ["Archive", "School notes"])
+        let archive = try #require(reader.library.folders.first)
+        #expect(reader.entries(in: archive.id, sortedBy: .name).isEmpty, "only at the top")
+        #expect(reader.entries(matching: .books, sortedBy: .name).map(\.title) == ["Atlas.pdf"])
+        #expect(Set(reader.entries(matching: .docs, sortedBy: .name).map(\.title)).isSuperset(of: ["Essay", "Lab report", "Lecture notes", "Reading list"]))
+        // The row says what it isn't, since the page around it says what everything else is.
+        let folderRow = try #require(reader.entries(in: nil, sortedBy: .name).last)
+        #expect(reader.driveDetail(of: folderRow) == "Google Drive · Not end-to-end encrypted")
+
+        reader.query = "atlas"
+        await reader.search()
+        #expect(reader.hits.isEmpty && reader.driveHits.map(\.entry.id) == ["1pdf"])
+        #expect(reader.askedGoogle == nil, "the words stay on this device until the person asks")
+        reader.query = ""
+        await reader.search()
+        #expect(reader.driveHits.isEmpty)
+    }
+
     @MainActor @Test func aGoogleDocBecomesAnEditableDoc() async throws {
         let setup = try await folder(FakeDrive())
         let vault = try newVault()

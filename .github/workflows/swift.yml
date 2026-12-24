@@ -1,0 +1,24 @@
+name: swift
+# After a merge, not on pull requests: GitHub has few Macs with this Xcode, and often none turns up for a
+# quarter of an hour, which failed the check without running a single test (2026-12-23).
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  swift-tests:
+    # The package's own tests, on the Xcode the app ships with. Standard Mac runners are free here.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      # One at a time: the Reader's hold threads while they wait, and these Macs have three cores, so side by
+      # side they hung for the whole hour (2026-12-23).
+      - run: swift test --only-use-versions-from-resolved-file --no-parallel

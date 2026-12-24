@@ -87,7 +87,7 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
 export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
-<p class="lead">Last updated 22 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
+<p class="lead">Last updated 23 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
@@ -115,7 +115,7 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>To work, For You remembers which posts it has already shown you and which you said Not interested to. That list, the posts you save, and the people you mute are stored on the server unencrypted. Only you can see them in Totality, and nobody else is told.</p>
 
 <h2>Blocking, muting, and reports</h2>
-<p>Blocking works across Totality: neither of you sees the other's posts, likes, comments, or follows, it covers Messages too, and they aren't told. Muting hides someone's posts from your feeds without telling them.</p>
+<p>Blocking someone in Social or Messages works across Totality: you stop following each other, neither of you sees the other's posts, likes, comments, or follows, their messages don't reach you, mail from their Totality address goes to Spam, and they aren't told. Muting hides someone's posts from your feeds without telling them.</p>
 <p>You can report a person, a post, or a comment. A report holds who sent it, who it's about, the public post or comment it's about if there is one, the reason you picked, and when. Reports are stored readable on the server and go to Totality's moderator, who for now is the person who runs Totality. The person you report can't see your report. Friends and Close-friends posts are end-to-end encrypted, so a report about one gives the moderator only the person and the reason, never the post. Nothing deletes reports on a timer: each one is kept until the moderator deletes it.</p>
 
 <h2>Keeping and deleting Social posts</h2>
@@ -143,7 +143,7 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 
 <h2>Notifications</h2>
 <p>Reminders are scheduled on your device by the app. Other alerts start with a push: Totality's push server asks Apple to wake your phone, and the phone fetches what's new and writes the alert itself. The push never holds the words of a message, a post, or an email. For a message it holds the ID of the room and of the message.</p>
-<p>To do this the push server keeps your phone's push token from Apple, the account it belongs to, a keyed hash of your username, and when the phone last registered. If you turn on instant Gmail, it also keeps a keyed hash of that Gmail address. Google then tells the server that the address got mail, and when, and never what it was.</p>
+<p>To do this the push server keeps your phone's push token from Apple, the account it belongs to, a keyed hash of your username, and when the phone last registered. When mail arrives at your Totality address, the mail server tells the push server which account to wake, and nothing about the mail. If you turn on instant Gmail, it also keeps a keyed hash of that Gmail address. Google then tells the server that the address got mail, and when, and never what it was.</p>
 
 <h2>Docs and forms you publish</h2>
 <p>Publishing a doc makes a public copy that isn't encrypted. Anyone with the link can read it, and it shows the group's name and your username. The doc itself stays end-to-end encrypted. A form's public link works the same way for its title and questions. Answers sent through it are stored on Totality's server without end-to-end encryption until your phone adds them to your database. To stop floods of answers, the server also keeps a keyed hash of the sender's internet address. You can take a page or a form down at any time.</p>

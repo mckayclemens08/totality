@@ -22,6 +22,11 @@ private final class SharingService: MessagesService, @unchecked Sendable {
     var followerChannels: Set<String> = []
     var offline: Set<String> = []
     var ignored: [String] = []
+    /// What each room is as it's asked about, the last one kept.
+    var places: [RoomPlace] = [.chat]
+    func place(of room: String) async -> RoomPlace {
+        lock.withLock { places.count > 1 ? places.removeFirst() : places[0] }
+    }
 
     init(_ summaries: [ChatSummary]) { self.summaries = summaries }
 
@@ -408,4 +413,85 @@ private final class ShareLifetime {
         ChatSummary(id: "!two", title: "ana_ruiz", otherPerson: ana),
     ]
     #expect(list.oncePerPerson { !$0.isEmptied && !$0.isCrowded }.map(\.id) == ["!two"])
+}
+
+/// An alert can open a chat before Messages has connected, or before the chat has arrived (2026-12-23).
+@MainActor
+@Test func aChatOpensFromAnAlertBeforeMessagesHasConnected() async throws {
+    let service = SharingService(chats(1))
+    service.places = [.missing, .missing, .chat]
+    let model = MessagesModel(account: { account }, connector: { _ in service })
+    let chat = try await model.open("!chat0")
+    #expect(model.phase == .ready && service.places == [.chat], "it waited for the chat to arrive")
+    chat.close()
+}
+
+@MainActor
+@Test func anInvitationToAGroupIsNeverOpenedAsAChat() async throws {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    service.places = [.groupInvite]
+    await #expect(throws: MessagesError.notAChat(.groupInvite)) { _ = try await model.open("!group") }
+    // A channel opened from its group is a chat; one an alert names goes through its group.
+    service.places = [.groupChannel]
+    await #expect(throws: MessagesError.notAChat(.groupChannel)) { _ = try await model.open("!general") }
+    model.managedChats["!general"] = "#general"
+    try await model.open("!general").close()
+}
+
+@MainActor
+@Test func signedOutSaysSoWithoutWaiting() async {
+    let model = MessagesModel(account: { nil }, connector: { _ in throw MessagesError.offline })
+    await #expect(throws: MessagesError.failed(MessagesError.notSignedIn.message)) { _ = try await model.open("!chat0") }
+}
+
+private actor Library: ReaderAttachmentSource, ContentReceiver {
+    nonisolated let module = ModuleID.reader
+    nonisolated let kinds: Set<ContentKind> = [.file]
+    private(set) var kept: [ContentRef] = []
+    let bytes = Data("%PDF-1.7 Atlas".utf8)
+    func mailAttachments() -> [ReaderAttachment] { [] }
+    func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) throws -> Data {
+        guard item.fits(in: maxBytes) else { throw ReaderAttachmentError.tooLarge }
+        return bytes
+    }
+    func copy(_ item: ReaderAttachment) throws -> URL { throw ReaderAttachmentError.missing }
+    func attachable() -> [ContentRef] { kept }
+    func current(_ ref: ContentRef) -> ContentRef? { kept.first { $0.id == ref.id } }
+    func receive(noteTitled title: String, body: String) throws -> ContentRef { throw ReaderAttachmentError.missing }
+    func receive(file data: Data, named filename: String) -> ContentRef {
+        let id = UUID()
+        kept.append(ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: filename)))
+        return kept[kept.count - 1]
+    }
+}
+
+@MainActor
+@Test func aBookGoesToEachChatAsTheFileItself() async throws {
+    let service = SharingService(chats(2))
+    let model = await connected(service)
+    let library = Library()
+    let id = UUID()
+    let file = ReaderAttachment(
+        ref: ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Atlas")),
+        filename: "Atlas.pdf", mimeType: "application/pdf", detail: "PDF", byteCount: 14
+    )
+    // Without the Reader open there's nothing to send, and nothing goes.
+    let closed = await model.share(ShareRequest(file: file), note: "", to: ["!chat0"])
+    #expect(closed.failed["!chat0"] != nil && service.channel("!chat0").uploaded.isEmpty)
+    model.readerAttachments = library
+    let result = await model.share(ShareRequest(file: file), note: "Page 12", to: ["!chat0", "!chat1"])
+    #expect(result.allSent)
+    for chat in ["!chat0", "!chat1"] {
+        #expect(service.channel(chat).uploaded == ["Atlas.pdf"])
+        #expect(service.channel(chat).sent == ["Page 12"], "the title isn't sent as well")
+    }
+    let big = ReaderAttachment(ref: file.ref, filename: "Atlas.pdf", mimeType: "application/pdf", detail: "PDF", byteCount: ReaderAttachment.largest + 1)
+    let refused = await model.share(ShareRequest(file: big), note: "", to: ["!chat0"])
+    #expect(refused.failed["!chat0"]?.contains("64 MB") == true)
+}
+
+@Test func onlyFilesTheReaderOpensOfferIt() {
+    #expect(ReceivedFile.isReadable("Atlas.PDF") && ReceivedFile.isReadable("Dune.epub") && ReceivedFile.isReadable("Plan.docx"))
+    #expect(!ReceivedFile.isReadable("song.flac") && !ReceivedFile.isReadable("Atlas"))
 }

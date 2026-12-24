@@ -890,12 +890,57 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         // Otherwise the person chose to replace it: this removes the old backup and its storage from
         // the server, then sets up new ones under the same secret, so the recovery key still opens them.
         // Keys on this phone are untouched.
+        // The library's own way of turning recovery off refuses a backup this phone never opened, which is
+        // the very one being replaced, so the old one is removed from the server here (2026-12-23). It also
+        // refuses to start a new one while an old one is there, so the old one has to go first.
         do {
-            try await encryption.disableRecovery()
-            _ = try await encryption.enableRecovery(waitForBackupsToUpload: false, passphrase: secret, progressListener: RecoveryProgress())
-            return .backedUp
+            try await removeServerBackups()
         } catch {
-            return .failed("Messages couldn't start the new backup. Check your connection and try again.")
+            return .failed(Self.isOffline(error)
+                ? "You're offline. Try again when you're connected."
+                : "The old backup couldn't be removed. Try again in a moment.")
+        }
+        for attempt in 1...4 {
+            do {
+                _ = try await encryption.enableRecovery(waitForBackupsToUpload: false, passphrase: secret, progressListener: RecoveryProgress())
+                return .backedUp
+            } catch {
+                if attempt < 4 { try? await Task.sleep(for: .seconds(attempt)) }
+            }
+        }
+        // Try again picks up from here: there's nothing left to remove, only the new one to start.
+        return .failed("The old backup is gone, but the new one hasn't started. Stay connected and try again.")
+    }
+
+    private static func isOffline(_ error: any Error) -> Bool {
+        if let error = error as? URLError {
+            return [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .dataNotAllowed].contains(error.code)
+        }
+        return (translate(error) as? MessagesError) == .offline
+    }
+
+    /// Every backup of this account's message keys on the server, oldest included. Only after the person
+    /// chose Start new backup. Keys on this phone aren't touched.
+    private func removeServerBackups() async throws {
+        struct Version: Decodable { let version: String }
+        guard let current = Self.clientURL(path: "/room_keys/version") else { throw URLError(.badURL) }
+        var last: String?
+        while true {
+            let (data, response) = try await URLSession.shared.data(for: Self.freshRead(current, client: client))
+            let status = (response as? HTTPURLResponse)?.statusCode
+            if status == 404 { return }
+            guard status == 200 else { throw URLError(.badServerResponse) }
+            let version = try JSONDecoder().decode(Version.self, from: data).version
+            // Each pass must reach an older one, so a server that never lets go can't keep this going.
+            guard version != last, !version.isEmpty, version.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }),
+                  let old = Self.clientURL(path: "/room_keys/version/\(version)") else { throw URLError(.badServerResponse) }
+            last = version
+            var request = try Self.freshRead(old, client: client)
+            request.httpMethod = "DELETE"
+            let (_, answer) = try await URLSession.shared.data(for: request)
+            guard let removed = (answer as? HTTPURLResponse)?.statusCode, removed == 200 || removed == 404 else {
+                throw URLError(.badServerResponse)
+            }
         }
     }
 
@@ -1107,6 +1152,20 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
         // What was sent before this person joined was never theirs to read, so it isn't missing.
         if locked.values.contains(where: { $0 >= joined ?? .distantPast }) { throw SharedRoomError.failed("Some messages are locked.") }
+    }
+
+    func place(of id: String) async -> RoomPlace {
+        guard let room = try? client.getRoom(roomId: id) else { return .missing }
+        let membership = room.membership()
+        guard membership == .joined || membership == .invited, let info = try? await room.roomInfo() else { return .missing }
+        let matches = { (marker: RoomMarker) in marker.matches(name: info.rawName, topic: info.topic) }
+        if matches(SharedRoomMarker.group) { return membership == .invited ? .groupInvite : .group }
+        if matches(SharedRoomMarker.groupChannel) { return .groupChannel }
+        if matches(SharedRoomMarker.groupDoc) { return .group }
+        if matches(SharedRoomMarker.tasks) { return .module(.tasks) }
+        if matches(SharedRoomMarker.reader) { return .module(.reader) }
+        if matches(SharedRoomMarker.social) { return .module(.social) }
+        return membership == .invited ? .request : .chat
     }
 
     func openChat(_ chat: String) async throws -> any ChatChannel {

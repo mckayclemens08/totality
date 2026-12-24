@@ -420,6 +420,17 @@ private actor CapturingTaskMaker: TaskMaker {
         #expect(await store.savedSettings.last?.blockedSenders.isEmpty == true)
     }
 
+    /// A block made in Social or Messages reaches their Totality address, and only that one.
+    @Test func blockingAPersonCoversTheirTotalityAddress() async {
+        let (model, store) = await opened([message()])
+        await model.setPersonBlocked("Eli_Park", true)
+        #expect(model.mailbox.settings.blockedSenders == ["eli_park@usetotality.com"])
+        #expect(model.conversations.count == 1, "nobody else's mail moves")
+        #expect(await store.savedSettings.last?.blockedSenders == ["eli_park@usetotality.com"])
+        await model.setPersonBlocked("eli_park", false)
+        #expect(model.mailbox.settings.blockedSenders.isEmpty)
+    }
+
     @Test func undoTakesBackTheActionAndNothingSince() async {
         let (model, _) = await opened([message(MailMarks(isUnread: true))])
         let conversation = model.conversations[0]

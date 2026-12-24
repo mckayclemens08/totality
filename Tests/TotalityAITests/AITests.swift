@@ -377,7 +377,7 @@ struct AITests {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
         let weights = Data("GGUF model test".utf8)
-        let localStore = LocalOpenModelStore(directory: tempDir, physicalMemory: 6 << 30,
+        let localStore = LocalOpenModelStore(directory: tempDir,
                                              requirements: [.qwen1_5B: modelRequirement(weights)]) { _, destination, _ in
             try weights.write(to: destination)
         }
@@ -1148,59 +1148,50 @@ struct ModelDownloadHashTests {
         #expect(large.downloadURL.absoluteString.contains("/resolve/cc1e68eea5f05f88f41a6de1fc73110178f23715/"))
     }
 
-    @Test func modelChoiceIncludesEightGigabytePhonesReportingLessThanEightGiB() {
-        let gib: UInt64 = 1 << 30
-        let threshold = 7 * gib + gib / 2
-        #expect(LocalOpenModel.preferred(physicalMemory: 6 * gib) == .qwen1_5B)
-        #expect(LocalOpenModel.preferred(physicalMemory: threshold - 1) == .qwen1_5B)
-        #expect(LocalOpenModel.preferred(physicalMemory: threshold) == .qwen3B)
-        #expect(LocalOpenModel.preferred(physicalMemory: 8 * gib) == .qwen3B)
-    }
-
-    @Test func upgradeKeepsTheLegacyFileAndUsesItUntilTheUpgradeIsReady() async throws {
+    @Test func theTrainedModelReplacesTheLargerOneOnceItIsReady() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let legacy = directory.appendingPathComponent(LocalOpenModel.qwen1_5B.filename)
-        let oldWeights = Data("GGUF existing fixture".utf8)
-        let newWeights = Data("GGUF upgraded fixture".utf8)
-        try oldWeights.write(to: legacy)
-        let store = LocalOpenModelStore(directory: directory, physicalMemory: 8 << 30,
-                                        requirements: [.qwen1_5B: modelRequirement(oldWeights), .qwen3B: modelRequirement(newWeights)]) { url, destination, _ in
-            #expect(url == LocalOpenModel.qwen3B.downloadURL)
-            #expect(destination.lastPathComponent == LocalOpenModel.qwen3B.filename)
+        let larger = directory.appendingPathComponent(LocalOpenModel.qwen3B.filename)
+        let oldWeights = Data("GGUF earlier fixture".utf8)
+        let newWeights = Data("GGUF trained fixture".utf8)
+        try oldWeights.write(to: larger)
+        let store = LocalOpenModelStore(directory: directory,
+                                        requirements: [.qwen1_5B: modelRequirement(newWeights), .qwen3B: modelRequirement(oldWeights)]) { url, destination, _ in
+            #expect(url == LocalOpenModel.qwen1_5B.downloadURL)
+            #expect(FileManager.default.fileExists(atPath: larger.path), "Ask keeps the old model until the new one is here")
             try newWeights.write(to: destination)
         }
-        #expect(store.preferredModel == .qwen3B)
-        #expect(await store.verifiedModel()?.url == legacy)
-        #expect(store.readyModelURL == legacy)
+        #expect(store.preferredModel == .qwen1_5B)
+        #expect(await store.verifiedModel()?.url == larger)
+        #expect(store.readyModelURL == larger)
         #expect(store.needsPreferredDownload)
         _ = try await store.prepareLocalEngine()
         #expect(store.readyModelURL == store.modelFileURL)
-        #expect(!store.needsPreferredDownload)
-        let retainedWeights = try Data(contentsOf: legacy)
-        #expect(retainedWeights == oldWeights)
-        // Answers move to the 3B; steps are still planned by the 1.5B its adapter was trained on.
         #expect(await store.verifiedModel()?.url == store.modelFileURL)
-        #expect(await store.verifiedPlanner()?.url == legacy)
-        _ = try store.removeDownloadedModel()
-        #expect(store.readyModelURL == legacy)
+        #expect(!store.needsPreferredDownload)
+        #expect(!FileManager.default.fileExists(atPath: larger.path))
+        // An iPhone that already had both when it updated is tidied when Ask opens.
+        try oldWeights.write(to: larger)
+        await store.tidyReplacedModel()
+        #expect(!FileManager.default.fileExists(atPath: larger.path))
+        #expect(store.readyModelURL == store.modelFileURL)
     }
 
-    @Test func inferenceUsesOnlyVerifiedWeightsAndFallsBackAfterTheThreeBFileChanges() async throws {
+    @Test func inferenceUsesOnlyVerifiedWeightsAndPrefersTheTrainedModel() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let small = Data("GGUF authentic 1.5B".utf8)
+        let corrupt = Data("GGUF corrupted 1.5B".utf8)
         let large = Data("GGUF authentic 3B".utf8)
-        let corrupt = Data("GGUF corrupted 3B".utf8)
-        let store = LocalOpenModelStore(directory: directory, physicalMemory: 8 << 30,
+        let store = LocalOpenModelStore(directory: directory,
                                         requirements: [.qwen1_5B: modelRequirement(small), .qwen3B: modelRequirement(large)],
                                         downloader: nil)
-        let largeURL = try #require(store.modelFileURL)
-        let smallURL = directory.appendingPathComponent(LocalOpenModel.qwen1_5B.filename)
-        #expect(large.count == corrupt.count)
-        try corrupt.write(to: largeURL)
+        let smallURL = try #require(store.modelFileURL)
+        let largeURL = directory.appendingPathComponent(LocalOpenModel.qwen3B.filename)
+        #expect(small.count == corrupt.count)
+        try corrupt.write(to: smallURL)
         let engine = LocalOpenModelEngine(modelStore: store) { file, _, _, _ in
             try file.withFile { _ in file.url.lastPathComponent }
         }
@@ -1209,15 +1200,15 @@ struct ModelDownloadHashTests {
                                     context: [:], now: .now).answer
         }
         #expect(try await !answer().contains(".gguf"))
-        try small.write(to: smallURL)
-        #expect(try await answer() == smallURL.lastPathComponent)
-        try large.write(to: largeURL, options: .atomic)
+        try large.write(to: largeURL)
         #expect(try await answer() == largeURL.lastPathComponent)
-        let prior = try #require(await store.verifiedModel())
-        try corrupt.write(to: largeURL)
-        #expect(throws: LlamaError.self) { try prior.withFile { _ in Issue.record("Unverified weights reached the loader") } }
+        try small.write(to: smallURL, options: .atomic)
         #expect(try await answer() == smallURL.lastPathComponent)
-        #expect(store.installedModel == .qwen1_5B)
+        let prior = try #require(await store.verifiedModel())
+        try corrupt.write(to: smallURL)
+        #expect(throws: LlamaError.self) { try prior.withFile { _ in Issue.record("Unverified weights reached the loader") } }
+        #expect(try await answer() == largeURL.lastPathComponent)
+        #expect(store.installedModel == .qwen3B)
     }
 }
 

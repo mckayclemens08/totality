@@ -304,6 +304,8 @@ public enum MessagesError: Error, Equatable, Sendable {
     case missingKeys
     case offline
     case deliveryUnknown
+    /// The room isn't a chat, so the app has gone to where it is instead.
+    case notAChat(RoomPlace)
     case failed(String)
 
     public var message: String {
@@ -316,6 +318,7 @@ public enum MessagesError: Error, Equatable, Sendable {
         case .notEncrypted: "That chat isn't end-to-end encrypted, so nothing was sent."
         case .offline: "You're offline. Try again when you're connected."
         case .deliveryUnknown: "Delivery couldn’t be confirmed. Check the chat."
+        case .notAChat: "That isn't a chat."
         case .failed(let reason): reason
         }
     }
@@ -399,6 +402,8 @@ public protocol MessagesService: AnyObject, Sendable {
     /// Finds the direct chat with that username, or starts an encrypted one. Returns its ID.
     func startChat(with username: String) async throws -> String
     func openChat(_ chat: String) async throws -> any ChatChannel
+    /// What a room is, so an alert opens where it belongs. Missing while this device hasn't heard of it yet.
+    func place(of room: String) async -> RoomPlace
     /// Starts an encrypted group with these usernames. It has no name of its own: a Matrix room
     /// name isn't end-to-end encrypted, so the group is shown by who's in it.
     func startGroup(with usernames: [String], name: String?, photo: GroupPhoto?) async throws -> String
@@ -429,7 +434,22 @@ public protocol MessagesService: AnyObject, Sendable {
     func stop() async
 }
 
+/// Where a room a push or link names is shown.
+public enum RoomPlace: Sendable, Equatable {
+    case chat
+    /// Someone new asking to chat, answered from the list.
+    case request
+    case groupInvite
+    case groupChannel
+    /// A group's own room, or one of its docs.
+    case group
+    /// Another module's room, such as a shared list.
+    case module(ModuleID)
+    case missing
+}
+
 public extension MessagesService {
+    func place(of room: String) async -> RoomPlace { .chat }
     var composerStore: ComposerStore? { nil }
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
     func observeSharedRoomPosts(_ onPost: @escaping @Sendable (String) -> Void) {}

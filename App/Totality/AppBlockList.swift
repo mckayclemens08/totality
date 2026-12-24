@@ -1,13 +1,16 @@
 import Foundation
 import TotalityCore
+import TotalityMail
 import TotalityMessages
 import TotalitySocial
 
-/// Social keeps its blocks on Totality's server and Messages keeps its own on the chat server. This joins them.
+/// Social keeps its blocks on Totality's server, Messages on the chat server, and Mail in its own sealed
+/// settings. This joins them, so a block made anywhere covers the person everywhere.
 @MainActor
 final class AppBlockList: BlockList {
     private weak var messages: MessagesModel?
     weak var social: SocialModel?
+    weak var mail: MailAccountModel?
     /// Catching up and unblocking take turns, so one never undoes the other.
     private var working: Task<Void, Never>?
 
@@ -40,15 +43,64 @@ final class AppBlockList: BlockList {
     }
 
     func block(_ name: String, by account: String) async throws {
+        guard let id = SignedInAccount.shared.id, await AccountSetup.username?()?.lowercased() == account.lowercased() else { throw SocialError.signedOut }
+        try check(id, nil)
+        await coverMail(name, id)
+        try check(id, nil)
         guard let service = try chats() else { return }
         guard MessagesUsername.display(service.userID).lowercased() == account.lowercased() else { throw SocialError.signedOut }
         try await service.block(person: Self.matrixID(name), leaving: nil)
         await messages?.loadBlocked()
     }
 
+    func extendFromMessages(_ name: String, by account: String) async throws {
+        let before = working
+        let extending = Task {
+            await before?.value
+            try check(account, nil)
+            await coverMail(name, account)
+            try check(account, nil)
+            try await coverSocial(name, server(), account)
+        }
+        working = Task { _ = try? await extending.value }
+        try await extending.value
+    }
+
+    /// By username, because someone who blocked you first has no profile you can see. The server ends the
+    /// friendship with the block, both ways.
+    private func coverSocial(_ name: String, _ server: RestSocialServer, _ account: String?) async throws {
+        try await server.setBlocked(true, username: name)
+        try check(account, nil)
+        await social?.blockMade(name)
+    }
+
+    private func coverMail(_ name: String, _ account: String) async {
+        setWaiting(name, false, account)
+        guard let mail, mail.account == account, SignedInAccount.shared.id == account else { return }
+        await mail.current.setPersonBlocked(name, true)
+    }
+
+    /// Mail that couldn't be opened when someone was unblocked lets them back in the next time it can be.
+    private func liftMail(_ name: String, _ account: String) async {
+        setWaiting(name, true, account)
+        guard let mail, mail.account == account, SignedInAccount.shared.id == account else { return }
+        if await mail.current.setPersonBlocked(name, false) { setWaiting(name, false, account) }
+    }
+
+    private static func waitingKey(_ account: String) -> String { "blocks.mail.unblocked.\(account)" }
+
+    private func waiting(_ account: String) -> [String] {
+        UserDefaults.standard.stringArray(forKey: Self.waitingKey(account)) ?? []
+    }
+
+    private func setWaiting(_ name: String, _ waits: Bool, _ account: String) {
+        let others = waiting(account).filter { $0 != name.lowercased() }
+        UserDefaults.standard.set(waits ? others + [name.lowercased()] : others, forKey: Self.waitingKey(account))
+    }
+
     /// Social first: if the second half fails they're still listed, so Unblock can be pressed again.
     func unblock(_ name: String) async throws {
-        let account = SignedInAccount.shared.id
+        guard let account = SignedInAccount.shared.id else { throw SocialError.signedOut }
         let server = try server(), service = try chats()
         let before = working
         let lifting = Task {
@@ -59,31 +111,44 @@ final class AppBlockList: BlockList {
         try await lifting.value
     }
 
-    private func lift(_ name: String, _ account: String?, _ server: RestSocialServer, _ service: (any MessagesService)?) async throws {
+    private func lift(_ name: String, _ account: String, _ server: RestSocialServer, _ service: (any MessagesService)?) async throws {
         try check(account, service)
-        let id = try await server.blockedPeople()[name.lowercased()]
+        try await server.setBlocked(false, username: name)
         try check(account, service)
-        if let id { try await server.setBlocked(false, id) }
         if let service, try await service.blocked().contains(Self.matrixID(name)) {
             try await service.unblock(Self.matrixID(name))
         }
+        try check(account, service)
+        await liftMail(name, account)
         try check(account, service)
         await messages?.loadBlocked()
         await social?.blockLifted(name)
     }
 
-    /// Carries over blocks made in Social while Messages wasn't connected.
+    /// Carries over blocks that couldn't reach the other places when they were made.
     func catchUp() {
         let before = working
         working = Task {
             await before?.value
-            let account = SignedInAccount.shared.id
-            guard let server = try? server(), let service = try? chats(),
-                  let blocked = try? await server.blockedPeople().keys, !blocked.isEmpty,
-                  let known = try? await service.blocked() else { return }
+            guard let account = SignedInAccount.shared.id, let server = try? server(), let service = try? chats(),
+                  let blocked = try? await server.blockedPeople().keys, (try? check(account, service)) != nil,
+                  let known = try? await service.blocked(), (try? check(account, service)) != nil else { return }
             for name in blocked where !known.contains(Self.matrixID(name)) {
                 guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
                 try? await service.block(person: Self.matrixID(name), leaving: nil)
+            }
+            let inMessages = known.map { MessagesUsername.display($0).lowercased() }
+            for name in inMessages where !blocked.contains(name) {
+                guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
+                try? await coverSocial(name, server, account)
+            }
+            for name in Set(blocked).union(inMessages) {
+                guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
+                await coverMail(name, account)
+            }
+            for name in waiting(account) {
+                guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
+                await liftMail(name, account)
             }
             await messages?.loadBlocked()
         }

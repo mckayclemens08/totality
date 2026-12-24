@@ -39,6 +39,8 @@ public final class DriveModel {
     public private(set) var needsAllowing: Set<String> = []
     /// Linked folders and the files opened from them, newest first, for the Reader's home tile.
     public private(set) var recent: [DriveRecent] = []
+    /// Every file listed in the linked folders, for the Library's pills.
+    public private(set) var files: [DriveListedFile] = []
 
     let drive: GoogleDrive
     /// Where an opened file is held, so the Reader's viewers and Listen can read it.
@@ -146,6 +148,7 @@ public final class DriveModel {
     /// Reads what the home tile shows. A problem reads as nothing, so the tile never shows stale entries.
     public func loadRecent() async {
         recent = (try? await drive.recent()) ?? []
+        files = (try? await drive.files()) ?? []
     }
 
     /// The ID the home tile and Listen know a recent entry by. A file's is the one it opens under.

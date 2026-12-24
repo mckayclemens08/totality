@@ -155,7 +155,7 @@ struct SocialProfileView: View {
                 Task { if let profile, await model.setBlocked(true, profile) { dismiss() } }
             }
         } message: {
-            Text("Neither of you will see the other's posts, likes, comments or follows, here or in Messages. They aren't told. You can unblock them in Social settings.")
+            Text("You stop being friends, and nothing from them reaches you in Social, Messages or Mail. They aren't told. You can unblock them in Social settings.")
         }
     }
 

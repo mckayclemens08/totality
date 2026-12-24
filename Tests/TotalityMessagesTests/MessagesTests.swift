@@ -145,11 +145,14 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     func upload(_ attachment: ComposerUpload, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         progress(0.5)
+        if case .file(_, let name, _) = attachment { lock.withLock { uploaded.append(name) } }
         try await uploadAction?(attachment)
     }
     let title = "mckay_test"
     private let lock = NSLock()
     private(set) var sent: [String] = []
+    /// The files sent, by name.
+    private(set) var uploaded: [String] = []
     private(set) var edits: [String: String] = [:]
     func edit(eventID: String, text: String) async throws {
         if failSending { throw MessagesError.offline }
@@ -603,6 +606,41 @@ func pinningAndArchiving() {
     await settle()
     #expect(model.requests.isEmpty)
     #expect(service.actions == ["block !req"])
+}
+
+/// A block made in Messages reaches Social and Mail, whether it was a chat or a request.
+@MainActor
+@Test func aBlockInMessagesReachesTheOtherPlaces() async {
+    final class List: BlockList {
+        var extended: [String] = []
+        var fails = false
+        func names() -> [String] { [] }
+        func block(_ name: String, by account: String) {}
+        func extendFromMessages(_ name: String, by account: String) throws {
+            #expect(account == mckay)
+            if fails { throw MessagesError.failed("offline") }
+            extended.append(name)
+        }
+        func unblock(_ name: String) {}
+    }
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
+        ChatSummary(id: "!dm", title: "mckay_test", lastMessage: "Hi", lastActivity: jan1),
+        ChatSummary(id: "!req", title: "spammer", isRequest: true, from: "@spammer:usetotality.com"),
+    ])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    let list = List()
+    model.blockList = list
+    await model.connect()
+    await settle()
+    #expect(await model.block(person: "@mckay_test:usetotality.com", leaving: "!dm"))
+    #expect(list.extended == ["mckay_test"])
+    await model.block(model.requests[0])
+    #expect(list.extended == ["mckay_test", "spammer"])
+    #expect(model.notice == nil)
+    // Social being out of reach doesn't undo the block, and says so.
+    list.fails = true
+    #expect(await model.block(person: "@ana_ruiz:usetotality.com", leaving: nil))
+    #expect(model.notice != nil)
 }
 
 @MainActor

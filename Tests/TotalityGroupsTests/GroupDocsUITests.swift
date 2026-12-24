@@ -133,6 +133,51 @@ struct GroupDocsUITests {
         #expect(row.accessLevel == 0)
     }
 
+    /// A book from the Reader reaches the group's Docs, and the plain copy made for it doesn't stay behind.
+    @Test func aBookFromTheReaderIsAddedAndItsCopyRemoved() async throws {
+        actor Library: ReaderAttachmentSource {
+            nonisolated let module = ModuleID.reader
+            nonisolated let kinds: Set<ContentKind> = [.file]
+            private(set) var copies: [URL] = []
+            func mailAttachments() -> [ReaderAttachment] { [] }
+            func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) throws -> Data { throw ReaderAttachmentError.missing }
+            func copy(_ item: ReaderAttachment) throws -> URL {
+                let place = try ReaderCopies.place(named: item.filename)
+                try Data("%PDF-1.7 Atlas".utf8).write(to: place)
+                copies.append(place)
+                return place
+            }
+        }
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Book club", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
+        let id = UUID()
+        let book = ReaderAttachment(
+            ref: ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Atlas")),
+            filename: "Atlas.pdf", mimeType: "application/pdf", detail: "PDF", byteCount: 14
+        )
+        let library = Library()
+        let added = await owner.addFromReader(book, source: library, in: try #require(owner.group(room)))
+        #expect(added != nil)
+        #expect(owner.docUploadState[room] == nil)
+        // One that fails leaves no plain copy either: Try again makes another from the Reader.
+        _ = await owner.topUpDocPool(in: try #require(owner.group(room)))
+        rooms.uploadBlobHandler = { _, _ in throw SharedRoomError.unavailable("Offline") }
+        #expect(await owner.addFromReader(book, source: library, in: try #require(owner.group(room))) == nil)
+        let copies = await library.copies
+        #expect(copies.count == 2)
+        #expect(!FileManager.default.fileExists(atPath: copies[0].path))
+        #expect(!FileManager.default.fileExists(atPath: copies[1].path))
+        rooms.uploadBlobHandler = nil
+        owner.startRetryUpload(in: try #require(owner.group(room)))
+        #expect(await owner.docUploadTasks[room]?.value != nil)
+        #expect(await library.copies.count == 3)
+        #expect(owner.docUploadState[room] == nil && owner.readerUploads[room] == nil)
+        #expect(owner.readerAdds[room]?.isDone == true)
+    }
+
     @Test func titlesNeverAppearInAnyGroupRoomPost() async throws {
         let rooms = FakeRooms(me: "mckay")
         let owner = GroupsModel(rooms: rooms)

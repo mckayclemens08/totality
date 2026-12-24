@@ -1,5 +1,6 @@
 import Foundation
 import TotalityCore
+import UniformTypeIdentifiers
 
 /// The Reader's entry in the registry.
 public struct ReaderModule: ContentProvider {
@@ -63,6 +64,23 @@ extension ReaderModule: ReaderAttachmentSource {
         return try await vault.mailAttachments()
     }
 
+    public func copy(_ item: ReaderAttachment) async throws -> URL {
+        guard let vault else { throw ReaderError.closed }
+        let place = try ReaderCopies.place(named: item.filename)
+        do {
+            if item.makesPDF {
+                try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place, options: .completeFileProtectionUnlessOpen)
+            } else {
+                let file = try await vault.attachmentFile(item)
+                try await Task.detached { try file.write(to: place) }.value
+            }
+            return place
+        } catch {
+            ReaderCopies.remove(place)
+            throw error as? ReaderError == .notFound ? ReaderAttachmentError.missing : error
+        }
+    }
+
     public func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data {
         guard let vault else { throw ReaderError.closed }
         do {
@@ -88,10 +106,20 @@ extension ReaderModule: ReaderAttachmentSource {
         guard let ref = attachment(item), item.journal == nil else { return nil }
         let note = ref.kind == .note
         return ReaderAttachment(
-            ref: ref, filename: note ? "\(ExportSheet.filename(item.displayTitle)).pdf" : item.displayTitle,
+            ref: ref, filename: note ? "\(ExportSheet.filename(item.displayTitle)).pdf" : filename(of: item),
             mimeType: note ? "application/pdf" : item.mime ?? "application/octet-stream",
             detail: note ? "Writing note" : item.typeName, byteCount: item.byteCount
         )
+    }
+}
+
+extension ReaderModule {
+    /// The Reader shows a book by its title, but whoever gets the file needs to know what it is.
+    static func filename(of item: ReaderItem) -> String {
+        let title = item.displayTitle
+        guard let mime = item.mime, let type = UTType(mimeType: mime), let ending = type.preferredFilenameExtension else { return title }
+        let written = (title as NSString).pathExtension.lowercased()
+        return !written.isEmpty && UTType(filenameExtension: written) == type ? title : "\(title).\(ending)"
     }
 }
 

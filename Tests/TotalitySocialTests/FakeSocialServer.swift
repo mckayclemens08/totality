@@ -286,6 +286,7 @@ struct FakeSocial: SocialServer {
         world.lock.withLock {
             if blocked {
                 world.blocks[me, default: []].insert(person)
+                // As on the real server, blocking ends the friendship both ways.
                 if let name = world.ids.first(where: { $0.value == person })?.key { world.follows.remove([me, name]); world.follows.remove([name, me]) }
             } else { world.blocks[me]?.remove(person) }
         }

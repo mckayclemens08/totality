@@ -82,7 +82,7 @@ struct BackupFixSheet: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        ScrollView {
+        PageScroll {
             VStack(spacing: Space.s3) {
                 group("Stays the same") {
                     point("checkmark", "Everything on this phone", "All your chats and messages stay right here.")

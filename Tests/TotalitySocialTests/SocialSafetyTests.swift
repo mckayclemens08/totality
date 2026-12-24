@@ -143,6 +143,7 @@ import TotalityCore
                 if fails { throw SocialError.signedOut }
                 blocked.insert(name)
             }
+            func extendFromMessages(_ name: String, by account: String) {}
             func unblock(_ name: String) { blocked.remove(name) }
         }
         let ana = device("ana"), eli = device("eli")
@@ -159,6 +160,18 @@ import TotalityCore
         list.fails = true
         #expect(await ana.setBlocked(true, try await ana.profile("eli")))
         #expect(ana.notice != nil && ana.blockedAuthors == ["eli"])
+    }
+
+    @Test func aBlockEndsTheFriendshipForGood() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); _ = await eli.setFollowing(true, "ana")
+        await ana.load(); _ = await ana.setFollowing(true, "eli")
+        #expect(world.follows == [["ana", "eli"], ["eli", "ana"]])
+        let profile = try await ana.profile("eli")
+        #expect(await ana.setBlocked(true, profile))
+        #expect(world.follows.isEmpty)
+        #expect(await ana.setBlocked(false, profile))
+        #expect(world.follows.isEmpty, "unblocking doesn't make you friends again")
     }
 
     @Test func reportingAnEncryptedPostSendsNoPost() async throws {

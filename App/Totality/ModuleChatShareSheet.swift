@@ -7,11 +7,13 @@ import TotalityUI
 struct ModuleSharingEnvironment: ViewModifier {
     let chatPresenter: ChatSharePresenter?
     let photoSaver: (any PhotoCopySaver)?
+    let groupPresenter: GroupFilePresenter?
 
     func body(content: Content) -> some View {
         content
             .environment(\.chatSharePresenter, chatPresenter)
             .environment(\.photoCopySaver, photoSaver)
+            .environment(\.groupFilePresenter, groupPresenter)
     }
 }
 

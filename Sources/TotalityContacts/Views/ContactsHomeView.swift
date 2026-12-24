@@ -94,6 +94,7 @@ public struct ContactsHomeView: View {
             if model.phase == .ready, !model.isEmpty {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
+                    Divider()
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
                     Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
                     Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }

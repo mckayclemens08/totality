@@ -412,13 +412,13 @@ public struct MessagesHomeView: View {
 
     private var settingsMenu: some View {
         HeaderMenu("More", systemImage: "ellipsis") {
+            AskTotalityMenuButton(context: AIAskContext(module: .messages))
+            Divider()
             #if os(iOS)
             if CameraPicker.isAvailable && model.chats.contains(where: { !$0.isChannel }) {
                 Button("Camera", systemImage: "camera") { startCapture(to: []) }
             }
             #endif
-            AskTotalityMenuButton(context: AIAskContext(module: .messages))
-            Divider()
             Button("Who can message me", systemImage: "person.crop.circle.badge.checkmark") { showingPrivacy = true }
             Button("Blocked people", systemImage: "hand.raised") { showingBlocked = true }
             // Each person's own, so there's nothing to change until they're connected.
@@ -599,7 +599,7 @@ private struct RequestRow: View {
         .confirmationDialog("Block @\(request.title)?", isPresented: $confirmingBlock, titleVisibility: .visible) {
             Button("Block", role: .destructive) { Task { await model.block(request) } }
         } message: {
-            Text("Their request is deleted and nothing more arrives from them.")
+            Text("Their request is deleted, and nothing from them reaches you in Social, Messages or Mail. They aren't told.")
         }
     }
 }

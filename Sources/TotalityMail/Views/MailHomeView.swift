@@ -265,6 +265,8 @@ public struct MailHomeView: View {
                         HeaderPill("Done", isProminent: true) { model.endSelecting() }
                     } else {
                         HeaderMenu("More", systemImage: "ellipsis") {
+                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
+                            Divider()
                             Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
                             Button(searching ? "Close search" : "Search", systemImage: "magnifyingglass") {
                                 withMotion(Motion.snappy) {
@@ -275,7 +277,6 @@ public struct MailHomeView: View {
                             if !model.conversations.isEmpty {
                                 Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
                             }
-                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
                         }
                         HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                     }

@@ -86,6 +86,7 @@ public struct WeatherHomeView: View {
             if model.phase == .ready {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
+                    Divider()
                     Button("Map", systemImage: "map") { showsMap = true }
                     Button("Weather settings", systemImage: "slider.horizontal.3") { showsSettings = true }
                 }

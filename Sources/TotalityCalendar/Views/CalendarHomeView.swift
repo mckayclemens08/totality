@@ -114,6 +114,8 @@ public struct CalendarHomeView: View {
         ModuleHeader("Calendar", onBack: onClose) {
             if model.phase == .ready {
                 HeaderMenu("View", systemImage: model.mode.toolbarImage) {
+                    AskTotalityMenuButton(context: AIAskContext(module: .calendar))
+                    Divider()
                     Picker("View", selection: $model.mode) {
                         ForEach(CalendarModel.Mode.allCases, id: \.self) { mode in
                             Label(model.name(of: mode), systemImage: mode.systemImage).tag(mode)
@@ -121,7 +123,6 @@ public struct CalendarHomeView: View {
                     }
                     Divider()
                     Button("Calendars", systemImage: "calendar.badge.checkmark") { showingSources = true }
-                    AskTotalityMenuButton(context: AIAskContext(module: .calendar))
                 }
                 HeaderButton("New event", systemImage: "plus") { creating = model.newDraft() }
                     .keyboardShortcut("n", modifiers: .command)

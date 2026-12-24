@@ -470,6 +470,9 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
             // A button finished the job, so the alert leaves the lock screen.
             if resolvedAction != nil {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+                // A reply from the lock screen started the message sync, which has to stop before iOS
+                // suspends the app again.
+                await AppRefresh.shared.afterBackground?()
             }
             completionHandler()
         }

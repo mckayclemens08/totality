@@ -333,10 +333,11 @@ export function accountFrom(user) {
  *  if it can't tell. `checkSpam` returns a verdict and may throw. */
 export class Arrivals {
   /** `sendOutside` hands a message to the sending Worker and returns `{ sent: true }` or `{ code }`, and
-   *  throws if it can't tell whether it went. Without it, outside sending is off. */
-  constructor({ secret, checkSignIn, checkSpam, mailboxes, clock = Date.now, newID = randomUUID, sendOutside = null }) {
+   *  throws if it can't tell whether it went. Without it, outside sending is off. `tellPush` tells the push
+   *  server that a mailbox got mail, and nothing about the mail. */
+  constructor({ secret, checkSignIn, checkSpam, mailboxes, clock = Date.now, newID = randomUUID, sendOutside = null, tellPush = null }) {
     if (!secret) throw new Error('no secret')
-    Object.assign(this, { secret, checkSignIn, checkSpam, mailboxes, clock, newID, sendOutside })
+    Object.assign(this, { secret, checkSignIn, checkSpam, mailboxes, clock, newID, sendOutside, tellPush })
     this.working = 0
     // Per sender: the day being counted, and how many messages and bytes went to other accounts.
     this.delivered = new Map()
@@ -485,6 +486,7 @@ export class Arrivals {
       if (stored + sealed.length > room) return 507
       const added = await this.mailboxes.add(recipient.mailbox, id, sealed)
       if (added) {
+        this.arrived(recipient.mailbox)
         mine.count += 1
         mine.bytes += bytes.length
         this.delivered.set(account.name, mine)
@@ -560,6 +562,11 @@ export class Arrivals {
     }).then((reply) => typeof reply === 'number' ? json(reply, { reason: 'busy' }) : reply)
   }
 
+  /** Never holds mail up and never fails it: a phone that isn't woken finds the mail on its next look. */
+  arrived(mailbox) {
+    if (this.tellPush) this.telling = Promise.resolve().then(() => this.tellPush(mailbox)).catch(() => {})
+  }
+
   /** The account comes from the sign-in, never the request, so nobody can publish for someone else. */
   async publishKey(authorization, read) {
     const account = await this.signedIn(authorization)
@@ -600,6 +607,8 @@ export class Arrivals {
       plain.fill(0)
       if (stored + sealed.length > MAILBOX_LIMIT) return 507
       await this.mailboxes.add(recipient.mailbox, message, sealed)
+      // Spam waits for the next look, so nobody can buzz a phone with it.
+      if (!spam?.flagged) this.arrived(recipient.mailbox)
       return 201
     } finally {
       raw.fill(0)
@@ -824,11 +833,23 @@ function liveArrivals() {
     return { code: answer.code }
   }
 
+  // Instant mail alerts are on only once the secret is set, here and on the push server.
+  const pushSecret = process.env.MAIL_PUSH_SECRET
+  async function tellPush(account) {
+    await fetch('http://push:8080/push/mail', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${pushSecret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ account }),
+      signal: AbortSignal.timeout(5_000),
+    })
+  }
+
   return new Arrivals({
     secret: process.env.MAIL_ARRIVAL_SECRET,
     checkSignIn,
     checkSpam,
     sendOutside: sendURL && sendSecret ? sendOutside : null,
+    tellPush: pushSecret && pushSecret.length >= 32 ? tellPush : null,
     mailboxes: new Mailboxes(process.env.MAILBOX_ROOT ?? '/var/lib/totality-mail'),
   })
 }
