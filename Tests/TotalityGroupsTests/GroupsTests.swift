@@ -54,6 +54,18 @@ final class FakeRooms: GroupRooms {
     var failRotate: Set<String> = []
     var rotatedRooms: [String] = []
     var beforeFreshMembers: (@MainActor (String) async -> Void)?
+    /// Every invitation, joining, leaving and removal is a new event, as on the server.
+    private var memberEvents: [String: [String: String]] = [:]
+    /// Everyone invited, in order, by whom.
+    private(set) var sentInvites: [(room: String, who: String, by: String)] = []
+
+    private func changed(_ who: String, in room: String) { memberEvents[room, default: [:]][who] = "$\(UUID().uuidString)" }
+
+    func lastMembershipEvent(of username: String, in room: String) async throws -> String? {
+        if offline { throw SharedRoomError.unavailable("Offline") }
+        guard rooms[room]?.joined.contains(me) == true else { throw SharedRoomError.notAllowed }
+        return memberEvents[room]?[username]
+    }
     var failCreateAfter: Int?
     var onCreate: (() -> Void)?
     var beforePost: (() -> Void)?
@@ -187,6 +199,8 @@ final class FakeRooms: GroupRooms {
         r.invited.insert(username)
         invitedAt[room, default: [:]][username] = r.timeline.count
         rooms[room] = r
+        changed(username, in: room)
+        sentInvites.append((room, username, me))
     }
 
     func invite(_ username: String, level: Int, to room: String) async throws {
@@ -194,6 +208,8 @@ final class FakeRooms: GroupRooms {
         guard var r = rooms[room], mayChangeLevels(in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = level
         r.invited.insert(username)
+        changed(username, in: room)
+        sentInvites.append((room, username, me))
         if !r.joined.contains(username) { invitedAt[room, default: [:]][username] = r.timeline.count }
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {
@@ -227,6 +243,7 @@ final class FakeRooms: GroupRooms {
         r.joined.remove(username)
         r.invited.remove(username)
         rooms[room] = r
+        changed(username, in: room)
     }
 
     func accept(_ room: String) async throws {
@@ -237,6 +254,7 @@ final class FakeRooms: GroupRooms {
         changes[me]?[room] = nil
         r.joined.insert(me)
         rooms[room] = r
+        changed(me, in: room)
         if throwAfterAccept.contains(room) { throw SharedRoomError.failed("Response lost.") }
     }
 
@@ -245,6 +263,7 @@ final class FakeRooms: GroupRooms {
         changes[me, default: [:]][room] = .ownLeave
         rooms[room]?.joined.remove(me)
         rooms[room]?.invited.remove(me)
+        changed(me, in: room)
     }
 
     var locked = Set<String>()
