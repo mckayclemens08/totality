@@ -103,7 +103,7 @@ struct ContactEditor: View {
                                     set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
                                 ))
                                 if hasBirthday {
-                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date)
+                                    DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date).showingYear(knowsYear)
                                     Toggle("I know the year", isOn: $knowsYear)
                                 }
                             }

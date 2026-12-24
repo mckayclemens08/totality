@@ -95,6 +95,8 @@ struct AIDirectActionTests {
         #expect(add.body == "Buy stove fuel")
         #expect(add.metadata["listID"] == "l2")
         #expect(resolve("Move my tasks to Nowhere", [.tasks: Self.tasks]).notes == ["There’s no list called “Nowhere”."])
+        let there = AIContextItem(id: "t9", module: .tasks, title: "Pack wool socks", metadata: ["completed": "1", "list": "Inbox"])
+        #expect(resolve("Move my completed tasks to inbox", [.tasks: [there]]).notes == ["Already in Inbox."])
     }
 
     @Test func sharingADocNamesThePersonAndTheirAccess() throws {

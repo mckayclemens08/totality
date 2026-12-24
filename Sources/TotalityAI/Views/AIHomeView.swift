@@ -774,9 +774,12 @@ public struct AIHomeView: View {
                     Task { await model.choose(messageID: messageID, choiceID: choice.id) }
                 } label: {
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body) : choice.body)
+                        // The posts tell the choices apart. The reply is the same for each.
+                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body)
+                            : choice.kind == .replyPost ? (choice.metadata["quote"] ?? choice.body) : choice.body)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(choice.kind == .replyPost ? 2 : nil)
                         if choice.module == .mail, let recipient = choice.recipientOrTarget {
                             Text([choice.metadata["mailbox"], recipient, choice.metadata["subject"]].compactMap { $0 }.joined(separator: " · "))
                                 .font(Typeface.caption)

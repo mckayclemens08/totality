@@ -31,6 +31,23 @@ struct DateTimeFieldTests {
         #expect(march.map { calendar().component(.day, from: $0) } == Array(1...31))
     }
 
+    @Test func anotherMonthOrYearKeepsTheDay() {
+        let calendar = calendar()
+        let all = Date.distantPast...Date.distantFuture
+        #expect(MonthGrid.months(ofYear: date(1962, 1, 1), calendar: calendar).map { calendar.component(.month, from: $0) } == Array(1...12))
+        #expect(MonthGrid.moving(date(2000, 1, 31, 9), toMonth: date(1962, 2, 1), in: all, calendar: calendar) == date(1962, 2, 28, 9))
+        let years = MonthGrid.years(around: date(2000, 1, 1), in: all, calendar: calendar, now: date(2026, 12, 23))
+        #expect(years.first == date(1901, 1, 1) && years.contains(date(1962, 1, 1)) && years.last == date(2076, 1, 1))
+        let soon = MonthGrid.years(around: date(2026, 12, 24), in: date(2026, 12, 23)...date(2027, 1, 31), calendar: calendar, now: date(2026, 12, 23))
+        #expect(soon == [date(2026, 1, 1), date(2027, 1, 1)])
+        #expect(MonthGrid.years(around: date(1850, 5, 5), in: all, calendar: calendar, now: date(2026, 12, 23)).first == date(1850, 1, 1))
+    }
+
+    @Test func aDayWithNoYearSaysNone() {
+        #expect(DateFieldText.value(date(2000, 1, 1), parts: .date, calendar: calendar(), showsYear: false) == "January 1")
+        #expect(MonthGrid(containing: date(2000, 1, 1), calendar: calendar(), aligned: false).days.first == date(2000, 1, 1))
+    }
+
     @Test func choosingADayKeepsTheTimeAndStaysInRange() {
         let range = date(2026, 12, 22, 13, 30)...date(2027, 1, 31)
         let moved = MonthGrid.moving(date(2026, 12, 26, 7, 30), to: date(2026, 12, 28), in: range, calendar: calendar())

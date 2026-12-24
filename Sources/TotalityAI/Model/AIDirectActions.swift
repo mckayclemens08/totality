@@ -164,7 +164,13 @@ enum AIDirectActions {
             }
             guard !tasks.isEmpty else { return note("No tasks match that.") }
             guard tasks.count <= 25 else { return note("That’s \(tasks.count) tasks. Say which ones, 25 or fewer.") }
-            return offer(lists.map { list in
+            // What's already in that list has nowhere to go.
+            let moves = lists.compactMap { list in
+                let elsewhere = tasks.filter { ($0.metadata["list"] ?? "Inbox").localizedCaseInsensitiveCompare(list.title) != .orderedSame }
+                return elsewhere.isEmpty ? nil : (list, elsewhere)
+            }
+            guard !moves.isEmpty else { return note("Already in \(lists[0].title).") }
+            return offer(moves.map { list, tasks in
                 let from = Set(tasks.map { $0.metadata["list"] ?? "Inbox" })
                 return AIProposedAction(
                     kind: .moveTasks, module: .tasks, title: "Move \(tasks.count == 1 ? "1 task" : "\(tasks.count) tasks")?",
