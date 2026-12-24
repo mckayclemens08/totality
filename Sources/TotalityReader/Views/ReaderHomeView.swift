@@ -148,7 +148,12 @@ public struct ReaderHomeView: View {
             model.listen.warmUp()
             await model.load()
         }
+        .onDisappear { model.goBack = nil }
         .onChange(of: path) {
+            if path.isEmpty, let back = model.goBack {
+                model.goBack = nil
+                back()
+            }
             guard let id = path.last?.opens else { return }
             Task { await model.markOpened(id) }
         }

@@ -78,7 +78,7 @@ public enum AttachSource: CaseIterable {
         case .camera: "Camera"
         case .photos: "Photos"
         case .files: "Files"
-        case .reader: "Reader docs"
+        case .reader: "Reader"
         case .drive: "Google Drive"
         }
     }

@@ -56,6 +56,7 @@ extension ReaderModule: ContentReceiver {
 
     public func receive(file data: Data, named filename: String) async throws -> ContentRef {
         guard let vault else { throw ReaderError.notFound }
+        if let kept = try await vault.sameFile(as: data, named: filename) { return Self.ref(kept) }
         return Self.ref(try await vault.importFile(data, filename: filename))
     }
 }

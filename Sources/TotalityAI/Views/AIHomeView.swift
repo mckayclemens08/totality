@@ -235,9 +235,10 @@ public struct AIHomeView: View {
     }
 
     private var privacyBanner: some View {
-        let modules = model.orderedGrants.filter(\.read).map(\.name).joined(separator: ", ")
-        let access = modules.isEmpty ? "No read access" : "Can read: \(modules)"
+        let names = model.orderedGrants.filter(\.read).map(\.name)
+        let access = names.isEmpty ? "No read access" : names.count > 3 ? "Can read \(names.count) areas" : "Can read: \(names.joined(separator: ", "))"
         return GlassChip("\(access) · runs on this device", wraps: true)
+            .accessibilityLabel(names.isEmpty ? "No read access, runs on this device" : "Can read \(names.joined(separator: ", ")), runs on this device")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Space.s4)
     }
