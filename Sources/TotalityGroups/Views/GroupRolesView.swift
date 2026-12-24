@@ -307,7 +307,7 @@ struct RoleEditorView: View {
             NavigationLink {
                 RoleExceptionsView(
                     title: "Channels", search: "Search channels", everything: "all channels",
-                    items: list.map { .init(id: $0.room, name: $0.kind == .text || $0.kind == .voice ? $0.name : $0.name.capitalized, image: Self.image($0.kind)) },
+                    items: list.map { RoleExceptionItem(id: $0.room, name: $0.kind == .text || $0.kind == .voice ? $0.name : $0.name.capitalized, image: Self.image($0.kind)) },
                     options: RoleChannelAccess.allCases, name: \.name, standard: role.channels, exceptions: $role.channelExceptions,
                     footer: "People without access can still see a channel’s name."
                 )
@@ -327,7 +327,7 @@ struct RoleEditorView: View {
             NavigationLink {
                 RoleExceptionsView(
                     title: "Docs", search: "Search docs", everything: "all docs",
-                    items: list.map { .init(id: $0.doc.room, name: $0.title, image: "doc") },
+                    items: list.map { RoleExceptionItem(id: $0.doc.room, name: $0.title, image: "doc") },
                     options: GroupDocAccess.allCases, name: \.roleName, standard: role.docs, exceptions: $role.docExceptions,
                     footer: nil
                 )
@@ -389,18 +389,18 @@ struct RoleEditorView: View {
     }
 }
 
+private struct RoleExceptionItem: Identifiable {
+    let id: String
+    let name: String
+    let image: String
+}
+
 /// Every channel or doc with a menu each. What differs from the role's own setting is in bold.
 private struct RoleExceptionsView<Access: Hashable>: View {
-    struct Item: Identifiable {
-        let id: String
-        let name: String
-        let image: String
-    }
-
     let title: String
     let search: String
     let everything: String
-    let items: [Item]
+    let items: [RoleExceptionItem]
     let options: [Access]
     let name: (Access) -> String
     let standard: Access

@@ -328,8 +328,10 @@ extension GroupsModel {
             if role == .owner {
                 for request in shown.roles.requests { await make(request, in: shown) }
             }
-            guard !isWorking, let group = group(shown.room), settledRoles[group.room] != Self.state(of: group) else { continue }
-            _ = await settle(group, title: "Finishing role changes")
+            // While something waits for the owner's phone, only the rooms can say whether it's been done.
+            guard !isWorking, let group = group(shown.room),
+                  roleWork[group.room] != nil || settledRoles[group.room] != Self.state(of: group) else { continue }
+            _ = await settle(group, title: "Finishing role changes", isQuiet: true)
         }
         if announcedRoles.count > announced { await load() }
     }
@@ -370,7 +372,8 @@ extension GroupsModel {
 
     /// Compares every room with the group's roles and changes what differs. Returns true when everything this
     /// phone may change is done, even if docs still wait for the owner's phone.
-    func settle(_ shown: Group, title: String) async -> Bool {
+    /// `isQuiet` leaves out how far it's got, for the check after each load.
+    func settle(_ shown: Group, title: String, isQuiet: Bool = false) async -> Bool {
         guard !closed, let own = ownRole(in: shown), own.manages, !shown.listingIncomplete, !shown.roles.isIncomplete else { return false }
         let mine = own.rawValue
         var group = shown
@@ -379,7 +382,7 @@ extension GroupsModel {
         var failures: [String] = []
         var waitingDocs = 0, waitingPeople: Set<String> = [], needsOwner = false
         var addedAnyone = false
-        roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: 0, total: total))
+        if !isQuiet { roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: 0, total: total)) }
 
         // The group's own room first: it says who is a Member, and what everyone else is compared with.
         do {
@@ -442,7 +445,7 @@ extension GroupsModel {
             } catch {
                 failures.append(Self.describe(error))
             }
-            roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: index + 1, total: total))
+            if !isQuiet { roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: index + 1, total: total)) }
         }
 
         // People someone with a custom role removed: out of what's no longer listed too, then marked done.
