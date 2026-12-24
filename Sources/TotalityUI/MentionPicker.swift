@@ -103,7 +103,7 @@ public struct MentionPicker: View {
             if !people.isEmpty {
                 section("People")
                 ForEach(people.prefix(4)) { person in
-                    row(title: person.displayName ?? "@\(person.handle)", detail: "@\(person.handle)", symbol: nil, initial: person.displayName ?? person.handle) {
+                    row(title: person.displayName ?? "@\(person.handle)", detail: "@\(person.handle)", symbol: nil, handle: person.handle) {
                         onPick(.person(handle: person.handle))
                     }
                 }
@@ -111,13 +111,13 @@ public struct MentionPicker: View {
             if !items.isEmpty {
                 section("Docs")
                 ForEach(items.prefix(3)) { item in
-                    row(title: item.mention.shown, detail: item.detail, symbol: "doc.text", initial: nil) { onPick(item.mention) }
+                    row(title: item.mention.shown, detail: item.detail, symbol: "doc.text") { onPick(item.mention) }
                 }
             }
             if !dates.isEmpty {
                 section("Dates")
                 ForEach(dates, id: \.self) { date in
-                    row(title: date.shown, detail: "A reminder for you", symbol: "calendar", initial: nil) { onPick(date) }
+                    row(title: date.shown, detail: "A reminder for you", symbol: "calendar") { onPick(date) }
                 }
             }
         }
@@ -158,20 +158,18 @@ public struct MentionPicker: View {
             .padding(.top, Space.s1)
     }
 
-    private func row(title: String, detail: String, symbol: String?, initial: String?, action: @escaping () -> Void) -> some View {
+    private func row(title: String, detail: String, symbol: String?, handle: String? = nil, action: @escaping () -> Void) -> some View {
         let theme = Theme.current
         return Button(action: action) {
             HStack(spacing: Space.s3) {
-                Group {
-                    if let symbol {
-                        Image(systemName: symbol).font(Typeface.callout)
-                    } else {
-                        Text(initial.flatMap(\.first).map { String($0).uppercased() } ?? "?").font(Typeface.callout)
-                    }
+                if let handle {
+                    MemberFace(handle, diameter: Space.s6, opens: false)
+                } else if let symbol {
+                    Image(systemName: symbol).font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s6, height: Space.s6)
+                        .neumorphic(.raised, in: Circle())
                 }
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s6, height: Space.s6)
-                .neumorphic(.raised, in: Circle())
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(title).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(1)
                     Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
