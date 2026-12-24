@@ -404,7 +404,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             if !resolution.notes.isEmpty { return AIEngineReply(answer: resolution.notes.joined(separator: "\n"), readSummary: usages) }
             let answer = grantedRead.isEmpty
                 ? "Turn on Read access for at least one module so Ask Totality can help locally on this iPhone."
-                : "I checked your granted modules on this iPhone and didn't find anything matching that yet."
+                : "I looked through what you let me read and didn't find anything about that."
             return AIEngineReply(answer: answer, readSummary: usages)
         }
 
