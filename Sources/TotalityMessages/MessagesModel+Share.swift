@@ -142,6 +142,8 @@ extension MessagesModel {
                         throw MessagesError.notSignedIn
                     }
                     if let file = delivery.request.file, let contents {
+                        // An upload is confirmed by its message turning up in the chat, so the chat is watched.
+                        await channel.observe(messages: { _ in }, typing: { _ in })
                         try await channel.upload(.file(contents, name: file.filename, mime: file.mimeType), replyingTo: nil) { _ in }
                     } else {
                         try await channel.sendSharedText(delivery.request.messageText)

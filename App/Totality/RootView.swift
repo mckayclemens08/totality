@@ -2732,24 +2732,40 @@ struct RootView: View {
             bringUp(module)
         case .groupInvite, .group, .groupChannel:
             Task {
-                await groups.load()
-                guard session == contentSession, open == nil else { return }
-                if let group = groups.groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
-                    homeGroup = group.room
-                } else if let group = groups.groups.first(where: { $0.channels.contains { $0.room == room } }),
-                          let channel = groups.channels(of: group).first(where: { $0.room == room }) {
-                    homeGroup = group.room
-                    if channel.kind == .text { groups.openChannel?(room, "#\(channel.name)") }
-                } else if groups.invites.contains(where: { $0.room == room }) {
-                    homeGroup = nil
-                    groups.answeringInvites = true
-                } else {
-                    homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
+                // Acts as soon as it's listed, which is well before every group has loaded.
+                Task { await groups.load() }
+                let deadline = ContinuousClock.now + .seconds(20)
+                while ContinuousClock.now < deadline {
+                    guard session == contentSession, open == nil else { return }
+                    if showRoom(room, in: groups) { return }
+                    try? await Task.sleep(for: .milliseconds(100))
                 }
+                guard session == contentSession, open == nil else { return }
+                homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
             }
         case .chat, .request, .missing:
             break
         }
+    }
+
+    /// Goes to a group, one of its docs or channels, or its invitation. False while it isn't listed.
+    private func showRoom(_ room: String, in groups: GroupsModel) -> Bool {
+        if groups.invites.contains(where: { $0.room == room }) {
+            homeGroup = nil
+            groups.answeringInvites = true
+            return true
+        }
+        if let group = groups.groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
+            homeGroup = group.room
+            return true
+        }
+        for group in groups.groups {
+            guard let channel = groups.channels(of: group).first(where: { $0.room == room }) else { continue }
+            homeGroup = group.room
+            if channel.kind == .text { groups.openChannel?(room, "#\(channel.name)") }
+            return true
+        }
+        return false
     }
 
     private func openMailLink(_ url: URL) {
@@ -3234,7 +3250,8 @@ struct RootView: View {
         return { item in
             AnyView(AddToGroupSheet(model: groups, item: item, source: source) { group in
                 guard contentSession == session else { return }
-                homeChatNotice = "Added to \(group.name)."
+                open = nil
+                homeGroup = group.room
             })
         }
     }

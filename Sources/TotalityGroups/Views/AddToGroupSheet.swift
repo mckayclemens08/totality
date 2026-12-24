@@ -9,7 +9,9 @@ public struct AddToGroupSheet: View {
     let source: any ReaderAttachmentSource
     let onOpen: (Group) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var chosen: String?
+    /// The group it's on its way to, or that has it.
+    @State private var chosen: Group?
+    @State private var isAdded = false
     @State private var problem: String?
 
     public init(model: GroupsModel, item: ReaderAttachment, source: any ReaderAttachmentSource, onOpen: @escaping (Group) -> Void) {
@@ -26,7 +28,9 @@ public struct AddToGroupSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.triangle") }
-                    if model.phase == .loading {
+                    if let chosen {
+                        if isAdded { added(to: chosen) } else { adding(to: chosen) }
+                    } else if model.phase == .loading {
                         LoadingCard("Groups", status: "Opening your groups")
                     } else if groups.isEmpty {
                         EmptyCard("You don’t run any groups yet", systemImage: "person.3")
@@ -37,39 +41,66 @@ public struct AddToGroupSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Add to a group", close: "Cancel", onClose: { dismiss() })
+            .sheetHeader("Add to a group", close: isAdded ? "Done" : "Cancel", onClose: { dismiss() })
         }
         .halfSheet()
         .task { if model.groups.isEmpty { await model.load() } }
     }
 
-    @ViewBuilder private func row(_ group: Group) -> some View {
-        if chosen == group.room {
-            GroupUploadCard(model: model, group: group)
-        }
-        if chosen != group.room || model.docUploadState[group.room] == nil {
-            Button { add(to: group) } label: {
-                GroupPageRow(group.name, systemImage: "person.3", note: nil)
-            }
+    private func row(_ group: Group) -> some View {
+        Button { add(to: group) } label: { GroupPageRow(group.name, systemImage: "person.3") }
             .buttonStyle(SoftPress())
-            .disabled(chosen.map { model.docUploadState[$0] != nil } ?? false)
+    }
+
+    @ViewBuilder private func adding(to group: Group) -> some View {
+        if model.docUploadState[group.room] != nil {
+            GroupUploadCard(model: model, group: group)
+        } else {
+            LoadingCard(group.name, status: "Adding \(item.filename)")
+        }
+    }
+
+    private func added(to group: Group) -> some View {
+        EmptyCard("Added to \(group.name)", systemImage: "checkmark") {
+            HeaderPill("Open group", isProminent: true) {
+                dismiss()
+                onOpen(group)
+            }
         }
     }
 
     private func add(to group: Group) {
+        guard chosen == nil else { return }
         guard model.hasAvailablePoolRoom(in: group) else {
             problem = GroupsModel.poolEmptyMessage
             return
         }
         problem = nil
-        chosen = group.room
-        Task {
-            guard await model.addFromReader(item, source: source, in: group) != nil else {
-                if model.docUploadState[group.room] == nil { problem = model.notice }
-                return
+        chosen = group
+        Task { await follow(group) }
+    }
+
+    /// To the end of it: added, tried again after failing, or put away and back to choosing. Closing the
+    /// sheet doesn't stop it, and the group's Docs shows how it's going.
+    private func follow(_ group: Group) async {
+        var room = await model.addFromReader(item, source: source, in: group)
+        let hadProblem = model.docUploadState[group.room] == nil
+        while room == nil, hasFailed(in: group) {
+            while hasFailed(in: group) {
+                guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
             }
-            dismiss()
-            onOpen(group)
+            room = await model.docUploadTasks[group.room]?.value ?? nil
         }
+        if room != nil {
+            isAdded = true
+        } else {
+            chosen = nil
+            if hadProblem { problem = model.notice }
+        }
+    }
+
+    private func hasFailed(in group: Group) -> Bool {
+        if case .failed = model.docUploadState[group.room] { return true }
+        return false
     }
 }

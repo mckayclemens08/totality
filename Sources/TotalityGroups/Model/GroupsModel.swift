@@ -1099,16 +1099,23 @@ public final class GroupsModel {
             // The rename's own post starts another refresh, which takes over from this one, so what's on
             // screen can still be the old list (2026-12-23). It's looked at again until the new one is here.
             for attempt in 1...4 {
-                await load()
-                while refreshing, !closed { try? await Task.sleep(for: .milliseconds(100)) }
-                guard !closed else { return false }
-                if !stale.contains(group.room), let latest = self.group(group.room), !latest.listingIncomplete {
-                    if latest.renameIDs[channel.room] == edit { return true }
-                    if latest.channels.contains(where: { $0.room != channel.room && $0.kind == .text && $0.name == name }) {
-                        notice = "A channel named \(name) already exists."
-                        return false
+                // The list is in place well before the group's calendars, wikis and docs are, so this doesn't
+                // wait for those.
+                let before = loadNumber
+                Task { await load() }
+                while !closed {
+                    let finished = loadNumber > before && !refreshing
+                    if !stale.contains(group.room), let latest = self.group(group.room), !latest.listingIncomplete {
+                        if latest.renameIDs[channel.room] == edit { return true }
+                        if finished, latest.channels.contains(where: { $0.room != channel.room && $0.kind == .text && $0.name == name }) {
+                            notice = "A channel named \(name) already exists."
+                            return false
+                        }
                     }
+                    if finished { break }
+                    try? await Task.sleep(for: .milliseconds(50))
                 }
+                guard !closed else { return false }
                 if attempt < 4 { try? await Task.sleep(for: renameRecheck * attempt) }
             }
             // The server took it and nothing beat it, so it's renamed. The list catches up at the next refresh.
