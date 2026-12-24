@@ -126,9 +126,9 @@ private struct ReaderFileLevel: View {
                 } else {
                     list(shown)
                 }
-                // Asking Google about what's inside files sends it the words, so it's a choice.
+                // Asking Google sends it the words, so it's a choice.
                 if shown.canAskDrive {
-                    HeaderPill("Search inside Google Drive files", systemImage: "externaldrive") { askedDrive = words }
+                    HeaderPill("Search Google Drive", systemImage: "externaldrive") { askedDrive = words }
                 }
             } else {
                 LoadingCard(place?.title ?? "Reader", status: words.isEmpty ? "Opening" : "Searching")

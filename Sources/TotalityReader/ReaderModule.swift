@@ -77,7 +77,7 @@ extension ReaderModule: ReaderAttachmentSource {
         guard let vault else { throw ReaderError.closed }
         if let folder, folder.origin != nil {
             guard let drive else { throw ReaderAttachmentError.missing }
-            return Self.page(of: try await drive.drive.contents(of: folder))
+            return Self.page(of: try await drive.drive.contents(of: folder), anywhere: folder.origin?.hasPrefix(GoogleDrive.anywhere) == true)
         }
         let listing = try await vault.list()
         let library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
@@ -88,23 +88,23 @@ extension ReaderModule: ReaderAttachmentSource {
                 Self.place(of: DriveEntry(id: $0.folderID, name: $0.name, mime: DriveEntry.folderMime), account: $0.account)
             }
             places.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let accounts = (try? await drive?.drive.openAccounts()) ?? []
+            places += accounts.map {
+                Self.place(anywhere: GoogleDrive.mine, title: DrivePlace.myDrive.title, detail: accounts.count > 1 ? $0 : "Google Drive", account: $0)
+            }
         }
         return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
     }
 
     public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
-        // Drive looks inside its files too, and in folders never opened here. Each is read down to first.
-        var inside = Set<UUID>()
-        for hit in askingDrive ? await drive?.drive.searchContents(query) ?? [] : [] {
-            try Task.checkCancellation()
-            guard (try? await drive?.drive.prepareFound(hit.entry.id, folders: hit.folders, account: hit.account)) != nil else { continue }
-            inside.insert(DriveModel.readerID(account: hit.account, fileID: hit.entry.id))
+        var files = try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) }
+        if askingDrive, let drive {
+            // Google looks inside its files too, and everywhere in the person's Drive.
+            let here = Set(files.map(\.id))
+            files += try await drive.drive.findAnywhere(query).compactMap(Self.mailAttachment(for:)).filter { !here.contains($0.id) }
         }
-        let files = try await mailAttachments().filter {
-            inside.contains($0.id) || $0.ref.preview.title.localizedCaseInsensitiveContains(query)
-        }
-        let isLinked = ((try? await drive?.drive.links()) ?? []).isEmpty == false
-        return ReaderPage(files: files, canAskDrive: isLinked && !askingDrive)
+        let canAsk = ((try? await drive?.drive.openAccounts()) ?? []).isEmpty == false
+        return ReaderPage(files: files, canAskDrive: canAsk && !askingDrive)
     }
 
     /// A Drive file as Google lists it now, or nil when it's the library's own. A copy kept here may be of one
@@ -125,6 +125,10 @@ extension ReaderModule: ReaderAttachmentSource {
         let place = try ReaderCopies.place(named: item.filename)
         do {
             if let file = try await listed(item) {
+                if file.folderID == GoogleDrive.anywhere, item.byteCount > GoogleDrive.inMemoryBytes, let drive {
+                    try await drive.drive.write(file, to: place)
+                    return place
+                }
                 let whole = try await contents(of: file)
                 try await Task.detached { try whole.write(to: place) }.value
             } else if item.makesPDF {

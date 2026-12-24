@@ -65,6 +65,8 @@ public actor GoogleDrive {
     let rootKey: ContentRootKey
     let now: @Sendable () -> Date
     private(set) var isClosed = false
+    /// Files looked at outside the linked folders, to share one. Never written down.
+    var seen: [UUID: DriveListedFile] = [:]
     /// Piece files being written now, which a sweep of the cache leaves alone.
     var downloading: Set<String> = []
     /// A conflict's merge, written when sync stores the other side's copy.
@@ -88,6 +90,7 @@ public actor GoogleDrive {
     /// Refuses all further reads and writes, for a key move or a change of account.
     public func close() {
         isClosed = true
+        seen = [:]
     }
 
     // MARK: Connecting
@@ -123,8 +126,8 @@ public actor GoogleDrive {
 
     // MARK: Choosing folders
 
-    /// The folders in one place of the person's Drive, for the chooser. This is the only listing that
-    /// reaches beyond the linked folders, and it's never kept.
+    /// The folders in one place of the person's Drive, for the chooser. Only this and choosing
+    /// something to share reach beyond the linked folders, and neither is kept.
     public func folders(in place: DrivePlace, account: String) async throws -> [DriveEntry] {
         let (api, token) = try await reader(account)
         return try await api.list(place, foldersOnly: true, accessToken: token)
