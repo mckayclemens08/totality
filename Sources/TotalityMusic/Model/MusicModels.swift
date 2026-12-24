@@ -113,6 +113,11 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         self.updatedAt = updatedAt ?? addedAt
     }
 
+    /// The artist and album, then where it's from. A file with neither says where it's from once.
+    public var subtitleAndSource: String {
+        subtitle == source.displayName ? subtitle : "\(subtitle) · \(source.displayName)"
+    }
+
     public var subtitle: String {
         let parts = [artist, album].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.isEmpty ? source.displayName : parts.joined(separator: " · ")
