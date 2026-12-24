@@ -702,6 +702,21 @@ extension GroupsModel {
         return now.powerLevel == 0 && now.membership != "join" && now.membership != "invite"
     }
 
+    /// A link only ever makes a Member, or what a custom role given since allows. Any more is from before, or from an app
+    /// that didn't lower it, so it's taken back. Says whether this phone changed it, or nil while it isn't right: an admin
+    /// can't lower another, so that waits for the owner's phone.
+    func makeLinkMember(_ username: String, mxid: String, in room: String) async -> Bool? {
+        let member = GroupRole.member.rawValue
+        guard let history = try? await rooms.historyForAccessCheck(of: room), let group = readGroup(history, room: room),
+              !group.listingIncomplete, !group.roles.isIncomplete,
+              let state = try? await rooms.roomMemberState(for: mxid, in: room) else { return nil }
+        let most = max(member, group.roles.role(group.roles.assigned[username.lowercased()])?.groupLevel ?? member)
+        if (member...most).contains(state.powerLevel) { return false }
+        guard (try? await rooms.setLevel(member, for: username, in: room)) != nil,
+              let now = try? await rooms.roomMemberState(for: mxid, in: room), now.powerLevel == member else { return nil }
+        return true
+    }
+
     private func finalizeJoinedMember(
         req: ClaimedJoinRequest,
         state: GroupRoomMemberState?,
@@ -712,16 +727,7 @@ extension GroupsModel {
         guard unchecked(in: group).isEmpty, !group.listingIncomplete, !group.roles.isIncomplete else { return }
         guard await rooms.isRoomEncrypted(group.room) else { return }
 
-        let targetLevel = GroupRole.member.rawValue
-        var promotedHere = false
-        if (state?.powerLevel ?? 0) < targetLevel {
-            do {
-                try await rooms.setLevel(targetLevel, for: applicantHandle, in: group.room)
-                promotedHere = true
-            } catch {
-                return
-            }
-        }
+        guard let promotedHere = await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) else { return }
 
         // Leave lease at `.invited` so next cycle retries missing channels.
         guard await openChannels(to: applicantHandle.lowercased(), in: group) else { return }
@@ -756,6 +762,7 @@ extension GroupsModel {
         } catch {
             return
         }
+        guard await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) != nil else { return }
 
         _ = try? await service.complete(
             requestId: req.requestId,
