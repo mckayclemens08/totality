@@ -94,7 +94,7 @@ struct GroupRolePlan: Equatable {
             let handle = person.username.lowercased(), now = levels[handle] ?? 0
             // Someone leaving, or becoming a Guest, keeps their level until every other room has let them go.
             if roles.isLeaving(handle) { continue }
-            if let role = roles.role(roles.held(handle)) {
+            if let role = roles.role(roles.assigned[handle]) {
                 // Given a role while still a Guest or just invited: the level follows.
                 plan.set(handle, to: role.groupLevel, from: now, below: mine)
             } else if now > GroupRole.member.rawValue {

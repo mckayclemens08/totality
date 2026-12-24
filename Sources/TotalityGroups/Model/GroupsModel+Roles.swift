@@ -212,7 +212,7 @@ extension GroupsModel {
         defer { isWorking = false }
         do {
             for handle in Set(group.roles.assigned.keys).union(group.roles.adding.keys).sorted()
-            where group.roles.held(handle) == role.id && !group.members.contains(where: { $0.username.lowercased() == handle }) {
+            where group.roles.isGiven(role.id, to: handle) && !group.members.contains(where: { $0.username.lowercased() == handle }) {
                 try await endEarlierRole(of: handle, in: group)
             }
             for var other in group.roles.list where other.joinAs == .role(role.id) {
@@ -629,6 +629,11 @@ extension GroupsModel {
             if isOut { try? await rooms.post(GroupPost.memberRemoved(handle).encoded(), to: group.room) }
             else { failures.append("@\(handle) may still be in some channels or docs.") }
         }
+        // An invitation that has been settled some other way.
+        for step in owedRoleSteps[group.room] ?? [] where step.hasPrefix(Self.sentStep) {
+            let handle = step.dropFirst(Self.sentStep.count).prefix { $0 != " " }
+            if group.roles.adding[String(handle)] == nil { paid(step, in: group.room) }
+        }
         // Key changes still owed in rooms the group no longer lists.
         for step in owedRoleSteps[group.room] ?? [] where step.hasPrefix(Self.rotateStep) {
             let room = String(step.dropFirst(Self.rotateStep.count))
@@ -651,7 +656,14 @@ extension GroupsModel {
         } catch is RolesChanged {
             await releaseEditorViews(in: group)
             throw RolesChanged()
-        } catch { failures.append(Self.describe(error)) }
+        } catch {
+            // Without that last look nothing is said to be right, here or to anyone else.
+            if touchedDatabase { _ = await syncEditorViews(after: true, in: group) }
+            settledRoles[group.room] = nil
+            roleWork[group.room] = GroupRoleWork(title: title, phase: .failed(Self.describe(error)))
+            await load()
+            return false
+        }
         let isDone = failures.isEmpty && waitingChannels + waitingDocs == 0 && unseen.isEmpty
         if isDone {
             for handle in group.roles.adding.keys.sorted() where group.members.contains(where: { $0.username.lowercased() == handle }) {
@@ -700,10 +712,20 @@ extension GroupsModel {
     private func sendInvitations(in group: Group, mine: Int) async throws -> [String] {
         var ownersOnly: [String] = []
         func finish(_ handle: String) async throws { try await rooms.post(GroupPost.memberInvited(handle).encoded(), to: group.room) }
-        /// The server has taken the invitation, so the role it came with is theirs.
-        func keepRole(_ adding: GroupRoleAdding, _ handle: String) async throws {
+        /// The role an invitation came with is theirs once the server has taken that very invitation. Being here isn't
+        /// enough: someone else may have let them in. Only the phone that sent it knows its event, so any other ends it,
+        /// and they stay what the room says they are.
+        func keepRole(_ adding: GroupRoleAdding, _ handle: String, sentNow: Bool = false) async throws {
             guard adding.isInvitation, case .role(let id) = adding.joinAs, group.roles.assigned[handle] != id else { return }
-            try await rooms.post(GroupPost.roleAssigned(id, to: handle).encoded(), to: group.room)
+            let sent = Self.sentStep + handle + " "
+            var isTheirs = sentNow
+            if !sentNow, let event = try await rooms.lastMembershipEvent(of: handle, in: group.room) {
+                isTheirs = owedRoleSteps[group.room]?.contains(sent + event) == true
+            }
+            if isTheirs {
+                try await rooms.post(GroupPost.roleAssigned(id, to: handle).encoded(), to: group.room)
+            } else { try await finish(handle) }
+            for step in owedRoleSteps[group.room] ?? [] where step.hasPrefix(sent) { paid(step, in: group.room) }
         }
         let power = try await rooms.power(of: group.room)
         let here = Set(power.members.map { $0.username.lowercased() })
@@ -749,7 +771,10 @@ extension GroupsModel {
             do {
                 try await rooms.inviteOnly(handle, to: group.room)
                 recordInviteTimestamp(handle, in: group.room, at: .now)
-                try await keepRole(adding, handle)
+                if case .role = adding.joinAs, let event = try? await rooms.lastMembershipEvent(of: handle, in: group.room) {
+                    owe(Self.sentStep + handle + " " + event, in: group.room)
+                }
+                try await keepRole(adding, handle, sentNow: true)
             } catch {
                 guard try await !rooms.freshMembers(of: group.room).contains(where: { $0.username.lowercased() == handle }) else { continue }
                 triedRoleInvites[group.room + handle] = .now
@@ -763,7 +788,7 @@ extension GroupsModel {
 
     // Some steps leave nothing in the room to compare with, so they're written down first and crossed off once
     // they've gone through, on this device, across launches.
-    private static let rotateStep = "rotate ", tellStep = "tell ", groupStep = "group"
+    private static let rotateStep = "rotate ", tellStep = "tell ", sentStep = "sent ", groupStep = "group"
 
     private func owe(_ step: String, in group: String) {
         guard owedRoleSteps[group]?.contains(step) != true else { return }

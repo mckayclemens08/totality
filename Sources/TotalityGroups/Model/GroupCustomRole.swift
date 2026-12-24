@@ -249,16 +249,12 @@ public struct GroupRoles: Codable, Hashable, Sendable {
     /// The role in force for someone at `level` in the group room.
     public func role(of username: String, level: Int) -> GroupCustomRole? {
         guard (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(level) else { return nil }
-        return role(held(username.lowercased()))
+        return role(assigned[username.lowercased()])
     }
 
-    /// The role someone has, or gets with the invitation an admin's phone is sending. Only the first is theirs to
-    /// keep: the second ends with the invitation.
-    func held(_ handle: String) -> UUID? {
-        if let id = assigned[handle] { return id }
-        guard let adding = adding[handle], adding.isInvitation, case .role(let id) = adding.joinAs else { return nil }
-        return id
-    }
+    /// Whether someone has a role, or an invitation that's to give it is under way. That invitation gives nothing by
+    /// itself: see `adding`.
+    func isGiven(_ id: UUID, to handle: String) -> Bool { assigned[handle] == id || adding[handle]?.joinAs == .role(id) }
 
     /// Whether the group has, or once had, a role of its own. Nothing about roles is done in one that hasn't.
     public var everExisted: Bool { !list.isEmpty || !deleted.isEmpty }
@@ -293,7 +289,7 @@ public struct GroupRoles: Codable, Hashable, Sendable {
             roles.list[index].docExceptions = Self.moved(roles.list[index].docExceptions, to: rooms)
         }
         roles.assigned = Dictionary(uniqueKeysWithValues: people.compactMap { handle in
-            isLeaving(handle) ? nil : held(handle).map { (handle, $0) }
+            isLeaving(handle) ? nil : assigned[handle].map { (handle, $0) }
         })
         (roles.requests, roles.invited, roles.adding, roles.lowering, roles.removed) = ([], [], [:], [], [:])
         (roles.confirmed, roles.earlier) = ([:], [:])
@@ -327,7 +323,7 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         if removed[handle] != nil { return Standing(docDefault: .noAccess, isOut: true) }
         guard (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(Self.level(handle, in: levels)) else { return nil }
         if lowering.contains(handle) { return Standing(docDefault: .noAccess, isOut: true) }
-        return Standing(role: role(held(handle)), docDefault: docDefault, isOut: false)
+        return Standing(role: role(assigned[handle]), docDefault: docDefault, isOut: false)
     }
 
     private mutating func changed(_ handle: String, from old: Standing?, to new: Standing?, at date: Date) {
@@ -367,6 +363,10 @@ public struct GroupRoles: Codable, Hashable, Sendable {
                 revision += 1
                 changed(handle, from: Standing(docDefault: docDefault, isOut: false),
                         to: standing(handle, levels: new, docDefault: docDefault), at: date)
+            } else if before < GroupRole.member.rawValue, after >= GroupRole.member.rawValue {
+                // A role given to a Guest only starts now, so what was found right before doesn't cover it.
+                revision += 1
+                since[handle] = revision
             }
         }
     }
@@ -441,7 +441,7 @@ public struct GroupRoles: Codable, Hashable, Sendable {
             // Someone may have been given it a moment ago on another phone. They'd turn into a Member, with
             // more than was ever meant, so the role stays until everyone has another.
             guard manages, let id = post.roleID, role(id) != nil, !Set(assigned.keys).union(adding.keys).contains(where: {
-                held($0) == id && Self.level($0, in: levels) < GroupRole.manageLevel
+                isGiven(id, to: $0) && Self.level($0, in: levels) < GroupRole.manageLevel
             }) else { return false }
             list.removeAll { $0.id == id }
             versions[id] = nil
@@ -516,14 +516,9 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         return false
     }
 
-    /// The group level someone gets with an invitation that was asked for.
-    func level(joiningAs join: RoleJoin) -> Int {
-        switch join {
-        case .guest: GroupRole.guest.rawValue
-        case .member: GroupRole.member.rawValue
-        case .role(let id): role(id).map { $0.people == .neither ? $0.groupLevel : GroupRole.guest.rawValue } ?? GroupRole.guest.rawValue
-        }
-    }
+    /// The group level someone gets with an invitation that was asked for. One with a role comes in as a Guest: the
+    /// role's own level follows once `roleAssigned` says it's theirs, so it never counts as a Member without it.
+    func level(joiningAs join: RoleJoin) -> Int { join == .member ? GroupRole.member.rawValue : GroupRole.guest.rawValue }
 
     /// After a gap, a snapshot from an admin or the owner stands in for what couldn't be read. One without roles says
     /// the group has none, unless its sender didn't know, or something about roles was read here.

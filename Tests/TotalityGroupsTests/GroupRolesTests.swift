@@ -30,6 +30,7 @@ final class Crew {
     func fillPool() async {
         let owner = phone("mckay")
         await owner.poolTopUpTask?.value
+        await owner.docLevelsTask?.value
         if let group = owner.group(room), owner.poolDocs(of: group).count < 2 { _ = await owner.topUpDocPool(in: group) }
         await owner.poolTopUpTask?.value
     }
@@ -51,8 +52,10 @@ final class Crew {
     func open(_ name: String) async -> GroupsModel {
         let model = phone(name)
         await model.load()
+        await model.docLevelsTask?.value
         await model.settleRoles()
         await model.load()
+        await model.docLevelsTask?.value
         return model
     }
 
@@ -886,17 +889,86 @@ struct GroupRolesTests {
         crew.rooms.failInvite = [crew.room]
         await crew.open("dana")
         // The next phone still knows which role to send, and nobody has it yet.
-        #expect(try crew.group("dana").roles.held("jo") == editor.id)
+        #expect(try crew.group("dana").roles.isGiven(editor.id, to: "jo"))
+        #expect(try crew.group("dana").roles.role(of: "jo", level: 50) == nil)
         #expect(try crew.group("dana").roles.assigned["jo"] == nil)
         crew.rooms.failInvite = []
         // An admin says no instead, and later asks Jo in as a plain Member.
         let admin = crew.phone("dana")
         let request = try #require(try crew.group("dana").roles.invited.first)
         await admin.dismissInvite(request, in: try crew.group("dana"))
-        #expect(try crew.group("dana").roles.held("jo") == nil)
+        #expect(try !crew.group("dana").roles.isGiven(editor.id, to: "jo"))
         #expect(await admin.invite("jo", as: .member, to: try crew.group("dana")))
         #expect(try crew.member("jo", on: "dana").customRole == nil)
         #expect(crew.isIn("jo", try crew.channel("budget")))
+    }
+
+    // MARK: The third review
+
+    /// Sam asks Jo in as an Editor, and Dana's phone stops before the server has the invitation.
+    private func askedInAsEditor() async throws -> (crew: Crew, editor: GroupCustomRole) {
+        let crew = try await Crew()
+        await crew.everyoneUpdates()
+        let owner = crew.phone("mckay"), editor = try crew.editor()
+        #expect(await owner.saveRole(editor, in: try crew.group("mckay")))
+        let lead = GroupCustomRole(name: "Trail lead", people: .invite, joinAs: .role(editor.id))
+        #expect(await owner.saveRole(lead, in: try crew.group("mckay")))
+        #expect(await owner.give(.custom(lead.id), to: try crew.member("sam", on: "mckay"), in: try crew.group("mckay")))
+        #expect(await crew.open("sam").inviteWithRole("jo", to: try crew.group("sam")))
+        crew.rooms.failInvite = [crew.room]
+        await crew.open("dana")
+        crew.rooms.failInvite = []
+        return (crew, editor)
+    }
+
+    @Test func beingInTheGroupDoesntProveTheInvitation() async throws {
+        let (crew, _) = try await askedInAsEditor()
+        // Someone else's phone lets Jo in as a Guest.
+        crew.phone("mckay")
+        try await crew.rooms.invite("jo", level: 10, to: crew.room)
+        for name in ["dana", "mckay", "dana"] { await crew.open(name) }
+        #expect(try crew.group("dana").roles.assigned["jo"] == nil)
+        #expect(try crew.group("dana").roles.adding.isEmpty && crew.group("dana").roles.invited.isEmpty)
+        #expect(try crew.member("jo", on: "dana").role == .guest)
+        #expect(!crew.isIn("jo", try crew.channel("gear")))
+    }
+
+    @Test func anInvitationWithARoleGivesTheRoleAndNothingBefore() async throws {
+        let (crew, editor) = try await askedInAsEditor()
+        await crew.open("mckay")
+        #expect(crew.rooms.sentInvites.contains { $0.who == "jo" && $0.room == crew.room })
+        #expect(try crew.member("jo", on: "mckay").customRole?.id == editor.id)
+        #expect(crew.rooms.rooms[crew.room]?.levels["jo"] == editor.groupLevel)
+        #expect(crew.isIn("jo", try crew.channel("gear")) && !crew.isIn("jo", try crew.channel("budget")))
+    }
+
+    @Test func anAdminsRoleChangeWaitsForTheOwnerInDocs() async throws {
+        let crew = try await Crew()
+        await crew.everyoneUpdates()
+        let doc = try await crew.makeDoc()
+        let reader = GroupCustomRole(name: "Doc reader", docs: .view)
+        #expect(await crew.phone("mckay").saveRole(reader, in: try crew.group("mckay")))
+        let dana = await crew.open("dana"), before = crew.rooms.rooms[doc]?.levels["sam"]
+        _ = await dana.give(.custom(reader.id), to: try crew.member("sam", on: "dana"), in: try crew.group("dana"))
+        #expect(crew.rooms.rooms[doc]?.levels["sam"] == before)
+        guard case .waiting? = dana.roleWork[crew.room]?.phase else { Issue.record("Not waiting"); return }
+        await crew.open("mckay")
+        #expect(crew.rooms.rooms[doc]?.levels["sam"] == GroupDocAccess.view.powerLevel)
+    }
+
+    @Test func theOwnersPhoneRaisesPeopleToTheirCustomRoleAndNoFurther() async throws {
+        let crew = try await Crew()
+        await crew.everyoneUpdates()
+        let room = try await crew.makeDoc()
+        let commenter = GroupCustomRole(name: "Commenter", docs: .comment), owner = crew.phone("mckay")
+        #expect(await owner.saveRole(commenter, in: try crew.group("mckay")))
+        #expect(await owner.give(.custom(commenter.id), to: try crew.member("sam", on: "mckay"), in: try crew.group("mckay")))
+        // As an admin's phone leaves someone it lets in.
+        for name in ["sam", "leo"] { try await crew.rooms.setLevel(0, for: name, in: room) }
+        let doc = try #require(try crew.group("mckay").docs.first { $0.room == room })
+        #expect(await owner.raiseDocLevels(doc, in: try crew.group("mckay")))
+        #expect(crew.rooms.rooms[room]?.levels["sam"] == 25)
+        #expect(crew.rooms.rooms[room]?.levels["leo"] == 50)
     }
 
     @Test func rolesFromACutOffHistoryWaitForASnapshot() async throws {
