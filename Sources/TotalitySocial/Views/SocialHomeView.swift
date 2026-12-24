@@ -366,6 +366,7 @@ public struct SocialHomeView: View {
             }
             .padding(.vertical, Space.s2)
         }
+        .scrollClipDisabled()
     }
 }
 

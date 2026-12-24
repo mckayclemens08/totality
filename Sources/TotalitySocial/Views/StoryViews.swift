@@ -134,6 +134,7 @@ struct StoryRowView: View {
             // The names sit under circles of one size.
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
+        .scrollClipDisabled()
     }
 }
 

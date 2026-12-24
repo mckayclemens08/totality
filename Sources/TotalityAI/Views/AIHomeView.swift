@@ -302,6 +302,7 @@ public struct AIHomeView: View {
             }
             .padding(.vertical, Space.s1)
         }
+        .scrollClipDisabled()
     }
 
     private static func quickPrompts(for module: ModuleID) -> [String] {

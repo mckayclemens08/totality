@@ -156,8 +156,9 @@ struct LabelPills: View {
                     FilterPill(label, isSelected: selection == label) { withMotion(Motion.snappy) { selection = label } }
                 }
             }
-            .padding(Space.s2)
+            .padding(.vertical, Space.s2)
         }
+        .scrollClipDisabled()
     }
 }
 

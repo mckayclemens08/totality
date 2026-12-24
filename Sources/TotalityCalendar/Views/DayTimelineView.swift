@@ -328,8 +328,9 @@ private struct UnplannedTray: View {
                         .accessibilityHint("Drag onto an hour to give it that time")
                     }
                 }
-                .padding(Space.s2)
+                .padding(.vertical, Space.s2)
             }
+            .scrollClipDisabled()
         }
         .padding(.horizontal, Space.s4)
         .padding(.bottom, Space.s2)

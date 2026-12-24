@@ -56,6 +56,8 @@ public struct GroupDocCommentsSection: View {
                         Task { if await onPost(text) { draft = "" } }
                     }
                     .disabled(isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    // Level with the box while it's one line, and with its last line after that.
+                    .frame(minHeight: Space.s7)
                 }
             }
         }
