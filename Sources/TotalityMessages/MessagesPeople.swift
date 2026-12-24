@@ -160,13 +160,15 @@ public final class MessagesPeople {
 }
 
 extension MessagesPeople: PeopleFaces {
+    nonisolated static func matrixID(of username: String) -> String { "@\(username.lowercased()):\(MailDomain.name)" }
+
     public func photo(of username: String) -> Data? { entries[username.lowercased()]?.profile?.photo }
 
-    public func shownName(of username: String) -> String { name(ofMatrixID: "@\(username.lowercased()):\(MailDomain.name)") }
+    public func shownName(of username: String) -> String { name(ofMatrixID: Self.matrixID(of: username)) }
 
     /// A page of members asks one by one as they appear, so what's asked for together goes in one request.
     public func want(_ username: String) {
-        wanted.insert("@\(username.lowercased()):\(MailDomain.name)")
+        wanted.insert(Self.matrixID(of: username))
         guard gathering == nil else { return }
         gathering = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(50))

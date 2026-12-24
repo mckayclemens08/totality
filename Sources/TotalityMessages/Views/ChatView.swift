@@ -979,7 +979,8 @@ struct ChatView: View {
 
     @ViewBuilder private var composerControls: some View {
         if writing {
-            let commands = model.isManaged ? ComposerSlashCommand.suggestions(for: model.draft) : []
+            let offered = messages.groupCommands?(model.chatID) ?? []
+            let commands = model.isManaged ? ComposerSlashCommand.suggestions(for: model.draft).filter(offered.contains) : []
             if !commands.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {
@@ -987,7 +988,10 @@ struct ChatView: View {
                             HeaderPill(command.rawValue) { openCommand(command, words: "") }
                         }
                     }
+                    .padding(.horizontal, Space.s4)
                 }
+                .scrollClipDisabled()
+                .padding(.top, Space.s2)
             }
         }
         ComposerStrip(model: model, busy: composerBusy)
@@ -1900,7 +1904,7 @@ struct ShownPerson: Identifiable, Equatable {
 }
 
 /// Someone's public profile over a chat, fetched if it isn't saved or is more than a day old.
-struct PersonSheet: View {
+public struct PersonSheet: View {
     let matrixID: String
     let people: MessagesPeople
     /// Nil in the chat with this person, where there's nowhere further to go.
@@ -1909,7 +1913,18 @@ struct PersonSheet: View {
     @State private var addingContact: ContactSeed?
     @Environment(\.contactEditor) private var contactEditor
 
-    var body: some View {
+    init(matrixID: String, people: MessagesPeople, onMessage: (() -> Void)?) {
+        self.matrixID = matrixID
+        self.people = people
+        self.onMessage = onMessage
+    }
+
+    /// The same card for someone met anywhere else in the app.
+    public init(username: String, people: MessagesPeople, onMessage: (() -> Void)?) {
+        self.init(matrixID: MessagesPeople.matrixID(of: username), people: people, onMessage: onMessage)
+    }
+
+    public var body: some View {
         let username = MessagesPeople.handle(of: matrixID) ?? MessagesUsername.display(matrixID)
         let phase = people.phase(of: username)
         return ScrollView {

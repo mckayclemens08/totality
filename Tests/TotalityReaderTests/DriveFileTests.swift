@@ -265,3 +265,56 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
         await #expect(throws: ReaderError.notFound) { try await vault.body(of: item.id) }
     }
 }
+
+/// Anything in the Library can go to a group, a chat or Mail, linked Drive folders included.
+@MainActor @Suite struct DriveSharingTests {
+    private func library() async throws -> (module: ReaderModule, fake: FakeDrive, drive: GoogleDrive, vault: ReaderVault) {
+        let fake = FakeDrive()
+        fake.children["1deeper"] = [driveFile("1lab", "Lab report.pdf", mime: "application/pdf", size: 14)]
+        fake.contents["1lab"] = Data("%PDF-1.7 beets".utf8)
+        let setup = try await openedFolder(fake)
+        fake.children["1notes"]?.append(["id": "1deeper", "name": "Biology", "mimeType": DriveEntry.folderMime])
+        try await setup.drive.refresh("1notes", account: driveOwner)
+        let vault = try newVault()
+        return (ReaderModule(vault: vault, drive: DriveModel(drive: setup.drive, vault: vault)), fake, setup.drive, vault)
+    }
+
+    @Test func theTopLevelMixesFoldersAndALinkedOneOpens() async throws {
+        let (module, _, _, vault) = try await library()
+        _ = try await vault.createFolder(title: "Trips", in: nil)
+        _ = try await vault.createNote(title: "Packing list", body: "Rope.")
+        let top = try await module.page(in: nil)
+        #expect(top.folders.map(\.title) == ["School notes", "Trips"])
+        #expect(top.files.map(\.ref.preview.title) == ["Packing list"])
+        let notes = try await module.page(in: top.folders[0])
+        // The form is left out: the Reader can't open one, and Google has no file of it.
+        #expect(notes.files.map(\.filename) == ["Essay.md", "Lecture notes.pdf", "Scans.pdf"])
+        #expect(notes.folders.map(\.title) == ["Biology"])
+        // A folder never opened before is read from Google.
+        #expect(try await module.page(in: notes.folders[0]).files.map(\.filename) == ["Lab report.pdf"])
+    }
+
+    @Test func aDriveFileGoesWholeAndAGoogleDocAsAPDF() async throws {
+        let (module, fake, _, _) = try await library()
+        let files = try await module.mailAttachments()
+        let written = try #require(files.first { $0.filename == "Essay.md" })
+        let copy = try await module.copy(written)
+        defer { ReaderCopies.remove(copy) }
+        #expect(copy.lastPathComponent == "Essay.md" && (try Data(contentsOf: copy)) == essay)
+        #expect(try await module.mailAttachment(written, maxBytes: 10_000) == essay)
+        await #expect(throws: ReaderAttachmentError.tooLarge) { try await module.mailAttachment(written, maxBytes: 5) }
+        let doc = try #require(files.first { $0.filename == "Lecture notes.pdf" })
+        #expect(doc.mimeType == "application/pdf")
+        _ = try await module.mailAttachment(doc, maxBytes: 10_000)
+        #expect(fake.downloads.last?.queryItems?.contains(URLQueryItem(name: "mimeType", value: "application/pdf")) == true)
+    }
+
+    @Test func searchReachesAFolderNeverOpenedAndAnUnlinkedFileIsGone() async throws {
+        let (module, _, drive, _) = try await library()
+        #expect(try await module.mailAttachments().contains { $0.filename == "Lab report.pdf" } == false)
+        let found = try #require(try await module.find("beets").first)
+        #expect(found.filename == "Lab report.pdf")
+        try await drive.unlink(try #require(try await drive.links().first))
+        await #expect(throws: ReaderAttachmentError.missing) { try await module.mailAttachment(found, maxBytes: 10_000) }
+    }
+}

@@ -258,7 +258,7 @@ struct DatabaseViewSettings: View {
                             }
                         }
                     }
-                    section("Sort by") {
+                    section("Sort") {
                         picker("Sort by", selection: Binding { view.sort?.property } set: { id in
                             view.sort = id.map { DBSort(property: $0, ascending: view.sort?.ascending ?? true) }
                         }, none: "Order added")
@@ -268,7 +268,7 @@ struct DatabaseViewSettings: View {
                             }
                         }
                     }
-                    section("Group by") {
+                    section("Group") {
                         picker("Group by", selection: $view.groupBy, none: "No grouping",
                                only: [.select, .person, .checkbox, .text])
                         if view.groupBy != nil {
@@ -290,7 +290,7 @@ struct DatabaseViewSettings: View {
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title).font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color)
+            SectionLabel(title)
             VStack(alignment: .leading, spacing: Space.s3) { content() }
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)

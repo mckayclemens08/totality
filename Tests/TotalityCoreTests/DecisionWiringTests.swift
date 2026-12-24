@@ -41,7 +41,7 @@ struct DecisionWiringTests {
         #expect(chat.contains("openCommand(command, words:"))
         #expect(chat.contains("openCommand(slash, words:"))
         let root = try source("App/Totality/RootView.swift")
-        for route in ["eventDraft = (group.room, words)", "documentDraft = (group.room, words)",
+        for route in ["startEvent(titled: words, in: group)", "documentDraft = (group.room, words)",
                       "NewTaskRequest(title: words)", "askGroupSources(group: group.room, question: words)"] {
             #expect(root.contains(route))
         }

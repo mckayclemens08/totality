@@ -1162,6 +1162,22 @@ public final class GroupsModel {
         _ = await addChannel("calendar", kind: .calendar, to: group)
     }
 
+    /// Whether "/event" can open here: there's a calendar, or this person can set one up.
+    public func canAddEvent(in group: Group) -> Bool {
+        guard let role = ownRole(in: group), role >= .member else { return false }
+        return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
+    }
+
+    /// Opens the event editor, setting the group's calendar up first if it has none.
+    public func startEvent(titled title: String, in shown: Group) async {
+        if !shown.channels.contains(where: { $0.kind == .calendar }) { await setUpCalendar(in: shown) }
+        guard let group = group(shown.room), group.channels.contains(where: { $0.kind == .calendar }) else {
+            if notice == nil { notice = "The calendar couldn’t be set up. Try again." }
+            return
+        }
+        eventDraft = (group.room, title)
+    }
+
     public func setUpWiki(in shown: Group) async {
         for kind in [ChannelKind.wiki, .adminWiki] {
             guard !isWorking, let group = await current(shown), !group.listingIncomplete,

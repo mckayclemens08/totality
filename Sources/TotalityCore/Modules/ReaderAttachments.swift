@@ -26,12 +26,52 @@ public struct ReaderAttachment: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A folder of the Reader's library, linked Google Drive ones included.
+public struct ReaderPlace: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let detail: String?
+    /// Where it is, when that isn't the library itself. Only the Reader reads it.
+    public let origin: String?
+
+    public init(id: UUID, title: String, detail: String? = nil, origin: String? = nil) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.origin = origin
+    }
+}
+
+/// One level of the library.
+public struct ReaderPage: Equatable, Sendable {
+    public let folders: [ReaderPlace]
+    public let files: [ReaderAttachment]
+
+    public init(folders: [ReaderPlace] = [], files: [ReaderAttachment] = []) {
+        self.folders = folders
+        self.files = files
+    }
+}
+
 public protocol ReaderAttachmentSource: ContentHandler {
+    /// Everything that can go somewhere, whatever folder it's in.
     func mailAttachments() async throws -> [ReaderAttachment]
+    /// What's in a folder, or at the top of the library.
+    func page(in folder: ReaderPlace?) async throws -> ReaderPage
+    /// Everything a search finds, whatever folder it's in.
+    func find(_ query: String) async throws -> [ReaderAttachment]
     func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data
     /// Writes a plain copy into `ReaderCopies`, a piece at a time, so a big book never fills the memory.
     /// Whoever asked removes it.
     func copy(_ item: ReaderAttachment) async throws -> URL
+}
+
+extension ReaderAttachmentSource {
+    public func page(in folder: ReaderPlace?) async throws -> ReaderPage { ReaderPage(files: try await mailAttachments()) }
+
+    public func find(_ query: String) async throws -> [ReaderAttachment] {
+        try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) }
+    }
 }
 
 /// Plain copies on their way somewhere, such as a group's Docs, which seals its own. Gone once they're there.

@@ -328,7 +328,7 @@ enum ContentSetup {
         let news = NewsModel(library: NewsLibrary(store: stores.news, rootKey: rootKey))
         let healthVault = HealthVault(store: stores.health, rootKey: rootKey)
         let registry = try ModuleRegistry(handlers: [
-            ReaderModule(vault: readerVault, refresh: { await refresh(.reader) }),
+            ReaderModule(vault: readerVault, drive: reader.drive, refresh: { await refresh(.reader) }),
             CalendarModule(
                 vault: calendarVault, devices: devices, google: google, hidden: { [suite = defaultsName()] in CalendarModel.hiddenCalendars(in: UserDefaults(suiteName: suite) ?? .standard) },
                 refresh: { await refresh(.calendar) }

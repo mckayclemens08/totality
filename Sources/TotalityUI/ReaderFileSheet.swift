@@ -1,7 +1,8 @@
 import SwiftUI
 import TotalityCore
 
-/// Choosing something from the Reader, the same way in Mail, Messages and a group's Docs.
+/// Choosing something from the Reader, the same way in Mail, Messages and a group's Docs. It's laid out as the
+/// Library is, folders and linked Google Drive ones included, and a search covers all of it.
 public struct ReaderFileSheet: View {
     private let title: String
     private let action: String
@@ -10,11 +11,8 @@ public struct ReaderFileSheet: View {
     private let fits: @MainActor (ReaderAttachment) -> Bool
     private let onPick: @MainActor (ReaderAttachment) async throws -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var items: [ReaderAttachment]?
     @State private var query = ""
-    @State private var selection: ReaderAttachment?
-    @State private var loadError = false
-    @State private var problem: String?
+    @State private var picking = ReaderPicking()
     @State private var retry = 0
 
     /// `onPick` does the work, and the sheet closes once it's done. What it throws is said here.
@@ -34,104 +32,185 @@ public struct ReaderFileSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
+                VStack(alignment: .leading, spacing: Space.s4) {
                     SearchBox("Search docs and files", text: $query)
-                    if let problem { StateBanner(problem, systemImage: "exclamationmark.triangle") }
-                    results
+                    level(nil, query: query)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
             .sheetHeader(title, close: "Cancel", onClose: {
-                selection = nil
+                picking.chosen = nil
                 dismiss()
             })
+            .navigationDestination(for: ReaderPlace.self) { place in
+                ScrollView { level(place, query: "").padding(Space.s4) }
+                    .background(Backdrop())
+                    .pushedHeader(place.title)
+            }
         }
         .tint(Theme.current.accent.color)
-        .interactiveDismissDisabled(selection != nil)
-        .task(id: retry) { await load() }
-        .task(id: selection) {
-            guard let selection else { return }
+        .interactiveDismissDisabled(picking.chosen != nil)
+        .task(id: picking.chosen) {
+            guard let chosen = picking.chosen else { return }
             do {
-                try await onPick(selection)
+                try await onPick(chosen)
                 guard !Task.isCancelled else { return }
                 dismiss()
             } catch is CancellationError {
                 return
             } catch ReaderAttachmentError.missing {
-                items?.removeAll { $0.id == selection.id }
-                problem = "The original is gone."
+                picking.problem = "The original is gone."
+                retry += 1
             } catch ReaderAttachmentError.changed {
-                problem = "The original changed. Choose it again."
-                items = nil
+                picking.problem = "The original changed. Choose it again."
                 retry += 1
             } catch ReaderAttachmentError.tooLarge {
-                problem = tooLarge + "."
+                picking.problem = tooLarge + "."
             } catch {
-                problem = "This item couldn’t be added. Try again."
+                picking.problem = "This item couldn’t be added. Try again."
             }
-            self.selection = nil
+            picking.chosen = nil
         }
     }
 
-    @ViewBuilder private var results: some View {
-        if loadError {
-            EmptyCard("The Reader couldn’t be opened", systemImage: "book") {
-                HeaderPill("Try again", isProminent: true) { retry += 1 }
-            }
-        } else if let items {
-            let matches = items.filter { query.isEmpty || $0.ref.preview.title.localizedCaseInsensitiveContains(query) }
-            if let first = matches.first {
-                LazyVStack(spacing: 0) {
-                    ForEach(matches) { item in
-                        if item.id != first.id { Divider().padding(.horizontal, Space.s3) }
-                        row(item)
-                    }
+    private func level(_ place: ReaderPlace?, query: String) -> some View {
+        ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry)
+    }
+}
+
+/// What's been chosen, shared by every folder that's open.
+@MainActor @Observable private final class ReaderPicking {
+    var chosen: ReaderAttachment?
+    var problem: String?
+}
+
+/// One folder of the Library, or what a search found.
+private struct ReaderFileLevel: View {
+    let place: ReaderPlace?
+    let query: String
+    let action: String
+    let source: (any ReaderAttachmentSource)?
+    let tooLarge: String
+    let fits: @MainActor (ReaderAttachment) -> Bool
+    let picking: ReaderPicking
+    let retry: Int
+    @State private var page: ReaderPage?
+    @State private var found: ReaderPage?
+    @State private var loadError = false
+    @State private var tries = 0
+
+    private struct Load: Equatable {
+        let query: String
+        let retry: Int
+        let tries: Int
+    }
+
+    private var words: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            if let problem = picking.problem { StateBanner(problem, systemImage: "exclamationmark.triangle") }
+            let shown = words.isEmpty ? page : found
+            if loadError {
+                EmptyCard(place == nil ? "The Reader couldn’t be opened" : "This folder couldn’t be opened", systemImage: place == nil ? "book" : "folder") {
+                    HeaderPill("Try again", isProminent: true) { tries += 1 }
                 }
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+            } else if let shown {
+                if shown.folders.isEmpty, shown.files.isEmpty {
+                    EmptyCard(!words.isEmpty ? "No matches" : place == nil ? "Your library is empty" : "Nothing in this folder",
+                              systemImage: !words.isEmpty ? "magnifyingglass" : place == nil ? "book" : "folder")
+                } else {
+                    list(shown)
+                }
             } else {
-                EmptyCard(query.isEmpty ? "Your library is empty" : "No matches", systemImage: query.isEmpty ? "book" : "magnifyingglass")
+                LoadingCard(place?.title ?? "Reader", status: words.isEmpty ? "Opening" : "Searching")
             }
-        } else {
-            LoadingCard("Reader", status: "Opening your library")
         }
+        .task(id: Load(query: words, retry: retry, tries: tries)) { await load() }
     }
 
-    private func row(_ item: ReaderAttachment) -> some View {
-        let fits = fits(item)
-        let size = ByteCountFormatter.string(fromByteCount: Int64(item.byteCount), countStyle: .file)
-        return HStack(spacing: Space.s3) {
-            Image(systemName: item.makesPDF ? "doc.text" : "book.closed")
+    private func list(_ page: ReaderPage) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(page.folders) { folder in
+                if folder.id != page.folders.first?.id { Divider().padding(.horizontal, Space.s4) }
+                NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder") { chevron } }
+                    .buttonStyle(SoftPress())
+                    .disabled(picking.chosen != nil)
+            }
+            ForEach(page.files) { file in
+                if file.id != page.files.first?.id || !page.folders.isEmpty { Divider().padding(.horizontal, Space.s4) }
+                row(file.ref.preview.title, detail(of: file), icon: icon(for: file)) { button(for: file) }
+            }
+        }
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textTertiary.color)
+            .accessibilityHidden(true)
+    }
+
+    private func row(_ title: String, _ detail: String?, icon: String, @ViewBuilder trailing: () -> some View) -> some View {
+        HStack(spacing: Space.s3) {
+            Image(systemName: icon)
                 .font(Typeface.headline)
+                .fixedIcon()
+                .frame(width: Space.s5)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(item.ref.preview.title).font(Typeface.callout)
-                Text(fits ? "\(item.detail) · \(size)" : "\(size) · \(tooLarge)")
-                    .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                Text(title).font(Typeface.callout).lineLimit(2).multilineTextAlignment(.leading)
+                if let detail { Text(detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color) }
             }
             Spacer(minLength: 0)
-            if selection == item {
-                ProgressView().accessibilityLabel("Adding")
-            } else if fits {
-                HeaderPill(action, isProminent: true) {
-                    problem = nil
-                    selection = item
-                }
-                .disabled(selection != nil)
-                .accessibilityLabel("\(action) \(item.ref.preview.title)")
-            }
+            trailing()
         }
         .foregroundStyle(Theme.current.textPrimary.color)
-        .padding(Space.s3)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private func button(for file: ReaderAttachment) -> some View {
+        if picking.chosen == file {
+            ProgressView().accessibilityLabel("Adding")
+        } else if fits(file) {
+            HeaderPill(action, isProminent: true) {
+                picking.problem = nil
+                picking.chosen = file
+            }
+            .disabled(picking.chosen != nil)
+            .accessibilityLabel("\(action) \(file.ref.preview.title)")
+        }
+    }
+
+    /// Google's own formats have no size until they're made into a PDF.
+    private func detail(of file: ReaderAttachment) -> String {
+        let size = file.byteCount > 0 ? ByteCountFormatter.string(fromByteCount: Int64(file.byteCount), countStyle: .file) : nil
+        return [file.detail, size, fits(file) ? nil : tooLarge].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func icon(for file: ReaderAttachment) -> String {
+        if file.mimeType.hasPrefix("image/") { return "photo" }
+        return !file.makesPDF && ["application/pdf", "application/epub+zip"].contains(file.mimeType) ? "book.closed" : "doc.text"
     }
 
     private func load() async {
         loadError = false
         do {
-            guard let source else { throw CancellationError() }
-            let found = try await source.mailAttachments()
-            guard !Task.isCancelled else { return }
-            items = found
+            guard let source else { throw ReaderAttachmentError.missing }
+            if words.isEmpty {
+                found = nil
+                page = try await source.page(in: place)
+            } else {
+                found = nil
+                try await Task.sleep(for: Motion.askingPause)
+                let files = try await source.find(words)
+                try Task.checkCancellation()
+                found = ReaderPage(files: files)
+            }
         } catch {
             if !Task.isCancelled { loadError = true }
         }

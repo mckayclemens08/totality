@@ -263,6 +263,8 @@ struct DatabaseDocView: View {
                     HeaderPill("Group", systemImage: "square.grid.3x1.below.line.grid.1x2", isProminent: current.groupBy != nil) { showingSettings = true }
                 }
             }
+            // The row runs on to the screen's edge, shadows and all.
+            .scrollClipDisabled()
             FilterPills(DBView.Layout.allCases, selection: $current.layout, title: \.name)
         }
     }

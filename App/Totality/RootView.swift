@@ -348,7 +348,7 @@ struct RootView: View {
             .environment(\.openMention, mentionOpener)
             .environment(\.peopleFaces, messages.people)
             .environment(\.personCard, account.map { account in
-                { username, onClose in AnyView(OtherProfileView(model: account, username: username, onDone: onClose)) }
+                { username, onClose in personCard(username, account: account, onClose: onClose) }
             })
             .environment(\.mentionSharing, mentionSharing)
             // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
@@ -1345,7 +1345,7 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { isTop ? linkedProfile : nil }, set: { linkedProfile = $0 })) { linked in
                 if let account {
-                    OtherProfileView(model: account, username: linked.username) { linkedProfile = nil }
+                    personCard(linked.username, account: account) { linkedProfile = nil }
                         .environment(\.openURL, socialLinkAction)
                 } else {
                     ModuleMessage(
@@ -1859,6 +1859,19 @@ struct RootView: View {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
             }
+            messages.groupCommands = { [weak groupModel] channel in
+                guard let groupModel, groups === groupModel,
+                      let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
+                      let role = groupModel.ownRole(in: group), role >= .member else { return [] }
+                return ComposerSlashCommand.allCases.filter { command in
+                    switch command {
+                    case .task: tasks != nil
+                    case .event: groupModel.canAddEvent(in: group)
+                    case .doc: groupModel.canCreateDocs(in: group)
+                    case .ask: groupModel.canAsk(in: group)
+                    }
+                }
+            }
             messages.openGroupCommand = { [weak groupModel] channel, command, words in
                 guard let groupModel, groups === groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
@@ -1869,8 +1882,8 @@ struct RootView: View {
                     newTaskRequest = NewTaskRequest(title: words)
                     return true
                 case .event:
-                    guard groupModel.channels(of: group).contains(where: { $0.kind == .calendar }) else { return false }
-                    groupModel.eventDraft = (group.room, words)
+                    guard groupModel.canAddEvent(in: group) else { return false }
+                    Task { await groupModel.startEvent(titled: words, in: group) }
                 case .doc:
                     guard groupModel.canCreateDocs(in: group) else { return false }
                     groupModel.documentDraft = (group.room, words)
@@ -2253,6 +2266,7 @@ struct RootView: View {
         photosTurn += 1
         photos = PhotosModel(library: nil)
         messages.openGroupCommand = nil
+        messages.groupCommands = nil
         let previousGroups = groups
         groups = nil
         homeGroup = nil
@@ -2433,6 +2447,7 @@ struct RootView: View {
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil
+        messages.groupCommands = nil
         let previousGroups = groups
             groups = nil
             homeGroup = nil
@@ -3271,6 +3286,18 @@ struct RootView: View {
         return SessionPhotoCopySaver(photos: destination, isCurrent: {
             contentSession == session && photos === destination
         })
+    }
+
+    /// One card for a person, wherever they're met: the one Messages shows. Signed out, it says to sign in.
+    private func personCard(_ username: String, account: AccountModel, onClose: @escaping () -> Void) -> AnyView {
+        guard contentSession != nil else {
+            return AnyView(OtherProfileView(model: account, username: username, onDone: onClose))
+        }
+        let own = username.lowercased() == followedUsername?.lowercased()
+        return AnyView(PersonSheet(username: username, people: messages.people, onMessage: own ? nil : {
+            onClose()
+            startLinkedChat(username) { problem in if let problem { reminderProblem = problem } }
+        }))
     }
 
     private func startLinkedChat(_ name: String, feedback: @escaping @MainActor (String?) -> Void) {

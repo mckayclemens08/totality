@@ -436,10 +436,14 @@ struct GroupAskReview: Identifiable {
 }
 
 extension GroupsModel {
+    /// Whether Ask Totality is on in this group and can answer here.
+    public func canAsk(in group: Group) -> Bool {
+        !closed && !stale.contains(group.room) && agentsAvailable(in: group) && askOn.contains(group.room) && showAskReview != nil
+    }
+
     private func reviewGroup(_ name: String) -> Group? {
         let matches = groups.filter { $0.room == name || $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
-        guard !closed, matches.count == 1, let group = matches.first, !stale.contains(group.room), agentsAvailable(in: group),
-              askOn.contains(group.room), showAskReview != nil, askReview == nil else { return nil }
+        guard matches.count == 1, let group = matches.first, canAsk(in: group), askReview == nil else { return nil }
         return group
     }
 
