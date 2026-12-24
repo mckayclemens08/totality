@@ -300,7 +300,8 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
         let written = try #require(files.first { $0.filename == "Essay.md" })
         let copy = try await module.copy(written)
         defer { ReaderCopies.remove(copy) }
-        #expect(copy.lastPathComponent == "Essay.md" && (try Data(contentsOf: copy)) == essay)
+        #expect(copy.lastPathComponent == "Essay.md")
+        #expect(try Data(contentsOf: copy) == essay)
         #expect(try await module.mailAttachment(written, maxBytes: 10_000) == essay)
         await #expect(throws: ReaderAttachmentError.tooLarge) { try await module.mailAttachment(written, maxBytes: 5) }
         let doc = try #require(files.first { $0.filename == "Lecture notes.pdf" })
