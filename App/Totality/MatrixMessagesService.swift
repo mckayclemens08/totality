@@ -64,57 +64,62 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         userID = try client.userId()
     }
 
-    private typealias Opening = (account: String, task: Task<MatrixMessagesService, any Error>)
-    /// Messages connecting, which a call that arrives meanwhile waits for.
-    @MainActor private static var opening: Opening?
-    /// Opened by a call before Messages was. Messages takes it over, so one store is never opened twice.
-    @MainActor private static var openedForCall: Opening?
+    private typealias Opening = (task: Task<MatrixMessagesService, any Error>, isForCall: Bool)
+    /// The one connection each account may have opening. Messages and a call both wait for it, so a store is never
+    /// opened twice. It stays here until it has finished, whoever is waiting.
+    @MainActor private static var opening: [String: Opening] = [:]
+    /// Opened by a call before Messages was, and kept alive until Messages takes it over.
+    @MainActor private static var openedForCall: MatrixMessagesService?
 
-    static func open(account: String, pass: @escaping @Sendable () async throws -> String) async throws -> MatrixMessagesService {
-        try await claimOrConnect(account: account, pass: pass)
+    @MainActor private static func start(
+        account: String, isForCall: Bool, pass: @escaping @Sendable () async throws -> String
+    ) -> Task<MatrixMessagesService, any Error> {
+        let task = Task { @MainActor in
+            defer { opening[account] = nil }
+            let service = try await connect(account: account, isForCall: isForCall, pass: pass)
+            if isForCall { openedForCall = service }
+            return service
+        }
+        opening[account] = (task, isForCall)
+        return task
     }
 
-    @MainActor private static func claimOrConnect(account: String, pass: @escaping @Sendable () async throws -> String) async throws -> MatrixMessagesService {
-        if let early = openedForCall, early.account == account {
-            openedForCall = nil
-            if let service = try? await early.task.value, latest === service {
-                // Paused if the call ended with Totality in the background.
-                await service.syncForCall()
-                return service
-            }
+    /// Messages' own connection. One a call is opening or has opened is taken over. If that one failed, perhaps
+    /// for want of a sign-in, this opens its own.
+    @MainActor static func open(account: String, pass: @escaping @Sendable () async throws -> String) async throws -> MatrixMessagesService {
+        while let running = opening[account] {
+            if let service = try? await running.task.value, latest === service { return await takeOver(service) }
         }
-        let task = Task { try await connect(account: account, pass: pass) }
-        opening = (account, task)
-        defer { if opening?.task == task { opening = nil } }
-        return try await task.value
+        if let early = openedForCall, early.account == account, latest === early { return await takeOver(early) }
+        return try await start(account: account, isForCall: false, pass: pass).value
+    }
+
+    @MainActor private static func takeOver(_ service: MatrixMessagesService) async -> MatrixMessagesService {
+        if openedForCall === service { openedForCall = nil }
+        // Paused if the call ended with Totality in the background.
+        await service.syncForCall()
+        return service
     }
 
     /// The connection for a call, which may be the first thing to need one: iOS starts Totality for it, perhaps
     /// with the phone locked, when Messages can't tell who is signed in. Only a store this phone already has and
     /// can read is opened. It never signs in and never starts a store afresh.
     @MainActor static func openForCall(account: String) async throws -> MatrixMessagesService {
+        if let running = opening[account] { return try await running.task.value }
         if let latest, latest.account == account { return latest }
-        if let opening, opening.account == account, let service = try? await opening.task.value { return service }
-        if let early = openedForCall, early.account == account { return try await early.task.value }
         let keys = KeychainKeyStore(service: "app.totality.messages", afterFirstUnlock: true)
         let secrets = MessagesSecrets(keys: keys, account: account)
         guard MessagesStorePaths.existing(account: account) != nil,
               try keys.load(secrets.storeKeyName) != nil, try keys.load(secrets.sessionName) != nil else { throw MessagesError.notSignedIn }
-        let task = Task { try await connect(account: account, isForCall: true) { throw MessagesError.notSignedIn } }
-        openedForCall = (account, task)
-        do {
-            return try await task.value
-        } catch {
-            if openedForCall?.task == task { openedForCall = nil }
-            throw error
-        }
+        return try await start(account: account, isForCall: true) { throw MessagesError.notSignedIn }.value
     }
 
     /// Signing out ends a connection only a call was using.
     @MainActor static func closeOpenedForCall() async {
+        for running in opening.values where running.isForCall { _ = try? await running.task.value }
         guard let early = openedForCall else { return }
         openedForCall = nil
-        if let service = try? await early.task.value { await service.stop() }
+        await early.stop()
     }
 
     /// Opens this account's stores, signs in with a fresh one-minute pass if there's no saved session,

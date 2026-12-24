@@ -31,13 +31,24 @@ final class CallRinger: NSObject {
     /// The switches changed during a call, and wait for it to end.
     private var changesWaiting = false
     private var isSignedOut = false
+    /// Started before the phone's first unlock, when whether calls ring here can't be read.
+    private var startedLocked = false
+    /// Each stands in for `provider` for one push that arrived with ringing off, only to report it and end it.
+    private var reporters: [UUID: CXProvider] = [:]
+    /// Tokens are given and taken back one at a time, so the push service hears it in order.
+    private var tokenWork: Task<Void, Never>?
 
-    private static let onKey = "calls.on", tokenKey = "calls.token", storeKey = "calls.store"
+    private static let onKey = "calls.on", storeKey = "calls.store"
 
-    /// The token as last given to the push service, so an old one can be taken back.
-    private var token: Data? {
-        get { UserDefaults.standard.data(forKey: Self.tokenKey) }
-        set { UserDefaults.standard.set(newValue, forKey: Self.tokenKey) }
+    /// Whether Apple allows CallKit here at all.
+    private static var isAllowed: Bool {
+        CallRules.allowsCallKit(storefront: UserDefaults.standard.string(forKey: storeKey), region: Locale.current.region?.identifier)
+    }
+
+    /// Whether calls ring here, as last decided with Totality open.
+    private var mayRing: Bool {
+        guard Self.isAllowed, !isSignedOut else { return false }
+        return UserDefaults.standard.object(forKey: Self.onKey) as? Bool ?? startedLocked
     }
 
     // MARK: On and off
@@ -47,11 +58,12 @@ final class CallRinger: NSObject {
     func launch() {
         CallSettings.shared.changed = { CallRinger.shared.settingsChanged() }
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
-        let on = UserDefaults.standard.object(forKey: Self.onKey) as? Bool
-        let mayRing = CallRules.allowsCallKit(
-            storefront: UserDefaults.standard.string(forKey: Self.storeKey), region: Locale.current.region?.identifier
-        )
-        if on == true || (on == nil && mayRing && !UIApplication.shared.isProtectedDataAvailable) { turnOn() }
+        startedLocked = UserDefaults.standard.object(forKey: Self.onKey) == nil && !UIApplication.shared.isProtectedDataAvailable
+        // Always there to report a push that was already on its way. Without a type it asks for none.
+        let registry = PKPushRegistry(queue: .main)
+        registry.delegate = self
+        self.registry = registry
+        if mayRing { turnOn() } else { registry.desiredPushTypes = [] }
     }
 
     /// Signed in with Totality open: rings if it may, and gives the push service this phone's call token again.
@@ -70,16 +82,19 @@ final class CallRinger: NSObject {
             return
         }
         changesWaiting = false
-        let allowed = CallRules.allowsCallKit(
-            storefront: UserDefaults.standard.string(forKey: Self.storeKey), region: Locale.current.region?.identifier
-        )
+        let allowed = Self.isAllowed
         CallSettings.shared.isAvailable = allowed
         if allowed, CallSettings.shared.ringsLikePhone, !isSignedOut {
             UserDefaults.standard.set(true, forKey: Self.onKey)
             turnOn()
             if let token = registry?.pushToken(for: .voIP) { register(token) }
         } else {
-            Task { await turnOff() }
+            Task {
+                await turnOff()
+                // One from an earlier time may still be waiting.
+                guard let account = await AccountSetup.accountID?() else { return }
+                await inOrder { await self.takeBackWaiting(for: account) }.value
+            }
         }
     }
 
@@ -98,11 +113,6 @@ final class CallRinger: NSObject {
             RTCAudioSession.sharedInstance().isAudioEnabled = false
             calls.useCallKit(true)
         }
-        if registry == nil {
-            let registry = PKPushRegistry(queue: .main)
-            registry.delegate = self
-            self.registry = registry
-        }
         registry?.desiredPushTypes = [.voIP]
     }
 
@@ -110,7 +120,7 @@ final class CallRinger: NSObject {
     /// The push service is also told here.
     private func turnOff() async {
         UserDefaults.standard.set(false, forKey: Self.onKey)
-        SharedContainer.ringsCalls = false
+        startedLocked = false
         registry?.desiredPushTypes = []
         if let provider {
             calls.useCallKit(false)
@@ -120,10 +130,7 @@ final class CallRinger: NSObject {
             answering.removeAll()
             RTCAudioSession.sharedInstance().useManualAudio = false
         }
-        if let old = token {
-            token = nil
-            await remove(old)
-        }
+        await takeBack()
     }
 
     /// Before signing out, while the sign-in still works.
@@ -139,22 +146,63 @@ final class CallRinger: NSObject {
 
     // MARK: The call token
 
-    private func register(_ new: Data) {
-        let old = token
-        token = new
-        Task {
-            if let old, old != new { await remove(old) }
-            guard let signIn = AccountSetup.searchToken, token == new else { return }
-            let isKept = (try? await PushClient(token: signIn).registerCalls(device: new, sandbox: PushClient.isSandbox)) != nil
-            // Turned off or signed out while that went.
-            guard token == new, !isSignedOut else { return await remove(new) }
-            if isKept { SharedContainer.ringsCalls = true }
+    private func inOrder(_ job: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let before = tokenWork
+        let work = Task {
+            await before?.value
+            await job()
         }
+        tokenWork = work
+        return work
     }
 
-    private func remove(_ old: Data) async {
-        guard let signIn = AccountSetup.searchToken else { return }
-        try? await PushClient(token: signIn).removeCalls(device: old)
+    private func register(_ new: Data) {
+        _ = inOrder { await self.give(new) }
+    }
+
+    /// Gives the push service this phone's call token for whoever is signed in, under an ID made for them here.
+    /// The ID is kept first, so no push can come back with one this phone doesn't know.
+    private func give(_ new: Data) async {
+        guard provider != nil, let signIn = AccountSetup.searchToken, let account = await AccountSetup.accountID?() else { return }
+        if let old = CallRegistration.current(), old.account != account || old.token != new { forget(old) }
+        let mine = CallRegistration.current() ?? CallRegistration(account: account, token: new)
+        guard provider != nil, !isSignedOut, (try? mine.save()) != nil else { return }
+        CallTokenRemovals.done(new, for: account)
+        await takeBackWaiting(for: account)
+        let isGiven = (try? await PushClient(token: signIn).registerCalls(
+            device: new, registration: mine.id, sandbox: PushClient.isSandbox
+        )) != nil
+        // Turned off, signed out or another account by now: what was given is taken back.
+        guard provider != nil, !isSignedOut, CallRegistration.current() == mine, await AccountSetup.accountID?() == account else {
+            if CallRegistration.current() == mine { forget(mine) } else { CallTokenRemovals.add(mine) }
+            await takeBackWaiting(for: account)
+            return
+        }
+        if isGiven { SharedContainer.ringsCalls = true }
+    }
+
+    /// From here a push for this registration never rings, whether or not the push service hears about it.
+    private func forget(_ old: CallRegistration) {
+        SharedContainer.ringsCalls = false
+        CallRegistration.clear()
+        CallTokenRemovals.add(old)
+    }
+
+    private func takeBack() async {
+        SharedContainer.ringsCalls = false
+        guard let old = CallRegistration.current() else { return }
+        forget(old)
+        await inOrder { await self.takeBackWaiting(for: old.account) }.value
+    }
+
+    /// Tells the push service to forget the tokens this account has waiting. What fails is tried again the next
+    /// time the account opens Totality.
+    private func takeBackWaiting(for account: String) async {
+        for old in CallTokenRemovals.due(for: account) {
+            guard let signIn = AccountSetup.searchToken, await AccountSetup.accountID?() == account,
+                  (try? await PushClient(token: signIn).removeCalls(device: old)) != nil else { return }
+            CallTokenRemovals.done(old, for: account)
+        }
     }
 
     // MARK: What VoiceCalls asks of iOS
@@ -300,10 +348,8 @@ extension CallRinger: @preconcurrency PKPushRegistryDelegate {
     }
 
     func pushRegistry(_ registry: PKPushRegistry, didInvalidatePushTokenFor type: PKPushType) {
-        guard type == .voIP, let old = token else { return }
-        token = nil
-        SharedContainer.ringsCalls = false
-        Task { await remove(old) }
+        guard type == .voIP else { return }
+        Task { await takeBack() }
     }
 
     func pushRegistry(
@@ -311,8 +357,19 @@ extension CallRinger: @preconcurrency PKPushRegistryDelegate {
         completion: @escaping () -> Void
     ) {
         // Whatever else is true, a call has to be reported, so this never returns early.
-        if provider == nil { turnOn() }
-        let plan = calls.plan(for: CallPush(payload.dictionaryPayload))
+        if provider == nil, mayRing { turnOn() }
+        let plan = calls.plan(for: CallPush(payload.dictionaryPayload), isOn: provider != nil)
+        let reporter: CXProvider
+        if let provider {
+            reporter = provider
+        } else {
+            // Ringing is off, and this doesn't turn it back on. The plan can only be to end this call.
+            let configuration = Self.configuration()
+            configuration.includesCallsInRecents = false
+            reporter = CXProvider(configuration: configuration)
+            reporter.setDelegate(self, queue: nil)
+            reporters[plan.report] = reporter
+        }
         let done = PushDone(run: completion)
         let update = Self.update(name: plan.caller?.name ?? CallRules.unknownCaller, person: plan.caller?.person)
         let id = plan.report
@@ -321,7 +378,7 @@ extension CallRinger: @preconcurrency PKPushRegistryDelegate {
             live.insert(id)
             calls.rang(push, caller: plan.caller)
         }
-        provider?.reportNewIncomingCall(with: id, update: update) { @Sendable error in
+        reporter.reportNewIncomingCall(with: id, update: update) { @Sendable error in
             let failure = error.map(CallReportFailure.init)
             Task { @MainActor in
                 CallRinger.shared.reported(plan, failure)
@@ -335,12 +392,14 @@ extension CallRinger: @preconcurrency PKPushRegistryDelegate {
         case .already: break
         case .ring: reported(plan.report, failure)
         case .end(let ending):
+            let reporter = reporters.removeValue(forKey: plan.report)
             if failure == nil {
-                provider?.reportCall(with: plan.report, endedAt: Date(), reason: ending.isMissed ? .unanswered : .failed)
+                (reporter ?? provider)?.reportCall(with: plan.report, endedAt: Date(), reason: ending.isMissed ? .unanswered : .failed)
             }
+            reporter?.invalidate()
             switch ending {
             case .tooLate(let push), .busy(let push): calls.missed(push, caller: plan.caller)
-            case .malformed, .signedOut, .blocked, .finished: break
+            case .malformed, .signedOut, .blocked, .finished, .off, .otherAccount: break
             }
         }
     }
@@ -350,13 +409,14 @@ private extension RingPlan.Ending {
     var isMissed: Bool {
         switch self {
         case .tooLate, .busy: true
-        case .malformed, .signedOut, .blocked, .finished: false
+        case .malformed, .signedOut, .blocked, .finished, .off, .otherAccount: false
         }
     }
 }
 
 extension CallRinger: @preconcurrency CXProviderDelegate {
     func providerDidReset(_ provider: CXProvider) {
+        guard provider === self.provider else { return }
         live.removeAll()
         answering.removeAll()
         guard let id = calls.call?.id else { return }
@@ -409,37 +469,16 @@ extension CallRinger: @preconcurrency CXProviderDelegate {
     }
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        guard provider === self.provider else { return }
         RTCAudioSession.sharedInstance().audioSessionDidActivate(audioSession)
         RTCAudioSession.sharedInstance().isAudioEnabled = true
     }
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        guard provider === self.provider else { return }
         RTCAudioSession.sharedInstance().isAudioEnabled = false
         RTCAudioSession.sharedInstance().audioSessionDidDeactivate(audioSession)
     }
-}
-
-/// Calls that ended before People could be opened, such as with the phone locked. They wait in this iPhone's
-/// Keychain, which can be written while it's locked, and move to People's sealed history when it opens.
-enum WaitingCalls {
-    private static func item(_ account: String) -> String { "waiting." + account }
-
-    static func add(_ record: CallRecord, account: String?) {
-        guard let account else { return }
-        let keys = CallerBook.keys
-        let kept = (try? keys.load(item(account))).flatMap { $0 }.flatMap { try? JSONDecoder().decode(CallHistory.self, from: $0) }
-        guard let data = try? JSONEncoder().encode(CallHistory(calls: [record] + (kept?.calls ?? []))) else { return }
-        try? keys.save(data, as: item(account))
-    }
-
-    static func take(account: String) -> [CallRecord] {
-        let keys = CallerBook.keys
-        guard let data = try? keys.load(item(account)), let kept = try? JSONDecoder().decode(CallHistory.self, from: data) else { return [] }
-        try? keys.delete(item(account))
-        return kept.calls
-    }
-
-    static func clear(account: String) { try? CallerBook.keys.delete(item(account)) }
 }
 
 /// Time iOS gives the app to finish something after it leaves the screen.

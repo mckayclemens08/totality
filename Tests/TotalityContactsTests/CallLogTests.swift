@@ -3,6 +3,20 @@ import Testing
 import TotalityCore
 @testable import TotalityContacts
 
+private final class WaitingKeys: KeyStore, @unchecked Sendable {
+    var items: [String: Data] = [:]
+    var isLocked = false
+    func load(_ name: String) throws -> Data? {
+        if isLocked { throw KeyStoreError.keyMissing }
+        return items[name]
+    }
+    func save(_ data: Data, as name: String) throws {
+        if isLocked { throw KeyStoreError.keyMissing }
+        items[name] = data
+    }
+    func delete(_ name: String) throws { items[name] = nil }
+}
+
 @Suite struct CallLogTests {
     private static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
@@ -61,6 +75,22 @@ import TotalityCore
         json["dropped"] = nil
         let opened = try JSONDecoder().decode(CallRecord.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(opened == kept && opened.dropped == nil)
+    }
+
+    /// A call leaves the waiting list only once the history has it, and each account has its own.
+    @Test func callsWaitUntilTheHistoryHasThem() {
+        let keys = WaitingKeys()
+        let first = call(.missed, hoursAgo: 2), second = call(.incoming, hoursAgo: 1, duration: 60)
+        #expect(WaitingCalls.add(first, account: "me", keys: keys) && WaitingCalls.add(second, account: "me", keys: keys))
+        WaitingCalls.add(second, account: "me", keys: keys)
+        #expect(WaitingCalls.all(account: "me", keys: keys) == [second, first])
+        #expect(WaitingCalls.all(account: "someone-else", keys: keys).isEmpty)
+        WaitingCalls.kept(second.id, account: "me", keys: keys)
+        #expect(WaitingCalls.all(account: "me", keys: keys) == [first])
+        WaitingCalls.kept(first.id, account: "me", keys: keys)
+        #expect(keys.items.isEmpty)
+        keys.isLocked = true
+        #expect(!WaitingCalls.add(first, account: "me", keys: keys))
     }
 
     @Test func mergingKeepsEveryCallOnce() {

@@ -42,9 +42,9 @@ public struct PushClient: Sendable {
     }
 
     /// This phone's call token, which only a voice call uses. The push service keeps it apart from the
-    /// ordinary one, under the same rules.
-    public func registerCalls(device: Data, sandbox: Bool) async throws {
-        try await post("push/voip", ["token": Self.hex(device), "sandbox": sandbox])
+    /// ordinary one, under the same rules, and sends `registration` back with each call.
+    public func registerCalls(device: Data, registration: UUID, sandbox: Bool) async throws {
+        try await post("push/voip", ["token": Self.hex(device), "registration": registration.uuidString.lowercased(), "sandbox": sandbox])
     }
 
     public func removeCalls(device: Data) async throws {

@@ -22,13 +22,15 @@ private final class CallKeys: KeyStore, @unchecked Sendable {
     private let dana = CallerBook.Caller(name: "Dana Whitfield", person: "@dana_whitfield:usetotality.com")
     private var book: CallerBook { CallerBook(account: "me", callers: [room: dana], blocked: ["!blocked:usetotality.com"]) }
 
-    private func push(_ id: UUID = UUID(), room: String? = nil, ago: TimeInterval = 1) -> CallPush {
-        CallPush(call: id, room: room ?? self.room, sentAt: now.addingTimeInterval(-ago))
+    private let registration = CallRegistration(account: "me", token: Data([1, 2, 3]))
+
+    private func push(_ id: UUID = UUID(), room: String? = nil, ago: TimeInterval = 1, registration: UUID? = nil) -> CallPush {
+        CallPush(call: id, room: room ?? self.room, sentAt: now.addingTimeInterval(-ago), registration: registration ?? self.registration.id)
     }
 
     private func plan(_ push: CallPush?, account: String? = "me", book: CallerBook.Reading? = nil, current: UUID? = nil,
-                      finished: Set<UUID> = []) -> RingPlan {
-        CallRules.plan(push, account: account, book: book ?? .book(self.book), current: current, finished: finished, now: now, spare: spare)
+                      finished: Set<UUID> = [], isOn: Bool = true, registration: CallRegistration.Reading? = nil) -> RingPlan {
+        CallRules.plan(push, isOn: isOn, account: account, registration: registration ?? .kept(self.registration), book: book ?? .book(self.book), current: current, finished: finished, now: now, spare: spare)
     }
 
     // MARK: Every push reports a call
@@ -47,7 +49,7 @@ private final class CallKeys: KeyStore, @unchecked Sendable {
     @Test func beforeTheFirstUnlockItRingsWithoutAName() {
         // The account can't be read either, and that isn't the same as being signed out.
         let push = push()
-        #expect(plan(push, account: nil, book: .locked) == RingPlan(report: push.call, caller: nil, next: .ring(push)))
+        #expect(plan(push, account: nil, book: .locked, registration: .locked) == RingPlan(report: push.call, caller: nil, next: .ring(push)))
     }
 
     @Test func aMalformedPushReportsACallAndEndsIt() {
@@ -90,21 +92,42 @@ private final class CallKeys: KeyStore, @unchecked Sendable {
 
     @Test func anotherAccountsNamesAreNeverShown() {
         let push = push()
-        #expect(plan(push, account: "someone-else") == RingPlan(report: push.call, caller: nil, next: .ring(push)))
+        let theirs = CallerBook(account: "someone-else", callers: [room: dana])
+        #expect(plan(push, book: .book(theirs)) == RingPlan(report: push.call, caller: nil, next: .ring(push)))
+    }
+
+    @Test func aPushForWhoeverWasSignedInBeforeIsReportedWithoutANameAndEnded() {
+        let ended = RingPlan(report: spare, caller: nil, next: .end(.otherAccount))
+        // Their registration's ID, this account's own older one, no registration, and one kept for them.
+        #expect(plan(push(registration: UUID())) == ended)
+        #expect(plan(push(), registration: .empty) == ended)
+        #expect(plan(push(), account: "someone-else") == ended)
+        #expect(plan(push(), book: .empty, registration: .kept(CallRegistration(account: "me", token: Data([9])))) == ended)
+    }
+
+    @Test func aPushAfterRingingWasTurnedOffIsReportedAndEnded() {
+        let push = push()
+        let ended = RingPlan(report: spare, caller: nil, next: .end(.off))
+        #expect(plan(push, isOn: false) == ended)
+        // A call made inside Totality meanwhile is left alone.
+        #expect(plan(push, current: push.call, isOn: false) == ended)
+        #expect(plan(push, account: nil, isOn: false, registration: .locked) == ended)
+        #expect(plan(nil, isOn: false) == RingPlan(report: spare, caller: nil, next: .end(.malformed)))
     }
 
     // MARK: The push
 
     @Test func thePushIsReadStrictly() {
         let id = UUID()
-        let good: [AnyHashable: Any] = ["aps": [String: Any](), "call_id": id.uuidString.lowercased(), "room_id": room, "sent": 1_800_000_000]
-        #expect(CallPush(good) == CallPush(call: id, room: room, sentAt: now))
-        for (key, value) in [("call_id", "abc"), ("room_id", "abc"), ("room_id", "!" + String(repeating: "a", count: 400)), ("sent", "soon"), ("sent", 0)] as [(String, Any)] {
+        let good: [AnyHashable: Any] = ["aps": [String: Any](), "call_id": id.uuidString.lowercased(), "room_id": room, "sent": 1_800_000_000,
+                                          "registration": registration.id.uuidString.lowercased()]
+        #expect(CallPush(good) == CallPush(call: id, room: room, sentAt: now, registration: registration.id))
+        for (key, value) in [("call_id", "abc"), ("room_id", "abc"), ("room_id", "!" + String(repeating: "a", count: 400)), ("sent", "soon"), ("sent", 0), ("registration", "abc")] as [(String, Any)] {
             var bad = good
             bad[key] = value
             #expect(CallPush(bad) == nil)
         }
-        for key in ["call_id", "room_id", "sent"] {
+        for key in ["call_id", "room_id", "sent", "registration"] {
             var bad = good
             bad[key] = nil
             #expect(CallPush(bad) == nil)
@@ -124,6 +147,37 @@ private final class CallKeys: KeyStore, @unchecked Sendable {
         keys.isLocked = false
         CallerBook.clear(keys)
         #expect(CallerBook.read(keys) == .empty)
+    }
+
+    @Test func theRegistrationIsKeptForOneAccount() throws {
+        let keys = CallKeys()
+        #expect(CallRegistration.read(keys) == .empty && CallRegistration.current(keys) == nil)
+        try registration.save(keys)
+        #expect(CallRegistration.read(keys) == .kept(registration))
+        #expect(registration.isFor(registration.id, account: "me"))
+        #expect(!registration.isFor(registration.id, account: "someone-else") && !registration.isFor(UUID(), account: "me"))
+        keys.isLocked = true
+        #expect(CallRegistration.read(keys) == .locked)
+        keys.isLocked = false
+        CallRegistration.clear(keys)
+        #expect(CallRegistration.read(keys) == .empty)
+    }
+
+    @Test func aTokenThatCouldntBeTakenBackWaitsForItsOwnAccount() {
+        let keys = CallKeys()
+        let theirs = CallRegistration(account: "someone-else", token: Data([7]))
+        CallTokenRemovals.add(registration, keys: keys)
+        CallTokenRemovals.add(registration, keys: keys)
+        CallTokenRemovals.add(theirs, keys: keys)
+        #expect(CallTokenRemovals.due(for: "me", keys: keys) == [registration.token])
+        // The same token under another account is that account's to take back.
+        CallTokenRemovals.done(theirs.token, for: "me", keys: keys)
+        #expect(CallTokenRemovals.due(for: "someone-else", keys: keys) == [theirs.token])
+        CallTokenRemovals.done(registration.token, for: "me", keys: keys)
+        CallTokenRemovals.done(theirs.token, for: "someone-else", keys: keys)
+        #expect(keys.items.isEmpty)
+        for n in 0..<20 { CallTokenRemovals.add(CallRegistration(account: "me", token: Data([UInt8(n)])), keys: keys) }
+        #expect(CallTokenRemovals.due(for: "me", keys: keys).count == CallTokenRemovals.most)
     }
 
     @Test func oneChatRingsOnlySoOften() {

@@ -546,11 +546,13 @@ struct RootView: View {
             dialVoiceChat(chat.id)
         }
         // People keeps each finished call and calls back through the same chat.
-        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
-            guard let contacts else { return }
+        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), owner: followedAccount, canCall: voiceService != nil)) {
+            guard let contacts, let owner = followedAccount, owner == SignedInAccount.shared.id else {
+                return voiceCalls.keepCalls(for: nil, save: nil)
+            }
             contacts.canCall = voiceService != nil
             contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
-            voiceCalls.onEnded = { [weak contacts] call in Task { await contacts?.record(call) } }
+            voiceCalls.keepCalls(for: owner) { [weak contacts] call in await contacts?.record(call) ?? false }
         }
         #endif
         .onChange(of: Outbox.shared.isOffline) { _, offline in
@@ -3540,6 +3542,7 @@ private struct VoiceWatchKey: Equatable {
 
 private struct PeopleCallsKey: Equatable {
     let contacts: ObjectIdentifier?
+    let owner: String?
     let canCall: Bool
 }
 #endif

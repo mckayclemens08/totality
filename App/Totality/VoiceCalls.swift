@@ -41,9 +41,8 @@ final class VoiceCalls {
     var notice: String?
     /// Whether iOS itself shows and rings calls (CallKit). Then Totality's own screen waits until one is answered.
     private(set) var usesCallKit = false
-    /// Called once as each call ends, for People's call history. Calls that ended while it couldn't be opened,
-    /// such as with the phone locked, are handed over then.
-    @ObservationIgnored var onEnded: ((CallRecord) -> Void)? { didSet { handOverWaiting() } }
+    /// People's call history while it's open, and whose it is. `save` says whether a call was kept.
+    @ObservationIgnored private var history: (account: String, save: @MainActor (CallRecord) async -> Bool)?
     private var ringer: CallRinger { .shared }
     /// Calls this phone is done with, so a late or repeated push can't bring one back.
     @ObservationIgnored private var finished: [UUID: Date] = [:]
@@ -95,7 +94,8 @@ final class VoiceCalls {
         guard let next else { return }
         // Asked for again, since Messages may not have loaded its own list yet.
         let refused = Set((try? await next.blocked()) ?? blocked)
-        // Not after signing out has cleared it.
+        // Asking took a moment. A watch that's been replaced, or whose account has gone, has old names.
+        guard !Task.isCancelled, service === next else { return }
         if !direct.isEmpty, SharedContainer.account == next.account {
             CallerBook(
                 account: next.account,
@@ -143,9 +143,12 @@ final class VoiceCalls {
     // MARK: Calls by push
 
     /// What a push means now. Whatever it says, there's a call to report.
-    func plan(for push: CallPush?) -> RingPlan {
+    func plan(for push: CallPush?, isOn: Bool) -> RingPlan {
         finished = finished.filter { $0.value.timeIntervalSinceNow > -3600 }
-        return CallRules.plan(push, account: SharedContainer.account, book: CallerBook.read(), current: call?.id, finished: Set(finished.keys))
+        return CallRules.plan(
+            push, isOn: isOn, account: SharedContainer.account, registration: CallRegistration.read(), book: CallerBook.read(),
+            current: call?.id, finished: Set(finished.keys)
+        )
     }
 
     /// A push's call is ringing. Its invitation is fetched over the chat, where it's decrypted and checked.
@@ -157,20 +160,27 @@ final class VoiceCalls {
         call = Call(id: push.call, chat: ChatSummary(id: push.room, title: caller?.name ?? CallRules.unknownCaller, otherPerson: caller?.person),
                     offer: nil, phase: .incoming, pushed: true, startedAt: push.sentAt)
         expire(push.call, after: .seconds(max(5, CallRules.ringSeconds + push.sentAt.timeIntervalSinceNow)))
-        Task { await fetchInvitation(push.call) }
+        Task { await fetchInvitation(push.call, for: push.registration) }
     }
 
-    private func fetchInvitation(_ id: UUID) async {
+    private func fetchInvitation(_ id: UUID, for registration: UUID) async {
         // Locked since it started, it can't open anything. An unlock while it rings is in time.
         var opened: MatrixMessagesService?
         while call?.id == id, opened == nil {
+            // It rang before the first unlock, when this couldn't be read: it was for whoever was signed in before.
+            if CallRegistration.read() != .locked, CallRegistration.current()?.id != registration {
+                return end(id, .failed, log: false)
+            }
             opened = await connected()
             if opened == nil { try? await Task.sleep(for: .seconds(1)) }
         }
         guard let opened, let call, call.id == id else { return }
+        guard CallRegistration.current()?.isFor(registration, account: opened.account) == true else {
+            return end(id, .failed, log: false)
+        }
         if service == nil { service = opened }
         // Messages connected in its own way meanwhile, so the invitation is read from there.
-        guard service === opened else { return await fetchInvitation(id) }
+        guard service === opened else { return await fetchInvitation(id, for: registration) }
         hold(opened)
         guard let chat = await resolve(call.chat, service: opened), self.call?.id == id else {
             // Not a chat of two with this person, or they're blocked. It stops ringing.
@@ -680,8 +690,12 @@ final class VoiceCalls {
     }
 
     private func log(_ record: CallRecord) {
-        if let onEnded { onEnded(record) } else { WaitingCalls.add(record, account: service?.account ?? SharedContainer.account) }
         let account = service?.account ?? SharedContainer.account
+        if let account {
+            // It waits there until the history has kept it. Without a Keychain to wait in, it goes straight over.
+            if WaitingCalls.add(record, account: account) { handOverWaiting() }
+            else if let history, history.account == account { Task { _ = await history.save(record) } }
+        }
         Task {
             await MessagesNotifications.clearCallAlerts(room: record.room)
             guard record.isMissed, UIApplication.shared.applicationState != .active else { return }
@@ -691,9 +705,22 @@ final class VoiceCalls {
         }
     }
 
+    /// People's history has opened, or with nil has closed. Calls that ended meanwhile are handed over.
+    func keepCalls(for account: String?, save: (@MainActor (CallRecord) async -> Bool)?) {
+        history = if let account, let save { (account, save) } else { nil }
+        handOverWaiting()
+    }
+
     private func handOverWaiting() {
-        guard let onEnded, let account = SharedContainer.account else { return }
-        for record in WaitingCalls.take(account: account) { onEnded(record) }
+        guard let history else { return }
+        // Read now, since signing out clears the list.
+        let calls = WaitingCalls.all(account: history.account)
+        guard !calls.isEmpty else { return }
+        Task {
+            for call in calls {
+                if await history.save(call) { WaitingCalls.kept(call.id, account: history.account) }
+            }
+        }
     }
 
     private enum CallFailure: Error { case unavailable }

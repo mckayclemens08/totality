@@ -158,13 +158,15 @@ public final class ContactsModel {
 
     // MARK: Opening
 
-    /// Keeps a finished call. A call that can't be kept is still listed until the app closes.
-    public func record(_ call: CallRecord) async {
+    /// Keeps a finished call, and says whether it was kept. One that can't be is still listed until the app closes.
+    @discardableResult
+    public func record(_ call: CallRecord) async -> Bool {
         if let callLog, let kept = try? await callLog.add(call) {
             calls = kept
-        } else {
-            calls = CallHistory(calls: [call] + calls).calls
+            return true
         }
+        calls = CallHistory(calls: [call] + calls).calls
+        return false
     }
 
     public func load() async {

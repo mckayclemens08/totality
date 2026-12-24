@@ -1,25 +1,112 @@
 import Foundation
 import Observation
 
-/// What a call push says (docs/ringing-calls-design.md): the chat's room ID, the call's random ID and when it
-/// was made. Who is calling is worked out on this phone, from `CallerBook`.
+/// What a call push says (docs/ringing-calls-design.md): the chat's room ID, the call's random ID, when it
+/// was made, and which registration of this phone it's for (`CallRegistration`). Who is calling is worked out on this phone, from `CallerBook`.
 public struct CallPush: Equatable, Sendable {
     public let call: UUID
     public let room: String
     public let sentAt: Date
+    public let registration: UUID
 
-    public init(call: UUID, room: String, sentAt: Date) {
+    public init(call: UUID, room: String, sentAt: Date, registration: UUID) {
         self.call = call
         self.room = room
         self.sentAt = sentAt
+        self.registration = registration
     }
 
     /// Nil for a push that isn't shaped like a call. It still has to be reported as one: see `CallRules.plan`.
     public init?(_ payload: [AnyHashable: Any]) {
         guard let id = (payload["call_id"] as? String).flatMap(UUID.init(uuidString:)),
               let room = payload["room_id"] as? String, room.hasPrefix("!"), room.count > 1, room.utf8.count <= 300,
+              let registration = (payload["registration"] as? String).flatMap(UUID.init(uuidString:)),
               let sent = payload["sent"] as? Int, sent > 0 else { return nil }
-        self.init(call: id, room: room, sentAt: Date(timeIntervalSince1970: TimeInterval(sent)))
+        self.init(call: id, room: room, sentAt: Date(timeIntervalSince1970: TimeInterval(sent)), registration: registration)
+    }
+}
+
+/// This phone's call token as given to the push service for one account. The ID is random and means nothing to
+/// anyone else. It comes back in each push, so one meant for the account signed in here before never rings.
+public struct CallRegistration: Codable, Equatable, Sendable {
+    /// What the Keychain gave: nothing can be read until the phone has been unlocked once since it started.
+    public enum Reading: Equatable, Sendable {
+        case locked, empty, kept(CallRegistration)
+    }
+
+    public let id: UUID
+    public let account: String
+    public let token: Data
+
+    public init(id: UUID = UUID(), account: String, token: Data) {
+        self.id = id
+        self.account = account
+        self.token = token
+    }
+
+    public func isFor(_ push: UUID, account: String?) -> Bool { id == push && self.account == account }
+
+    static let item = "registration"
+
+    public static func read(_ keys: any KeyStore = CallerBook.keys) -> Reading {
+        do {
+            guard let data = try keys.load(item), let kept = try? JSONDecoder().decode(CallRegistration.self, from: data) else { return .empty }
+            return .kept(kept)
+        } catch {
+            return .locked
+        }
+    }
+
+    public static func current(_ keys: any KeyStore = CallerBook.keys) -> CallRegistration? {
+        if case .kept(let kept) = read(keys) { kept } else { nil }
+    }
+
+    public func save(_ keys: any KeyStore = CallerBook.keys) throws {
+        try keys.save(try JSONEncoder().encode(self), as: Self.item)
+    }
+
+    public static func clear(_ keys: any KeyStore = CallerBook.keys) { try? keys.delete(item) }
+}
+
+/// Call tokens the push service hasn't been told to forget yet, such as after signing out with no network. Only
+/// the account a token was given for can take it back, so each waits until that account is signed in here again.
+public struct CallTokenRemovals: Codable, Equatable, Sendable {
+    struct Removal: Codable, Equatable, Sendable {
+        let account: String
+        let token: Data
+    }
+    static let item = "removals"
+    /// A token this old in the list is long dead at Apple, which tells the push service so.
+    static let most = 10
+    var waiting: [Removal] = []
+
+    static func load(_ keys: any KeyStore) -> CallTokenRemovals {
+        (try? keys.load(item)).flatMap { $0 }.flatMap { try? JSONDecoder().decode(CallTokenRemovals.self, from: $0) } ?? .init()
+    }
+
+    private func save(_ keys: any KeyStore) {
+        if waiting.isEmpty { try? keys.delete(Self.item) } else if let data = try? JSONEncoder().encode(self) { try? keys.save(data, as: Self.item) }
+    }
+
+    public static func add(_ old: CallRegistration, keys: any KeyStore = CallerBook.keys) {
+        var list = load(keys)
+        let removal = Removal(account: old.account, token: old.token)
+        list.waiting.removeAll { $0 == removal }
+        list.waiting = Array((list.waiting + [removal]).suffix(most))
+        list.save(keys)
+    }
+
+    public static func due(for account: String, keys: any KeyStore = CallerBook.keys) -> [Data] {
+        load(keys).waiting.filter { $0.account == account }.map(\.token)
+    }
+
+    /// The push service has let it go, or this account is about to give it again.
+    public static func done(_ token: Data, for account: String, keys: any KeyStore = CallerBook.keys) {
+        var list = load(keys)
+        let removal = Removal(account: account, token: token)
+        guard list.waiting.contains(removal) else { return }
+        list.waiting.removeAll { $0 == removal }
+        list.save(keys)
     }
 }
 
@@ -85,6 +172,10 @@ public struct RingPlan: Equatable, Sendable {
 
     public enum Ending: Equatable, Sendable {
         case malformed, signedOut, blocked
+        /// Calls don't ring this phone any more, and the push was already on its way.
+        case off
+        /// Meant for an account that was signed in here before.
+        case otherAccount
         /// Over before its push came.
         case finished
         /// Too old to answer, or this phone is already in a call. Both are missed calls.
@@ -105,24 +196,27 @@ public enum CallRules {
     public static let unknownCaller = "Totality call"
 
     /// `current` is the call this phone is in or ringing for. `finished` are the ones it's done with. A push
-    /// that can't be a live call is reported under a new ID, so it never touches a real one.
+    /// that can't be a live call is reported under a new ID, so it never touches a real one. `isOn` is false once
+    /// ringing has been turned off, and then nothing rings.
     public static func plan(
-        _ push: CallPush?, account: String?, book: CallerBook.Reading, current: UUID?, finished: Set<UUID>,
-        now: Date = Date(), spare: UUID = UUID()
+        _ push: CallPush?, isOn: Bool = true, account: String?, registration: CallRegistration.Reading, book: CallerBook.Reading,
+        current: UUID?, finished: Set<UUID>, now: Date = Date(), spare: UUID = UUID()
     ) -> RingPlan {
         guard let push else { return RingPlan(report: spare, caller: nil, next: .end(.malformed)) }
+        guard isOn else { return RingPlan(report: spare, caller: nil, next: .end(.off)) }
         if push.call == current { return RingPlan(report: push.call, caller: nil, next: .already) }
         var caller: CallerBook.Caller?
         var isBlocked = false
-        switch book {
+        switch registration {
         // Not unlocked since it started. The account and the names can't be read, and the server has already
-        // checked the caller, so it rings without a name.
+        // checked the caller, so it rings without a name. Whose call it is gets checked once they can be.
         case .locked: break
-        case .empty:
-            if account == nil { return RingPlan(report: spare, caller: nil, next: .end(.signedOut)) }
-        case .book(let book):
+        case .empty, .kept:
             guard let account else { return RingPlan(report: spare, caller: nil, next: .end(.signedOut)) }
-            if book.account == account {
+            guard case .kept(let kept) = registration, kept.isFor(push.registration, account: account) else {
+                return RingPlan(report: spare, caller: nil, next: .end(.otherAccount))
+            }
+            if case .book(let book) = book, book.account == account {
                 isBlocked = book.blocked.contains(push.room)
                 caller = book.callers[push.room]
             }
