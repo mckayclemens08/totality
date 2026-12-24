@@ -8,7 +8,7 @@ import {
 } from "./database";
 import { MAX_ROWS, type DbFilter, type DbProperty, type DbRow, type DbView, type ReadDatabase } from "./docs";
 
-const PLUS = ["M12 5v14M5 12h14"], LOCK = ["M5 11h14v10H5z", "M8 11V7a4 4 0 0 1 8 0v4"];
+const PLUS = ["M12 5v14M5 12h14"];
 const icon = (paths: string[], size: number) =>
   svg("svg", { viewBox: "0 0 24 24", width: String(size), height: String(size), fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
     ...paths.map((d) => svg("path", { d })));
@@ -188,7 +188,7 @@ export function databasePanel(b: ReadDatabase, host: DatabaseHost): HTMLElement 
     const content = !b.rows.length ? h("div", { class: "card empty" }, h("h2", {}, "No rows yet"), host.canEdit ? addButton() : null)
       : !rows.length ? h("div", { class: "card empty" }, h("h2", {}, "No matching rows"), h("button", { type: "button", class: "quiet small-btn", onclick: () => set({ filters: [] }) }, "Clear filters"))
         : layout === "table" ? table(rows, v) : layout === "board" ? board(rows, v) : layout === "gallery" ? gallery(rows, v) : timeline(rows, v);
-    root.replaceChildren(bar, ...(shared.length ? [h("p", { class: "chat-head-sub" }, icon(LOCK, 12), "Editors-only views")] : []), say, content);
+    root.replaceChildren(bar, say, content);
   }
   draw();
   return root;
