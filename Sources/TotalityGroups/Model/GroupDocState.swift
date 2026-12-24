@@ -8,9 +8,14 @@ import TotalityCore
 public struct GroupDocGrants: Codable, Equatable, Sendable {
     public var roleGrants: [GroupRole: GroupDocAccess]
     public var userGrants: [String: GroupDocAccess]
+    /// Custom roles' levels, under their own key: `roleGrants` drops role numbers it doesn't know. A role
+    /// that isn't here has no access.
+    public var customRoles: [UUID: GroupDocAccess]
 
-    public init(roleGrants: [GroupRole: GroupDocAccess] = [:], userGrants: [String: GroupDocAccess] = [:]) {
+    public init(roleGrants: [GroupRole: GroupDocAccess] = [:], userGrants: [String: GroupDocAccess] = [:],
+                customRoles: [UUID: GroupDocAccess] = [:]) {
         self.roleGrants = roleGrants
+        self.customRoles = customRoles
         self.userGrants = Dictionary(
             userGrants.map { (GroupsModel.handle($0.key), $0.value) },
             uniquingKeysWith: { _, latest in latest }
@@ -18,7 +23,7 @@ public struct GroupDocGrants: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case roleGrants, userGrants
+        case roleGrants, userGrants, customRoles
     }
 
     public init(from decoder: any Decoder) throws {
@@ -32,6 +37,11 @@ public struct GroupDocGrants: Codable, Equatable, Sendable {
         }
         let rawUsers = try container.decodeIfPresent([String: GroupDocAccess].self, forKey: .userGrants) ?? [:]
         self.roleGrants = decodedRoles
+        let rawCustom = try container.decodeIfPresent([String: GroupDocAccess].self, forKey: .customRoles) ?? [:]
+        self.customRoles = Dictionary(
+            rawCustom.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } },
+            uniquingKeysWith: { _, latest in latest }
+        )
         self.userGrants = Dictionary(
             rawUsers.map { (GroupsModel.handle($0.key), $0.value) },
             uniquingKeysWith: { _, latest in latest }
@@ -43,6 +53,9 @@ public struct GroupDocGrants: Codable, Equatable, Sendable {
         let rawRoles = Dictionary(uniqueKeysWithValues: roleGrants.map { (String($0.key.rawValue), $0.value) })
         try container.encode(rawRoles, forKey: .roleGrants)
         try container.encode(userGrants, forKey: .userGrants)
+        if !customRoles.isEmpty {
+            try container.encode(Dictionary(uniqueKeysWithValues: customRoles.map { ($0.key.uuidString, $0.value) }), forKey: .customRoles)
+        }
     }
 
     public func access(for member: GroupMember) -> GroupDocAccess {
@@ -50,6 +63,8 @@ public struct GroupDocGrants: Codable, Equatable, Sendable {
         if let explicit = userGrants[member.username.lowercased()] {
             return explicit
         }
+        // Never a Member's level: the doc's list says nothing about this role until someone adds it.
+        if let custom = member.customRole { return customRoles[custom.id] ?? .noAccess }
         if let byRole = roleGrants[member.role] {
             return byRole
         }
@@ -123,6 +138,8 @@ public struct GroupDocRoomState: Equatable, Sendable {
 
         // Extract latest valid encrypted grants post inside the doc room.
         var replayedGrants: GroupDocGrants?
+        // The most this doc's own lists ever gave anyone, for changes the owner's phone hasn't finished.
+        var highestGrant: GroupDocAccess?
         var levels: [String: Int] = [:]
         for (index, event) in history.events.enumerated() {
             switch event {
@@ -136,6 +153,8 @@ public struct GroupDocRoomState: Equatable, Sendable {
                 }
                 if touchesAdmin && senderLevel < GroupRole.owner.rawValue { continue }
                 replayedGrants = post.grants
+                let given = Array(post.grants.roleGrants.values) + Array(post.grants.userGrants.values) + Array(post.grants.customRoles.values)
+                highestGrant = ([highestGrant].compactMap { $0 } + given).max()
             case .unreadable:
                 replayedGrants = nil
             }
@@ -157,8 +176,18 @@ public struct GroupDocRoomState: Equatable, Sendable {
 
         let activeMemberHandles = Set(history.members.map { $0.username.lowercased() })
 
+        // Doc levels change only on the owner's phone. Once a group has custom roles, someone may hold an older,
+        // higher level until that phone is online, which isn't tampering: they never hold more than the group
+        // once gave (`docCeiling`), and never an admin's level.
+        func isUnfinished(_ handle: String, level: Int) -> Bool {
+            guard let ceiling = doc.restricted ? highestGrant ?? group.roles.docCeiling : group.roles.docCeiling,
+                  let cap = ceiling.powerLevel, group.roles.everExisted, level <= min(cap, GroupRole.member.rawValue) else { return false }
+            guard let member = currentMembers[handle] else { return group.roles.removed[handle] != nil }
+            return member.role == .member
+        }
+
         func isAllowed(handle: String, level: Int) -> Bool {
-            if handle == owner { return true }
+            if handle == owner || isUnfinished(handle, level: level) { return true }
             guard let member = currentMembers[handle] else { return false }
             if !doc.restricted {
                 switch member.role {
@@ -167,7 +196,8 @@ public struct GroupDocRoomState: Equatable, Sendable {
                 case .admin:
                     return level <= GroupRole.admin.rawValue
                 case .member:
-                    guard let cap = group.docDefault.powerLevel else { return false }
+                    let access = member.customRole?.access(toDoc: doc.room) ?? group.docDefault
+                    guard let cap = access.powerLevel else { return false }
                     return level <= cap
                 case .guest:
                     return false

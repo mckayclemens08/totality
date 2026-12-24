@@ -145,6 +145,52 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
+    func power(of id: String) async throws -> GroupRoomPower {
+        let service = try await groupRooms.service()
+        do {
+            let state = try await fetchRoomState(id, service: service)
+            guard let event = state.first(where: { $0.type == "m.room.power_levels" && ($0.state_key ?? "") == "" }) else {
+                throw SharedRoomError.notAllowed
+            }
+            return GroupRoomPower(members: try await freshMembers(of: id, service: service, state: state).0,
+                                  rules: makePowerSettings(from: event.content, sender: MatrixTaskRooms.handle(event.sender) ?? ""))
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func change(_ change: RoomLevelChange, in id: String) async throws {
+        let service = try await groupRooms.service()
+        do {
+            let create = try await fetchRoomState(id, service: service).first { $0.type == "m.room.create" && ($0.state_key ?? "") == "" }
+            guard let create else { throw SharedRoomError.notAllowed }
+            let creators = Set([create.sender] + (create.content.additional_creators ?? []))
+            let current = try await roomState("m.room.power_levels", in: id, service: service)
+            let next = try change.applied(to: current, creators: creators, userID: MatrixTaskRooms.userID)
+            _ = try await roomState("m.room.power_levels", in: id, service: service, writing: next)
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func inviteOnly(_ username: String, to id: String) async throws {
+        let service = try await groupRooms.service()
+        let person = MatrixTaskRooms.userID(username)
+        guard person != service.userID else { return }
+        do {
+            try await groupRooms.requireAccount(username, service: service)
+            let room = try await room(id)
+            try await room.inviteUserById(userId: person)
+            await MatrixTaskRooms.memberArrived(person, in: room)
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
     func remove(_ username: String, from id: String) async throws {
         try await groupRooms.remove(username, from: id)
     }
@@ -162,20 +208,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         let info = try await room(id).roomInfo()
         guard info.creators == [service.userID] else { throw SharedRoomError.notAllowed }
 
-        // Preserve the server's full power-level content, including custom event overrides.
         func state(_ type: String, writing body: Data? = nil) async throws -> Data {
-            guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state/\(type)/") else {
-                throw SharedRoomError.notAllowed
-            }
-            var request = try MatrixMessagesService.freshRead(url, client: service.client)
-            if let body {
-                request.httpMethod = "PUT"
-                request.httpBody = body
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
-            return data
+            try await roomState(type, in: id, service: service, writing: body)
         }
 
         let inviteOnly = Data(#"{"join_rule":"invite"}"#.utf8)
@@ -184,6 +218,22 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         _ = try await state("m.room.power_levels", writing: ChannelLock.powerLevels(current))
         // Close any join-rule change made while the power update was in flight.
         _ = try await state("m.room.join_rules", writing: inviteOnly)
+    }
+
+    /// Reads or writes one state event whole, keeping everything in it this app doesn't know about.
+    private func roomState(_ type: String, in id: String, service: MatrixMessagesService, writing body: Data? = nil) async throws -> Data {
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state/\(type)/") else {
+            throw SharedRoomError.notAllowed
+        }
+        var request = try MatrixMessagesService.freshRead(url, client: service.client)
+        if let body {
+            request.httpMethod = "PUT"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
+        return data
     }
 
     func forget(_ id: String) async throws {

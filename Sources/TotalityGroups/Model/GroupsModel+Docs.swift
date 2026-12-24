@@ -311,9 +311,7 @@ extension GroupsModel {
                 return nil
             }
             let groupMembers = try await rooms.freshMembers(of: group.room)
-            let roster = groupMembers.map {
-                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
-            }
+            let roster = groupMembers.map(group.member)
             let effectiveGrants = restricted ? (grants ?? GroupDocGrants()) : nil
             if let effectiveGrants {
                 guard validateGrants(effectiveGrants, roster: roster, callerRole: ownRole, currentOccupants: [], currentDocMembers: [], includesAllAdmins: true) != nil else {
@@ -413,9 +411,7 @@ extension GroupsModel {
             creator: own
         )
         do {
-            let freshRoster = try await rooms.freshMembers(of: group.room).map {
-                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
-            }
+            let freshRoster = try await rooms.freshMembers(of: group.room).map(group.member)
             let beforeOccupants = try await rooms.channelOccupants(room)
             let beforeMembers = try await rooms.freshMembers(of: room)
             let effectiveGrants = restricted ? (grants ?? GroupDocGrants()) : nil
@@ -431,7 +427,7 @@ extension GroupsModel {
                 }
                 expected = validated
             } else {
-                expected = expectedDocLevels(for: freshRoster, restricted: false, grants: nil, docDefault: group.docDefault)
+                expected = expectedDocLevels(for: freshRoster, in: room, restricted: false, grants: nil, docDefault: group.docDefault)
             }
             if let failure = try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
@@ -533,9 +529,7 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.freshMembers(of: group.room).map {
-                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
-            }
+            let roster = try await rooms.freshMembers(of: group.room).map(group.member)
             let beforeOccupants = try await rooms.channelOccupants(liveDoc.room)
             let beforeMembers = try await rooms.freshMembers(of: liveDoc.room)
 
@@ -628,9 +622,7 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.freshMembers(of: group.room).map {
-                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
-            }
+            let roster = try await rooms.freshMembers(of: group.room).map(group.member)
             let beforeOccupants = try await rooms.channelOccupants(liveDoc.room)
             let beforeMembers = try await rooms.freshMembers(of: liveDoc.room)
 
@@ -705,10 +697,8 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.freshMembers(of: group.room).map {
-                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
-            }
-            let expected = expectedDocLevels(for: roster, restricted: false, grants: nil, docDefault: group.docDefault)
+            let roster = try await rooms.freshMembers(of: group.room).map(group.member)
+            let expected = expectedDocLevels(for: roster, in: liveDoc.room, restricted: false, grants: nil, docDefault: group.docDefault)
             let beforeOccupants = try await rooms.channelOccupants(liveDoc.room)
 
             // 1. Always kick Guests (and ineligible users) FIRST and verify gone before any listing or snapshot.
@@ -807,7 +797,8 @@ extension GroupsModel {
                 do {
                     let groupMembers = try await rooms.freshMembers(of: group.room)
                     let regularMembers = groupMembers.filter {
-                        $0.level >= GroupRole.member.rawValue && $0.level < GroupRole.manageLevel
+                        // Custom roles have a doc level of their own.
+                        $0.level >= GroupRole.member.rawValue && $0.level < GroupRole.manageLevel && latestGroup.member($0).customRole == nil
                     }
                     let docMembers = try await rooms.freshMembers(of: doc.room)
                     let present = Set(docMembers.map { $0.username.lowercased() })
@@ -831,7 +822,7 @@ extension GroupsModel {
                         let afterMembers = try await rooms.freshMembers(of: group.room)
                         let afterRosterByHandle = Dictionary(
                             afterMembers.map {
-                                ($0.username.lowercased(), GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited))
+                                ($0.username.lowercased(), group.member($0))
                             },
                             uniquingKeysWith: { first, _ in first }
                         )
@@ -993,7 +984,7 @@ extension GroupsModel {
                 return nil
             }
         }
-        let expected = expectedDocLevels(for: roster, restricted: true, grants: grants, docDefault: .edit)
+        let expected = expectedDocLevels(for: roster, in: "", restricted: true, grants: grants, docDefault: .edit)
         let occupantsLower = Set(currentOccupants.map { $0.lowercased() })
         // Admin-vs-admin owner-only rule: lowering or excluding an Admin is owner-only.
         let currentByHandle = Dictionary(
@@ -1021,6 +1012,7 @@ extension GroupsModel {
 
     private func expectedDocLevels(
         for roster: [GroupMember],
+        in room: String,
         restricted: Bool,
         grants: GroupDocGrants?,
         docDefault: GroupDocAccess
@@ -1033,7 +1025,8 @@ extension GroupsModel {
                 case .owner: expected[handle] = GroupRole.owner.rawValue
                 case .admin: expected[handle] = GroupRole.admin.rawValue
                 case .member:
-                    if let level = docDefault.powerLevel { expected[handle] = level }
+                    let access = member.customRole.map { $0.access(toDoc: room) } ?? docDefault
+                    if let level = access.powerLevel { expected[handle] = level }
                 case .guest:
                     break
                 }

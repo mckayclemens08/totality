@@ -33,6 +33,19 @@ public struct GroupPost: Codable, Equatable, Sendable {
         /// invite, so someone who joined later, and can't open what came before, still has the whole group.
         /// It fills in only what a device doesn't already know.
         case snapshot
+        /// A custom role, made or changed. Apps from before custom roles skip these and the ones below.
+        case role
+        case roleRemoved
+        /// Which custom role someone has, or none.
+        case roleAssigned
+        /// The sender's phone understands the features it names.
+        case supports
+        /// A channel for the owner's phone to make, and one it won't.
+        case channelRequest
+        case channelRequestDone
+        /// Someone with a custom role invited or removed a person. An admin's phone does the rest.
+        case memberInvited
+        case memberRemoved
     }
 
     /// One channel in a snapshot.
@@ -93,6 +106,14 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var isPublic: Bool?
     public var summary: String?
     var renameID: UUID?
+    var role: GroupCustomRole?
+    var roleID: UUID?
+    var roles: GroupRoles?
+    var username: String?
+    var features: [String]?
+    var requestID: UUID?
+    /// A requested channel's access, by role ID.
+    var roleAccess: [String: RoleChannelAccess]?
 
     public static let summaryLimit = 280
 
@@ -136,9 +157,24 @@ public struct GroupPost: Codable, Equatable, Sendable {
             entries: entries, adminTags: group.adminTags, docDefault: group.docDefault,
             docs: docs.isEmpty ? nil : docs,
             isPublic: group.isPublic ? true : nil,
-            summary: group.summary.isEmpty ? nil : group.summary
+            summary: group.summary.isEmpty ? nil : group.summary,
+            // Left out when this phone doesn't have all of it, so nobody takes a part for the whole.
+            roles: group.roles.isIncomplete ? nil : group.roles
         )
     }
+
+    static func role(_ role: GroupCustomRole) -> GroupPost { GroupPost(kind: .role, role: role) }
+    static func roleRemoved(_ id: UUID) -> GroupPost { GroupPost(kind: .roleRemoved, roleID: id) }
+    static func roleAssigned(_ id: UUID?, to username: String) -> GroupPost {
+        GroupPost(kind: .roleAssigned, roleID: id, username: username.lowercased())
+    }
+    static func supports(_ features: [String]) -> GroupPost { GroupPost(kind: .supports, features: features) }
+    static func channelRequest(_ id: UUID, name: String, access: [String: RoleChannelAccess]) -> GroupPost {
+        GroupPost(kind: .channelRequest, name: name, requestID: id, roleAccess: access.isEmpty ? nil : access)
+    }
+    static func channelRequestDone(_ id: UUID) -> GroupPost { GroupPost(kind: .channelRequestDone, requestID: id) }
+    static func memberInvited(_ username: String) -> GroupPost { GroupPost(kind: .memberInvited, username: username.lowercased()) }
+    static func memberRemoved(_ username: String) -> GroupPost { GroupPost(kind: .memberRemoved, username: username.lowercased()) }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .binding, room: group, channelKind: kind)
@@ -193,6 +229,19 @@ public struct GroupPost: Codable, Equatable, Sendable {
                       })
                 else { return nil }
             }
+            if let roles = post.roles, !roles.isValid { return nil }
+        case .role:
+            guard post.role?.isValid == true else { return nil }
+        case .roleRemoved:
+            guard post.roleID != nil else { return nil }
+        case .roleAssigned, .memberInvited, .memberRemoved:
+            guard let username = post.username, !GroupsModel.handle(username).isEmpty, username.count <= 64 else { return nil }
+        case .supports:
+            guard (post.features?.count ?? 0) <= 20 else { return nil }
+        case .channelRequest:
+            guard post.requestID != nil, let name = post.name, GroupNames.channel(name) == name else { return nil }
+        case .channelRequestDone:
+            guard post.requestID != nil else { return nil }
         }
         return post
     }

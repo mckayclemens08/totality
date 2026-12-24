@@ -6,13 +6,17 @@ public struct GroupMember: Hashable, Sendable, Identifiable {
     public let username: String
     public let role: GroupRole
     public let isInvited: Bool
+    /// The custom role they have, on top of `role`, which is then Member.
+    public var customRole: GroupCustomRole?
 
     public var id: String { username }
+    public var roleName: String { customRole?.name ?? role.name }
 
-    public init(username: String, role: GroupRole, isInvited: Bool = false) {
+    public init(username: String, role: GroupRole, isInvited: Bool = false, customRole: GroupCustomRole? = nil) {
         self.username = username
         self.role = role
         self.isInvited = isInvited
+        self.customRole = customRole
     }
 }
 
@@ -81,6 +85,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// Decision A2 (X11): Public exposes only name, picture, description and member count.
     public var isPublic = false
     public var summary = ""
+    /// Custom roles, who has them, and what's waiting because of them.
+    public var roles = GroupRoles()
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -155,6 +161,12 @@ public struct Group: Hashable, Sendable, Identifiable {
         return members.first { $0.username.lowercased() == username.lowercased() && !$0.isInvited }?.role
     }
 
+    /// Someone in the group's room, as this group's roles have them.
+    func member(_ person: SharedRoomMember) -> GroupMember {
+        GroupMember(username: person.username, role: GroupRole(level: person.level) ?? .guest, isInvited: person.isInvited,
+                    customRole: roles.role(of: person.username, level: person.level))
+    }
+
     // Identify the accepted edit even when two editors sent identical names.
     var removedRooms: Set<String> = []
     var emptiedRooms: Set<String> = []
@@ -178,19 +190,27 @@ public struct Group: Hashable, Sendable, Identifiable {
         var unreadable = false
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
+        var roles = GroupRoles()
         for (index, event) in history.events.enumerated() {
             switch event {
             case .roles(let now):
+                let before = levels
                 levels = index == 0 ? history.groupOpening(now) : now
+                if index > 0 { roles.levelsChanged(from: before, to: levels) }
                 for (user, level) in levels {
                     let key = user.lowercased()
                     maxHistorical[key] = max(maxHistorical[key] ?? 0, level)
                 }
             case .post(_, let sender, _, let body):
-                guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
+                guard let post = GroupPost.decode(body), !roles.take(post, from: sender, levels: levels) else { continue }
+                // Someone whose custom role lets them may rename a channel the group already lists, and no more.
+                let renames = post.kind == .channel && post.channelKind == .text && roles.renames(sender, levels: levels)
+                    && post.room.flatMap { channels[$0] }.map { $0.kind == .text && $0.order == post.order } == true
+                guard (levels[sender] ?? 0) >= GroupRole.manageLevel || renames else { continue }
                 switch post.kind {
                 case .group:
                     header = post
+                    roles.sawDocDefault(post.docDefault ?? .edit)
                 case .channel:
                     if let channelRoom = post.room, !removed.contains(channelRoom), let name = post.name, let order = post.order {
                         // Decoding requires canonical names. Resolve collisions in timeline order.
@@ -198,6 +218,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                             $0.room != channelRoom && $0.kind == post.channelKind && $0.name == name
                         }) else { continue }
                         renameIDs[channelRoom] = post.renameID
+                        roles.finished(request: post.requestID)
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
                 case .doc:
@@ -232,10 +253,12 @@ public struct Group: Hashable, Sendable, Identifiable {
                     if let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                         emptied.insert(id)
                     }
-                case .binding:
+                case .binding, .role, .roleRemoved, .roleAssigned, .supports, .channelRequest, .channelRequestDone,
+                     .memberInvited, .memberRemoved:
                     continue
                 case .snapshot:
                     if header == nil { header = post }
+                    roles.take(snapshot: post.roles)
                     // Snapshots come from an admin who could read the whole history, so after a gap
                     // this device couldn't read, the latest one stands in for everything before it.
                     let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
@@ -281,6 +304,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 if levels[sender] == nil || (levels[sender] ?? 0) >= GroupRole.manageLevel {
                     unreadable = true
                     sawGap = true
+                    roles.sawGap()
                     channels.removeAll()
                     docsByRoom.removeAll()
                     renameIDs.removeAll()
@@ -297,7 +321,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         let members = history.members.compactMap { member -> GroupMember? in
             let level = levels[member.username] ?? member.level
             maxHistorical[member.username.lowercased()] = max(maxHistorical[member.username.lowercased()] ?? 0, level)
-            return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
+            return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited,
+                               customRole: roles.role(of: member.username, level: level))
         }
         .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
         var group = Group(
@@ -305,6 +330,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
         group.docDefault = header.docDefault ?? .edit
+        group.roles = roles
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

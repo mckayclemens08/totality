@@ -25,6 +25,12 @@ public protocol GroupRooms: AnyObject {
     /// Gives someone a level, then invites them. They never hold more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
+    /// Who's in a room and its rules, both straight from the server. Fails closed offline.
+    func power(of room: String) async throws -> GroupRoomPower
+    /// Changes several levels and rules in one event, so a room is never left half changed.
+    func change(_ change: RoomLevelChange, in room: String) async throws
+    /// Invites someone without giving them a level, for a sender the room lets invite but not change levels.
+    func inviteOnly(_ username: String, to room: String) async throws
     func remove(_ username: String, from room: String) async throws
     /// Joins a room you're invited to. Fails, leaving it, if the room isn't end-to-end encrypted.
     func accept(_ room: String) async throws
@@ -99,6 +105,16 @@ public struct GroupRoomMemberState: Sendable, Equatable {
         self.sender = sender
         self.eventId = eventId
         self.powerLevel = powerLevel
+    }
+}
+
+public struct GroupRoomPower: Sendable {
+    public let members: [SharedRoomMember]
+    public let rules: RoomPowerSettings
+
+    public init(members: [SharedRoomMember], rules: RoomPowerSettings) {
+        self.members = members
+        self.rules = rules
     }
 }
 
