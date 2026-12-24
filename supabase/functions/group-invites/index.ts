@@ -11,7 +11,7 @@ import {
   parseHmacKeyRing,
   postgrestRpcClient,
 } from "./lib.ts";
-import { type AuthUser, passedSecondStep } from "../_shared/second-step.ts";
+import { type AuthUser, passedSecondStep, SECOND_STEP_HEADER } from "../_shared/second-step.ts";
 
 const supabaseURL = Deno.env.get("SUPABASE_URL");
 const publicKey = Deno.env.get("SUPABASE_ANON_KEY");
@@ -63,4 +63,8 @@ const handler = ready
     })
   : (_req: Request) => Promise.resolve(jsonReply(500));
 
-Deno.serve(handler);
+Deno.serve(async (request) => {
+  const answer = await handler(request);
+  answer.headers.set(SECOND_STEP_HEADER, "1");
+  return answer;
+});

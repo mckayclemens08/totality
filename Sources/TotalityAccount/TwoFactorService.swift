@@ -47,9 +47,12 @@ public protocol TwoFactorService: Sendable {
     func signedInAccountID() async -> String?
     /// When it was turned on, or nil while it's off.
     func twoFactorSince() async throws -> Date?
-    /// Whether the server can take a recovery key in place of a code. Nobody turns this on without it.
+    /// Whether the server would refuse a password alone and could take a recovery key in place of a code. Nobody
+    /// turns this on without both.
     func recoveryIsReady() async throws -> Bool
+    /// The key that would work now, or nil when none has been confirmed for the authenticator in use.
     func twoFactorResetKey() async throws -> String?
+    /// Needs a code from the last five minutes.
     func setTwoFactorResetKey(_ key: String) async throws
     func startTwoFactor() async throws -> TwoFactorSetup
     /// Drops an authenticator that never gave its first code.
@@ -90,6 +93,7 @@ extension SupabaseAccountService: TwoFactorService {
     public func recoveryIsReady() async throws -> Bool {
         try await mapErrors {
             var request = URLRequest(url: resetEndpoint)
+            request.setValue("Bearer \(try await client.auth.session.accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
             let (_, response) = try await MatrixSession.urlSession.data(for: request)
             return (response as? HTTPURLResponse)?.statusCode == 204

@@ -8,7 +8,9 @@ import gateway
 from gateway import Gateway, account_from, signature
 
 SECRET = "not-a-real-secret"
-ALICE = "Bearer alice.token"
+# Alice's sign-in gave a code, so it's remembered. Bob's is a password alone.
+ALICE_TOKEN = "h." + base64.urlsafe_b64encode(b'{"aal":"aal2"}').decode().rstrip("=") + ".s"
+ALICE = "Bearer " + ALICE_TOKEN
 BOB = "Bearer bob.token"
 
 
@@ -33,7 +35,7 @@ class Fakes:
 
     def check(self, token):
         self.checks += 1
-        return {"alice.token": "alice", "bob.token": "bob"}.get(token)
+        return {ALICE_TOKEN: "alice", "bob.token": "bob"}.get(token)
 
     def search(self, query, category, page, safety):
         self.searches.append((query, category, page, safety))
@@ -53,7 +55,7 @@ class Access(unittest.TestCase):
         fakes = Fakes()
         self.assertEqual(fakes.post(auth=None, query="tram")[0], 401)
         self.assertEqual(fakes.post(auth="Bearer nobody", query="tram")[0], 401)
-        self.assertEqual(fakes.post(auth="Basic alice.token", query="tram")[0], 401)
+        self.assertEqual(fakes.post(auth="Basic " + ALICE_TOKEN, query="tram")[0], 401)
         self.assertEqual(fakes.searches, [])
 
     def test_a_token_with_a_line_break_never_reaches_supabase(self):
@@ -69,6 +71,12 @@ class Access(unittest.TestCase):
         fakes.clock.now += gateway.SIGN_IN_SECONDS + 1
         fakes.post(query="three")
         self.assertEqual(fakes.checks, 2)
+
+    def test_a_password_alone_is_never_remembered(self):
+        fakes = Fakes()
+        self.assertEqual(fakes.post(auth=BOB, query="tram")[0], 200)
+        fakes.gateway.check_sign_in = lambda token: None  # two-factor was just turned on
+        self.assertEqual(fakes.post(auth=BOB, query="tram")[0], 401)
 
     def test_one_account_does_not_reuse_anothers_check(self):
         fakes = Fakes()
@@ -229,7 +237,7 @@ class FoodTests(unittest.TestCase):
                 raise error
             return foods or []
 
-        return Gateway(lambda token: {"alice.token": "alice"}.get(token), None, None, SECRET, clock, find_food=find_food)
+        return Gateway(lambda token: {ALICE_TOKEN: "alice"}.get(token), None, None, SECRET, clock, find_food=find_food)
 
     def post(self, gateway_, body, auth=ALICE):
         return gateway_.handle("POST", "/web/food", auth, json.dumps(body).encode())

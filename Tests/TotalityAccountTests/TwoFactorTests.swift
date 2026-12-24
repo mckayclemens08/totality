@@ -13,7 +13,10 @@ private actor FakeTwoFactorServer: AccountService, TwoFactorService {
     private var factors: [String: Bool] = [:]
     private var waiting = false
     private var freshCode = false
-    private(set) var resetKey: String?
+    private var resetKey: String?
+    /// The authenticators the key was confirmed with. It works for those and no others.
+    private var keyFactors: Set<String> = []
+    private var refusesKey = false
     private(set) var made = 0
     private(set) var ended = false
     var error: AccountError?
@@ -22,17 +25,20 @@ private actor FakeTwoFactorServer: AccountService, TwoFactorService {
     init(username: String? = nil, isOn: Bool = false, resetKey: String? = nil) {
         self.username = username
         self.resetKey = resetKey
-        if isOn { factors = ["first": true] }
+        if isOn {
+            factors = ["first": true]
+            if resetKey != nil { keyFactors = ["first"] }
+        }
     }
 
     var confirmed: [String] { factors.filter(\.value).map(\.key).sorted() }
     var unconfirmed: Int { factors.values.filter { !$0 }.count }
     func fail(_ error: AccountError?) { self.error = error }
     func setReady(_ ready: Bool) { isReady = ready }
-    func plant(_ key: String) { resetKey = key }
+    func refuseKey(_ refuses: Bool) { refusesKey = refuses }
     func dropWaiting() { waiting = false }
     /// Another device turned two-factor on, which ends this one's session.
-    func endSession() { ended = true; username = nil }
+    func endSession() { ended = true }
 
     private func check(_ code: String) throws {
         if let error { throw error }
@@ -59,14 +65,19 @@ private actor FakeTwoFactorServer: AccountService, TwoFactorService {
     func finishSignIn(recoveryKey: RecoveryKey) async throws {
         guard waiting else { throw AccountError.signInEnded }
         if let error { throw error }
-        guard let resetKey else { throw AccountError.recoveryKeyNotOnFile }
+        guard let resetKey = await twoFactorResetKey() else { throw AccountError.recoveryKeyNotOnFile }
         guard try TwoFactorResetKey(recoveryKey).publicKey == resetKey else { throw AccountError.wrongRecoveryKey }
         factors = [:]
         waiting = false
         username = "mckayclemens"
     }
     func cancelSignIn() async { waiting = false }
-    func sessionEnded() async -> Bool { error == .offline ? false : ended }
+    /// As the SDK does, the saved session goes once the server says it's over.
+    func sessionEnded() async -> Bool {
+        guard ended, error != .offline else { return false }
+        username = nil
+        return true
+    }
     func registerDevice() async throws {}
     func signOut() async throws -> SignOutResult { username = nil; return .complete }
     func loadProfile() async throws -> Profile { Profile(username: username ?? "") }
@@ -85,10 +96,14 @@ private actor FakeTwoFactorServer: AccountService, TwoFactorService {
         return confirmed.isEmpty ? nil : .distantPast
     }
     func recoveryIsReady() async throws -> Bool { isReady }
-    func twoFactorResetKey() async throws -> String? { resetKey }
+    func twoFactorResetKey() async -> String? {
+        !confirmed.isEmpty && keyFactors.isSuperset(of: confirmed) ? resetKey : nil
+    }
     func setTwoFactorResetKey(_ key: String) async throws {
-        guard confirmed.isEmpty || key == resetKey || freshCode else { throw AccountError.failed }
+        if refusesKey { throw AccountError.offline }
+        guard !confirmed.isEmpty, freshCode else { throw AccountError.failed }
         resetKey = key
+        keyFactors = Set(confirmed)
     }
     func startTwoFactor() async throws -> TwoFactorSetup {
         if let error { throw error }
@@ -158,14 +173,16 @@ struct TwoFactorModelTests {
         #expect(model.phase == .off)
         #expect(model.showsPrompt)
         _ = try await scan(parts)
-        #expect(try await parts.server.resetKey == TwoFactorResetKey(parts.recovery).publicKey)
+        #expect(await parts.server.twoFactorResetKey() == nil)
         #expect(await parts.server.confirmed.isEmpty)
         model.next()
         await model.confirm(FakeTwoFactorServer.goodCode)
         #expect(model.statusLabel == "On")
         #expect(model.step == .status)
         #expect(!model.showsPrompt)
+        #expect(model.recoveryReady)
         #expect(await parts.server.confirmed.count == 1)
+        #expect(try await parts.server.twoFactorResetKey() == TwoFactorResetKey(parts.recovery).publicKey)
     }
 
     @Test("The content key, its backup and who owns them stay as they were")
@@ -193,20 +210,29 @@ struct TwoFactorModelTests {
         await parts.model.enterRecoveryKey(try RecoveryKey.generate().encoded)
         #expect(parts.model.step == .enterRecoveryKey)
         #expect(parts.model.notice == AccountError.wrongRecoveryKey.message)
-        #expect(await parts.server.resetKey == nil)
         #expect(await parts.server.made == 0)
     }
 
-    /// Someone with only the password could put their own key on file while two-factor is off, to undo it later.
-    @Test func aKeyPlantedByAPasswordThiefIsReplaced() async throws {
+    @Test("If the connection drops before the recovery key is confirmed, it says so and a code finishes it")
+    func anUnconfirmedRecoveryKeyIsFinishedLater() async throws {
         let parts = try await made()
-        let theirs = try TwoFactorResetKey(try RecoveryKey.generate()).publicKey
-        await parts.server.plant(theirs)
         _ = try await scan(parts)
-        await parts.server.plant(theirs)
         parts.model.next()
+        await parts.server.refuseKey(true)
         await parts.model.confirm(FakeTwoFactorServer.goodCode)
-        #expect(try await parts.server.resetKey == TwoFactorResetKey(parts.recovery).publicKey)
+        #expect(parts.model.statusLabel == "On")
+        #expect(!parts.model.recoveryReady)
+        #expect(await parts.server.twoFactorResetKey() == nil)
+        await parts.server.refuseKey(false)
+        await parts.model.load()
+        #expect(!parts.model.recoveryReady)
+        await parts.model.confirmRecoveryKey()
+        #expect(parts.model.step == .currentCode(.confirmRecoveryKey))
+        await parts.model.enterCurrentCode("111111")
+        #expect(!parts.model.recoveryReady)
+        await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.recoveryReady)
+        #expect(try await parts.server.twoFactorResetKey() == TwoFactorResetKey(parts.recovery).publicKey)
     }
 
     @Test func aServerWithoutTheWayBackInRefusesToTurnItOn() async throws {
@@ -274,6 +300,7 @@ struct TwoFactorModelTests {
         parts.model.next()
         await parts.model.confirm(FakeTwoFactorServer.goodCode)
         #expect(await parts.server.confirmed == ["new-1"])
+        #expect(parts.model.notice == nil)
     }
 
     @Test func managingAPublicGroupKeepsItOnAndKeepsAsking() async throws {
@@ -395,18 +422,38 @@ struct TwoFactorSignInTests {
         #expect(model.phase == .signedOut)
     }
 
+    @Test func aRecoveryKeyNobodyConfirmedIsRefused() async throws {
+        let server = FakeTwoFactorServer(isOn: true)
+        let model = await opened(server)
+        await model.signIn(username: "mckayclemens", password: "correct horse battery")
+        model.useRecoveryKey()
+        await model.signIn(recoveryKey: try RecoveryKey.generate().encoded)
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == AccountError.recoveryKeyNotOnFile.message)
+    }
+
+    @Test("Opening the app from nothing checks the saved sign-in too")
+    func aColdLaunchChecksTheSession() async {
+        let server = FakeTwoFactorServer(username: "mckayclemens")
+        await server.endSession()
+        let model = AccountModel(service: server, marks: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
+        await model.checkSession()
+        #expect(model.phase == .signedOut)
+        #expect(model.notice == AccountError.signInEnded.message)
+    }
+
     @Test("A device signed in before two-factor was turned on is asked to sign in, but not just for being offline")
     func aDeviceSignedInBefore() async {
         let server = FakeTwoFactorServer(username: "mckayclemens")
         let model = await opened(server)
-        await model.leaveIfSessionEnded()
+        await model.checkSession()
         #expect(model.phase == .signedIn(username: "mckayclemens"))
         await server.endSession()
         await server.fail(.offline)
-        await model.leaveIfSessionEnded()
+        await model.checkSession()
         #expect(model.phase == .signedIn(username: "mckayclemens"))
         await server.fail(nil)
-        await model.leaveIfSessionEnded()
+        await model.checkSession()
         #expect(model.phase == .signedOut)
         #expect(model.notice == AccountError.signInEnded.message)
     }

@@ -46,7 +46,7 @@ extension AccountError {
         case .codeExpired: "That took too long. Enter the newest code."
         case .clockOff: "This device’s clock is off, so codes won’t match. Set it automatically in Settings, then try the newest code."
         case .wrongRecoveryKey: "That's not the recovery key for this account."
-        case .recoveryKeyNotOnFile: "A recovery key can’t be used for this account. Enter a code instead."
+        case .recoveryKeyNotOnFile: "No recovery key was confirmed for these codes. Enter a code instead."
         case .signInEnded: "You were signed out. Sign in again."
         case .twoFactorUnavailable: "Two-factor can’t be turned on yet. Nothing changed."
         case .oldAuthenticatorStillWorks: "Your new codes work, but the old ones still do too. Move to another app again to stop them."

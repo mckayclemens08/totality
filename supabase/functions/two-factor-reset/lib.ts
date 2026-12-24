@@ -4,14 +4,19 @@
 import { type AuthUser, sessionID } from "../_shared/second-step.ts";
 
 export interface Deps {
-  ready: boolean;
+  /** Asks the database, the account server's admin side and the two sign-in functions, so it's true only when
+   *  a password alone would be refused and a reset could go through. */
+  ready: () => Promise<boolean>;
   /** The account behind a live session, or null. Throws if the account server can't be reached. */
   user: (authorization: string) => Promise<AuthUser | null>;
   begin: (user: string, session: string) => Promise<{ state: string; challenge?: string }>;
   /** Hands the challenge back once, whatever the answer turns out to be. */
   take: (user: string, session: string) => Promise<{ challenge: string; key: string } | null>;
-  endOthers: (user: string, session: string) => Promise<void>;
+  /** Ends the account's other sessions and says which authenticators it has at that moment. */
+  endOthers: (user: string, session: string) => Promise<string[]>;
   removeFactor: (user: string, factor: string) => Promise<void>;
+  /** True only when the database has no confirmed authenticator left. */
+  finish: (user: string, session: string) => Promise<boolean>;
 }
 
 const reply = (status: number, body?: unknown) =>
@@ -32,12 +37,16 @@ async function signed(key: string, user: string, challenge: string, signature: s
 }
 
 export async function handle(request: Request, deps: Deps): Promise<Response> {
-  if (!deps.ready) return reply(503);
-  // The app asks this before turning two-factor on, so nobody turns it on without a way back in.
-  if (request.method === "GET") return reply(204);
-  if (request.method !== "POST") return reply(405);
+  if (request.method !== "GET" && request.method !== "POST") return reply(405);
   const authorization = request.headers.get("Authorization") ?? "";
   if (!/^Bearer [A-Za-z0-9._-]{1,4096}$/.test(authorization)) return reply(401);
+  // The app asks this before turning two-factor on, so nobody turns it on where it wouldn't work.
+  if (request.method === "GET") {
+    try {
+      if (!await deps.user(authorization)) return reply(401);
+      return reply(await deps.ready() ? 204 : 503);
+    } catch { return reply(503); }
+  }
   const text = await request.text();
   if (text.length > 1_024) return reply(413);
   let input: { step?: unknown; signature?: unknown } | null;
@@ -58,8 +67,8 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     if (!held) return reply(410);
     if (!await signed(held.key, user.id, held.challenge, input.signature)) return reply(403);
     // Other sessions first: if removing the authenticator then fails, the account is still locked, not open.
-    await deps.endOthers(user.id, session);
-    for (const factor of user.factors ?? []) await deps.removeFactor(user.id, factor.id);
-    return reply(204);
+    for (const factor of await deps.endOthers(user.id, session)) await deps.removeFactor(user.id, factor);
+    // The database has the last word on whether two-factor is really off.
+    return reply(await deps.finish(user.id, session) ? 204 : 502);
   } catch { return reply(502); }
 }

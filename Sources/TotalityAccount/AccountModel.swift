@@ -226,7 +226,13 @@ public final class AccountModel {
 
     /// For a device that was signed in when another one turned two-factor on, or signed it out. Its session is
     /// over on the server, so it asks for a sign-in rather than failing at everything. Being offline changes nothing.
-    public func leaveIfSessionEnded() async {
+    public func checkSession() async {
+        // The saved sign-in is read first, so opening the app from nothing checks it too.
+        await restoreIfNeeded()
+        await leaveIfSessionEnded()
+    }
+
+    private func leaveIfSessionEnded() async {
         let checked = phase
         // Turning two-factor on swaps this device's own session for a new one, so it isn't asked about then.
         guard case .signedIn = checked, !isWorking, twoFactor?.isWorking != true,

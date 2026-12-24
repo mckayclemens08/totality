@@ -75,7 +75,8 @@ export async function newUser(db, handle, username = handle ?? `u_${randomUUID()
   const id = randomUUID()
   const email = `${username}@totality.invalid`
   await db.query('insert into auth.users (id, email) values ($1, $2)', [id, email])
-  const user = { id, email, handle }
+  // Every token Supabase makes names a live session, and the row rules ask for one.
+  const user = await signIn(db, { id, email, handle })
   if (handle) await as(db, user, (q) => q('select public.claim_handle($1)', [handle]))
   return user
 }

@@ -175,15 +175,5 @@ struct BackupView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var keyField: some View {
-        TextField("Recovery key", text: $typed, prompt: .prompt("Recovery key"), axis: .vertical)
-            .font(Typeface.code)
-            .textFieldStyle(.plain)
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            #endif
-            .opacity(keyOpacity)
-            .raisedField(.block)
-    }
+    private var keyField: some View { RecoveryKeyField(typed: $typed) }
 }

@@ -5,7 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, VISIBLE_PER_MINUTE, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
+import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, VISIBLE_PER_MINUTE, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys, rememberingSignIns } from './push.mjs'
 
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
 const DANA = { name: 'dana_whitfield', id: randomUUID() }
@@ -589,6 +589,17 @@ describe('alerts to the owner', () => {
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 503)
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: { title: 'x' } })).status, 400)
   })
+})
+
+test('only a sign-in that gave a code is remembered', async () => {
+  const token = (aal) => `h.${Buffer.from(JSON.stringify({ aal })).toString('base64url')}.s`
+  let twoFactorOn = false, asked = 0
+  const check = rememberingSignIns(async (t) => { asked += 1; return t === token('aal1') && twoFactorOn ? null : { name: 'mckayclemens' } })
+  await check(token('aal2')); await check(token('aal2'))
+  assert.equal(asked, 1)
+  assert.ok(await check(token('aal1')))
+  twoFactorOn = true
+  assert.equal(await check(token('aal1')), null)
 })
 
 test('a password alone is refused once two-factor is on (docs/two-factor-security.md)', () => {

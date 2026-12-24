@@ -263,6 +263,8 @@ struct RootView: View {
             // Home empty, so launch waits for the unlock (owner, 2026-11-26).
             await ProtectedDataGate.system.waitUntilAvailable()
             await account?.restoreIfNeeded()
+            // Beside the launch, so a slow connection doesn't hold Home up.
+            Task { await account?.checkSession() }
             await launch()
             await refreshAhead()
             await account?.sync?.syncNow()
@@ -600,7 +602,7 @@ struct RootView: View {
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .active:
-                Task { await account?.leaveIfSessionEnded() }
+                Task { await account?.checkSession() }
                 Task {
                     await account?.restoreIfNeeded()
                     // Home is never left empty: content that couldn't open before opens now.

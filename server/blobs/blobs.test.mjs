@@ -75,16 +75,21 @@ describe('accounts', () => {
   test('a good sign-in is remembered for a minute, a bad one never', async () => {
     let now = 0
     let asked = 0
-    const check = rememberingSignIns(async (token) => { asked += 1; return token === 'good' ? MCKAY : null }, { clock: () => now })
-    assert.equal(await check('good'), MCKAY)
-    assert.equal(await check('good'), MCKAY)
+    const good = `h.${Buffer.from('{"aal":"aal2"}').toString('base64url')}.s`, passwordOnly = `h.${Buffer.from('{"aal":"aal1"}').toString('base64url')}.s`
+    let twoFactorOn = false
+    const check = rememberingSignIns(async (token) => { asked += 1; return token === good || (token === passwordOnly && !twoFactorOn) ? MCKAY : null }, { clock: () => now })
+    assert.equal(await check(good), MCKAY)
+    assert.equal(await check(good), MCKAY)
     assert.equal(asked, 1)
     assert.equal(await check('bad'), null)
     assert.equal(await check('bad'), null)
     assert.equal(asked, 3)
     now += 61_000
-    assert.equal(await check('good'), MCKAY)
+    assert.equal(await check(good), MCKAY)
     assert.equal(asked, 4)
+    assert.equal(await check(passwordOnly), MCKAY)
+    twoFactorOn = true
+    assert.equal(await check(passwordOnly), null, 'a password alone is never remembered')
   })
 
   test('the limits are the ones agreed in issue 54', () => {

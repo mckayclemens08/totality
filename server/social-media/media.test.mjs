@@ -69,12 +69,17 @@ describe('sign-in', () => {
   test('good sign-ins are remembered for a minute, by hash', async () => {
     let asked = 0
     let now = 0
-    const check = rememberingSignIns(async () => { asked += 1; return MCKAY }, { clock: () => now })
-    await check('t'); await check('t')
+    const token = (aal) => `h.${Buffer.from(JSON.stringify({ aal })).toString('base64url')}.s`
+    let twoFactorOn = false
+    const check = rememberingSignIns(async (t) => { asked += 1; return t === token('aal1') && twoFactorOn ? null : MCKAY }, { clock: () => now })
+    await check(token('aal2')); await check(token('aal2'))
     assert.equal(asked, 1)
     now = 61_000
-    await check('t')
+    await check(token('aal2'))
     assert.equal(asked, 2)
+    assert.equal(await check(token('aal1')), MCKAY)
+    twoFactorOn = true
+    assert.equal(await check(token('aal1')), null, 'a password alone is never remembered')
   })
 })
 

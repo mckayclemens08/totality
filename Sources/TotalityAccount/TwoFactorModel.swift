@@ -15,7 +15,7 @@ public final class TwoFactorModel {
         case on(since: Date)
     }
 
-    public enum Purpose: Equatable { case move, turnOff }
+    public enum Purpose: Equatable { case move, turnOff, confirmRecoveryKey }
 
     public enum Step: Equatable {
         case status
@@ -30,6 +30,9 @@ public final class TwoFactorModel {
     public private(set) var step = Step.status
     public private(set) var isWorking = false
     public var notice: String?
+    /// False when two-factor is on but its recovery key was never confirmed, as when the connection dropped just
+    /// then. The server refuses the recovery key until a code confirms it.
+    public private(set) var recoveryReady = true
     /// "Not now" on the Account page's card. It never hides one that's required.
     public private(set) var promptHidden: Bool
     /// The name of a public group this person owns or helps run, which needs two-factor. The app sets it, so
@@ -50,7 +53,7 @@ public final class TwoFactorModel {
         self.backup = backup
         self.marks = marks
         promptHidden = marks.bool(forKey: Self.promptHiddenKey)
-        backup.onRecoveryKey = { [weak self] key in try? await self?.putOnFile(key) }
+        backup.onRecoveryKey = { [weak self] key in await self?.remember(key) }
     }
 
     public var requiredBy: String? { managedPublicGroup?() }
@@ -79,11 +82,17 @@ public final class TwoFactorModel {
         step = .status
         notice = nil
         isMoving = false
+        recoveryReady = true
     }
 
     public func load() async {
         do {
-            phase = try await service.twoFactorSince().map { .on(since: $0) } ?? .off
+            let since = try await service.twoFactorSince()
+            if since != nil {
+                let onFile = try await service.twoFactorResetKey(), known = await knownResetKey()
+                recoveryReady = onFile != nil && (known == nil || known == onFile)
+            }
+            phase = since.map { .on(since: $0) } ?? .off
         } catch {
             phase = .failed
         }
@@ -113,9 +122,7 @@ public final class TwoFactorModel {
                 step = .makeRecoveryKey
                 return
             }
-            // The key on file has to be the one this device saw the recovery key make. Someone with only the
-            // password could have put their own there while two-factor was off.
-            guard let known = await knownResetKey(), try await service.twoFactorResetKey() == known else {
+            guard await knownResetKey() != nil else {
                 step = .enterRecoveryKey
                 return
             }
@@ -129,12 +136,21 @@ public final class TwoFactorModel {
             notice = AccountError.wrongRecoveryKey.message
             return
         }
-        var saved = false
+        await remember(key)
+        if case .on = phase { ask(for: .confirmRecoveryKey) } else { await turnOn() }
+    }
+
+    /// Two-factor is on without a way back in.
+    public func confirmRecoveryKey() async {
+        guard await knownResetKey() == nil else { return ask(for: .confirmRecoveryKey) }
         await work {
-            try await putOnFile(key)
-            saved = true
+            await backup.load()
+            switch backup.phase {
+            case .ready: step = .enterRecoveryKey
+            case .unavailable: throw AccountError.offline
+            default: step = .makeRecoveryKey
+            }
         }
-        if saved { await turnOn() }
     }
 
     public func next() {
@@ -160,21 +176,15 @@ public final class TwoFactorModel {
         await work {
             var problem: String?
             if isMoving {
-                do { try await service.finishTwoFactor(setup, code: code) } catch AccountError.oldAuthenticatorStillWorks {
+                do { try await finish(setup, code: code) } catch AccountError.oldAuthenticatorStillWorks {
                     problem = AccountError.oldAuthenticatorStillWorks.message
                 }
             } else if let endingOthers {
-                if try await !endingOthers({ try await self.service.finishTwoFactor(setup, code: code) }) {
+                if try await !endingOthers({ try await self.finish(setup, code: code) }) {
                     problem = "Two-factor is on, but some browser or Messages sign-outs couldn’t be confirmed. Use Sign out all other devices in Devices."
                 }
             } else {
-                try await service.finishTwoFactor(setup, code: code)
-            }
-            // The server takes this now because of the fresh code, whatever was put there before.
-            if let known = await knownResetKey() {
-                do { try await service.setTwoFactorResetKey(known) } catch {
-                    problem = "Two-factor is on, but your recovery key couldn’t be saved as the way back in. Turn it off, then on again."
-                }
+                try await finish(setup, code: code)
             }
             if case .on = phase {} else { phase = .on(since: .now) }
             step = .status
@@ -183,9 +193,19 @@ public final class TwoFactorModel {
         }
     }
 
+    /// The recovery key is confirmed with the same code, before anything slower. Until it is, the server refuses it.
+    private func finish(_ setup: TwoFactorSetup, code: String) async throws {
+        var oldStillWorks = false
+        do { try await service.finishTwoFactor(setup, code: code) } catch AccountError.oldAuthenticatorStillWorks {
+            oldStillWorks = true
+        }
+        do { try await confirmOnFile() } catch { recoveryReady = false }
+        if oldStillWorks { throw AccountError.oldAuthenticatorStillWorks }
+    }
+
     public func ask(for purpose: Purpose) {
         // An owner or admin of a public group can move it to another app but not turn it off.
-        guard case .on = phase, purpose == .move || requiredBy == nil else { return }
+        guard case .on = phase, purpose != .turnOff || requiredBy == nil else { return }
         notice = nil
         step = .currentCode(purpose)
     }
@@ -198,6 +218,10 @@ public final class TwoFactorModel {
                 try await service.proveTwoFactor(code: code)
                 isMoving = true
                 step = .scan(try await service.startTwoFactor())
+            case .confirmRecoveryKey:
+                try await service.proveTwoFactor(code: code)
+                try await confirmOnFile()
+                step = .status
             case .turnOff:
                 try await service.turnOffTwoFactor(code: code)
                 phase = .off
@@ -237,11 +261,16 @@ public final class TwoFactorModel {
 
     // MARK: - The way back in
 
-    /// Puts the public half of a key made from the recovery key on file, and remembers it here. It isn't secret.
-    private func putOnFile(_ recovery: RecoveryKey) async throws {
-        let key = try TwoFactorResetKey(recovery).publicKey
-        guard let account = await service.signedInAccountID() else { throw AccountError.signInEnded }
-        try await service.setTwoFactorResetKey(key)
+    /// Puts the key on file for the authenticator that just gave a code. The server takes it from nobody else.
+    private func confirmOnFile() async throws {
+        guard let known = await knownResetKey() else { throw AccountError.failed }
+        try await service.setTwoFactorResetKey(known)
+        recoveryReady = true
+    }
+
+    /// Keeps the public half of the key made from the recovery key on this device. It isn't secret.
+    private func remember(_ recovery: RecoveryKey) async {
+        guard let key = try? TwoFactorResetKey(recovery).publicKey, let account = await service.signedInAccountID() else { return }
         var known = marks.dictionary(forKey: Self.resetKeysKey) as? [String: String] ?? [:]
         known[account] = key
         marks.set(known, forKey: Self.resetKeysKey)

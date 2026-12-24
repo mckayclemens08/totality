@@ -68,7 +68,10 @@ const STORED = /^([0-9a-f-]{36})\.(jpg|m4a|mp4|sealed)$/
  *  Supabase has already checked the token's signature and that its session is live. It lists the account's
  *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
 export function passedSecondStep(user, token) {
-  if (!user?.factors?.some((factor) => factor?.status === 'verified')) return true
+  return !user?.factors?.some((factor) => factor?.status === 'verified') || gaveCode(token)
+}
+
+function gaveCode(token) {
   try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
 }
 
@@ -278,7 +281,7 @@ export class MediaStore {
   }
 }
 
-/** Remembers good sign-ins for a minute, so a feed of photos doesn't ask Supabase once for each. Only a
+/** Remembers sign-ins that gave a code for a minute, so a feed of photos doesn't ask Supabase once for each. Only a
  *  hash of the token is kept. */
 export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60, most = 1_000 } = {}) {
   const known = new Map()
@@ -288,7 +291,8 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
     if (held && held.until > clock()) return held.account
     known.delete(key)
     const account = await checkSignIn(token)
-    if (account) {
+    // A password-only sign-in stops counting the moment two-factor is turned on, so it's asked about every time.
+    if (account && gaveCode(token)) {
       if (known.size >= most) known.delete(known.keys().next().value)
       known.set(key, { account, until: clock() + seconds * 1_000 })
     }

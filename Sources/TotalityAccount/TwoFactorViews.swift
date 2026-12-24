@@ -76,7 +76,7 @@ struct TwoFactorScreen: View {
         case .makeRecoveryKey: makeRecoveryKey
         case .enterRecoveryKey:
             RecoveryKeyField(typed: $typedKey)
-            SmallText("It gets you back in if you lose your codes. The key itself never leaves this iPhone.")
+            SmallText("It gets you back in if you lose your codes. Totality’s servers never receive the key itself.")
         case .scan(let setup): scan(setup)
         case .newCode:
             CodeEntry(text: "Enter the code Passwords shows for Totality.", notice: model.notice, isWorking: model.isWorking) {
@@ -84,11 +84,19 @@ struct TwoFactorScreen: View {
             } submit: { code in Task { await model.confirm(code) } }
         case .currentCode(let purpose):
             CodeEntry(
-                text: purpose == .turnOff ? "Enter the newest code to turn two-factor off." : "Enter the newest code from the app you use now.",
+                text: codeText(purpose),
                 notice: model.notice, isWorking: model.isWorking
             ) {
                 model.notice = nil
             } submit: { code in Task { await model.enterCurrentCode(code) } }
+        }
+    }
+
+    private func codeText(_ purpose: TwoFactorModel.Purpose) -> String {
+        switch purpose {
+        case .turnOff: "Enter the newest code to turn two-factor off."
+        case .move: "Enter the newest code from the app you use now."
+        case .confirmRecoveryKey: "Enter the newest code to confirm your recovery key."
         }
     }
 
@@ -110,6 +118,11 @@ struct TwoFactorScreen: View {
                 detail: model.requiredBy.map(TwoFactorScreen.needed) ?? "Since \(since.formatted(date: .long, time: .omitted))",
                 systemImage: "checkmark", tint: Theme.current.success.color
             )
+            if !model.recoveryReady {
+                StepCard("Confirm your recovery key", detail: "Until you do, losing your codes would lock you out", systemImage: "key") {
+                    HeaderPill("Confirm", isProminent: true, expands: true) { Task { await model.confirmRecoveryKey() } }
+                }
+            }
             GlassGroup {
                 Button { model.ask(for: .move) } label: { SettingsRow("Move to another app") }
                 NavigationLink { BackupView(model: model.backup) } label: {
@@ -209,7 +222,7 @@ struct SignInSecondStep: View {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 if isKey {
                     RecoveryKeyField(typed: $typedKey)
-                    SmallText("Two-factor turns off so you can set it up again. The key itself never leaves this iPhone.")
+                    SmallText("Two-factor turns off so you can set it up again. Totality’s servers never receive the key itself.")
                     if let notice = model.notice { ProblemText(notice) }
                 } else {
                     CodeEntry(text: "Open Passwords, or the app that makes your codes.", notice: model.notice, isWorking: model.isWorking) {
@@ -321,28 +334,6 @@ private struct CodeEntry: View {
     }
 }
 
-private struct RecoveryKeyField: View {
-    @Binding var typed: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Recovery key")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityHidden(true)
-            TextField("Recovery key", text: $typed, axis: .vertical)
-                .font(Typeface.code)
-                .lineLimit(3, reservesSpace: true)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .hiddenFromPictures()
-                .raisedField(.block)
-        }
-    }
-}
-
 private struct StepCard<Actions: View>: View {
     let title: String
     let detail: String?
@@ -413,23 +404,4 @@ private struct ProblemText: View {
             .foregroundStyle(Theme.current.danger.color)
             .fixedSize(horizontal: false, vertical: true)
     }
-}
-
-/// Keys and codes fade while the app isn't in front or the screen is being recorded or mirrored, so they
-/// aren't in the app switcher's picture or a recording.
-private struct HiddenFromPictures: ViewModifier {
-    #if os(iOS)
-    @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.isSceneCaptured) private var isCaptured
-
-    func body(content: Content) -> some View {
-        content.opacity(scenePhase == .active && !isCaptured ? 1 : 0)
-    }
-    #else
-    func body(content: Content) -> some View { content }
-    #endif
-}
-
-private extension View {
-    func hiddenFromPictures() -> some View { modifier(HiddenFromPictures()) }
 }

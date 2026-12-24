@@ -69,7 +69,7 @@ describe('paired browsers (Devices on the iPhone)', () => {
     await checkIn(web)
     const [row] = await list(web)
     await assert.rejects(remove(web, row.id))
-    await assert.rejects(checkIn(u), 'no session_id in the token')
+    await assert.rejects(checkIn({ ...u, session: null }), 'no session_id in the token')
   })
 
   test('signing out takes the row; ended sessions drop off the list and are cleared', async () => {

@@ -3,6 +3,10 @@
 // session is live, and lists the account's authenticators in its answer.
 export interface AuthUser { id: string; factors?: { id: string; status?: string }[] }
 
+/** On every answer from a function that refuses password-only sign-ins, so two-factor-reset can tell the
+ *  version that does is the one running. */
+export const SECOND_STEP_HEADER = "X-Second-Step";
+
 function claims(authorization: string): Record<string, unknown> {
   try {
     const part = authorization.split(".")[1].replaceAll("-", "+").replaceAll("_", "/");

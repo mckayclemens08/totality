@@ -10,30 +10,32 @@ const hex = (b: ArrayBuffer) => Buffer.from(b).toString("hex");
 const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
 const key = hex(await crypto.subtle.exportKey("raw", pair.publicKey));
 
-/** Keeps a challenge as the database does: one at a time, for one session, gone once it's taken. */
+/** Keeps challenges and authenticators as the database does: one challenge a session, gone once it's taken. */
 function server(state = "ready") {
   const log: string[] = [];
-  let open: { challenge: string; session: string } | null = null;
+  const open = new Map<string, string>();
+  const factors = new Set(["f1", "f2"]);
   const deps: Deps = {
-    ready: true,
+    ready: async () => true,
     user: async (a) => a.endsWith(".s") ? { id: USER, factors: [{ id: "f1", status: "verified" }, { id: "f2", status: "unverified" }] } : null,
     begin: async (_user, session) => {
       if (state !== "ready") return { state };
-      open = { challenge: hex(crypto.getRandomValues(new Uint8Array(32)).buffer), session };
-      return { state, challenge: open.challenge };
+      const challenge = hex(crypto.getRandomValues(new Uint8Array(32)).buffer);
+      open.set(session, challenge);
+      return { state, challenge };
     },
     take: async (_user, session) => {
-      if (open?.session !== session) return null;
-      const { challenge } = open;
-      open = null;
-      return { challenge, key };
+      const challenge = open.get(session);
+      open.delete(session);
+      return challenge ? { challenge, key } : null;
     },
-    endOthers: async (user, session) => { log.push(`end others ${user === USER} ${session === SESSION}`); },
-    removeFactor: async (_user, factor) => { log.push(`remove ${factor}`); },
+    endOthers: async (user, session) => { log.push(`end others ${user === USER} ${session === SESSION}`); return [...factors]; },
+    removeFactor: async (_user, factor) => { log.push(`remove ${factor}`); factors.delete(factor); },
+    finish: async () => factors.size === 0,
   };
   const ask = (body: unknown, authorization = token({ aal: "aal1", session_id: SESSION })) =>
     handle(new Request("https://example.test", { method: "POST", headers: { Authorization: authorization }, body: JSON.stringify(body) }), deps);
-  return { deps, log, ask };
+  return { deps, log, ask, factors };
 }
 const sign = async (challenge: string, user = USER, by = pair.privateKey) => hex(await crypto.subtle.sign("Ed25519", by, signedMessage(user, challenge)));
 const challengeFrom = async (r: Response) => (await r.json() as { challenge: string }).challenge;
@@ -61,6 +63,32 @@ test("a stolen password alone changes nothing", async () => {
     assert.equal((await s.ask({ step: "finish", signature: await sign(challenge) })).status, 410, "a wrong answer uses the challenge up");
   }
   assert.deepEqual(s.log, []);
+});
+
+test("someone else with the password can't use up or replace the owner's challenge", async () => {
+  const s = server();
+  const thief = token({ aal: "aal1", session_id: "2f0e0d0c-0b0a-4908-8706-050403020100" });
+  const challenge = await challengeFrom(await s.ask({ step: "begin" }));
+  for (let i = 0; i < 9; i++) {
+    await s.ask({ step: "begin" }, thief);
+    assert.equal((await s.ask({ step: "finish", signature: "00".repeat(64) }, thief)).status, 403);
+  }
+  assert.equal((await s.ask({ step: "finish", signature: await sign(challenge) })).status, 204);
+});
+
+test("it only reports success when no authenticator is left", async () => {
+  const s = server();
+  // An admin address that answers but removes nothing.
+  s.deps.removeFactor = async () => {};
+  const challenge = await challengeFrom(await s.ask({ step: "begin" }));
+  assert.equal((await s.ask({ step: "finish", signature: await sign(challenge) })).status, 502);
+
+  // One added since the caller was looked up is removed too.
+  const later = server();
+  later.factors.add("f3");
+  const next = await challengeFrom(await later.ask({ step: "begin" }));
+  assert.equal((await later.ask({ step: "finish", signature: await sign(next) })).status, 204);
+  assert.ok(later.log.includes("remove f3"));
 });
 
 test("the challenge belongs to the session that asked", async () => {
@@ -96,8 +124,17 @@ test("if other sessions can't be ended, the authenticator stays", async () => {
 
 test("says whether it's set up, for the app to ask before turning two-factor on", async () => {
   const s = server();
-  assert.equal((await handle(new Request("https://example.test"), s.deps)).status, 204);
-  assert.equal((await handle(new Request("https://example.test"), { ...s.deps, ready: false })).status, 503);
+  const ask = (deps: Deps, authorization = token({ session_id: SESSION })) =>
+    handle(new Request("https://example.test", { headers: { Authorization: authorization } }), deps).then((r) => r.status);
+  assert.equal(await ask(s.deps), 204);
+  assert.equal(await ask(s.deps, "Bearer nope"), 401);
+  assert.equal(await ask({ ...s.deps, ready: async () => false }), 503);
+  assert.equal(await ask({ ...s.deps, ready: async () => { throw new Error(); } }), 503);
+  const index = readFileSync(new URL("index.ts", import.meta.url), "utf8");
+  for (const part of ["rpc/two_factor_ready", "admin/users/", "matrix-login", "group-invites", "SECOND_STEP_HEADER"]) assert.ok(index.includes(part), part);
+  for (const name of ["matrix-login", "group-invites"]) {
+    assert.match(readFileSync(new URL(`../${name}/index.ts`, import.meta.url), "utf8"), /SECOND_STEP_HEADER\]?(: |, )"1"/, name);
+  }
 });
 
 test("a password-only session doesn't pass the second step, and both sign-in functions ask", () => {

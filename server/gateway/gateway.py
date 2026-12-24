@@ -176,15 +176,17 @@ class Limiter:
 def account_from(user, token):
     """The account behind a sign-in Supabase has accepted, or None if the account has two-factor on and this
     sign-in is only a password (docs/two-factor-security.md). `aal2` in the token means a code was given."""
-    if any(factor.get("status") == "verified" for factor in user.get("factors") or []):
-        try:
-            part = token.split(".")[1]
-            claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-            if claims.get("aal") != "aal2":
-                return None
-        except (IndexError, ValueError, AttributeError):
-            return None
+    if any(factor.get("status") == "verified" for factor in user.get("factors") or []) and not gave_code(token):
+        return None
     return user.get("id")
+
+
+def gave_code(token):
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("aal") == "aal2"
+    except (IndexError, ValueError, AttributeError):
+        return False
 
 
 class Gateway:
@@ -217,7 +219,8 @@ class Gateway:
         if known and known[1] > now:
             return known[0]
         account = self.check_sign_in(token)
-        if account:
+        # A password-only sign-in stops counting the moment two-factor is turned on, so it's asked about every time.
+        if account and gave_code(token):
             with self.lock:
                 if len(self.signed_in) > 2_000:
                     self.signed_in.clear()
