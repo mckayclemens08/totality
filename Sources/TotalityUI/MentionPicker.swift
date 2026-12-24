@@ -75,6 +75,8 @@ extension MentionText {
 public struct MentionPicker: View {
     let query: String
     let onPick: (Mention) -> Void
+    /// For words other people read, such as a post: naming a private doc there would show its title to all.
+    var peopleOnly = false
     var now: () -> Date = Date.init
 
     @Environment(\.mentionSuggestions) private var source
@@ -82,12 +84,13 @@ public struct MentionPicker: View {
     @State private var items: [MentionItem] = []
     @State private var looked = false
 
-    public init(query: String, onPick: @escaping (Mention) -> Void) {
+    public init(query: String, peopleOnly: Bool = false, onPick: @escaping (Mention) -> Void) {
         self.query = query
+        self.peopleOnly = peopleOnly
         self.onPick = onPick
     }
 
-    private var dates: [Mention] { MentionText.dates(for: query, now: now()) }
+    private var dates: [Mention] { peopleOnly ? [] : MentionText.dates(for: query, now: now()) }
 
     public var body: some View {
         let theme = Theme.current
@@ -95,7 +98,7 @@ public struct MentionPicker: View {
         ScrollView {
         VStack(alignment: .leading, spacing: Space.s2) {
             if nothing {
-                Text(query.isEmpty ? "Type a name, a doc or a day." : "No one matches “@\(query)”. It stays as text.")
+                Text(query.isEmpty ? (peopleOnly ? "Type a name." : "Type a name, a doc or a day.") : "No one matches “@\(query)”. It stays as text.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.vertical, Space.s1)
@@ -142,7 +145,7 @@ public struct MentionPicker: View {
         guard !Task.isCancelled else { return }
         let typed = query
         async let foundPeople = typed.isEmpty ? [] : (source?.people(typed) ?? [])
-        async let foundItems = typed.count < 2 ? [] : (source?.items(typed) ?? [])
+        async let foundItems = peopleOnly || typed.count < 2 ? [] : (source?.items(typed) ?? [])
         let (somePeople, someItems) = await (foundPeople, foundItems)
         guard !Task.isCancelled else { return }
         people = somePeople
@@ -188,14 +191,16 @@ public struct MentionPicker: View {
 public struct MentionEditor<Field: View>: View {
     @Binding private var text: String
     private let active: Bool
+    private let peopleOnly: Bool
     private let field: (Binding<String>) -> Field
     /// Picks made while editing, before the text holds them.
     @State private var extra: [PickedMention] = []
 
     /// `active` is whether the field is being edited; the picker shows only then.
-    public init(text: Binding<String>, active: Bool, @ViewBuilder field: @escaping (Binding<String>) -> Field) {
+    public init(text: Binding<String>, active: Bool, peopleOnly: Bool = false, @ViewBuilder field: @escaping (Binding<String>) -> Field) {
         _text = text
         self.active = active
+        self.peopleOnly = peopleOnly
         self.field = field
     }
 
@@ -212,7 +217,7 @@ public struct MentionEditor<Field: View>: View {
         )
         VStack(alignment: .leading, spacing: Space.s2) {
             if active, let typed = MentionText.typing(collapsed.shown) {
-                MentionPicker(query: typed) { mention in
+                MentionPicker(query: typed, peopleOnly: peopleOnly) { mention in
                     let picks = collapsed.picks + extra
                     let (newShown, pick) = MentionText.picking(mention, into: collapsed.shown, picked: picks)
                     extra.append(pick)

@@ -25,6 +25,7 @@ struct PostDetailView: View {
     @State private var comments: [SocialComment] = []
     @State private var commentsProblem: String?
     @State private var draft = ""
+    @FocusState private var commenting: Bool
     @State private var replyingTo: SocialComment?
     @State private var sending = false
     @State private var reporting: SocialComment?
@@ -113,7 +114,7 @@ struct PostDetailView: View {
                         VStack(alignment: .leading, spacing: Space.s3) {
                             if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
                             if !post.body.isEmpty {
-                                Text(PostTags.linked(post.body).linkingAddresses(webOnly: true)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                Text(linked(post.body, in: post)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                     .tint(theme.accent.color).textSelection(.enabled)
                             }
                             postNotes(post)
@@ -265,7 +266,7 @@ struct PostDetailView: View {
             HStack(alignment: .top, spacing: Space.s3) {
                 PersonFace(photo: model.photos[comment.author], name: comment.authorName ?? comment.author, diameter: Space.s5 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    (Text(comment.author).bold() + Text(AttributedString("  " + comment.body).linkingAddresses(webOnly: true)))
+                    (Text(comment.author).bold() + Text(linked("  " + comment.body, in: post, tags: false)))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                     HStack(spacing: Space.s3) {
@@ -285,6 +286,12 @@ struct PostDetailView: View {
         }
     }
 
+    /// A Bluesky post's names are Bluesky's, not people here.
+    private func linked(_ words: String, in post: SocialPost?, tags: Bool = true) -> AttributedString {
+        let text = tags ? PostTags.linked(words) : AttributedString(words)
+        return (post?.bluesky == nil ? text.linkingPeople() : text).linkingAddresses(webOnly: true)
+    }
+
     private func commentBox(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
@@ -295,35 +302,38 @@ struct PostDetailView: View {
                 }
             }
             let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            HStack(spacing: Space.s2) {
-                TextField("Add a comment", text: $draft, prompt: .prompt("Add a comment"), axis: .vertical)
-                    .lineLimit(1...4)
-                    .raisedField()
-                Button {
-                    let parent = replyingTo
-                    let text = draft
-                    Task {
-                        sending = true
-                        let posted: Bool
-                        if post.bluesky != nil {
-                            posted = await model.replyOnBluesky(text, to: post, parent: parent)
-                        } else {
-                            posted = await model.comment(text, on: post, replyingTo: parent?.id)
+            MentionEditor(text: $draft, active: commenting && post.bluesky == nil, peopleOnly: true) { words in
+                HStack(spacing: Space.s2) {
+                    TextField("Add a comment", text: words, prompt: .prompt("Add a comment"), axis: .vertical)
+                        .lineLimit(1...4)
+                        .raisedField()
+                        .focused($commenting)
+                    Button {
+                        let parent = replyingTo
+                        let text = draft
+                        Task {
+                            sending = true
+                            let posted: Bool
+                            if post.bluesky != nil {
+                                posted = await model.replyOnBluesky(text, to: post, parent: parent)
+                            } else {
+                                posted = await model.comment(text, on: post, replyingTo: parent?.id)
+                            }
+                            if posted {
+                                draft = ""
+                                replyingTo = nil
+                            }
+                            sending = false
                         }
-                        if posted {
-                            draft = ""
-                            replyingTo = nil
-                        }
-                        sending = false
+                    } label: {
+                        Text("Post").font(Typeface.callout).foregroundStyle(isEmpty ? theme.textTertiary.color : theme.accentOn.color)
+                            .padding(.horizontal, Space.s4).frame(minHeight: Space.s7)
+                            .background { if !isEmpty { Capsule().fill(theme.accent.color) } }
+                            .neumorphic(.subtle, in: Capsule())
                     }
-                } label: {
-                    Text("Post").font(Typeface.callout).foregroundStyle(isEmpty ? theme.textTertiary.color : theme.accentOn.color)
-                        .padding(.horizontal, Space.s4).frame(minHeight: Space.s7)
-                        .background { if !isEmpty { Capsule().fill(theme.accent.color) } }
-                        .neumorphic(.subtle, in: Capsule())
+                    .buttonStyle(SoftPress())
+                    .disabled(isEmpty || sending)
                 }
-                .buttonStyle(SoftPress())
-                .disabled(isEmpty || sending)
             }
         }
         .padding(.horizontal, Space.s4)
@@ -406,12 +416,12 @@ struct PostDetailView: View {
             Group {
                 if captionOpen {
                     ScrollView {
-                        Text(PostTags.linked(text).linkingAddresses(webOnly: true)).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(linked(text, in: post)).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: maxHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(PostTags.linked(text).linkingAddresses(webOnly: true)).lineLimit(3)
+                    Text(linked(text, in: post)).lineLimit(3)
                 }
             }
             .font(Typeface.tileRow)
