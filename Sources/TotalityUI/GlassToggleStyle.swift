@@ -5,17 +5,20 @@ import SwiftUI
 /// always contrasts with the accent track. Raised, never sunken; dimmed when disabled; honours
 /// Reduce Motion.
 public struct GlassToggleStyle: ToggleStyle {
-    public init() {}
+    private let showsLabel: Bool
+
+    /// A row that already names the switch hides its label. VoiceOver still reads it.
+    public init(showsLabel: Bool = true) { self.showsLabel = showsLabel }
 
     public func makeBody(configuration: Configuration) -> some View {
-        GlassToggle(configuration: configuration)
+        GlassToggle(configuration: configuration, showsLabel: showsLabel)
     }
 }
 
 private struct GlassToggle: View {
     let configuration: ToggleStyleConfiguration
+    let showsLabel: Bool
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.labelsVisibility) private var labels
 
     var body: some View {
         let isOn = configuration.isOn
@@ -23,8 +26,7 @@ private struct GlassToggle: View {
             withMotion(Motion.snappy) { configuration.isOn.toggle() }
         } label: {
             HStack(spacing: Space.s3) {
-                // A row that already names the switch hides its label. VoiceOver still reads it.
-                if labels != .hidden {
+                if showsLabel {
                     configuration.label
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

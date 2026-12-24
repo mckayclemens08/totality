@@ -84,9 +84,7 @@ struct DatabaseAutomationsSheet: View {
                 .buttonStyle(SoftPress())
                 if rule.trigger != .button {
                     Toggle(rule.name, isOn: Binding(get: { rule.enabled }, set: { automations.setEnabled(rule, $0) }))
-                        .toggleStyle(GlassToggleStyle())
-                        .labelsHidden()
-                        .fixedSize()
+                        .toggleStyle(GlassToggleStyle(showsLabel: false))
                 }
             }
             if rule.trigger == .schedule, rule.enabled, let schedule = rule.schedule {
