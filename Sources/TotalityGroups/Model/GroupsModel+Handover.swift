@@ -431,7 +431,7 @@ extension GroupsModel {
         }
         /// Written down here before anything is given, for `takeBackOwn`.
         func lend(_ lent: GroupHandover.Lent, _ give: () async -> Bool) async throws {
-            lending[room, default: [:]][id] = lent
+            writeDown(lent, for: id, in: room)
             _ = try await live()
             guard await give() else { throw HandoverStop.somethingChanged }
             _ = try await live()
@@ -445,7 +445,7 @@ extension GroupsModel {
                 (lent.level, lent.role) = (person.role.rawValue, person.customRole?.id)
                 try await post(.lent(id, level: person.role.rawValue, role: person.customRole?.id), in: room)
             }
-            lending[room, default: [:]][id] = lent
+            writeDown(lent, for: id, in: room)
             // The server is told who accepted, or it would count everyone's invitations against the limit.
             (group, now) = try await live()
             for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) {
@@ -492,6 +492,16 @@ extension GroupsModel {
 
     private func handoverNow(of room: String) async throws -> GroupHandover? {
         readGroup(try await rooms.historyForAccessCheck(of: room), room: room)?.handover
+    }
+
+    /// What's still written down from an earlier offer to the same person is what they really had. By this one they may
+    /// have had what that one gave, so it only adds docs.
+    func writeDown(_ lent: GroupHandover.Lent, for id: UUID, in room: String) {
+        if let earlier = lending[room]?.first(where: { $0.key != id && $0.value.to == lent.to }) {
+            lending[room]?[earlier.key]?.docs.merge(lent.docs) { first, _ in first }
+        } else {
+            lending[room, default: [:]][id] = lent
+        }
     }
 
     private func settled(_ id: UUID, in room: String) {
@@ -716,17 +726,17 @@ extension GroupsModel {
         guard ContinuousClock.now.duration(to: turn.ends) < .seconds(GroupHandover.leaseTime / 2) else { return }
         _ = try await takeTurn(room, heir: heir, for: turn.offer)
         // The phone may have slept while it asked.
-        guard let turn = turns[room], turn.ends > .now else { throw HandoverStop.somethingChanged }
+        guard let renewed = turns[room], renewed.ends > .now else { throw HandoverStop.somethingChanged }
     }
 
     /// Asks the room as well, right before something is taken from someone: whether the move is still wanted, and
     /// still this device's. The phone may sleep while it waits for the answer, so its own clock is looked at last.
     func checkTurn(_ room: String, heir: String) async throws {
         try await keepTurn(room, heir: heir)
-        let turn = turns[room]
+        let held = turns[room]
         let (_, now, id) = try await movingGroup(room, heir: heir)
         guard let device = await rooms.deviceID, now.lease?.device == device else { throw HandoverStop.otherDevice }
-        guard let turn, turn.offer == id, turns[room] == turn, turn.ends > .now else { throw HandoverStop.somethingChanged }
+        guard let turn = held, turn.offer == id, turns[room] == turn, turn.ends > .now else { throw HandoverStop.somethingChanged }
     }
 
     /// The rooms this account made for these offers, by the room of the group's each one follows. A room says which it

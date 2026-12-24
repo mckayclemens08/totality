@@ -387,6 +387,16 @@ struct GroupHandoverMoveTests {
         #expect(crew.phones["mckay"]?.canHandOver(try crew.group("mckay")) == true)
     }
 
+    @Test func whatAnEarlierOfferFoundIsWhatTheyReallyHad() {
+        let model = GroupsModel(rooms: FakeRooms()), first = UUID(), room = "!crew:totality"
+        model.writeDown(.init(to: "sam", level: 50, docs: ["!budget:totality": GroupDocAccess?.none]), for: first, in: room)
+        model.writeDown(.init(to: "sam", level: 75, docs: ["!budget:totality": .edit, "!route:totality": .view]), for: UUID(), in: room)
+        #expect(model.lending[room] == [first: .init(to: "sam", level: 50, docs: ["!budget:totality": GroupDocAccess?.none, "!route:totality": .view])])
+        let other = UUID()
+        model.writeDown(.init(to: "leo", level: 50), for: other, in: room)
+        #expect(model.lending[room]?.keys.contains(other) == true)
+    }
+
     // MARK: Whose turn it is
 
     @Test func aTurnThatRanOutWhileAskingCountsForNothing() async throws {
