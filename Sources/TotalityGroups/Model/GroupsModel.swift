@@ -245,6 +245,8 @@ public final class GroupsModel {
     @ObservationIgnored var unfinishedDocCopies = Set<String>()
     /// Editors' views an access change has already waited for once, because no copy of them could be sent.
     @ObservationIgnored var waitedForEditorViewsCopy = Set<String>()
+    /// Who this phone gave more in a doc, and what they had before, until it has read the doc's access again.
+    @ObservationIgnored var uncheckedRaises: [String: [String: Int]] = [:]
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
