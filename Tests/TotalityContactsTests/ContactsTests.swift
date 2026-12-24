@@ -84,7 +84,11 @@ import TotalityCore
         #expect(next.daysAway == 4)
         #expect(next.turning == 27)
         #expect(Birthdays.headline(next, in: utc) == "Priya Patel's birthday is Sunday")
-        #expect(Birthdays.detail(next, in: utc) == "22 November · turning 27")
+        for (locale, words) in [("en_US", "November 22"), ("en_GB", "22 November")] {
+            var calendar = utc
+            calendar.locale = Locale(identifier: locale)
+            #expect(Birthdays.detail(next, in: calendar) == "\(words) · turning 27")
+        }
     }
 
     @Test func leapDayFallsOnThe28th() throws {

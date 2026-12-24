@@ -200,6 +200,8 @@ struct MonthPicker: View {
     let showsYear: Bool
     @State private var shown: Date
     @State private var choosingMonth = false
+    /// The most weeks shown so far. A shorter month keeps that room, so the buttons below stay where they are.
+    @State private var weeks: Int
 
     init(selection: Binding<Date>, range: ClosedRange<Date>, calendar: Calendar, showsYear: Bool = true) {
         self.showsYear = showsYear
@@ -207,6 +209,7 @@ struct MonthPicker: View {
         self.range = range
         self.calendar = calendar
         _shown = State(initialValue: selection.wrappedValue)
+        _weeks = State(initialValue: MonthGrid(containing: selection.wrappedValue, calendar: calendar, aligned: showsYear).days.count / 7)
     }
 
     var body: some View {
@@ -237,7 +240,9 @@ struct MonthPicker: View {
                 }
             }
             ZStack {
-                days(grid).opacity(choosingMonth ? 0 : 1).allowsHitTesting(!choosingMonth).accessibilityHidden(choosingMonth)
+                days(grid)
+                    .frame(minHeight: CGFloat(max(weeks, grid.days.count / 7)) * Metric.headerButton + (showsYear ? Space.s5 : 0), alignment: .top)
+                    .opacity(choosingMonth ? 0 : 1).allowsHitTesting(!choosingMonth).accessibilityHidden(choosingMonth)
                 if choosingMonth { wheels(grid) }
             }
         }
@@ -246,6 +251,7 @@ struct MonthPicker: View {
         .onChange(of: selection) { _, new in
             if !calendar.isDate(new, equalTo: shown, toGranularity: .month) { shown = new }
         }
+        .onChange(of: grid.days.count) { _, new in weeks = max(weeks, new / 7) }
     }
 
     /// The month and the year, side by side. Turning them moves the chosen day too, so Set date keeps what's on screen.
