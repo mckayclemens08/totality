@@ -50,6 +50,7 @@ const MEMBERSHIPS_WITHOUT_INVITE = new Set(['join', 'leave', 'ban', 'knock'])
 
 export const DEFAULT_RECEIPT_TTL_MS = 15 * 60 * 1000
 export const DEFAULT_MARKER_TTL_MS = 31 * 24 * 60 * 60 * 1000
+export const MEMBER_POWER_LEVEL = 50
 export const ADMIN_POWER_LEVEL = 75
 export const OWNER_POWER_LEVEL = 100
 const MAX_PROOF_DEADLINE_SKEW_SECONDS = 300
@@ -1341,9 +1342,10 @@ export function guard({
       if (!applicantEligibility(roomInfo, targetMxid)) {
         throw new Refusal(403, 'M_FORBIDDEN', 'This person cannot be invited to the group.')
       }
-      // A former admin keeps their level after leaving. A link only ever makes members, so it must be lowered first.
-      if (effectivePower(roomInfo.createEv, roomInfo.powerEv, targetMxid) >= ADMIN_POWER_LEVEL) {
-        throw new Refusal(403, 'M_FORBIDDEN', 'This person still has an admin level. Lower it before inviting them.')
+      // People keep their level after leaving. A link only ever makes members, so more than a Member's must be lowered
+      // first. A former Member's own level is let through: apps from before custom roles never clear it.
+      if (effectivePower(roomInfo.createEv, roomInfo.powerEv, targetMxid) > MEMBER_POWER_LEVEL) {
+        throw new Refusal(403, 'M_FORBIDDEN', "This person still has more than a member's level. Lower it before inviting them.")
       }
       const inspected = await store.inspectReceipt(linkClaim.receipt)
       if (!inspected.valid) {

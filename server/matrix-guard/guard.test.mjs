@@ -1130,15 +1130,18 @@ describe('group invite guard endpoints and invite enforcement', () => {
       assert.equal(nonAdminInvite.status, 403)
       assert.equal(env.upstreamSeen.length, 0)
 
-      // Someone who left as an admin still has the level, so a link can't bring them back until it's lowered.
+      // Someone who left with more than a member's level still has it, so a link can't bring them back until it's lowered.
       const levels = env.rooms.get('!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz').find((e) => e.type === 'm.room.power_levels').content.users
-      levels[MXIDS[IDS.applicant]] = 75
-      assert.equal((await env.inviteMember('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', MXIDS[IDS.applicant], {
-        membership: 'invite',
-        'app.totality.group_invite': { receipt: r1.receipt },
-      })).status, 403)
-      assert.equal(env.upstreamSeen.length, 0)
-      levels[MXIDS[IDS.applicant]] = 0
+      for (const level of [75, 60, 51]) {
+        levels[MXIDS[IDS.applicant]] = level
+        assert.equal((await env.inviteMember('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', MXIDS[IDS.applicant], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: r1.receipt },
+        })).status, 403, `level ${level}`)
+        assert.equal(env.upstreamSeen.length, 0)
+      }
+      // Apps from before custom roles leave a former member at 50, and still have to be able to ask them back.
+      levels[MXIDS[IDS.applicant]] = 50
 
       // Admin sends invite via POST /invite with valid receipt -> 200, then replay fails -> 403.
       const accepted = await env.postInvite('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', {
