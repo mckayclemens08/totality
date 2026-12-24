@@ -208,6 +208,67 @@ extension GroupsModel {
         }
     }
 
+    /// Owner only, whenever who's in the group changed: gives people in a doc what they should have by now. An admin's phone can let
+    /// someone into a doc, but only its maker's can let them comment or edit.
+    func scheduleDocLevels() {
+        guard !closed, rooms.unavailableReason == nil, docLevelsTask == nil else { return }
+        let targets = groups.filter { ownRole(in: $0) == .owner && !stale.contains($0.room) && !$0.listingIncomplete }
+            .map { group in
+                let people = Self.levels(in: group)
+                return (group, people, docs(of: group).filter { $0.docKind?.isCompanion != true && levelledDocs[$0.room] != people })
+            }
+            .filter { !$0.2.isEmpty }
+        guard !targets.isEmpty else { return }
+        docLevelsTask = Task { [weak self] in
+            for (group, people, docs) in targets {
+                for doc in docs {
+                    guard let self, !Task.isCancelled, !closed else { return }
+                    if await raiseDocLevels(doc, in: group) { levelledDocs[doc.room] = people }
+                }
+            }
+            self?.docLevelsTask = nil
+        }
+    }
+
+    private static func levels(in group: Group) -> Int {
+        var hasher = Hasher()
+        for member in group.members.sorted(by: { $0.username < $1.username }) {
+            hasher.combine(member.username)
+            hasher.combine(member.role)
+        }
+        hasher.combine(group.docDefault)
+        return hasher.finalize()
+    }
+
+    /// Only ever raises, and only up to what the group or the doc's own access says now. False to try again later.
+    func raiseDocLevels(_ doc: GroupDoc, in shown: Group) async -> Bool {
+        // A change made here meanwhile may be lowering someone, and what's read below would undo it.
+        let started = workCount
+        guard !isWorking else { return false }
+        do {
+            let history = try await rooms.historyForAccessCheck(of: shown.room)
+            guard let group = readGroup(history, room: shown.room), !group.listingIncomplete,
+                  let own = await rooms.ownUsername, group.role(of: own) == .owner else { return false }
+            guard let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return true }
+            let state = try await readDoc(live, in: group)
+            guard !live.restricted || state.grants != nil else { return false }
+            let roster = try await rooms.freshMembers(of: group.room).map {
+                GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
+            }
+            let expected = expectedDocLevels(for: roster, restricted: live.restricted, grants: state.grants, docDefault: group.docDefault)
+            let inside = try await rooms.freshMembers(of: live.room)
+            for person in inside where person.username.lowercased() != own.lowercased() {
+                guard let level = expected[person.username.lowercased()], person.level < level else { continue }
+                guard !isWorking, workCount == started, !closed else { return false }
+                try await rooms.setLevel(level, for: person.username, in: live.room)
+            }
+            // Someone still on their way in is looked at again.
+            return Set(expected.keys).isSubset(of: inside.map { $0.username.lowercased() })
+        } catch {
+            return false
+        }
+    }
+
     /// Owner only: keeps up to two unclaimed doc pool rooms per group, holding only the owner and current admins.
     @discardableResult
     public func topUpDocPool(in shown: Group) async -> Bool {
@@ -443,7 +504,7 @@ extension GroupsModel {
             }
             if let failure = try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
-                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner
+                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner, raises: ownRole == .owner
             ) { throw failure }
             // Verify fresh occupants before forcing Megolm rotation and writing the first content.
             let afterOccupants = try await rooms.channelOccupants(room)
@@ -1068,14 +1129,16 @@ extension GroupsModel {
     }
 
     /// Applies each person's level on its own, so one that fails doesn't stop the others. Returns the last
-    /// failure; the callers still check the room before they trust it.
+    /// failure; the callers still check the room before they trust it. An admin can let people in but not raise
+    /// them, so without `raises` they stay below what's expected until the owner's phone does it.
     private func applyDocAudience(
         room: String,
         groupRoom: String,
         expected: [String: Int],
         occupants: Set<String>,
         docMembers: [SharedRoomMember],
-        owner: String?
+        owner: String?,
+        raises: Bool = true
     ) async throws -> Error? {
         var failure: Error?
         let currentLevels = Dictionary(
@@ -1096,6 +1159,7 @@ extension GroupsModel {
         for (handle, targetLevel) in expected.sorted(by: { $0.key < $1.key }) {
             if handle == ownerHandle { continue }
             if occupants.contains(where: { $0.lowercased() == handle }) {
+                if let level = currentLevels[handle], !raises, level < targetLevel { continue }
                 if currentLevels[handle] != targetLevel {
                     do { try await rooms.setLevel(targetLevel, for: handle, in: room) } catch { failure = error }
                 }

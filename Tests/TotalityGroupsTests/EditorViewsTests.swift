@@ -467,10 +467,10 @@ private struct Garden {
         #expect(try await !garden.set(.view, for: "priya"))
         let database = try garden.database(garden.owner).room
         #expect(garden.rooms.rooms[database]?.levels["priya"] == 50)
-        #expect(garden.inside(views) == ["mckay", "ana"])
         garden.rooms.failDocPost = nil
         #expect(try await garden.set(.view, for: "priya"))
         #expect(garden.rooms.rooms[database]?.levels["priya"] == 0)
+        #expect(garden.inside(views) == ["mckay", "ana"])
         let ana = try await garden.use("ana")
         #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
     }

@@ -119,6 +119,15 @@ struct GroupDocsTests {
         #expect(updated.docs.first(where: { $0.room == poolRooms[0] })?.docKind == .list)
         #expect(updated.docs.first(where: { $0.room == poolRooms[1] })?.docKind == .reader)
 
+        // The server lets an admin invite Sam but not raise him, so he can edit once the owner's phone is there.
+        #expect(rooms.rooms[anaWonRoom]?.invited.contains("sam") == true)
+        #expect(rooms.rooms[anaWonRoom]?.levels["sam"] ?? 0 == 0)
+        rooms.me = "mckay"
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[anaWonRoom]?.levels["sam"] == GroupRole.member.rawValue)
+        rooms.me = "ana"
+
         // Empty pool reports the owner-online message.
         rooms.beforeDocClaimPost = nil
         #expect(await anaModel.createDoc(kind: .reader, in: updated) == nil)

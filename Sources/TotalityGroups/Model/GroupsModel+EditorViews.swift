@@ -405,7 +405,9 @@ extension GroupsModel {
             for (handle, level) in audience.levels.sorted(by: { $0.key < $1.key }) where present[handle] != level {
                 // Asked again each time, before and after: another admin's phone may be taking this person out.
                 guard try await mayEnterEditorViews(handle, room, of: database, in: fresh) else { isDone = false; continue }
-                if present[handle] != nil {
+                if let held = present[handle] {
+                    // Only the owner's phone can raise someone. Until it does, they see the views and can't change them.
+                    if !audience.callerIsOwner, held < level { continue }
                     try await rooms.setLevel(level, for: handle, in: room.room)
                     continue
                 }

@@ -94,7 +94,11 @@ public final class GroupsModel {
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
     /// Busy making, inviting or removing; buttons wait.
-    public var isWorking = false
+    public var isWorking = false {
+        didSet { if isWorking { workCount += 1 } }
+    }
+    /// How many changes this phone has started, so slower work can tell that one happened meanwhile.
+    @ObservationIgnored private(set) var workCount = 0
 
     public var privateMessageRevision = UUID()
     public var eventDraft: (room: String, title: String)?
@@ -190,6 +194,9 @@ public final class GroupsModel {
     public var docUploadState: [String: GroupDocUploadState] = [:]
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
+    @ObservationIgnored var docLevelsTask: Task<Void, Never>?
+    /// Docs whose people all have the level they should, and who was in the group then.
+    @ObservationIgnored var levelledDocs: [String: Int] = [:]
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
     /// Changes under way here that hold people out of a database's editors' views, by that room.
@@ -435,6 +442,7 @@ public final class GroupsModel {
     public func load() async {
         _ = await refresh(checking: nil)
         scheduleOwnedDocPoolTopUps()
+        scheduleDocLevels()
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.

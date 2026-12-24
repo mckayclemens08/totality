@@ -136,6 +136,9 @@ extension GroupsModel: GroupEventSource {
         closed = true
         poolTopUpTask?.cancel()
         poolTopUpTask = nil
+        docLevelsTask?.cancel()
+        docLevelsTask = nil
+        levelledDocs = [:]
         for task in docUploadTasks.values { task.cancel() }
         docUploadTasks.removeAll()
         docsLoadState.removeAll()

@@ -162,8 +162,9 @@ struct MonthGrid: Equatable {
 
     /// The months of the year that starts at `year`, by their first day.
     static func months(ofYear year: Date, calendar: Calendar) -> [Date] {
-        let count = calendar.range(of: .month, in: .year, for: year)?.count ?? 12
-        return (0..<count).compactMap { calendar.date(byAdding: .month, value: $0, to: year) }
+        // Some calendars count a leap month in every year, so the year's own end decides.
+        let end = calendar.dateInterval(of: .year, for: year)?.end ?? .distantFuture
+        return (0..<14).compactMap { calendar.date(byAdding: .month, value: $0, to: year) }.filter { $0 < end }
     }
 
     /// The same month in another year, by its first day. A leap month that year doesn't have gives the one it goes by there.

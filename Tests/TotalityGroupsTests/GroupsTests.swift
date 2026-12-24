@@ -145,8 +145,10 @@ final class FakeRooms: GroupRooms {
     func invite(_ username: String, level: Int, to room: String) async throws {
         guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
         guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
-        guard r.kind != .doc || power(me, in: r) >= 100 || r.levels[username] ?? 0 == level else { throw SharedRoomError.notAllowed }
-        r.levels[username] = level
+        // An admin can't change a doc's levels, so whoever they invite keeps theirs.
+        let changesLevels = r.kind != .doc || power(me, in: r) >= 100
+        guard changesLevels || r.levels[username] ?? 0 <= level else { throw SharedRoomError.notAllowed }
+        if changesLevels { r.levels[username] = level }
         r.invited.insert(username)
         if !r.joined.contains(username) { invitedAt[room, default: [:]][username] = r.timeline.count }
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))

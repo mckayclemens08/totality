@@ -310,15 +310,18 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
         #expect(fake.downloads.last?.queryItems?.contains(URLQueryItem(name: "mimeType", value: "application/pdf")) == true)
     }
 
-    @Test func searchReachesAFolderNeverOpenedAndAnUnlinkedFileIsGone() async throws {
-        let (module, _, drive, _) = try await library()
+    @Test func searchReachesAFolderNeverOpenedAndAnUnlinkedFileStillGoes() async throws {
+        let (module, fake, drive, _) = try await library()
         #expect(try await module.mailAttachments().contains { $0.filename == "Lab report.pdf" } == false)
         // Google isn't sent the words until the person asks for that.
         let here = try await module.find("beets", askingDrive: false)
         #expect(here.files.isEmpty && here.canAskDrive)
         let found = try #require(try await module.find("beets", askingDrive: true).files.first)
         #expect(found.filename == "Lab report.pdf")
+        // It's still in their Drive, so it can be sent until it isn't.
         try await drive.unlink(try #require(try await drive.links().first))
+        _ = try await module.mailAttachment(found, maxBytes: 10_000)
+        for folder in fake.children.keys { fake.children[folder]?.removeAll { $0["name"] as? String == "Lab report.pdf" } }
         await #expect(throws: ReaderAttachmentError.missing) { try await module.mailAttachment(found, maxBytes: 10_000) }
     }
 

@@ -123,7 +123,13 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             let room = try await room(id)
             guard try await MatrixTaskRooms.powerLevelsArrived(in: room) else { throw MatrixTaskRooms.settingsNotHere }
             // The level is set before the invite, and never above Admin: there is one owner.
-            try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: person, powerLevel: Int64(min(level, GroupRole.admin.rawValue)))])
+            guard let levels = try await room.roomInfo().powerLevels else { throw MatrixTaskRooms.settingsNotHere }
+            if levels.canOwnUserSendState(stateEvent: .roomPowerLevels) {
+                try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: person, powerLevel: Int64(min(level, GroupRole.admin.rawValue)))])
+            } else {
+                let held = levels.userPowerLevels()[person] ?? levels.values().usersDefault
+                guard held <= Int64(level) else { throw SharedRoomError.notAllowed }
+            }
             try await room.inviteUserById(userId: person)
             await MatrixTaskRooms.memberArrived(person, in: room)
         } catch {
