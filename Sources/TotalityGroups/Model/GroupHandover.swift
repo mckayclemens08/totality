@@ -1,46 +1,83 @@
 import Foundation
 
-/// One step of handing a group over, posted in the group's old room.
-/// Nothing in the app posts or reads these yet: see `docs/groups-handover-design.md`.
+/// One step of handing a group over, posted in the group's old room. Apps from before handovers skip these.
+/// See `docs/groups-handover-design.md`.
 struct HandoverStep: Codable, Equatable, Sendable {
-    enum Kind: String, Codable, Sendable { case offer, accept, decline, cancel, moved, finished }
+    enum Kind: String, Codable, Sendable {
+        case offer, accept, decline, cancel
+        /// One room and the new one that follows it.
+        case moved
+        /// A doc nobody can open any more, so it has nothing to move.
+        case left
+        /// The forum, calendar, wiki and docs are being copied, so changes there wait a moment.
+        case copying
+        case finished
+    }
 
     var v = 1
     var handover: Kind
     /// The offer this belongs to.
     var id: UUID
     var to: String?
+    /// In an offer: whether the old owner had invite links, which stop working.
+    var links: Bool?
     var old: String?
     var new: String?
 
-    static func offer(_ id: UUID, to heir: String) -> Self { Self(handover: .offer, id: id, to: heir.lowercased()) }
+    static func offer(_ id: UUID, to heir: String, links: Bool = false) -> Self {
+        Self(handover: .offer, id: id, to: heir.lowercased(), links: links ? true : nil)
+    }
     static func accept(_ id: UUID) -> Self { Self(handover: .accept, id: id) }
     static func decline(_ id: UUID) -> Self { Self(handover: .decline, id: id) }
     static func cancel(_ id: UUID) -> Self { Self(handover: .cancel, id: id) }
     static func moved(_ id: UUID, from old: String, to new: String) -> Self { Self(handover: .moved, id: id, old: old, new: new) }
+    static func left(_ id: UUID, _ old: String) -> Self { Self(handover: .left, id: id, old: old) }
+    static func copying(_ id: UUID) -> Self { Self(handover: .copying, id: id) }
     static func finished(_ id: UUID) -> Self { Self(handover: .finished, id: id) }
+
+    func encoded() throws -> String { String(decoding: try JSONEncoder().encode(self), as: UTF8.self) }
+
+    static func decode(_ body: String) -> Self? {
+        guard body.utf8.count <= 4_096, let step = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)), step.v == 1 else { return nil }
+        return step
+    }
 }
 
 /// Where a handover stands, worked out from the old room's posts alone, so either phone can carry on after a crash.
-/// The old owner owns the group until `isFinished`.
-struct GroupHandover: Equatable, Sendable {
-    enum Phase: Equatable, Sendable { case none, asked, declined, moving, finished }
+/// The old owner owns the group until `finished`.
+public struct GroupHandover: Hashable, Sendable {
+    public enum Phase: Hashable, Sendable { case none, asked, declined, moving, finished }
 
     static let answerTime: TimeInterval = 7 * 24 * 60 * 60
+    /// How long changes wait for a copy that never says it's done.
+    static let copyTime: TimeInterval = 15 * 60
 
     /// The old room's creator, as the server gives it.
-    let owner: String
-    private(set) var phase = Phase.none
+    public let owner: String
+    /// The group's own room. It always has to be followed by a new one.
+    let room: String
+    public private(set) var phase = Phase.none
     private(set) var id: UUID?
-    private(set) var heir: String?
+    public private(set) var heir: String?
     private(set) var askedAt: Date?
-    /// The new owner's word for which room follows which. Use `successor(of:creator:)` to act on it.
+    private(set) var declinedAt: Date?
+    private(set) var hadLinks = false
+    /// The new owner's word for which room follows which. A phone follows one only once it sees who made it.
     private(set) var moved: [String: String] = [:]
+    private(set) var left: Set<String> = []
+    /// New rooms of a move that was called off.
+    private(set) var abandoned: Set<String> = []
+    /// A move was called off, so the phone that was making it may have empty rooms to leave.
+    private(set) var wasCancelled = false
+    private(set) var copyingAt: Date?
     private var used: Set<UUID> = []
 
-    init(owner: String) { self.owner = owner.lowercased() }
+    init(owner: String, room: String) {
+        self.owner = owner.lowercased()
+        self.room = room
+    }
 
-    /// `sender` and `date` come from the server, never from the post. `people` are those in the group's room then,
+    /// `sender` and `date` come from the server, never from the post. `people` are those the group's room had then,
     /// and `rooms` every room the group listed then, its own included.
     /// Returns false for a step that counts for nothing.
     @discardableResult
@@ -49,7 +86,8 @@ struct GroupHandover: Equatable, Sendable {
         if step.handover == .offer {
             guard sender == owner, phase != .moving, phase != .finished, let to = step.to?.lowercased(),
                   to != owner, people.contains(to), used.insert(step.id).inserted else { return false }
-            (phase, id, heir, askedAt, moved) = (.asked, step.id, to, date, [:])
+            (phase, id, heir, askedAt, declinedAt, moved, left, copyingAt) = (.asked, step.id, to, date, nil, [:], [], nil)
+            hadLinks = step.links == true
             return true
         }
         guard step.id == id else { return false }
@@ -57,19 +95,32 @@ struct GroupHandover: Equatable, Sendable {
         case .offer:
             return false
         case .cancel:
-            // After accepting, rooms may already have moved. Going back would leave two halves.
-            guard sender == owner, phase == .asked else { return false }
-            (phase, id, heir, askedAt) = (.none, nil, nil, nil)
+            // Until it's finished the group is still the old owner's, and all of it still works. Without this, a new
+            // owner whose phone never comes back would leave it stuck.
+            guard sender == owner, phase == .asked || phase == .moving else { return false }
+            if phase == .moving { wasCancelled = true }
+            abandoned.formUnion(moved.values)
+            (phase, id, heir, askedAt, moved, left, copyingAt) = (.none, nil, nil, nil, [:], [], nil)
         case .accept, .decline:
-            guard sender == heir, phase == .asked, people.contains(sender), !hasExpired(at: date) else { return false }
+            guard sender == heir, phase == .asked, !hasExpired(at: date) else { return false }
             phase = step.handover == .accept ? .moving : .declined
+            if phase == .declined { declinedAt = date }
         case .moved:
             // The first one stands, so a phone that tried twice can't send people to two rooms.
             guard sender == heir, phase == .moving, let old = step.old, let new = step.new, rooms.contains(old),
-                  GroupNames.isRoomID(new), !rooms.contains(new), moved[old] == nil, !moved.values.contains(new) else { return false }
+                  GroupNames.isRoomID(new), !rooms.contains(new), !abandoned.contains(new), moved[old] == nil,
+                  !moved.values.contains(new) else { return false }
             moved[old] = new
+            left.remove(old)
+        case .left:
+            guard sender == heir || sender == owner, phase == .moving, let old = step.old, old != room, rooms.contains(old),
+                  moved[old] == nil else { return false }
+            left.insert(old)
+        case .copying:
+            guard sender == heir, phase == .moving else { return false }
+            copyingAt = date
         case .finished:
-            guard sender == heir, phase == .moving, !rooms.isEmpty, rooms.isSubset(of: moved.keys) else { return false }
+            guard sender == heir, phase == .moving, moved[room] != nil, rooms.isSubset(of: left.union(moved.keys)) else { return false }
             phase = .finished
         }
         return true
@@ -79,17 +130,99 @@ struct GroupHandover: Equatable, Sendable {
         askedAt.map { now.timeIntervalSince($0) >= Self.answerTime } ?? false
     }
 
-    /// The room to follow `old` into. `creator` is who the server says made the new room; anyone but the new owner
-    /// means it isn't theirs to hand out.
-    func successor(of old: String, creator: (String) -> String?) -> String? {
-        guard let new = moved[old], let heir, creator(new)?.lowercased() == heir else { return nil }
-        return new
+    /// Whole days left to answer, never below 1 while it can still be answered.
+    func daysLeft(at now: Date) -> Int {
+        guard let askedAt else { return 0 }
+        return max(0, Int(((Self.answerTime - now.timeIntervalSince(askedAt)) / 86_400).rounded(.up)))
     }
 
-    /// The next room the new owner's phone has to make. The group's own room is last: once people follow it,
-    /// everything it lists is already there.
-    func next(in rooms: [String], group: String) -> String? {
-        guard phase == .moving else { return nil }
-        return rooms.first { $0 != group && moved[$0] == nil } ?? (moved[group] == nil ? group : nil)
+    func isCopying(at now: Date) -> Bool {
+        phase == .moving && copyingAt.map { now.timeIntervalSince($0) < Self.copyTime } ?? false
     }
+}
+
+/// Points everything that names a room or doc of the old group at the new one.
+struct HandoverLinks {
+    private var pairs: [(old: String, new: String)] = []
+
+    init(rooms: [String: String], ids: [UUID: UUID] = [:]) {
+        // A link holds the room's ID as it is or escaped, so both are looked for, longest first.
+        for (old, new) in rooms {
+            let was = String(old.dropFirst()), now = String(new.dropFirst())
+            pairs.append((was, now))
+            let escaped = Self.escaped(was)
+            if escaped != was { pairs.append((escaped, Self.escaped(now))) }
+        }
+        for (old, new) in ids {
+            pairs.append((old.uuidString, new.uuidString))
+            pairs.append((old.uuidString.lowercased(), new.uuidString.lowercased()))
+        }
+        pairs.sort { ($0.old.count, $0.old) > ($1.old.count, $1.old) }
+    }
+
+    private static func escaped(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(.init(charactersIn: "-._~"))) ?? text
+    }
+
+    func apply(_ text: String) -> String {
+        pairs.reduce(text) { $1.old.isEmpty ? $0 : $0.replacingOccurrences(of: $1.old, with: $1.new) }
+    }
+
+    /// Room IDs and links have nothing JSON writes differently, so the encoded form can be changed directly.
+    func apply(_ data: Data) -> Data { Data(apply(String(decoding: data, as: UTF8.self)).utf8) }
+}
+
+/// A group this phone followed to its new owner's rooms.
+struct GroupFollow: Codable, Equatable, Sendable {
+    /// What's still to be brought along.
+    enum Chore: String, Codable, Sendable, CaseIterable { case mutes, answers, oldLinks, newLink }
+
+    /// Someone the new owner's phone couldn't bring along, and the level they had.
+    struct Missing: Codable, Equatable, Sendable { let username: String, level: Int }
+
+    let old: String
+    let heir: String
+    /// Old rooms and the ones that follow them.
+    var rooms: [String: String]
+    /// The old group's rooms that nothing follows, left together with the rest.
+    var others: [String] = []
+    /// The new group is shown and the old one isn't. False while the new owner's phone is about to finish.
+    var isDone = false
+    var chores: Set<Chore> = []
+    /// This person was the owner and hasn't chosen to stay or leave.
+    var asksToStay = false
+    var missing: [Missing] = []
+    /// Links from before stopped working. Said where links are managed.
+    var hadLinks = false
+}
+
+/// How far this phone has got with a move it's making or helping.
+struct GroupHandoverWork: Equatable {
+    enum State: Equatable {
+        case working
+        /// The old owner's phone still has to let the new owner into everything.
+        case waitsForOwner
+        /// The server takes no more invitations for now.
+        case paused
+        case failed(String)
+    }
+
+    var state = State.working
+    /// Channels that have their new room.
+    var moved = 0
+    /// Tried again on its own from then on.
+    var retry: Date?
+}
+
+/// What a group's page says about its handover. Usernames, for the view to show as names.
+public enum GroupHandoverCard: Equatable, Sendable {
+    case waiting(for: String, days: Int)
+    case asked(by: String)
+    case moving(Int, of: Int, waitsFor: String?, isPaused: Bool, canCancel: Bool)
+    case failed(String, moved: Int, of: Int)
+    case declined(by: String)
+    case unanswered(by: String)
+    /// For the old owner.
+    case finished(owner: String)
+    case missing([String])
 }

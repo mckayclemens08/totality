@@ -38,6 +38,22 @@ public struct TasksGroupDocHost: GroupDocHosting, Sendable {
         return try state.snapshotPosts()
     }
 
+    public func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
+        guard !replay.isVoided, !replay.isClosed else { return [] }
+        let state = SharedListState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete, !state.isClosed else { return [] }
+        return try state.snapshotPosts(withComments: false)
+    }
+
+    /// Some may have come to this phone only in a copy of the list.
+    public func handoverComments(room: String, replay: GroupDocReplay) -> [GroupDocComment] {
+        let known = Set(replay.comments.map(\.id))
+        let copied = SharedListState.build(room: room, history: replay.sanitizedHistory).comments.filter { !known.contains($0.id) }
+        return (replay.comments + copied.map {
+            GroupDocComment(id: $0.id, targetID: $0.taskID, author: $0.author, date: $0.date, text: $0.text)
+        }).sorted { $0.date < $1.date }
+    }
+
     public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
         guard !replay.isVoided else { return nil }
         let state = SharedListState.build(room: room, history: replay.sanitizedHistory)

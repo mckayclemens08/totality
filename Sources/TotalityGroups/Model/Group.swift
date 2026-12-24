@@ -87,6 +87,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     public var summary = ""
     /// Custom roles, who has them, and what's waiting because of them.
     public var roles = GroupRoles()
+    /// Where handing the group to a new owner stands. Nil when nobody has offered it.
+    public var handover: GroupHandover?
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -191,6 +193,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
         var roles = GroupRoles()
+        var handover: GroupHandover?
+        let here = Set(history.members.map { $0.username.lowercased() })
         var lastDate = Date.distantPast
         // A database has one room for its editors' views: the first one listed. A second phone's claim is ignored, so
         // its room stays in the pool. One listed as open to the group is never right.
@@ -211,6 +215,14 @@ public struct Group: Hashable, Sendable, Identifiable {
                 }
             case .post(_, let sender, let date, let body):
                 lastDate = max(lastDate, date)
+                if let step = HandoverStep.decode(body) {
+                    guard let owner = levels.first(where: { $0.value >= GroupRole.owner.rawValue })?.key else { continue }
+                    var next = handover ?? GroupHandover(owner: owner, room: room)
+                    // Who was in the room then isn't kept, only who had a level and who is here now.
+                    if next.take(step, from: sender, at: date, people: here.union(levels.keys.map { $0.lowercased() }),
+                                 rooms: Set([room] + channels.keys + docsByRoom.filter { !$0.value.pool }.keys)) { handover = next }
+                    continue
+                }
                 guard let post = GroupPost.decode(body),
                       !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
                 // Someone whose custom role lets them may rename a channel the group already lists, and no more.
@@ -342,6 +354,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         )
         group.docDefault = header.docDefault ?? .edit
         group.roles = roles
+        group.handover = handover
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

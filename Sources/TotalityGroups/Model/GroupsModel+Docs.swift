@@ -298,7 +298,7 @@ extension GroupsModel {
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
         in shown: Group
     ) async -> String? {
-        guard !isWorking, !closed else { return nil }
+        guard !isWorking, !closed, !waitsForCopy(shown) else { return nil }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -512,7 +512,7 @@ extension GroupsModel {
     /// occupants BEFORE posting `restricted: true` in the group room, then re-verifies occupants and rotates Megolm.
     @discardableResult
     public func restrict(_ doc: GroupDoc, grants: GroupDocGrants, in shown: Group) async -> Bool {
-        guard !isWorking, !closed else { return false }
+        guard !isWorking, !closed, !waitsForCopy(shown) else { return false }
         accessReport = nil
         isWorking = true
         defer { isWorking = false }
@@ -604,7 +604,7 @@ extension GroupsModel {
     /// admin-vs-admin owner-only rule before touching any membership or content.
     @discardableResult
     public func setDocAccess(_ doc: GroupDoc, grants: GroupDocGrants, in shown: Group) async -> Bool {
-        guard !isWorking, !closed else { return false }
+        guard !isWorking, !closed, !waitsForCopy(shown) else { return false }
         accessReport = nil
         isWorking = true
         defer { isWorking = false }
@@ -680,7 +680,7 @@ extension GroupsModel {
         snapshotPayloads: (@MainActor (SharedRoomHistory) throws -> [String])? = nil,
         in shown: Group
     ) async -> Bool {
-        guard !isWorking, !closed else { return false }
+        guard !isWorking, !closed, !waitsForCopy(shown) else { return false }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -768,7 +768,7 @@ extension GroupsModel {
     }
 
     private func changeDocDefault(_ access: GroupDocAccess, in shown: Group) async -> Bool {
-        guard !isWorking, !closed else { return false }
+        guard !isWorking, !closed, !waitsForCopy(shown) else { return false }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -932,6 +932,7 @@ extension GroupsModel {
 
     /// Posts a comment (`SharedRoomMarker.groupDocComment`) into a doc room after verifying `>= 25` live access.
     public func postDocComment(_ text: String, targetID: UUID? = nil, in doc: GroupDoc, group shown: Group) async throws {
+        try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)
         guard !state.isClosed, let own = await rooms.ownUsername else {
             evictDocFromListState(doc.room, in: shown.room)
@@ -1029,7 +1030,7 @@ extension GroupsModel {
         return expected
     }
 
-    private func expectedDocLevels(
+    func expectedDocLevels(
         for roster: [GroupMember],
         in room: String,
         restricted: Bool,
@@ -1331,6 +1332,7 @@ extension GroupsModel {
 
     /// Posts an edit/snapshot mutation (`SharedRoomMarker.groupDoc`) after verifying `>= 50` live edit access.
     public func postDocMutation(_ body: String, in doc: GroupDoc, group shown: Group) async throws {
+        try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)
         guard !state.isClosed, let own = (await resolvedOwnUsername()) else {
             evictDocFromListState(doc.room, in: shown.room)

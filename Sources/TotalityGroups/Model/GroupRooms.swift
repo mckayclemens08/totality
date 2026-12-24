@@ -22,6 +22,15 @@ public protocol GroupRooms: AnyObject {
     /// level in its first power levels.
     /// Once allocated, always return the ID, even if local sync times out or is cancelled.
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
+    /// Makes the empty room that follows `old` when a group is handed over: its settings, these levels and nobody
+    /// invited. The new room names the old one, so a phone that stopped here finds it again.
+    func allocate(_ kind: GroupRoomKind, following old: String, levels: [String: Int]) async throws -> GroupRoomAllocation
+    /// The old room a joined room says it follows. Whoever made the room says so, which proves nothing by itself.
+    func predecessor(of room: String) async -> String?
+    /// Rooms this account made, and is in, to follow one of these.
+    func successors(of old: Set<String>) async throws -> [String: [String]]
+    /// Invites someone from an old room to the one following it, and tells a refusal from a limit.
+    func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong
     /// Gives someone a level, then invites them. They never hold more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
@@ -119,6 +128,14 @@ public struct GroupRoomPower: Sendable {
         self.members = members
         self.rules = rules
     }
+}
+
+public enum GroupBringAlong: Sendable {
+    case invited
+    /// Their settings, or a block, don't let this account invite them.
+    case refused
+    /// Too many invitations for now.
+    case later
 }
 
 public enum GroupRoomKind: Sendable {

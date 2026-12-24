@@ -272,6 +272,24 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         return roles
     }
 
+    /// The same roles for the rooms that follow this group's. What was still under way isn't in it: the new rooms are
+    /// made as the roles say, and the new owner's phone checks them.
+    func moved(to rooms: [String: String]) -> Self {
+        var roles = self
+        for index in roles.list.indices {
+            roles.list[index].channelExceptions = Self.moved(roles.list[index].channelExceptions, to: rooms)
+            roles.list[index].docExceptions = Self.moved(roles.list[index].docExceptions, to: rooms)
+        }
+        roles.assigned = assigned.filter { !isLeaving($0.key) }
+        (roles.requests, roles.invited, roles.adding, roles.lowering, roles.removed) = ([], [], [:], [], [:])
+        (roles.confirmed, roles.earlier) = ([:], [:])
+        return roles
+    }
+
+    private static func moved<Access>(_ exceptions: [String: Access], to rooms: [String: String]) -> [String: Access] {
+        Dictionary(exceptions.compactMap { old, access in rooms[old].map { ($0, access) } }, uniquingKeysWith: { first, _ in first })
+    }
+
     // MARK: Replay
 
     private static func level(_ username: String, in levels: [String: Int]) -> Int {
@@ -479,7 +497,8 @@ public struct GroupRoles: Codable, Hashable, Sendable {
 
     /// After a gap, a snapshot from an admin or the owner stands in for what couldn't be read.
     mutating func take(snapshot: GroupRoles?) {
-        guard let snapshot, isIncomplete else { return }
+        // The first post of a group's new rooms after a handover is one too, and nothing came before it.
+        guard let snapshot, isIncomplete || (revision == 0 && !everExisted && snapshot.everExisted) else { return }
         let known = supports
         self = snapshot
         supports.formUnion(known)

@@ -365,7 +365,7 @@ extension GroupsModel {
         settlingRoles = true
         defer { settlingRoles = false }
         let announced = announcedRoles.count
-        for shown in groups where !stale.contains(shown.room) {
+        for shown in groups where !stale.contains(shown.room) && shown.handover?.isCopying(at: .now) != true {
             guard !closed, !isWorking, let own = ownUsername?.lowercased(), let role = ownRole(in: shown) else { continue }
             if role.manages, let ask = shown.roles.ask, !shown.roles.answered.contains(own), !announcedRoles.contains(ask.uuidString) {
                 if (try? await rooms.post(GroupPost.supports([GroupRoles.feature]).encoded(), to: shown.room)) != nil {

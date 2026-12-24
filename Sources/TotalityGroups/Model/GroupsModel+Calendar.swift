@@ -57,6 +57,7 @@ extension GroupsModel: GroupEventSource {
               let channel = channels(of: group).first(where: { $0.kind == .calendar }), canPost(in: channel, of: group),
               rooms.membership(in: group.room) == .joined, rooms.membership(in: channel.room) == .joined,
               let current = calendars[group.room] else { throw SharedRoomError.notAllowed }
+        try checkNotCopying(group)
         if let id = post.id, post.kind == .cancel || current.items[id] != nil {
             guard let item = current.items[id], role.manages || item.author == ownUsername else {
                 throw SharedRoomError.notAllowed
@@ -136,6 +137,7 @@ extension GroupsModel: GroupEventSource {
         closed = true
         poolTopUpTask?.cancel()
         poolTopUpTask = nil
+        handoverRetry?.cancel()
         for task in docUploadTasks.values { task.cancel() }
         docUploadTasks.removeAll()
         docsLoadState.removeAll()

@@ -127,7 +127,7 @@ extension GroupsModel {
 
     /// Everyone who can edit the database at this moment, by its own room: in the group, in the database, and at an
     /// editor's level there. What its access settings say doesn't count until the room agrees.
-    private func databaseEditors(of database: GroupDoc, in group: Group) async throws -> Set<String> {
+    func databaseEditors(of database: GroupDoc, in group: Group) async throws -> Set<String> {
         // Refuses a database that isn't listed, isn't this group's or was changed outside Totality.
         _ = try await readDoc(database, in: group)
         let people = Set(try await rooms.freshMembers(of: group.room).map { $0.username.lowercased() })

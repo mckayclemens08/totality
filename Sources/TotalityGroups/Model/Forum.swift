@@ -253,7 +253,7 @@ struct Forum: Sendable {
         return true
     }
 
-    func snapshots() throws -> [String] {
-        try ContentSnapshot.parts(order.compactMap { items[$0] })
+    func snapshots(following links: HandoverLinks? = nil) throws -> [String] {
+        try ContentSnapshot.parts(order.compactMap { items[$0] }, following: links)
     }
 }
