@@ -161,18 +161,8 @@ struct GroupDocsView: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $pickingFile,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                guard let url = urls.first else { return }
-                model.startFileUpload(url, in: group)
-            case .failure(let error):
-                openError = error.localizedDescription
-            }
+        .picksFiles(isPresented: $pickingFile) { urls in
+            if let url = urls.first { model.startFileUpload(url, in: group) }
         }
     }
 
@@ -476,7 +466,7 @@ struct GroupDocsView: View {
     private func requestCard(_ request: GroupDocAccessRequest) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: nil, name: request.username, diameter: Metric.headerButton)
+            MemberFace(request.username)
             Text("@\(request.username) asked for access")
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textPrimary.color)

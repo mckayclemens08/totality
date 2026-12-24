@@ -32,52 +32,6 @@ final class VideoLoad {
     func retry() { state = .waiting; attempt = UUID() }
 }
 
-/// A player drawn straight into the view, with no controls of its own: the card decides what a tap does.
-#if os(iOS)
-struct PlayerSurface: UIViewRepresentable {
-    let player: AVPlayer
-    var fill = true
-
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    }
-
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
-        return view
-    }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        view.playerLayer.player = player
-        view.playerLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
-    }
-}
-#else
-struct PlayerSurface: View {
-    let player: AVPlayer
-    var fill = true
-    var body: some View { VideoPlayer(player: player).allowsHitTesting(false) }
-}
-#endif
-
-enum PlaybackSession {
-    /// Muted video mixes with whatever else is playing; sound takes over like any player.
-    static func use(sound: Bool) {
-        #if os(iOS)
-        let session = AVAudioSession.sharedInstance()
-        if sound {
-            try? session.setCategory(.playback)
-        } else if session.category != .playback {
-            try? session.setCategory(.ambient, options: .mixWithOthers)
-        }
-        try? session.setActive(true)
-        #endif
-    }
-}
-
 /// A small label over a video: its length, or whether the sound is on.
 struct VideoChip: View {
     let text: String
@@ -111,7 +65,7 @@ struct VideoCard: View {
         ZStack {
             if let cover { PostPhoto(model: model, item: cover) } else { Rectangle().fill(theme.surface.color) }
             if let player {
-                PlayerSurface(player: player)
+                PlayerSurface(player: player, fill: true)
                     .opacity(playingFrames ? 1 : 0)
                     .onReceive(player.publisher(for: \.timeControlStatus, options: [.initial, .new])) {
                         playingFrames = $0 == .playing
@@ -201,12 +155,12 @@ struct StoryVideo: View {
     let paused: Bool
     let onReady: () -> Void
     @State private var load = VideoLoad()
-    @State private var player: AVPlayer?
+    @State private var player: MoviePlayer?
 
     var body: some View {
         let theme = Theme.current
         ZStack {
-            if let player { PlayerSurface(player: player, fill: false) }
+            if let player { PlayerSurface(player: player.player) }
             switch load.state {
             case .waiting, .loading: ProgressView().tint(theme.accent.color)
             case .failed(let message): Text(message).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -216,8 +170,7 @@ struct StoryVideo: View {
         .task {
             await load.load(item, from: model)
             guard case .ready(let url) = load.state else { return }
-            let player = AVPlayer(url: url)
-            PlaybackSession.use(sound: true)
+            let player = MoviePlayer(url: url)
             self.player = player
             if !paused { player.play() }
             onReady()

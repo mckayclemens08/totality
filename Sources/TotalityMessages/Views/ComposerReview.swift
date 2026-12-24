@@ -196,80 +196,21 @@ struct ComposerReview: View {
 struct ReceivedFile: View {
     let model: ChatModel
     let message: ChatMessage
-    @State private var document: AttachmentDocument?
-    @State private var exporting = false
-    @State private var loading = false
 
     private var name: String { (message.body as NSString).lastPathComponent }
 
-    /// What the Reader opens, by the name the file came with.
-    static func isReadable(_ name: String) -> Bool {
-        ["pdf", "epub", "docx", "txt", "md", "markdown", "html", "htm"].contains((name as NSString).pathExtension.lowercased())
-    }
-
     var body: some View {
-        Group {
-            if model.outbox?.readerReceiver != nil, Self.isReadable(name) {
-                Menu {
-                    Button("Open in Reader", systemImage: "book", action: read)
-                    Button("Save to Files", systemImage: "folder", action: save)
-                } label: { label } primaryAction: { read() }
-                    .menuIndicator(.hidden)
-                    .accessibilityHint("Opens in the Reader")
-            } else {
-                Button(action: save) { label }
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(loading || message.state != .sent)
-        .fileExporter(isPresented: $exporting, document: document, contentType: .data,
-                      defaultFilename: (message.body as NSString).lastPathComponent) { result in
-            document = nil
-            if case .failure = result { model.notice = "Couldn’t save the file." }
-        }
-    }
-
-    private var label: some View {
-        HStack(spacing: Space.s2) {
-            if loading { ProgressView() } else { Image(systemName: Self.isReadable(name) ? "book.closed" : "doc") }
-            Text(verbatim: message.body).font(Typeface.callout).multilineTextAlignment(.leading)
-        }
-        .foregroundStyle(Theme.current.textPrimary.color)
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-    }
-
-    private func read() {
-        guard !loading else { return }
-        loading = true
-        Task {
-            defer { loading = false }
+        ReceivedFileMenu(name, opensOnTap: true, read: model.outbox?.readerReceiver == nil ? nil : {
             _ = await model.outbox?.openInReader(message, named: name, from: model)
-        }
-    }
-
-    private func save() {
-        guard !loading else { return }
-        loading = true
-        Task {
-            defer { loading = false }
-            if let bytes = await model.downloadFile(message) {
-                document = AttachmentDocument(bytes: bytes)
-                exporting = true
+        }, contents: { await model.downloadFile(message) }) { isBusy in
+            HStack(spacing: Space.s2) {
+                if isBusy { ProgressView() } else { Image(systemName: ReadableFile.opens(name) ? "book.closed" : "doc") }
+                Text(verbatim: message.body).font(Typeface.callout).multilineTextAlignment(.leading)
             }
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .padding(Space.s4)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         }
-    }
-}
-
-private struct AttachmentDocument: FileDocument {
-    static let readableContentTypes: [UTType] = [.data]
-    let bytes: Data
-    init(bytes: Data) { self.bytes = bytes }
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadUnknown) }
-        bytes = data
-    }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: bytes)
+        .disabled(message.state != .sent)
     }
 }

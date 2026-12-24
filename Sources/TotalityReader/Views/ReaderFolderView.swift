@@ -86,13 +86,7 @@ struct ReaderFolderView: View {
                 pendingAdd = nil
                 action?()
             }) { addSheet }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    startImport(urls)
-                } else if case .failure = result {
-                    model.notice = "Those files couldn't be opened."
-                }
-            }
+            .picksFiles(isPresented: $importing, multiple: true) { startImport($0) }
             .alert("New folder", isPresented: $namingFolder) {
                 TextField("Name", text: $name)
                 // Not disabled while empty: a button that opens disabled keeps doing nothing once it's enabled.

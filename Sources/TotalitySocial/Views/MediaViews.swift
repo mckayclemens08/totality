@@ -182,10 +182,7 @@ final class ClipPlayer {
         if playing { pause(); return }
         do {
             if player == nil {
-                #if os(iOS)
-                try? AVAudioSession.sharedInstance().setCategory(.playback)
-                try? AVAudioSession.sharedInstance().setActive(true)
-                #endif
+                PlaybackSession.use(sound: true)
                 player = try AVAudioPlayer(data: data)
                 length = player?.duration ?? 0
             }

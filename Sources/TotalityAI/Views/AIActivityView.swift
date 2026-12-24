@@ -1,5 +1,4 @@
 import SwiftUI
-import CoreTransferable
 import TotalityCore
 import TotalityUI
 import UniformTypeIdentifiers
@@ -117,13 +116,8 @@ public struct AIActivityView: View {
         .task(id: preparingExport) {
             if preparingExport { await prepareExport() }
         }
-        .fileExporter(isPresented: $exporting, item: export, contentTypes: [.plainText],
-                      defaultFilename: "Ask Totality Activity") { result in
-            export = nil
-            if case .failure = result { exportFailed = true }
-        } onCancellation: {
-            export = nil
-        }
+        .savesFile(isPresented: $exporting, export.map { SavedFile(contentsOf: $0.url) }, named: "Ask Totality Activity",
+                   type: .plainText, onDone: { export = nil })
         .alert("Couldn’t export activity", isPresented: $exportFailed) {}
     }
 
@@ -225,17 +219,14 @@ public struct AIActivityView: View {
         .itemCard()
     }
 
-    private final class ActivityExport: Transferable, Sendable {
+    /// The file being saved, deleted once nothing holds it.
+    private final class ActivityExport: Sendable {
         let url: URL
 
         init(url: URL) { self.url = url }
 
         deinit {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-        }
-
-        static var transferRepresentation: some TransferRepresentation {
-            FileRepresentation(exportedContentType: .plainText) { SentTransferredFile($0.url) }
         }
     }
 }

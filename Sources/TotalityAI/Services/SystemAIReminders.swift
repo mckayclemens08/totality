@@ -88,19 +88,13 @@ public struct SystemAIReminders: AIReminderScheduling {
                 return (hub.owner == owner && hub.accountRevision == revision && hub.preferences.isOn(.ai), hub.preferences)
             }
             guard stillAllowed else { return }
-            let content = UNMutableNotificationContent()
-            content.title = reminder.title
-            content.body = reminder.body
-            if preferences.isQuiet(at: reminder.fireDate) { content.interruptionLevel = .passive }
-            else { content.sound = .default }
-            content.threadIdentifier = "ai"
-            var userInfo = NotificationTarget(module: .ai, kind: "schedule", item: reminder.id, owner: owner).userInfo
-            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = revision.uuidString
-            content.userInfo = userInfo
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: reminder.fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            let request = AlertRequest.make(
+                id: reminder.id, title: reminder.title, from: NotificationWording.subtitle(for: .ai), body: reminder.body, thread: "ai",
+                target: NotificationTarget(module: .ai, kind: "schedule", item: reminder.id, owner: owner), at: reminder.fireDate,
+                quiet: preferences.isQuiet(at: reminder.fireDate), session: revision
+            )
             do {
-                try await backend.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
+                try await backend.add(request)
             } catch {
                 continue
             }

@@ -43,7 +43,7 @@ struct FollowListView: View {
         .task { profile = try? await model.profile(username) }
         .task(id: Request(followers: list.showingFollowers, query: query)) {
             refresher.add("follow list") { await list.reload(query: query, reportNotice: false) }
-            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            if !query.isEmpty { try? await Task.sleep(for: Motion.askingPause) }
             guard !Task.isCancelled else { return }
             await list.reload(query: query)
         }

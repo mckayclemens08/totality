@@ -64,7 +64,7 @@ final class SealedMovieLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
 struct SealedVideoView: View {
     let model: PhotosModel
     let item: PhotoItem
-    @State private var player: AVPlayer?
+    @State private var player: MoviePlayer?
     @Environment(\.mediaBarHeight) private var barHeight
     @State private var loader: SealedMovieLoader?
     @State private var failed = false
@@ -73,8 +73,8 @@ struct SealedVideoView: View {
         ZStack {
             if let player {
                 VStack(spacing: Space.s3) {
-                    PlayerPicture(player: player)
-                    PlayerBar(item.details.caption ?? "Video", player: player).padding(.horizontal, Space.s4)
+                    PlayerPicture(player: player.player)
+                    PlayerBar(item.details.caption ?? "Video", player: player.player).padding(.horizontal, Space.s4)
                 }
                 // Clear of the close button above and the name and actions below.
                 .padding(.bottom, barHeight - Space.s1)
@@ -99,7 +99,7 @@ struct SealedVideoView: View {
                 let reader = try await model.movie(item)
                 let loader = SealedMovieLoader(reader: reader, type: item.details.type)
                 self.loader = loader
-                player = AVPlayer(playerItem: loader.playerItem(for: item.id))
+                player = MoviePlayer(item: loader.playerItem(for: item.id))
             } catch is CancellationError {
             } catch {
                 failed = true
@@ -113,13 +113,13 @@ struct SealedVideoView: View {
 struct LiveMotionView: View {
     let model: PhotosModel
     let item: PhotoItem
-    @State private var player: AVQueuePlayer?
+    @State private var player: MoviePlayer?
     @State private var loader: SealedMovieLoader?
 
     var body: some View {
         Group {
             if let player {
-                PlayerLayer(player: player)
+                PlayerSurface(player: player.player)
             }
         }
         .allowsHitTesting(false)
@@ -127,50 +127,10 @@ struct LiveMotionView: View {
             guard let reader = try? await model.movie(item) else { return }
             let loader = SealedMovieLoader(reader: reader, type: AVFileType.mov.rawValue)
             self.loader = loader
-            let player = AVQueuePlayer(playerItem: loader.playerItem(for: item.id))
-            player.isMuted = false
+            let player = MoviePlayer(item: loader.playerItem(for: item.id))
             player.play()
             self.player = player
         }
         .onDisappear { player?.pause() }
     }
 }
-
-#if os(iOS)
-/// The movie with no controls, the way a Live Photo plays.
-struct PlayerLayer: UIViewRepresentable {
-    let player: AVPlayer
-
-    final class View: UIView {
-        override static var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-    }
-
-    func makeUIView(context: Context) -> View {
-        let view = View()
-        view.playerLayer.videoGravity = .resizeAspect
-        view.playerLayer.player = player
-        return view
-    }
-
-    func updateUIView(_ view: View, context: Context) {
-        view.playerLayer.player = player
-    }
-}
-#else
-struct PlayerLayer: NSViewRepresentable {
-    let player: AVPlayer
-
-    func makeNSView(context: Context) -> AVPlayerView {
-        let view = AVPlayerView()
-        view.controlsStyle = .none
-        view.videoGravity = .resizeAspect
-        view.player = player
-        return view
-    }
-
-    func updateNSView(_ view: AVPlayerView, context: Context) {
-        view.player = player
-    }
-}
-#endif

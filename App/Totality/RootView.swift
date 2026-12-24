@@ -346,6 +346,10 @@ struct RootView: View {
         launchAndSignIn
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
+            .environment(\.peopleFaces, messages.people)
+            .environment(\.personCard, account.map { account in
+                { username, onClose in AnyView(OtherProfileView(model: account, username: username, onDone: onClose)) }
+            })
             .environment(\.mentionSharing, mentionSharing)
             // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
             .environment(\.openURL, OpenURLAction { url in

@@ -843,7 +843,7 @@ struct PlaceSearch: View {
                 results = []
                 return
             }
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: Motion.askingPause)
             guard !Task.isCancelled else { return }
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = words

@@ -293,6 +293,7 @@ public struct PlayerBar: View {
         if player.timeControlStatus != .paused { return player.pause() }
         // Played to the end: start again.
         if length > 0, player.currentTime().seconds >= length - 0.1 { player.seek(to: .zero) }
+        PlaybackSession.use(sound: !player.isMuted)
         player.play()
     }
 
@@ -308,7 +309,7 @@ public struct PlayerBar: View {
 public struct PlayerPicture: View {
     private let player: AVPlayer
     public init(player: AVPlayer) { self.player = player }
-    public var body: some View { VideoPlayer(player: player).allowsHitTesting(false).accessibilityHidden(true) }
+    public var body: some View { PlayerSurface(player: player).allowsHitTesting(false).accessibilityHidden(true) }
 }
 
 #if os(iOS)

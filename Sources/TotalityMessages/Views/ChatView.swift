@@ -1081,15 +1081,11 @@ struct ChatView: View {
             }
         )
         .disabled(composerBusy)
-        .fileImporter(isPresented: $showingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                importing = true
-                Task {
-                    defer { importing = false }
-                    for url in urls { await model.attachFile(url) }
-                }
-            case .failure: model.notice = "Couldn’t open the selected files."
+        .picksFiles(isPresented: $showingFiles, types: [.data], multiple: true) { urls in
+            importing = true
+            Task {
+                defer { importing = false }
+                for url in urls { await model.attachFile(url) }
             }
         }
         .sheet(isPresented: $showingReader) {

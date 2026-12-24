@@ -134,8 +134,8 @@ struct ComposeView: View {
             .sheet(isPresented: $choosingAudience) { audienceSheet }
             .background(Backdrop().ignoresSafeArea())
             .hidesNavigationBar()
-            .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
-                if case .success(let url) = result { Task { await capture.pick(url) } }
+            .picksFiles(isPresented: $importingAudio, types: [.audio]) { urls in
+                if let url = urls.first { Task { await capture.pick(url) } }
             }
             .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
             .task { await takeDraft() }

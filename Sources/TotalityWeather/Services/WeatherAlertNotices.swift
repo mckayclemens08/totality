@@ -84,21 +84,10 @@ public struct SystemWeatherAlertNotices: WeatherAlertNotifying {
     }
 
     public func notify(title: String, body: String, target: NotificationTarget, quiet: Bool) async {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        if quiet {
-            content.interruptionLevel = .passive
-        } else {
-            content.sound = .default
-            content.interruptionLevel = .timeSensitive
-        }
-        content.threadIdentifier = "weather-alerts"
-        content.categoryIdentifier = PlannedAlert.category(for: [])
-        var userInfo = target.userInfo
-        userInfo["totality.owner"] = owner
-        content.userInfo = userInfo
-        let request = UNNotificationRequest(identifier: "weather-alert-\(target.item)", content: content, trigger: nil)
+        let request = AlertRequest.make(
+            id: "weather-alert-\(target.item)", title: title, from: NotificationWording.subtitle(for: .weather), body: body,
+            thread: "weather-alerts", target: target, at: nil, quiet: quiet, extra: owner.map { ["totality.owner": $0] } ?? [:]
+        )
         try? await UNUserNotificationCenter.current().add(request)
     }
 }

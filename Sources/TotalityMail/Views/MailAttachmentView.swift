@@ -15,8 +15,6 @@ struct MailAttachmentView: View {
     @State private var inviteRead: Task<Void, Never>?
     @State private var data: Data?
     @State private var isOpen = false
-    @State private var readerReceipt: ContentRef?
-    @State private var confirmingReaderSave = false
 
     private var systemImage: String {
         switch attachment.preview {
@@ -45,27 +43,17 @@ struct MailAttachmentView: View {
                         fileSize
                     }
                 }
-                if model.canSaveToReader {
-                    Button {
-                        Task {
-                            if let receipt = await model.saveToReader(attachment) {
-                                readerReceipt = receipt
-                                confirmingReaderSave = true
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "text.book.closed")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.accent.color)
-                            .fixedIcon()
-                            .frame(width: Space.s6, height: Space.s6)
-                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                            .contentShape(Rectangle())
+                ReceivedFileMenu(attachment.name, read: model.canSaveToReader ? {
+                    if let kept = await model.saveToReader(attachment) { await model.openInReader(kept) }
+                } : nil, contents: { await model.data(of: attachment) }) { isBusy in
+                    Group {
+                        if isBusy { ProgressView() } else { Image(systemName: "ellipsis").font(Typeface.body).fixedIcon() }
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.isSavingToReader(attachment))
-                    .accessibilityLabel("Save \(attachment.name) to the Reader")
+                    .foregroundStyle(theme.accent.color)
+                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                    .contentShape(Rectangle())
                 }
+                .accessibilityLabel("What to do with \(attachment.name)")
             }
             .contentShape(Rectangle())
             .tappable(toggle)
@@ -88,10 +76,6 @@ struct MailAttachmentView: View {
         .onDisappear { inviteRead?.cancel() }
         .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-        .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: readerReceipt) { receipt in
-            Button("Open in Reader") { Task { await model.openInReader(receipt) } }
-            Button("Done", role: .cancel) {}
-        }
     }
 
     private func reviewInvite(_ review: @escaping @MainActor (Data) -> Bool) {

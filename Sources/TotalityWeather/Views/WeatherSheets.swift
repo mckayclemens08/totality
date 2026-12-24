@@ -153,7 +153,7 @@ public struct PlacesSheet: View {
             return
         }
         // Wait for a pause in typing, so each letter isn't sent.
-        try? await Task.sleep(for: .milliseconds(350))
+        try? await Task.sleep(for: Motion.askingPause)
         guard !Task.isCancelled else { return }
         do {
             found = try await model.search(words)

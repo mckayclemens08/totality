@@ -346,6 +346,8 @@ public enum Motion {
 
     /// How long typing rests before a suggestion list looks, so each letter doesn't start its own search.
     public static let typingPause = Duration.milliseconds(150)
+    /// The same for a search that goes over the internet, so each letter isn't sent.
+    public static let askingPause = Duration.milliseconds(350)
 
     /// A placeholder's slow breathing while something loads. It only fades, so it stays under Reduce Motion.
     public static let pulse = Animation.easeInOut(duration: 0.9).repeatForever(autoreverses: true)

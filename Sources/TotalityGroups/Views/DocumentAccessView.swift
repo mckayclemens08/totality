@@ -103,7 +103,7 @@ struct DocumentAccessView: View {
         VStack(spacing: Space.s2) {
             ForEach(report.changes) { change in
                 HStack(spacing: Space.s3) {
-                    PersonFace(photo: nil, name: change.username, diameter: Metric.headerButton)
+                    MemberFace(change.username)
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text("@\(change.username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                         Text(change.access == .noAccess ? (change.saved ? "Removed" : "Remove") : "Set to \(change.access.label)")
@@ -214,7 +214,7 @@ struct DocumentAccessView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
-                PersonFace(photo: nil, name: request.username, diameter: Metric.headerButton)
+                MemberFace(request.username)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("@\(request.username)")
                         .font(Typeface.body)
@@ -448,7 +448,7 @@ private struct AccessRow: View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
             if let person {
-                PersonFace(photo: nil, name: person.username, diameter: Metric.headerButton)
+                MemberFace(person.username, opens: false)
             }
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title)

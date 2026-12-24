@@ -608,7 +608,7 @@ struct PeopleSearchView: View {
         .padding(Space.s4)
         .background(Backdrop().ignoresSafeArea())
         .task(id: wanted) {
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: Motion.askingPause)
             guard !Task.isCancelled else { return }
             let asked = wanted
             results = await model.search(asked)

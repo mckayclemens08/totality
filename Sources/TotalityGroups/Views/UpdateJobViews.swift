@@ -13,7 +13,7 @@ struct UpdateRequestCard: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
-                PersonFace(photo: nil, name: job.author, diameter: Metric.headerButton)
+                MemberFace(job.author)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("@\(job.author)").font(Typeface.callout.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
                     Text("Update").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -200,7 +200,7 @@ struct NewUpdateSheet: View {
                         if on { people.insert(member.username) } else { people.remove(member.username) }
                     })) {
                         HStack(spacing: Space.s3) {
-                            PersonFace(photo: nil, name: member.username, diameter: Metric.headerButton)
+                            MemberFace(member.username, opens: false)
                             Text("@\(member.username)").font(Typeface.callout)
                         }
                     }
@@ -268,7 +268,7 @@ struct UpdateJobSheet: View {
                         ForEach(job.to, id: \.self) { person in
                             VStack(alignment: .leading, spacing: Space.s2) {
                                 HStack(spacing: Space.s3) {
-                                    PersonFace(photo: nil, name: person, diameter: Metric.headerButton)
+                                    MemberFace(person)
                                     Text("@\(person)").font(Typeface.callout.weight(.semibold))
                                 }
                                 if let answer = job.answers[person] {

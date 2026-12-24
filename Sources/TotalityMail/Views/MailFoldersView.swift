@@ -200,8 +200,6 @@ struct MailFoldersView: View {
 
 /// The signature under new messages. It's a setting, so it's sealed and syncs with the rest.
 struct MailSignatureView: View {
-    private static let editorHeight = Space.s8 * 2
-
     let model: MailModel
     let onDone: () -> Void
 
@@ -211,13 +209,7 @@ struct MailSignatureView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.s3) {
-                TextEditor(text: $text)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: Self.editorHeight)
-                    .raisedField(.block)
-                    .accessibilityLabel("Signature")
+                WritingBox("Signature", text: $text)
                 Spacer(minLength: 0)
             }
             .padding(Space.s4)

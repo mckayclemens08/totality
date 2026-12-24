@@ -129,7 +129,7 @@ struct ForumTopicView: View {
     private func row(_ reply: Forum.Item, topic: Forum.Item) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Space.s2) {
-                PersonFace(photo: nil, name: reply.author, diameter: Space.s6)
+                MemberFace(reply.author, diameter: Space.s6)
                 Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 Spacer()
                 HeaderMenu("More for this reply", systemImage: "ellipsis") {

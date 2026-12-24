@@ -469,13 +469,8 @@ struct ShareCardSheet: View {
             }
         }
         .chatShareSheet(item: $messagesDraft, asDraft: true)
-        .fileExporter(
-            isPresented: $exporting,
-            document: exporting ? ContactVCardFile(data: share.vCard(selected: selected)) : nil,
-            contentType: .vCard, defaultFilename: share.filename(selected: selected)
-        ) { result in
-            if case .failure = result { problem = "The vCard couldn’t be exported. Try again." }
-        }
+        .savesFile(isPresented: $exporting, exporting ? SavedFile(share.vCard(selected: selected)) : nil,
+                   named: share.filename(selected: selected), type: .vCard)
     }
 
     private var text: String { share.text(selected: selected) }
@@ -544,21 +539,5 @@ struct ShareCardSheet: View {
         } catch {
             problem = "The selected details couldn’t be saved to Reader. Try again."
         }
-    }
-}
-
-private struct ContactVCardFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.vCard]
-    let data: Data
-
-    init(data: Data) { self.data = data }
-
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        self.data = data
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }

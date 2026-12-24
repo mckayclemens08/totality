@@ -214,30 +214,11 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         id: String, taskID: UUID, title: String, body: String, at date: Date?, owner: String? = nil,
         quiet: Bool = false, session: UUID? = nil
     ) -> UNNotificationRequest {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.subtitle = NotificationWording.subtitle(for: .tasks)
-        content.body = body
-        if quiet {
-            // Quiet hours, as for Calendar's alerts: it arrives in Notification Centre with no sound.
-            content.interruptionLevel = .passive
-        } else {
-            content.sound = .default
-            // A reminder the person set for a time comes through Focus.
-            content.interruptionLevel = .timeSensitive
-        }
-        content.categoryIdentifier = ReminderAction.category
-        content.threadIdentifier = "tasks"
-        var info = NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner).userInfo
-        info["task"] = taskID.uuidString
-        info[DefaultNotificationCenterBackend.sessionUserInfoKey] = session?.uuidString
-        content.userInfo = info
-        let trigger = date.map {
-            UNCalendarNotificationTrigger(
-                dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0), repeats: false
-            )
-        }
-        return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
+        AlertRequest.make(
+            id: id, title: title, from: NotificationWording.subtitle(for: .tasks), body: body, thread: "tasks",
+            target: NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner),
+            category: ReminderAction.category, at: date, quiet: quiet, session: session, extra: ["task": taskID.uuidString]
+        )
     }
 
     static func target(from userInfo: [AnyHashable: Any]) -> NotificationTarget? {

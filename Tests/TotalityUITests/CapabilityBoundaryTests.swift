@@ -60,7 +60,19 @@ import Testing
             (#"\bDatePicker\s*[(<]"#, ["Sources/TotalityUI/DateTimeField.swift"]),
             (#"\bwithAnimation\s*[(\{]|\.animation\(\)|\$[A-Za-z_]\w*\.animation\("#, ["Sources/TotalityUI/Tokens.swift"]),
             (#"\.photosPicker\s*\("#, ["Sources/TotalityUI/PhotoChooser.swift", "Sources/TotalityPhotos/Views/PhotosHomeView.swift"]),
-            (#"\.font\(\.system\("#, [])
+            (#"\.font\(\.system\("#, []),
+            // Choosing, saving, playing, alerting and plain writing each have one provider (2026-12-23).
+            (#"\.fileImporter\s*\("#, ["Sources/TotalityUI/FilePicking.swift"]),
+            (#"\.fileExporter\s*\("#, ["Sources/TotalityUI/FilePicking.swift"]),
+            (#"\bAVPlayer\s*\("#, ["Sources/TotalityUI/MoviePlayer.swift", "Sources/TotalityMusic/Player/MusicAudioPlayer.swift"]),
+            (#"\bVideoPlayer\s*\("#, []),
+            (#"\bTextEditor\s*\("#, ["Sources/TotalityUI/WritingBox.swift"]),
+            (#"\bUNNotificationRequest\s*\("#, [
+                "Sources/TotalityCore/Notifications/AlertRequest.swift", "Sources/TotalityCore/Notifications/NotificationHub.swift",
+            ]),
+            (#"\bAsyncImage\s*\("#, []),
+            (#"\bShareLink\s*\("#, ["Sources/TotalityUI/TransferMenus.swift", "Sources/TotalityUI/ScreenParts.swift"]),
+            (#"\bMKLocalSearch"#, ["Sources/TotalityTasks/Views/ReminderViews.swift"])
         ]
 
         var violations: [String] = []
@@ -75,32 +87,5 @@ import Testing
         violations.append(contentsOf: matches(pattern: #"\bimport Totality(?!Core\b|UI\b)\w+"#, in: featureFiles))
 
         #expect(violations.isEmpty, "Boundary violations:\n\(violations.sorted().joined(separator: "\n"))")
-    }
-
-    @Test("Open capability baselines cannot grow (F11, F17, F18)")
-    func openCapabilityBaselinesDoNotGrow() throws {
-        let files = try swiftFiles(under: ["Sources"])
-
-        let notificationFiles = Set(files.filter { file in
-            !file.path.hasPrefix("Sources/TotalityCore/Notifications/")
-                && file.lines.contains {
-                    !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") && $0.contains("UNNotificationRequest")
-                }
-        }.map(\.path))
-        // F11 baseline at main a027fd59: NotificationAlarms, WeatherAlertNotices, SystemAIReminders, HealthReminders, SystemTaskReminders.
-        #expect(notificationFiles.count <= 5, "New UNNotificationRequest side door(s): \(notificationFiles.sorted())")
-
-        let asyncImageHits = matches(pattern: #"\bAsyncImage\("#, in: files)
-        // Decision B13 (F17): all 5 AsyncImage sites moved to RemoteDownsampledImage.
-        #expect(asyncImageHits.isEmpty, "Unexpected AsyncImage call(s):\n\(asyncImageHits.joined(separator: "\n"))")
-
-        let textEditorFiles = Set(files.filter { file in
-            file.lines.contains {
-                let code = $0.trimmingCharacters(in: .whitespaces)
-                return !code.hasPrefix("//") && code.range(of: #"\bTextEditor\("#, options: .regularExpression) != nil
-            }
-        }.map(\.path))
-        // F18 baseline at main a027fd59: AIHomeView, MailComposeView, MailFoldersView.
-        #expect(textEditorFiles.count <= 3, "New TextEditor file(s): \(textEditorFiles.sorted())")
     }
 }

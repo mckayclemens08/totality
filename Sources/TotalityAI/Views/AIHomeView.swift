@@ -433,13 +433,7 @@ public struct AIHomeView: View {
                 }
             }
             if isEditing {
-                TextEditor(text: $editedBody)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: Space.s8 + Space.s6)
-                    .raisedField(.block)
-                    .accessibilityLabel("Edit proposal")
+                WritingBox("Edit proposal", text: $editedBody, height: Space.s8 + Space.s6)
                 PlainEditorBar(text: $editedBody, mentions: false)
             } else {
                 Text(proposal.body)
@@ -698,13 +692,7 @@ public struct AIHomeView: View {
             Text("Query sent to the provider")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            TextEditor(text: $searchQuery)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: Space.s8 * 2)
-                .raisedField(.block)
-                .accessibilityLabel("Query sent to the provider")
+            WritingBox("Query sent to the provider", text: $searchQuery)
             Text("This text leaves your iPhone when you approve. Private module content is included only if you add it to the query.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)

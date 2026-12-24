@@ -61,9 +61,7 @@ struct MailComposeView: View {
         .onDisappear {
             Task { await composer.close() }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { attach(urls) }
-        }
+        .picksFiles(isPresented: $importing, multiple: true) { attach($0) }
         .photoChooser(isPresented: $choosingPhotos, kinds: .photosAndVideos, limit: 10) { attach($0) }
         .sheet(isPresented: $choosingReader) {
             ReaderAttachmentSheet(composer: composer)
@@ -168,12 +166,8 @@ struct MailComposeView: View {
                     }
                 }
 
-                TextEditor(text: $composer.draft.body)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .scrollContentBackground(.hidden)
+                WritingBox("Message", text: $composer.draft.body, height: Self.bodyHeight, isRaised: false)
                     .focused($focus, equals: .body)
-                    .frame(minHeight: Self.bodyHeight)
                     .overlay(alignment: .topLeading) {
                         if composer.draft.body.isEmpty {
                             Text("Write your message")
@@ -185,7 +179,6 @@ struct MailComposeView: View {
                                 .accessibilityHidden(true)
                         }
                     }
-                    .accessibilityLabel("Message")
                 PlainEditorBar(text: $composer.draft.body, mentions: true)
 
                 ForEach(composer.draft.attachments) { file in
