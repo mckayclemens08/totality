@@ -217,6 +217,17 @@ import TotalityCore
         #expect(String(decoding: try await vault.body(of: ref.id), as: UTF8.self) == "Tram notes")
     }
 
+    @Test("The same file handed over twice is kept once")
+    func sameFile() async throws {
+        let module = ReaderModule(vault: try newVault())
+        let first = try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt")
+        #expect(try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt").id == first.id)
+        #expect(try await module.receive(file: Data("Tram notes 2".utf8), named: "tram.txt").id != first.id)
+        // One in Recently deleted doesn't count.
+        try await module.vault?.delete(first.id)
+        #expect(try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt").id != first.id)
+    }
+
     @Test("Without a vault nothing is pretended to be saved")
     func noVault() async {
         await #expect(throws: ReaderError.notFound) { try await ReaderModule().receive(noteTitled: "A", body: "B") }
