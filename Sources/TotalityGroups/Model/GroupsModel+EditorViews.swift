@@ -312,7 +312,14 @@ extension GroupsModel {
         // the copy is sent. Views that count for nothing until the owner opens them have nothing to keep.
         unfinishedDocCopies.insert(room.room)
         do {
-            _ = try await settleEditorViews(room, of: database, in: live)
+            let views = try await settleEditorViews(room, of: database, in: live)
+            // Part of the history can't be opened here, so no copy went out and another admin's phone was asked for one. The
+            // change waits for it once. It doesn't wait for ever: taking someone's editing away matters more.
+            if views.kept.isClosed || !unfinishedDocCopies.contains(room.room) {
+                waitedForEditorViewsCopy.remove(room.room)
+            } else if waitedForEditorViewsCopy.insert(room.room).inserted {
+                return false
+            }
         } catch SharedRoomError.failed(Self.editorViewsNeedAdminMessage) {
         } catch {
             return false

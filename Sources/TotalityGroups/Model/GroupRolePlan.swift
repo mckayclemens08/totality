@@ -150,7 +150,7 @@ struct GroupRolePlan: Equatable {
     /// the doc's own list when it has one; without one it can't be read, so only removed people are looked at.
     static func doc(
         _ doc: GroupDoc, roster: [GroupMember], occupants: Occupants, grants: GroupDocGrants?, docDefault: GroupDocAccess,
-        roles: GroupRoles, mine: Int
+        roles: GroupRoles, mine: Int, raises: (GroupMember) -> Bool = { _ in true }
     ) -> Self {
         var plan = Self()
         for person in roster where person.role == .member && !doc.pool {
@@ -171,6 +171,7 @@ struct GroupRolePlan: Equatable {
                 level = docDefault.powerLevel
             }
             if let level {
+                guard level <= now ?? -1 || raises(person) else { continue }
                 if let now { plan.set(handle, to: level, from: now, below: mine) } else { plan.ask(handle, at: level) }
             } else {
                 plan.takeOut(handle, from: now, below: mine)

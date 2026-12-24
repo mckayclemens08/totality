@@ -97,8 +97,10 @@ public final class MusicAudioPlayer {
             ensureEngineSetup()
             engine.disconnectNodeInput(playerNode)
             engine.disconnectNodeOutput(playerNode)
+            engine.disconnectNodeOutput(pitchNode)
+            // The speed control needs as many channels out as in. Left at the last file's, a mono file after it wouldn't start.
             engine.connect(playerNode, to: pitchNode, format: file.processingFormat)
-            engine.connect(pitchNode, to: engine.mainMixerNode, format: nil)
+            engine.connect(pitchNode, to: engine.mainMixerNode, format: file.processingFormat)
             pitchNode.rate = Float(speed)
             pitchNode.bypass = (speed == 1.0)
 
@@ -114,7 +116,9 @@ public final class MusicAudioPlayer {
             startProgressTicker()
             publishNowPlaying()
         } catch {
-            errorMessage = "Couldn't play \(track.title): \(error.localizedDescription)"
+            // What the system says is a code nobody can act on.
+            errorMessage = Self.couldNotPlay(track)
+            audioFile = nil
             isPlaying = false
             transport.releaseFocus(for: .player)
         }
@@ -163,6 +167,9 @@ public final class MusicAudioPlayer {
         publishNowPlaying()
     }
 
+    /// False when the song it shows couldn't be opened.
+    var canResume: Bool { streamPlayer != nil || audioFile != nil }
+
     public func togglePause() {
         guard let track = currentTrack, streamPlayer != nil || audioFile != nil else { return }
         if isPlaying {
@@ -174,7 +181,13 @@ public final class MusicAudioPlayer {
                 if speed != 1.0 { streamPlayer.rate = Float(speed) }
                 isPlaying = true
             } else if audioFile != nil {
-                if !engine.isRunning { try? engine.start() }
+                // Playing into an engine that isn't running stops the app.
+                guard startEngine() else {
+                    errorMessage = currentTrack.map(Self.couldNotPlay)
+                    transport.releaseFocus(for: .player)
+                    return
+                }
+                errorMessage = nil
                 playerNode.play()
                 isPlaying = true
             }
@@ -223,8 +236,13 @@ public final class MusicAudioPlayer {
             seekFrameOffset = targetFrame
             scheduleLocalSegment(fromFrame: targetFrame, token: token)
             if wasPlaying {
-                if !engine.isRunning { try? engine.start() }
-                playerNode.play()
+                if startEngine() {
+                    playerNode.play()
+                } else {
+                    isPlaying = false
+                    errorMessage = currentTrack.map(Self.couldNotPlay)
+                    transport.releaseFocus(for: .player)
+                }
             }
             currentTime = targetSeconds
             if isPlaying {
@@ -280,6 +298,13 @@ public final class MusicAudioPlayer {
             duration = 0
             transport.releaseFocus(for: .player)
         }
+    }
+
+    private static func couldNotPlay(_ track: MusicTrack) -> String { "Couldn't play \(track.title)." }
+
+    private func startEngine() -> Bool {
+        if !engine.isRunning { try? engine.start() }
+        return engine.isRunning
     }
 
     private func ensureEngineSetup() {

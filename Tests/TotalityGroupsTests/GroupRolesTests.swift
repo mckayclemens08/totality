@@ -971,6 +971,25 @@ struct GroupRolesTests {
         #expect(crew.rooms.rooms[room]?.levels["leo"] == 50)
     }
 
+    /// An admin may say what a custom role gets in docs, but can't get the owner's phone to give everyone else more.
+    @Test func anAdminsNewDefaultReachesCustomRolesOnly() async throws {
+        let crew = try await Crew()
+        await crew.everyoneUpdates()
+        let owner = crew.phone("mckay")
+        #expect(await owner.setDocDefault(.view, in: try crew.group("mckay")))
+        let doc = try await crew.makeDoc()
+        #expect(crew.rooms.rooms[doc]?.levels["leo"] ?? 0 == 0)
+
+        let editor = GroupCustomRole(name: "Doc editor", docs: .edit), dana = await crew.open("dana")
+        #expect(await dana.saveRole(editor, in: try crew.group("dana")))
+        _ = await dana.give(.custom(editor.id), to: try crew.member("sam", on: "dana"), in: try crew.group("dana"))
+        try crew.say(.group(name: "Trail Crew", template: .empty, showStatus: false, docDefault: .edit), as: "dana")
+        await crew.open("mckay")
+        #expect(try crew.group("mckay").docDefault == .edit)
+        #expect(crew.rooms.rooms[doc]?.levels["sam"] == GroupDocAccess.edit.powerLevel)
+        #expect(crew.rooms.rooms[doc]?.levels["leo"] ?? 0 == 0)
+    }
+
     @Test func rolesFromACutOffHistoryWaitForASnapshot() async throws {
         let crew = try await Crew()
         await crew.everyoneUpdates()

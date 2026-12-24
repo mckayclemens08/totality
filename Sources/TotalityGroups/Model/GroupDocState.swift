@@ -110,6 +110,8 @@ public struct GroupDocRoomState: Equatable, Sendable {
     public let room: String
     public let binding: Group.Binding
     public let grants: GroupDocGrants?
+    /// The access is the doc's first, or the owner's. Later changes from an admin aren't the owner's phone's to act on.
+    let grantsAreFirstOrOwners: Bool
     public let replay: GroupDocReplay
 
     public var isVoided: Bool { replay.isVoided }
@@ -141,6 +143,7 @@ public struct GroupDocRoomState: Equatable, Sendable {
         let standing = EarlierStanding(group: group, doc: doc)
         var judged: [SharedRoomEvent] = []
         var counted: [String: Int] = [:]
+        var firstOrOwners = false, sawEarlier = false
         var levels: [String: Int] = [:]
         /// Says what someone counts for from here on, when that isn't what the room says.
         func judge(at date: Date) {
@@ -165,9 +168,12 @@ public struct GroupDocRoomState: Equatable, Sendable {
                 }
                 if touchesAdmin && senderLevel < GroupRole.owner.rawValue { continue }
                 replayedGrants = post.grants
+                firstOrOwners = !sawEarlier || senderLevel >= GroupRole.owner.rawValue
+                sawEarlier = true
             case .unreadable:
                 judged.append(event)
                 replayedGrants = nil
+                sawEarlier = true
             }
         }
         let effectiveGrants = explicitGrants ?? replayedGrants
@@ -258,7 +264,17 @@ public struct GroupDocRoomState: Equatable, Sendable {
             }
         )
 
-        return GroupDocRoomState(room: room, binding: binding, grants: effectiveGrants, replay: replay)
+        return GroupDocRoomState(room: room, binding: binding, grants: effectiveGrants, grantsAreFirstOrOwners: firstOrOwners, replay: replay)
+    }
+}
+
+extension Group {
+    /// Whether the owner's phone may give `member` more in `doc`: only on the strength of access the owner set or the doc
+    /// started with. Admins may say what a custom role gets in docs that follow the group, but nothing beyond that.
+    func ownerRaises(_ member: GroupMember, in doc: GroupDoc, grantsAreFirstOrOwners: Bool) -> Bool {
+        guard !docsChangedByAdmin.contains(doc.room) else { return false }
+        if doc.restricted { return grantsAreFirstOrOwners }
+        return member.customRole != nil || ownerDocDefault == docDefault
     }
 }
 

@@ -116,7 +116,11 @@ struct DBValueField: View {
                         value = DBDay.text($0)
                     }, displayedComponents: .date)
                     .hidingLabel()
-                    Spacer()
+                    .font(Typeface.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // The value is already as tall as a button, so the field adds only its sides.
+                    .padding(.vertical, -Space.s3)
+                    .raisedField()
                     HeaderButton("Clear \(property.name)", systemImage: "xmark") { value = "" }
                 } else {
                     HeaderPill("Add date", systemImage: "calendar") { value = DBDay.text(Date()) }

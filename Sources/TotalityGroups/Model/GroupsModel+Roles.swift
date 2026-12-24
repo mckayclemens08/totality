@@ -560,8 +560,10 @@ extension GroupsModel {
             guard !closed else { return false }
             do {
                 var grants: GroupDocGrants?
+                var firstOrOwners = false
                 if case .doc(let doc) = room, doc.restricted {
-                    grants = try await readDoc(doc, in: group).grants
+                    let state = try await readDoc(doc, in: group)
+                    (grants, firstOrOwners) = (state.grants, state.grantsAreFirstOrOwners)
                     lists[doc.room] = grants
                 }
                 func plan(_ power: GroupRoomPower) -> GroupRolePlan {
@@ -569,7 +571,8 @@ extension GroupsModel {
                     case .channel(let channel):
                         .channel(channel.room, roster: group.members, occupants: Self.occupants(power), rules: power.rules, roles: group.roles, mine: mine)
                     case .doc(let doc):
-                        .doc(doc, roster: group.members, occupants: Self.occupants(power), grants: grants, docDefault: group.docDefault, roles: group.roles, mine: mine)
+                        .doc(doc, roster: group.members, occupants: Self.occupants(power), grants: grants, docDefault: group.docDefault, roles: group.roles, mine: mine,
+                             raises: { group.ownerRaises($0, in: doc, grantsAreFirstOrOwners: firstOrOwners) })
                     }
                 }
                 let power = try await rooms.power(of: room.id)
