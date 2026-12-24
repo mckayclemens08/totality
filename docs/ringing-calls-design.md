@@ -68,4 +68,4 @@ Turn Totality's microphone on first by making one ordinary call. Phone A calls p
 9. Call six times in ten minutes. The sixth is refused on A.
 10. Sign out on B. A calls: B stays silent.
 11. In Notifications, turn off "Ring like a phone call". B gets an ordinary alert.
-12. Turn on airplane mode on A mid-call. Within about 15 seconds B's call ends, and the chat says "Call dropped".
+12. Turn on airplane mode on A mid-call. Within about 20 seconds B's call ends, and the chat says "Call dropped".

@@ -48,7 +48,10 @@ final class CallRinger: NSObject {
         CallSettings.shared.changed = { CallRinger.shared.settingsChanged() }
         NotificationCenter.default.addObserver(self, selector: #selector(routeChanged), name: AVAudioSession.routeChangeNotification, object: nil)
         let on = UserDefaults.standard.object(forKey: Self.onKey) as? Bool
-        if on == true || (on == nil && !UIApplication.shared.isProtectedDataAvailable) { turnOn() }
+        let mayRing = CallRules.allowsCallKit(
+            storefront: UserDefaults.standard.string(forKey: Self.storeKey), region: Locale.current.region?.identifier
+        )
+        if on == true || (on == nil && mayRing && !UIApplication.shared.isProtectedDataAvailable) { turnOn() }
     }
 
     /// Signed in with Totality open: rings if it may, and gives the push service this phone's call token again.
