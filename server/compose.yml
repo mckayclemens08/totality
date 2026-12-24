@@ -40,6 +40,8 @@ services:
       UPSTREAM: http://tuwunel:8008
       # Stamped into every pusher, so the push gateway can tell the homeserver's notes from anyone else's (S24).
       PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
+      # Shared with push, so only the guard can make a phone ring. Calls don't ring a closed phone without it.
+      CALL_PUSH_SECRET: ${CALL_PUSH_SECRET:-}
       # Group invite links: shared with the group-invites edge function; receipts persist in the data dir.
       GROUP_INVITE_GUARD_SECRET: ${GROUP_INVITE_GUARD_SECRET:-}
       GROUP_INVITE_GUARD_DATA_DIR: /data
@@ -284,6 +286,8 @@ services:
       ALERT_SECRET: ${ALERT_SECRET:-}
       # Shared with mail, so only it can say a mailbox got mail. 32 characters or more.
       MAIL_PUSH_SECRET: ${MAIL_PUSH_SECRET:-}
+      # Shared with matrix-guard, so only it can make a phone ring. 32 characters or more.
+      CALL_PUSH_SECRET: ${CALL_PUSH_SECRET:-}
     command: node /app/push.mjs
     logging:
       driver: none
