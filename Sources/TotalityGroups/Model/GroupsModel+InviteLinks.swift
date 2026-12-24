@@ -640,9 +640,7 @@ extension GroupsModel {
             if liveGroup.roles.everExisted {
                 guard liveGroup.roles.removed[applicantHandle.lowercased()] == nil else { return }
                 do {
-                    if liveGroup.roles.assigned[applicantHandle.lowercased()] != nil {
-                        try await rooms.post(GroupPost.roleAssigned(nil, to: applicantHandle).encoded(), to: liveGroup.room)
-                    }
+                    try await endEarlierRole(of: applicantHandle.lowercased(), in: liveGroup)
                     if (state?.powerLevel ?? 0) > 0 { try await rooms.setLevel(0, for: applicantHandle, in: liveGroup.room) }
                 } catch { return }
             }
@@ -704,7 +702,7 @@ extension GroupsModel {
         group: Group,
         service: any GroupInviteService
     ) async {
-        guard unchecked(in: group).isEmpty, !group.listingIncomplete else { return }
+        guard unchecked(in: group).isEmpty, !group.listingIncomplete, !group.roles.isIncomplete else { return }
         guard await rooms.isRoomEncrypted(group.room) else { return }
 
         let targetLevel = GroupRole.member.rawValue
@@ -772,7 +770,7 @@ extension GroupsModel {
                 if !members.contains(where: { $0.username.lowercased() == handle }) {
                     // An admin may have given them a role, or taken them out, since the last channel.
                     guard let now = readGroup(try await rooms.historyForAccessCheck(of: group.room), room: group.room), !now.listingIncomplete,
-                          !now.roles.isIncomplete || !group.roles.everExisted,
+                          !now.roles.isIncomplete,
                           let person = now.members.first(where: { $0.username.lowercased() == handle }),
                           person.role >= .member else { return false }
                     guard !now.roles.isLeaving(handle),

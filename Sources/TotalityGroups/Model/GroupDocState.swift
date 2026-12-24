@@ -306,6 +306,11 @@ private struct EarlierStanding {
         var judged = levels
         for (user, level) in levels where level <= GroupRole.member.rawValue {
             let handle = user.lowercased()
+            // Whatever they were before or are now, nothing counts from while they were being taken out.
+            if let date, group.roles.earlier[handle]?.contains(where: { $0.isOut && $0.from.map { date >= $0 } == true && date < $0.until }) == true {
+                judged[user] = min(level, Self.out)
+                continue
+            }
             guard let past = group.roles.earlier[handle], let first = past.first, date.map({ $0 >= first.until }) ?? true else { continue }
             let member = group.members.first { $0.username.lowercased() == handle }
             let current: Int

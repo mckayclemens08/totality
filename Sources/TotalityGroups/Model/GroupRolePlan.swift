@@ -45,20 +45,30 @@ struct GroupRolePlan: Equatable {
     var remove: [String] = []
     /// People to ask in, with their level.
     var add: [String: Int] = [:]
+    /// People with too much, whose level only the owner's phone can change.
+    var stuck: [String] = []
     /// Whether anyone gets more than they have, so the roles are looked at again first.
     var opens = false
 
+    /// Nothing for this phone to do. The room is right only if nobody is stuck either.
     var isEmpty: Bool { change.isEmpty && remove.isEmpty && add.isEmpty }
+    var isSettled: Bool { isEmpty && stuck.isEmpty }
     /// Everyone it's about, for saying who isn't done.
-    var people: [String] { Set(remove).union(add.keys).union(change.users.keys).sorted() }
+    var people: [String] { Set(remove + stuck).union(add.keys).union(change.users.keys).sorted() }
 
     /// Levels as the room has them, by handle, for everyone joined or invited.
     typealias Occupants = [String: Int]
 
     private mutating func set(_ handle: String, to level: Int, from now: Int, below mine: Int) {
-        guard now != level, now < mine else { return }
+        guard now != level else { return }
+        guard now < mine else { stuck.append(handle); return }
         change.users[handle] = level
         if level > now { opens = true }
+    }
+
+    private mutating func takeOut(_ handle: String, from now: Int?, below mine: Int) {
+        guard let now else { return }
+        if now < mine { remove.append(handle) } else { stuck.append(handle) }
     }
 
     private mutating func ask(_ handle: String, at level: Int) {
@@ -69,7 +79,7 @@ struct GroupRolePlan: Equatable {
     /// Takes out people who left the group, once someone with a custom role removed them.
     private mutating func clear(_ occupants: Occupants, roster: [GroupMember], roles: GroupRoles, mine: Int) {
         let known = Set(roster.map { $0.username.lowercased() })
-        remove += occupants.filter { !known.contains($0.key) && roles.removed[$0.key] != nil && $0.value < mine }.map(\.key)
+        for (handle, now) in occupants where !known.contains(handle) && roles.removed[handle] != nil { takeOut(handle, from: now, below: mine) }
         remove.sort()
     }
 
@@ -80,7 +90,7 @@ struct GroupRolePlan: Equatable {
             let handle = person.username.lowercased(), now = levels[handle] ?? 0
             // Someone leaving, or becoming a Guest, keeps their level until every other room has let them go.
             if roles.isLeaving(handle) { continue }
-            if let role = roles.role(roles.assigned[handle]) {
+            if let role = roles.role(roles.held(handle)) {
                 // Given a role while still a Guest or just invited: the level follows.
                 plan.set(handle, to: role.groupLevel, from: now, below: mine)
             } else if now > GroupRole.member.rawValue {
@@ -91,7 +101,7 @@ struct GroupRolePlan: Equatable {
         let known = Set(roster.map { $0.username.lowercased() })
         for (user, level) in rules.users where level > 0 && level < GroupRole.owner.rawValue {
             let handle = user.lowercased()
-            if !known.contains(handle), roles.adding[handle] == nil { plan.set(handle, to: 0, from: level, below: mine) }
+            if !known.contains(handle), roles.adding[handle] == nil, level < mine { plan.set(handle, to: 0, from: level, below: mine) }
         }
         let kick = roles.list.contains { $0.people == .inviteAndRemove } ? GroupCustomRole.removeLevel : GroupRole.manageLevel
         if rules.invite != GroupRole.manageLevel { plan.change.invite = GroupRole.manageLevel }
@@ -114,7 +124,7 @@ struct GroupRolePlan: Equatable {
         for person in roster where person.role == .member {
             let handle = person.username.lowercased(), now = occupants[handle]
             guard !roles.isLeaving(handle), let level = channelLevel(person.customRole, in: room) else {
-                if let now, now < mine { plan.remove.append(handle) }
+                plan.takeOut(handle, from: now, below: mine)
                 continue
             }
             if let now { plan.set(handle, to: level, from: now, below: mine) }
@@ -142,7 +152,7 @@ struct GroupRolePlan: Equatable {
         for person in roster where person.role == .member && !doc.pool {
             let handle = person.username.lowercased(), now = occupants[handle]
             if roles.isLeaving(handle) {
-                if let now, now < mine { plan.remove.append(handle) }
+                plan.takeOut(handle, from: now, below: mine)
                 continue
             }
             let level: Int?
@@ -158,8 +168,8 @@ struct GroupRolePlan: Equatable {
             }
             if let level {
                 if let now { plan.set(handle, to: level, from: now, below: mine) } else { plan.ask(handle, at: level) }
-            } else if let now, now < mine {
-                plan.remove.append(handle)
+            } else {
+                plan.takeOut(handle, from: now, below: mine)
             }
         }
         plan.clear(occupants, roster: roster, roles: roles, mine: mine)

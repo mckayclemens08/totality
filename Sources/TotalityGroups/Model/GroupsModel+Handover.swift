@@ -704,7 +704,7 @@ extension GroupsModel {
         group.adminTags = old.adminTags
         group.isPublic = old.isPublic
         group.summary = old.summary
-        group.roles = old.roles.moved(to: handover.moved)
+        group.roles = old.roles.moved(to: handover.moved, people: Set(old.members.map { $0.username.lowercased() }))
         return group
     }
 

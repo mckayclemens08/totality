@@ -195,6 +195,8 @@ struct GroupEarlierDocs: Codable, Hashable, Sendable {
     let exceptions: [String: GroupDocAccess]
     let isOut: Bool
     let until: Date
+    /// When they were taken out, for an entry about that. Then it holds without the ones before it.
+    var from: Date?
 }
 
 /// A group's custom roles and everything around them, replayed from the group room. Also what a snapshot
@@ -247,7 +249,15 @@ public struct GroupRoles: Codable, Hashable, Sendable {
     /// The role in force for someone at `level` in the group room.
     public func role(of username: String, level: Int) -> GroupCustomRole? {
         guard (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(level) else { return nil }
-        return role(assigned[username.lowercased()])
+        return role(held(username.lowercased()))
+    }
+
+    /// The role someone has, or gets with the invitation an admin's phone is sending. Only the first is theirs to
+    /// keep: the second ends with the invitation.
+    func held(_ handle: String) -> UUID? {
+        if let id = assigned[handle] { return id }
+        guard let adding = adding[handle], adding.isInvitation, case .role(let id) = adding.joinAs else { return nil }
+        return id
     }
 
     /// Whether the group has, or once had, a role of its own. Nothing about roles is done in one that hasn't.
@@ -267,20 +277,24 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         var kept = Self.earlierEach
         while kept > 0, let size = try? JSONEncoder().encode(roles.earlier).count, size > 12_000 {
             kept /= 2
-            roles.earlier = kept == 0 ? [:] : earlier.mapValues { Array($0.suffix(kept)) }
+            // When someone was out always stays, or what they wrote then would count again.
+            roles.earlier = earlier.mapValues { all in all.enumerated().filter { $0.offset >= all.count - kept || $0.element.isOut }.map(\.element) }
+                .filter { !$0.value.isEmpty }
         }
         return roles
     }
 
     /// The same roles for the rooms that follow this group's. What was still under way isn't in it: the new rooms are
     /// made as the roles say, and the new owner's phone checks them.
-    func moved(to rooms: [String: String]) -> Self {
+    func moved(to rooms: [String: String], people: Set<String>) -> Self {
         var roles = self
         for index in roles.list.indices {
             roles.list[index].channelExceptions = Self.moved(roles.list[index].channelExceptions, to: rooms)
             roles.list[index].docExceptions = Self.moved(roles.list[index].docExceptions, to: rooms)
         }
-        roles.assigned = assigned.filter { !isLeaving($0.key) }
+        roles.assigned = Dictionary(uniqueKeysWithValues: people.compactMap { handle in
+            isLeaving(handle) ? nil : held(handle).map { (handle, $0) }
+        })
         (roles.requests, roles.invited, roles.adding, roles.lowering, roles.removed) = ([], [], [:], [], [:])
         (roles.confirmed, roles.earlier) = ([:], [:])
         return roles
@@ -313,14 +327,26 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         if removed[handle] != nil { return Standing(docDefault: .noAccess, isOut: true) }
         guard (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(Self.level(handle, in: levels)) else { return nil }
         if lowering.contains(handle) { return Standing(docDefault: .noAccess, isOut: true) }
-        return Standing(role: role(assigned[handle]), docDefault: docDefault, isOut: false)
+        return Standing(role: role(held(handle)), docDefault: docDefault, isOut: false)
     }
 
     private mutating func changed(_ handle: String, from old: Standing?, to new: Standing?, at date: Date) {
         guard old != new else { return }
         since[handle] = revision
-        guard let old, new.map({ $0.earlier(until: date) }) != old.earlier(until: date) else { return }
-        earlier[handle] = Array((earlier[handle] ?? []).suffix(Self.earlierEach - 1)) + [old.earlier(until: date)]
+        guard let old else {
+            // A Guest's own access to a doc counted until they were taken out of the group.
+            if new?.isOut == true { remember(GroupEarlierDocs(roleID: nil, docs: .edit, exceptions: [:], isOut: false, until: date), handle) }
+            return
+        }
+        guard new.map({ $0.earlier(until: date) }) != old.earlier(until: date) else { return }
+        var past = old.earlier(until: date)
+        if past.isOut { past.from = earlier[handle]?.last?.until }
+        remember(past, handle)
+    }
+
+    private mutating func remember(_ past: GroupEarlierDocs, _ handle: String) {
+        let all = (earlier[handle] ?? []) + [past]
+        earlier[handle] = all.enumerated().filter { $0.offset >= all.count - Self.earlierEach || $0.element.isOut }.map(\.element)
     }
 
     mutating func sawGap() { isIncomplete = true }
@@ -414,8 +440,8 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         case .roleRemoved:
             // Someone may have been given it a moment ago on another phone. They'd turn into a Member, with
             // more than was ever meant, so the role stays until everyone has another.
-            guard manages, let id = post.roleID, role(id) != nil, !assigned.contains(where: {
-                $0.value == id && Self.level($0.key, in: levels) < GroupRole.manageLevel
+            guard manages, let id = post.roleID, role(id) != nil, !Set(assigned.keys).union(adding.keys).contains(where: {
+                held($0) == id && Self.level($0, in: levels) < GroupRole.manageLevel
             }) else { return false }
             list.removeAll { $0.id == id }
             versions[id] = nil
@@ -426,8 +452,9 @@ public struct GroupRoles: Codable, Hashable, Sendable {
             guard manages, let target, Self.level(target, in: levels) < senderLevel, target != by else { return false }
             if let id = post.roleID {
                 guard role(id) != nil else { return false }
+                // Their invitation went through, but their channels may still have to open.
+                if adding[target]?.joinAs != .role(id) { adding[target] = nil }
                 assigned[target] = id
-                adding[target] = nil
             } else if assigned.removeValue(forKey: target) != nil {
                 // What the role kept closed still has to open.
                 adding[target] = GroupRoleAdding(joinAs: .member, isInvitation: false, before: nil)
@@ -466,9 +493,12 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         case .memberAdded:
             guard manages, let target, let joinAs = post.joinAs, adding[target] == nil,
                   invited.contains(where: { $0.username == target }), Self.level(target, in: levels) < senderLevel else { return false }
+            // Never a role that can invite in turn, and never one from an earlier time in the group. It's theirs only
+            // once the server has taken the invitation, which an admin's phone then says with `roleAssigned`.
+            var joinAs = joinAs
+            if case .role(let id) = joinAs, role(id)?.people != .neither { joinAs = .guest }
             adding[target] = GroupRoleAdding(joinAs: joinAs, isInvitation: true, before: post.before)
-            // Never one that can invite in turn, and never one from an earlier time in the group.
-            if case .role(let id) = joinAs, let role = role(id), role.people == .neither { assigned[target] = id } else { assigned[target] = nil }
+            assigned[target] = nil
             lowering.remove(target)
             return true
         case .memberRemoved:
@@ -495,8 +525,10 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         }
     }
 
-    /// After a gap, a snapshot from an admin or the owner stands in for what couldn't be read.
-    mutating func take(snapshot: GroupRoles?) {
+    /// After a gap, a snapshot from an admin or the owner stands in for what couldn't be read. One without roles says
+    /// the group has none, unless its sender didn't know, or something about roles was read here.
+    mutating func take(snapshot: GroupRoles?, isUnknown: Bool = false) {
+        if snapshot == nil, !isUnknown, !everExisted, ask == nil, supports.isEmpty { isIncomplete = false }
         // The first post of a group's new rooms after a handover is one too, and nothing came before it.
         guard let snapshot, isIncomplete || (revision == 0 && !everExisted && snapshot.everExisted) else { return }
         let known = supports

@@ -119,6 +119,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     var role: GroupCustomRole?
     var roleID: UUID?
     var roles: GroupRoles?
+    /// In a snapshot: its sender couldn't read all of the group's roles, so leaving them out doesn't mean there are none.
+    var rolesUnknown: Bool?
     var username: String?
     var features: [String]?
     var requestID: UUID?
@@ -178,7 +180,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
             summary: group.summary.isEmpty ? nil : group.summary,
             // Left out when this phone doesn't have all of it, so nobody takes a part for the whole, and in a
             // group where nobody has opened the roles page.
-            roles: group.roles.isIncomplete || !(group.roles.everExisted || group.roles.ask != nil) ? nil : group.roles.forSnapshot()
+            roles: group.roles.isIncomplete || !(group.roles.everExisted || group.roles.ask != nil) ? nil : group.roles.forSnapshot(),
+            rolesUnknown: group.roles.isIncomplete ? true : nil
         )
     }
 

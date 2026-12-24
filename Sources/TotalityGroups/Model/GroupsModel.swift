@@ -1133,6 +1133,7 @@ public final class GroupsModel {
             guard !closed else { return false }
             // A forget whose reply was lost leaves no local room behind to forget again.
             if rooms.membership(in: id) != nil { try await rooms.forget(id) }
+            forgetSteps(in: id, of: group.room)
             clearChannelCopies(id)
             awaitingForget.remove(key)
             unfinishedDeletions[id] = nil
@@ -1379,7 +1380,7 @@ public final class GroupsModel {
             notice = "@\(handle) is already in \(group.name)."
             return false
         }
-        guard mayManage(handle, as: role, existing: existing, in: group) else { return false }
+        guard canReadRoles(of: group), mayManage(handle, as: role, existing: existing, in: group) else { return false }
         guard group.roles.removed[handle] == nil else {
             notice = "@\(handle) is still being removed from \(group.name). Invite them again once that’s done."
             return false
@@ -1392,7 +1393,7 @@ public final class GroupsModel {
         var added = existing == nil
         do {
             // A custom role from an earlier time in the group doesn't come back with them.
-            if group.roles.assigned[handle] != nil { try await rooms.post(GroupPost.roleAssigned(nil, to: handle).encoded(), to: group.room) }
+            if existing == nil { try await endEarlierRole(of: handle, in: group) }
             // Decision A3 (X13): pending invitations hold a seat for 7 days, then expire and free it.
             let inviteAt = Date()
             let expiredExisting = existing.map { $0.isInvited && isInviteExpired($0.username, in: group.room, now: inviteAt) } ?? false
@@ -1629,7 +1630,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         let handle = member.username.lowercased()
-        guard mayManage(handle, as: role, existing: member, in: group) else { return false }
+        guard canReadRoles(of: group), mayManage(handle, as: role, existing: member, in: group) else { return false }
         if !keepingCustomRole, !role.manages, member.role == .member, group.roles.assigned[handle] != nil {
             // They keep the custom role until every room has let go of it. Ended first, a change that stopped half
             // way would leave them a plain Member, with more than the role gave. Becoming an Admin ends it by itself.

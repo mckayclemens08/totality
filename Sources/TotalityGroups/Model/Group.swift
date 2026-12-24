@@ -193,6 +193,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
         var roles = GroupRoles()
+        // A long history is cut off at the start. What was there may be about roles, so nothing is assumed.
+        if !history.reachedStart { roles.sawGap() }
         var handover: GroupHandover?
         let here = Set(history.members.map { $0.username.lowercased() })
         var lastDate = Date.distantPast
@@ -281,7 +283,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     continue
                 case .snapshot:
                     if header == nil { header = post }
-                    roles.take(snapshot: post.roles)
+                    roles.take(snapshot: post.roles, isUnknown: post.rolesUnknown == true)
                     // Snapshots come from an admin who could read the whole history, so after a gap
                     // this device couldn't read, the latest one stands in for everything before it.
                     let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue

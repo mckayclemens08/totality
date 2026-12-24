@@ -17,9 +17,10 @@ extension GroupsModel {
     }
 
     /// The owner and admins who haven't opened a Totality that understands custom roles. Until there are none,
-    /// nobody can make or change a role: an older admin app would undo levels it doesn't know.
+    /// nobody can make or change a role: an older admin app would undo levels it doesn't know. Someone only invited
+    /// can't answer yet, see `holdBackInvitedAdmins`.
     public func rolesWait(for group: Group) -> [GroupMember] {
-        group.members.filter { $0.role.manages && !group.roles.supports.contains($0.username.lowercased()) }
+        group.members.filter { $0.role.manages && !$0.isInvited && !group.roles.supports.contains($0.username.lowercased()) }
     }
 
     public func canEditRoles(in group: Group) -> Bool {
@@ -143,6 +144,7 @@ extension GroupsModel {
             notice = "These roles have too many channels and docs that differ. Change some back to the default."
             return false
         }
+        guard await holdBackInvitedAdmins(in: group), !isWorking else { return false }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -167,6 +169,37 @@ extension GroupsModel {
         return await settle(saved, title: "Changing \(role.name)")
     }
 
+    /// Before a group's first role: someone invited as an admin whose phone hasn't said it understands roles comes in
+    /// as a Member instead. Only the owner can change an admin's invitation.
+    private func holdBackInvitedAdmins(in group: Group) async -> Bool {
+        guard group.roles.list.isEmpty else { return true }
+        let pending = group.members.filter { $0.role == .admin && $0.isInvited && !group.roles.supports.contains($0.username.lowercased()) }
+        guard !pending.isEmpty else { return true }
+        let names = pending.map { "@\($0.username)" }.formatted(.list(type: .and))
+        guard ownRole(in: group) == .owner else {
+            notice = "\(names) \(pending.count == 1 ? "is" : "are") still invited as an admin, so only @\(group.owner ?? "the owner") can make the first role."
+            return false
+        }
+        for person in pending {
+            guard await setRole(.member, for: person, in: group) else { return false }
+        }
+        notice = "\(names) will join as a Member. Make them an admin once they’ve opened the latest Totality."
+        return true
+    }
+
+    /// Someone new to the group starts without a role from before, or one from an invitation that never went.
+    func endEarlierRole(of handle: String, in group: Group) async throws {
+        if group.roles.assigned[handle] != nil { try await rooms.post(GroupPost.roleAssigned(nil, to: handle).encoded(), to: group.room) }
+        if group.roles.adding[handle] != nil { try await rooms.post(GroupPost.memberInvited(handle).encoded(), to: group.room) }
+    }
+
+    /// Nobody is let into anything while this phone can't tell what their role keeps closed.
+    func canReadRoles(of group: Group) -> Bool {
+        guard group.roles.isIncomplete else { return true }
+        notice = "This phone can’t read all of \(group.name)’s roles yet."
+        return false
+    }
+
     /// Moves everyone who has the role to another, then deletes it.
     @discardableResult
     public func deleteRole(_ role: GroupCustomRole, movingTo choice: GroupRoleChoice, in shown: Group) async -> Bool {
@@ -178,8 +211,9 @@ extension GroupsModel {
         isWorking = true
         defer { isWorking = false }
         do {
-            for (handle, id) in group.roles.assigned where id == role.id && !group.members.contains(where: { $0.username.lowercased() == handle }) {
-                try await rooms.post(GroupPost.roleAssigned(nil, to: handle).encoded(), to: group.room)
+            for handle in Set(group.roles.assigned.keys).union(group.roles.adding.keys).sorted()
+            where group.roles.held(handle) == role.id && !group.members.contains(where: { $0.username.lowercased() == handle }) {
+                try await endEarlierRole(of: handle, in: group)
             }
             for var other in group.roles.list where other.joinAs == .role(role.id) {
                 other.joinAs = .member
@@ -272,8 +306,10 @@ extension GroupsModel {
     /// An admin won't invite someone who was asked for.
     public func dismissInvite(_ invite: GroupRoleInvite, in group: Group) async {
         guard ownRole(in: group)?.manages == true else { return }
-        do { try await rooms.post(GroupPost.memberInvited(invite.username).encoded(), to: group.room) }
-        catch { notice = Self.describe(error) }
+        do {
+            try await endEarlierRole(of: invite.username, in: group)
+            try await rooms.post(GroupPost.memberInvited(invite.username).encoded(), to: group.room)
+        } catch { notice = Self.describe(error) }
         await load()
     }
 
@@ -471,7 +507,7 @@ extension GroupsModel {
         let mine = own.rawValue
         var group = shown
         var failures: [String] = []
-        var waitingDocs = 0, waitingPeople: Set<String> = [], waitingInvites: [String] = []
+        var waitingChannels = 0, waitingDocs = 0, waitingPeople: Set<String> = [], waitingInvites: [String] = []
 
         // The group's own room first: it says who is a Member, and what everyone else is compared with.
         let start: Standing
@@ -511,6 +547,12 @@ extension GroupsModel {
         let list = listed.filter { open.contains($0.id) }
         let unseen = listed.filter { !open.contains($0.id) && group.roles.confirmed[$0.id] != group.roles.revision }
         var settled: [String] = []
+        // A doc's own list isn't in the group's room, so it's compared on its own.
+        var lists: [String: GroupDocGrants] = [:]
+        func checkList(of doc: GroupDoc) async throws {
+            guard doc.restricted else { return }
+            guard try await readDoc(doc, in: group).grants == lists[doc.room] else { throw RolesChanged() }
+        }
         var touchedDatabase = false
         if !isQuiet { roleWork[group.room] = GroupRoleWork(title: title, phase: .changing(done: 0, total: list.count)) }
 
@@ -518,7 +560,10 @@ extension GroupsModel {
             guard !closed else { return false }
             do {
                 var grants: GroupDocGrants?
-                if case .doc(let doc) = room, doc.restricted { grants = try await readDoc(doc, in: group).grants }
+                if case .doc(let doc) = room, doc.restricted {
+                    grants = try await readDoc(doc, in: group).grants
+                    lists[doc.room] = grants
+                }
                 func plan(_ power: GroupRoomPower) -> GroupRolePlan {
                     switch room {
                     case .channel(let channel):
@@ -530,7 +575,8 @@ extension GroupsModel {
                 let power = try await rooms.power(of: room.id)
                 let todo = plan(power)
                 var isDone = true
-                if !todo.isEmpty {
+                if !todo.isSettled {
+                    if case .doc(let doc) = room { try await checkList(of: doc) }
                     if case .doc(let doc) = room, doc.docKind == .database {
                         touchedDatabase = true
                         let now = Self.occupants(power)
@@ -545,14 +591,17 @@ extension GroupsModel {
                     if case .doc = room, own != .owner { isMine = false }
                     if isMine {
                         // Nobody gets anything on the strength of a role that has just been changed or taken back.
-                        if todo.opens { try await checkNothingChanged() }
+                        if todo.opens {
+                            try await checkNothingChanged()
+                            if case .doc(let doc) = room { try await checkList(of: doc) }
+                        }
                         try await apply(todo, in: room, group: group)
                     }
                     let left = plan(try await rooms.power(of: room.id))
-                    if !left.isEmpty {
+                    if !left.isSettled {
                         isDone = false
-                        if !isMine, left.remove.isEmpty {
-                            waitingDocs += 1
+                        if own != .owner, left.isEmpty || (!isMine && left.remove.isEmpty) {
+                            if case .doc = room { waitingDocs += 1 } else { waitingChannels += 1 }
                             waitingPeople.formUnion(left.people)
                         } else {
                             failures.append(Self.unfinished(left, in: room))
@@ -583,7 +632,8 @@ extension GroupsModel {
         // Key changes still owed in rooms the group no longer lists.
         for step in owedRoleSteps[group.room] ?? [] where step.hasPrefix(Self.rotateStep) {
             let room = String(step.dropFirst(Self.rotateStep.count))
-            if rooms.membership(in: room) == .joined, (try? await rooms.rotateSession(in: room)) == nil {
+            // Only having left is sure to mean nothing is sent there with the old key.
+            if rooms.membership(in: room) != .left, (try? await rooms.rotateSession(in: room)) == nil {
                 failures.append("A channel or doc still needs a new key.")
             } else { paid(step, in: group.room) }
         }
@@ -595,11 +645,14 @@ extension GroupsModel {
             } catch { failures.append(Self.describe(error)) }
         }
 
-        do { try await checkNothingChanged() } catch is RolesChanged {
+        do {
+            try await checkNothingChanged()
+            for case .doc(let doc) in list where settled.contains(doc.room) { try await checkList(of: doc) }
+        } catch is RolesChanged {
             await releaseEditorViews(in: group)
             throw RolesChanged()
         } catch { failures.append(Self.describe(error)) }
-        let isDone = failures.isEmpty && waitingDocs == 0 && unseen.isEmpty
+        let isDone = failures.isEmpty && waitingChannels + waitingDocs == 0 && unseen.isEmpty
         if isDone {
             for handle in group.roles.adding.keys.sorted() where group.members.contains(where: { $0.username.lowercased() == handle }) {
                 try? await rooms.post(GroupPost.memberInvited(handle).encoded(), to: group.room)
@@ -618,10 +671,12 @@ extension GroupsModel {
         let owner = group.owner ?? "the owner"
         if let first = failures.first {
             roleWork[group.room] = GroupRoleWork(title: title, phase: .failed(failures.count == 1 ? first : "\(first) And \(failures.count - 1) more."))
-        } else if waitingDocs > 0 {
+        } else if waitingChannels + waitingDocs > 0 {
+            let places = [waitingChannels > 0 ? "\(waitingChannels) \(waitingChannels == 1 ? "channel" : "channels")" : nil,
+                          waitingDocs > 0 ? "\(waitingDocs) \(waitingDocs == 1 ? "doc" : "docs")" : nil].compactMap { $0 }.formatted(.list(type: .and))
             let people = waitingPeople.sorted().map { "@\($0)" }.formatted(.list(type: .and))
             roleWork[group.room] = GroupRoleWork(title: "Waiting for @\(owner)’s phone", phase: .waiting(
-                "\(people) \(waitingPeople.count == 1 ? "keeps" : "keep") the old access to \(waitingDocs) \(waitingDocs == 1 ? "doc" : "docs") until @\(owner) opens Totality."))
+                "\(people) \(waitingPeople.count == 1 ? "keeps" : "keep") the old access to \(places) until @\(owner) opens Totality."))
         } else if !unseen.isEmpty {
             roleWork[group.room] = GroupRoleWork(title: own == .owner ? "Not finished" : "Waiting for @\(owner)’s phone", phase: .waiting(
                 "This phone can’t check \(unseen.count) \(unseen.count == 1 ? "channel or doc" : "channels and docs")\(own == .owner ? " yet." : ". @\(owner)’s can.")"))
@@ -645,6 +700,11 @@ extension GroupsModel {
     private func sendInvitations(in group: Group, mine: Int) async throws -> [String] {
         var ownersOnly: [String] = []
         func finish(_ handle: String) async throws { try await rooms.post(GroupPost.memberInvited(handle).encoded(), to: group.room) }
+        /// The server has taken the invitation, so the role it came with is theirs.
+        func keepRole(_ adding: GroupRoleAdding, _ handle: String) async throws {
+            guard adding.isInvitation, case .role(let id) = adding.joinAs, group.roles.assigned[handle] != id else { return }
+            try await rooms.post(GroupPost.roleAssigned(id, to: handle).encoded(), to: group.room)
+        }
         let power = try await rooms.power(of: group.room)
         let here = Set(power.members.map { $0.username.lowercased() })
         for (handle, adding) in group.roles.adding.sorted(by: { $0.key < $1.key }) where !adding.isInvitation && !here.contains(handle) {
@@ -655,7 +715,7 @@ extension GroupsModel {
             let started = group.roles.adding[handle]
             if here.contains(handle) {
                 // Already here some other way, so the request has nothing to do.
-                if started == nil { try await finish(handle) }
+                if let started { try await keepRole(started, handle) } else { try await finish(handle) }
                 continue
             }
             if started == nil {
@@ -672,7 +732,10 @@ extension GroupsModel {
                 for room in channels(of: group).map(\.room) + docs(of: group).map(\.room) {
                     if !(await takeOut(handle, from: room, in: group)) { isOut = false }
                 }
-                if isOut { try await finish(handle) }
+                if isOut {
+                    try await endEarlierRole(of: handle, in: group)
+                    try await finish(handle)
+                }
                 continue
             }
             let held = power.rules.users.first { $0.key.lowercased() == handle }?.value ?? 0
@@ -686,6 +749,7 @@ extension GroupsModel {
             do {
                 try await rooms.inviteOnly(handle, to: group.room)
                 recordInviteTimestamp(handle, in: group.room, at: .now)
+                try await keepRole(adding, handle)
             } catch {
                 guard try await !rooms.freshMembers(of: group.room).contains(where: { $0.username.lowercased() == handle }) else { continue }
                 triedRoleInvites[group.room + handle] = .now
@@ -725,6 +789,11 @@ extension GroupsModel {
         guard await removeAndRotate(handle, from: room) else { return false }
         paid(Self.rotateStep + room, in: group.room)
         return true
+    }
+
+    /// The room is gone for good, so nothing is owed in it.
+    func forgetSteps(in room: String, of group: String) {
+        for step in [Self.rotateStep, Self.tellStep] { paid(step + room, in: group) }
     }
 
     private func finishSteps(in room: RoleRoom, group: Group) async throws {
