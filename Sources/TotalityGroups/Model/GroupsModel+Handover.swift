@@ -61,6 +61,8 @@ extension GroupsModel {
     /// The old owner has seen who owns the group now.
     func stayAfterHandover(in group: Group) { follows[group.room]?.asksToStay = false }
 
+    func dismissMissing(in group: Group) { follows[group.room]?.missing = [] }
+
     private func say(_ step: HandoverStep, in group: Group) async -> Bool {
         guard !closed, !isWorking else { return false }
         isWorking = true
@@ -113,7 +115,7 @@ extension GroupsModel {
         case .moving:
             let channels = group.channels.filter { !handover.left.contains($0.room) }
             let work = handoverWork[group.room]
-            let moved = max(channels.count { handover.moved[$0.room] != nil }, work?.moved ?? 0)
+            let moved = max(channels.count(where: { handover.moved[$0.room] != nil }), work?.moved ?? 0)
             if !isOwner, case .failed(let name) = work?.state { return .failed(name, moved: moved, of: channels.count) }
             return .moving(moved, of: channels.count, waitsFor: isOwner ? heir : work?.state == .waitsForOwner ? handover.owner : nil,
                            isPaused: work?.state == .paused, canCancel: isOwner)
@@ -360,7 +362,6 @@ extension GroupsModel {
 
     private enum HandoverStop: Error {
         case waitsForOwner, invitesLater, somethingChanged, ended
-        case failed(String)
     }
 
     private func move(_ shown: Group) async {
@@ -371,14 +372,24 @@ extension GroupsModel {
             try await makeMove(room)
             handoverWork[room] = nil
         } catch {
-            switch error as? HandoverStop ?? .failed(shown.name) {
-            case .waitsForOwner: handoverWork[room]?.state = .waitsForOwner
-            case .invitesLater: (handoverWork[room]?.state, handoverWork[room]?.retry) = (.paused, .now + 10 * 60)
-            case .somethingChanged: handoverWork[room]?.retry = .now + 2
-            case .failed(let name): (handoverWork[room]?.state, handoverWork[room]?.retry) = (.failed(name), .now + 60)
-            case .ended: handoverWork[room] = nil
+            var work = handoverWork[room] ?? GroupHandoverWork()
+            switch error as? HandoverStop {
+            case .waitsForOwner:
+                work.state = .waitsForOwner
+            case .invitesLater:
+                work.state = .paused
+                work.retry = .now + 10 * 60
+            case .somethingChanged:
+                work.retry = .now + 2
+            case .ended:
+                handoverWork[room] = nil
+                return
+            case nil:
+                work.state = .failed(work.place ?? shown.name)
+                work.retry = .now + 60
             }
-            guard let retry = handoverWork[room]?.retry else { return }
+            handoverWork[room] = work
+            guard let retry = work.retry else { return }
             handoverRetry?.cancel()
             handoverRetry = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(max(0, retry.timeIntervalSinceNow)))
@@ -416,13 +427,6 @@ extension GroupsModel {
         return (channels + docs).filter { !handover.left.contains($0.room) }
     }
 
-    /// Says which place a problem is about.
-    private func at<Result>(_ name: String, _ work: () async throws -> Result) async throws -> Result {
-        do { return try await work() }
-        catch let stop as HandoverStop { throw stop }
-        catch { throw HandoverStop.failed(name) }
-    }
-
     private func makeMove(_ room: String) async throws {
         guard let own = await resolvedOwnUsername()?.lowercased() else { throw HandoverStop.waitsForOwner }
         var (old, handover, id) = try await movingGroup(room, heir: own)
@@ -434,7 +438,7 @@ extension GroupsModel {
         guard places.allSatisfy({ open.contains($0.room) && rooms.membership(in: $0.room) == .joined }) else { throw HandoverStop.waitsForOwner }
 
         let made = try await rooms.successors(of: Set([room] + places.map(\.room)))
-        func successor(of place: HandoverPlace, _ people: [String: Int]) async throws -> (room: String, isNew: Bool) {
+        func following(_ place: HandoverPlace, _ people: [String: Int]) async throws -> (room: String, isNew: Bool) {
             if let known = handover.moved[place.room] { return (known, false) }
             // One this phone made before it stopped.
             if let known = made[place.room]?.first(where: { !handover.abandoned.contains($0) }) { return (known, false) }
@@ -446,22 +450,19 @@ extension GroupsModel {
         // The group's own room comes first: a doc counts only for people the group has had. Nobody is asked into it
         // until everything else is there.
         let home = HandoverPlace(room: room, kind: .group, name: old.name)
-        let newHome = try await at(home.name) {
-            let people = try await people(of: home, in: old, handover)
-            let next = try await successor(of: home, people)
-            _ = try await align(next.room, with: people, for: room, asks: false, isNew: next.isNew)
-            return next.room
-        }
+        let everyone = try await people(of: home, in: old, handover)
+        let newHome = try await following(home, everyone)
+        _ = try await align(newHome.room, with: everyone, for: room, asks: false, isNew: newHome.isNew)
         for place in places {
-            try await at(place.name) {
-                let people = try await people(of: place, in: old, handover)
-                let next = try await successor(of: place, people)
-                _ = try await align(next.room, with: people, for: room, asks: true, isNew: next.isNew)
-                if handover.moved[place.room] == nil { try await post(.moved(id, from: place.room, to: next.room), in: room) }
-            }
+            handoverWork[room]?.place = place.name
+            let people = try await people(of: place, in: old, handover)
+            let next = try await following(place, people)
+            _ = try await align(next.room, with: people, for: room, asks: true, isNew: next.isNew)
+            if handover.moved[place.room] == nil { try await post(.moved(id, from: place.room, to: next.room), in: room) }
             if place.channel != nil { handoverWork[room]?.moved += 1 }
         }
-        if handover.moved[room] == nil { try await at(home.name) { try await post(.moved(id, from: room, to: newHome), in: room) } }
+        handoverWork[room]?.place = nil
+        if handover.moved[room] == nil { try await post(.moved(id, from: room, to: newHome.room), in: room) }
 
         try await post(.copying(id), in: room)
         try? await Task.sleep(for: copyDelay)
@@ -470,39 +471,38 @@ extension GroupsModel {
 
     /// Copies until a whole look at the old rooms finds nothing new, so what an older app wrote meanwhile comes too.
     private func copyAndFinish(_ home: HandoverPlace, heir: String, made: [String: [String]]) async throws {
-        var copied: [String: Int] = [:], closed = Set<String>(), details: GroupPost?
+        var copied: [String: Int] = [:], gone = Set<String>(), details: GroupPost?
         for _ in 0..<5 {
             let (old, handover, id) = try await movingGroup(home.room, heir: heir)
             let places = places(in: old, handover)
             guard let newHome = handover.moved[home.room], places.allSatisfy({ handover.moved[$0.room] != nil }) else { throw HandoverStop.somethingChanged }
             let links = HandoverLinks(rooms: handover.moved, ids: companionIDs(in: old, handover))
             var isSame = true
+            handoverWork[home.room]?.place = nil
             let everyone = try await people(of: home, in: old, handover)
-            if try await at(home.name, { try await align(newHome, with: everyone, for: home.room, asks: true, isNew: false) }) { details = nil }
+            if try await align(newHome, with: everyone, for: home.room, asks: true, isNew: false) { details = nil }
             for place in places {
                 guard let next = handover.moved[place.room] else { continue }
-                try await at(place.name) {
-                    let people = try await people(of: place, in: old, handover)
-                    if try await align(next, with: people, for: home.room, asks: true, isNew: false) { copied[place.room] = nil }
-                    let isChat = place.channel?.kind == .text || place.channel?.kind == .voice
-                    let history = isChat ? nil : try await rooms.historyForAccessCheck(of: place.room)
-                    let size = history?.events.count ?? 0
-                    guard copied[place.room] != size else { return }
-                    isSame = false
-                    // Whatever a try that stopped partway left there would stand in for what's true now.
-                    try await clear(next, by: heir)
-                    if try await copy(place, history, from: old, to: next, home: newHome, handover, links) { closed.remove(place.room) }
-                    else { closed.insert(place.room) }
-                    copied[place.room] = size
-                }
+                handoverWork[home.room]?.place = place.name
+                let people = try await people(of: place, in: old, handover)
+                if try await align(next, with: people, for: home.room, asks: true, isNew: false) { copied[place.room] = nil }
+                let isChat = place.channel?.kind == .text || place.channel?.kind == .voice
+                let history = isChat ? nil : try await rooms.historyForAccessCheck(of: place.room)
+                let size = history?.events.count ?? 0
+                guard copied[place.room] != size else { continue }
+                isSame = false
+                // Whatever a try that stopped partway left there would stand in for what's true now.
+                try await clear(next, by: heir)
+                if try await copy(place, history, from: old, to: next, home: newHome, handover, links) { gone.remove(place.room) }
+                else { gone.insert(place.room) }
+                copied[place.room] = size
             }
-            let now = GroupPost.snapshot(of: successor(of: old, handover, without: closed))
+            handoverWork[home.room]?.place = nil
+            let now = GroupPost.snapshot(of: newGroup(after: old, handover, without: gone))
             if details != now {
                 isSame = false
-                try await at(home.name) {
-                    try await clear(newHome, by: heir)
-                    try await rooms.post(now.encoded(), to: newHome)
-                }
+                try await clear(newHome, by: heir)
+                try await rooms.post(now.encoded(), to: newHome)
                 details = now
             }
             guard isSame else { continue }
@@ -535,19 +535,48 @@ extension GroupsModel {
         for room in made.values.flatMap({ $0 }) where await empty(room, except: own) { try? await rooms.leave(room) }
         handoverWork[old.room] = nil
         leftBehind[old.room] = nil
+        if follows.contains(where: { $0.value.old == old.room && !$0.value.isDone }) {
+            follows = follows.filter { $0.value.old != old.room || $0.value.isDone }
+        }
     }
 
     /// Rooms with nothing anyone could still open: listed but not really this group's, closed, or changed outside Totality.
+    /// Stops here, before anything is made, while this phone can't read all of the rest.
     private func closedRooms(_ old: Group, _ handover: GroupHandover) async throws -> [String] {
-        var closed = old.channels.filter { mismatched.contains(Self.pair(old.room, $0)) }.map(\.room)
-        for doc in old.docs where handover.moved[doc.room] == nil {
-            if mismatched.contains(Self.docPair(old.room, doc)) { closed.append(doc.room); continue }
-            guard rooms.membership(in: doc.room) == .joined else { continue }
-            let state = GroupDocRoomState.reading(room: doc.room, history: try await rooms.historyForAccessCheck(of: doc.room), in: old, doc: doc)
-            let isBlank = !state.isComplete && !state.hasUncoveredGap && doc.docKind?.isCompanion != true
-            if state.binding == .bound, state.isVoided || state.isClosed || isBlank { closed.append(doc.room) }
+        var closed: [String] = []
+        for channel in old.channels where !handover.left.contains(channel.room) {
+            if mismatched.contains(Self.pair(old.room, channel)) {
+                if handover.moved[channel.room] == nil { closed.append(channel.room) }
+                continue
+            }
+            guard rooms.membership(in: channel.room) == .joined else { throw HandoverStop.waitsForOwner }
+            guard channel.kind != .text, channel.kind != .voice else { continue }
+            let history = try await rooms.historyForAccessCheck(of: channel.room)
+            let isShort = switch channel.kind {
+            case .forum: Forum.reading(history: history, group: old).hasUnreadable
+            case .calendar: GroupCalendar.reading(history).hasUnreadable
+            case .wiki, .adminWiki: Wiki.reading(history, adminsOnly: channel.kind == .adminWiki).hasUnreadable
+            default: false
+            }
+            if isShort { throw HandoverStop.waitsForOwner }
         }
-        return closed.filter { !handover.left.contains($0) && handover.moved[$0] == nil }
+        for doc in old.docs where !handover.left.contains(doc.room) {
+            let isNew = handover.moved[doc.room] == nil
+            if mismatched.contains(Self.docPair(old.room, doc)) {
+                if isNew { closed.append(doc.room) }
+                continue
+            }
+            guard rooms.membership(in: doc.room) == .joined else { throw HandoverStop.waitsForOwner }
+            let state = GroupDocRoomState.reading(room: doc.room, history: try await rooms.historyForAccessCheck(of: doc.room), in: old, doc: doc)
+            let isCompanion = doc.docKind?.isCompanion == true
+            let isBlank = !state.replay.isComplete && !state.replay.hasUncoveredGap && !isCompanion
+            if state.binding == .bound, state.isVoided || state.isClosed || isBlank {
+                if isNew { closed.append(doc.room) }
+            } else if !isCompanion, state.binding != .bound || !state.replay.isWhole {
+                throw HandoverStop.waitsForOwner
+            }
+        }
+        return closed
     }
 
     // MARK: Who goes where
@@ -653,7 +682,7 @@ extension GroupsModel {
     }
 
     /// The new group: the same details, channels, docs and roles, about the new rooms.
-    private func successor(of old: Group, _ handover: GroupHandover, without closed: Set<String>) -> Group {
+    private func newGroup(after old: Group, _ handover: GroupHandover, without closed: Set<String>) -> Group {
         let ids = companionIDs(in: old, handover)
         var group = Group(
             room: handover.moved[old.room] ?? old.room, name: old.name, template: old.template, showStatus: old.showStatus,
@@ -688,15 +717,15 @@ extension GroupsModel {
         switch channel.kind {
         case .forum:
             let forum = Forum.reading(history: history, group: old)
-            guard !forum.hasUnreadable else { throw HandoverStop.failed(place.name) }
+            guard !forum.hasUnreadable else { throw SharedRoomError.notAllowed }
             parts = try forum.snapshots(following: links)
         case .calendar:
             let calendar = GroupCalendar.reading(history)
-            guard !calendar.hasUnreadable else { throw HandoverStop.failed(place.name) }
+            guard !calendar.hasUnreadable else { throw SharedRoomError.notAllowed }
             parts = try calendar.snapshots(following: links)
         case .wiki, .adminWiki:
             let wiki = Wiki.reading(history, adminsOnly: channel.kind == .adminWiki)
-            guard !wiki.hasUnreadable else { throw HandoverStop.failed(place.name) }
+            guard !wiki.hasUnreadable else { throw SharedRoomError.notAllowed }
             parts = try wiki.snapshots(following: links)
         default:
             parts = []

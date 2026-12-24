@@ -210,6 +210,8 @@ struct GroupHandoverWork: Equatable {
     var state = State.working
     /// Channels that have their new room.
     var moved = 0
+    /// What it's moving now, for the words when that fails.
+    var place: String?
     /// Tried again on its own from then on.
     var retry: Date?
 }
