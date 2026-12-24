@@ -32,16 +32,11 @@ struct NewListSheet: View {
                 .raisedField()
             if kind == .project {
                 if !model.areas.isEmpty {
-                    HStack(spacing: Space.s2) {
-                        Text("Area").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                        Spacer()
-                        Picker("Area", selection: $chosenArea) {
-                            Text("No area").tag(UUID?.none)
-                            ForEach(model.areas) { Text($0.displayName).tag(Optional($0.id)) }
-                        }
+                    PickerRow("Area", selection: $chosenArea) {
+                        Text("No area").tag(UUID?.none)
+                        ForEach(model.areas) { Text($0.displayName).tag(Optional($0.id)) }
                     }
                     .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s2)
                     .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 }
                 VStack(alignment: .leading, spacing: Space.s2) {

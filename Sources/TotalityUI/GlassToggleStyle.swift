@@ -15,6 +15,7 @@ public struct GlassToggleStyle: ToggleStyle {
 private struct GlassToggle: View {
     let configuration: ToggleStyleConfiguration
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.labelsVisibility) private var labels
 
     var body: some View {
         let isOn = configuration.isOn
@@ -22,8 +23,11 @@ private struct GlassToggle: View {
             withMotion(Motion.snappy) { configuration.isOn.toggle() }
         } label: {
             HStack(spacing: Space.s3) {
-                configuration.label
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                // A row that already names the switch hides its label. VoiceOver still reads it.
+                if labels != .hidden {
+                    configuration.label
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 track(isOn: isOn)
             }
             .contentShape(Rectangle())
