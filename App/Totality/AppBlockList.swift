@@ -43,7 +43,8 @@ final class AppBlockList: BlockList {
     }
 
     func block(_ name: String, by account: String) async throws {
-        guard AccountSetup.username?.lowercased() == account.lowercased(), let id = SignedInAccount.shared.id else { throw SocialError.signedOut }
+        guard let id = SignedInAccount.shared.id, await AccountSetup.username?()?.lowercased() == account.lowercased() else { throw SocialError.signedOut }
+        try check(id, nil)
         await coverMail(name, id)
         try check(id, nil)
         guard let service = try chats() else { return }
