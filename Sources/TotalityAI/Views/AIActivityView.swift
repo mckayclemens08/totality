@@ -99,6 +99,7 @@ public struct AIActivityView: View {
                             VStack(alignment: .leading, spacing: Space.s2) { activityControls }
                         }
                     }
+                    if hasActivity { ExportWarning("text file") }
                     if confirmingClear { clearConfirmation(theme: theme) }
                 }
                 .padding(.horizontal, Space.s4)
