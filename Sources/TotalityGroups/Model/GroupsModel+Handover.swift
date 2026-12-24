@@ -521,7 +521,7 @@ extension GroupsModel {
             if now.phase == .moving, now.id == id || now.heir == lent.to { continue }
             // Said for everyone first, by `takeBackShared`.
             if now.lent?.to == lent.to { continue }
-            guard (try? await putBack(lent, in: group)) == true else { continue }
+            guard (try? await putBack(lent, in: group, onlyTaking: true)) == true else { continue }
             if now.phase != .moving {
                 var isEnded = true
                 for place in places(ofAll: group) where (try? await rooms.endMove(in: place)) == nil { isEnded = false }
@@ -569,7 +569,9 @@ extension GroupsModel {
 
     /// Whether everything is as it was before, read from the rooms again. It has to be so even if they've left the
     /// group: a doc's list still names them then, and every room still remembers their level.
-    private func putBack(_ lent: GroupHandover.Lent, in shown: Group) async throws -> Bool {
+    /// `onlyTaking` is for when that was done once already: it takes back what the move gave, and leaves alone anything
+    /// the owner decided about them since.
+    private func putBack(_ lent: GroupHandover.Lent, in shown: Group, onlyTaking: Bool = false) async throws -> Bool {
         guard unchecked(in: shown).isEmpty, uncheckedDocsForRemoval(in: shown).isEmpty else { return false }
         for (room, before) in lent.docs.sorted(by: { $0.key < $1.key }) {
             guard let doc = shown.docs.first(where: { $0.room == room }), doc.restricted else { continue }
@@ -580,6 +582,7 @@ extension GroupsModel {
                 return grants
             }
             guard var grants = try await list() else { continue }
+            if onlyTaking, grants.userGrants[lent.to] != .edit { continue }
             // A list can't give anything to someone who isn't in the group, so for them only a refusal is put back.
             // Everyone else who has left is dropped for the same reason.
             let here = Set(try await rooms.freshMembers(of: shown.room).map { $0.username.lowercased() })

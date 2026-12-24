@@ -279,6 +279,9 @@ public struct Group: Hashable, Sendable, Identifiable {
                                   (existing.docID == nil && post.docID == nil) || existing.docID == post.docID else { continue }
                             if (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                                 changedByAdmin.remove(docRoom)
+                            } else if existing.restricted, !restricted {
+                                // Only the owner opens a restricted doc to the group. The app offers it to nobody else.
+                                continue
                             } else if existing.restricted != restricted {
                                 changedByAdmin.insert(docRoom)
                             }

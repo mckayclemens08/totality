@@ -209,6 +209,44 @@ struct GroupDocsTests {
         #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
     }
 
+    /// The same, when the phone goes offline before it can look again.
+    @Test func aRaiseThatCouldntBeReadBackIsCheckedNextTime() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+
+        rooms.me = "mckay"
+        rooms.afterSetLevel = { changed in
+            guard changed == doc, !rooms.offline else { return }
+            let view = GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .view]))
+            rooms.post(try! view.encoded(), to: doc, as: "mckay")
+            let post = GroupPost.doc(doc, docKind: .reader, restricted: true, order: listed.order, docID: listed.docID)
+            rooms.post(try! post.encoded(), to: room, as: "mckay")
+            rooms.offline = true
+        }
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.offline)
+        #expect(rooms.rooms[doc]?.levels["sam"] == GroupRole.member.rawValue)
+
+        rooms.afterSetLevel = nil
+        rooms.offline = false
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
+        #expect(owner.uncheckedRaises.isEmpty)
+    }
+
     /// X80: one person who can't be changed doesn't stop the others, and trying again finishes the job.
     @Test func aPartlySavedAccessChangeNamesWhoFailedAndRetriesOnlyThem() async throws {
         let rooms = FakeRooms()

@@ -727,7 +727,13 @@ extension GroupsModel {
         guard unchecked(in: group).isEmpty, !group.listingIncomplete, !group.roles.isIncomplete else { return }
         guard await rooms.isRoomEncrypted(group.room) else { return }
 
-        guard let promotedHere = await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) else { return }
+        // Once only: more than that later is something the owner or an admin gave them on purpose.
+        var promotedHere = false
+        if !linkMembersMade.contains(req.requestId) {
+            guard let changed = await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) else { return }
+            promotedHere = changed
+            linkMembersMade.insert(req.requestId)
+        }
 
         // Leave lease at `.invited` so next cycle retries missing channels.
         guard await openChannels(to: applicantHandle.lowercased(), in: group) else { return }
@@ -762,8 +768,6 @@ extension GroupsModel {
         } catch {
             return
         }
-        guard await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) != nil else { return }
-
         _ = try? await service.complete(
             requestId: req.requestId,
             groupRoomId: group.room,
