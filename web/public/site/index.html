@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Messages, mail, calendar, books, photos, music, health and the people you share them with, in one iPhone app. What's private is encrypted on your iPhone before it's uploaded.">
+<meta name="description" content="Messages, mail, calendar, books, photos, music, health and the people you share them with, in one iPhone app. Messages, photos and notes are encrypted on your iPhone before they're uploaded.">
 <meta name="referrer" content="no-referrer">
 <title>Totality</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -57,7 +57,7 @@
       <div class="dock g"><i class="on"><svg><use href="#i-home"/></svg></i><i><svg><use href="#i-find"/></svg></i><i><svg><use href="#i-ask"/></svg></i><i><svg><use href="#i-me"/></svg></i></div>
     </div></div></div></div>
     <div class="hero-copy gut" id="hcopy">
-      <p>Everything you open your phone for, in one app. What's private is encrypted on your iPhone before it's uploaded.</p>
+      <p>Everything you open your phone for, in one app. Your messages, photos and notes are encrypted on your iPhone before they're uploaded.</p>
       <span class="btn solid" id="get">Coming soon to iPhone</span>
     </div>
   </section>
@@ -73,8 +73,19 @@
     </div>
   </section>
 
-  <section class="scene" id="fly" aria-label="What's inside">
-    <div class="pin"><div class="world">
+  <section class="scene" id="fly" aria-labelledby="fly-h">
+    <div class="sr">
+      <h2 id="fly-h">What's inside</h2>
+      <ul>
+        <li>Messages. End-to-end encrypted.</li>
+        <li>Calendar. Yours, your group's and Google's, on one page.</li>
+        <li>Reader. Books, notes and Google Drive on one shelf.</li>
+        <li>Health. Food, training and sleep in one place.</li>
+        <li>Hiking. Trails before you go, and the climb after.</li>
+        <li>Groups. A chat, a calendar, a wiki and docs for the people you do things with.</li>
+      </ul>
+    </div>
+    <div class="pin" aria-hidden="true"><div class="world">
       <article class="stop" data-side="1">
         <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
           <div class="st"><span>9:41</span><i></i></div>
@@ -149,9 +160,9 @@
 
   <section id="rest" aria-labelledby="rest-h">
     <h2 class="sr" id="rest-h">Also inside: Mail, Tasks, Photos, Music, Social, Clock, Weather, News, People, Calls and Web.</h2>
-    <div class="line serif" data-x="-1" aria-hidden="true">Mail Tasks Photos Music Mail Tasks</div>
-    <div class="line serif dim" data-x="1" aria-hidden="true">Social Clock Weather News Social</div>
-    <div class="line serif" data-x="-.7" aria-hidden="true">People Calls Web People Calls Web</div>
+    <div class="line serif" data-x="-1" aria-hidden="true">Mail Tasks Photos Music<span> Mail Tasks</span></div>
+    <div class="line serif dim" data-x="1" aria-hidden="true">Social Clock Weather News<span> Social</span></div>
+    <div class="line serif" data-x="-.7" aria-hidden="true">People Calls Web<span> People Calls Web</span></div>
   </section>
 
   <section class="scene" id="once" aria-labelledby="once-h">
@@ -200,8 +211,8 @@
   </section>
 
   <section id="none" aria-labelledby="none-h">
-    <div class="line serif" data-x="-1" aria-hidden="true">No email. No email. No email.</div>
-    <div class="line serif dim" data-x="1">No phone number. No phone number.</div>
+    <div class="line serif" data-x="-1" aria-hidden="true">No email.<span> No email. No email.</span></div>
+    <div class="line serif dim" data-x="1">No phone number.<span aria-hidden="true"> No phone number.</span></div>
     <div class="none-copy gut">
       <h2 class="serif" id="none-h">A username and a password. That's the whole sign-up.</h2>
       <p>Your password signs you in and does nothing else. It never unlocks your things, so our account server can't use it to read them. You still get a real address: yourname@usetotality.com.</p>
@@ -215,7 +226,7 @@
   </section>
 
   <footer class="fine gut">
-    <p>Private content is encrypted on your iPhone before upload, with a key Totality never sees. Messages are end-to-end encrypted. Public posts, and articles and forms you publish, can be read by anyone you publish them to. Email from outside Totality travels the internet readable, like all email, and our mail server seals it to your key the moment it arrives, before it touches a disk. Calendars already on your iPhone are read where they are and never stored by Totality. The people and plans on this page are made up.</p>
+    <p>Private content is encrypted on your iPhone before upload, with a key Totality never sees. Messages are end-to-end encrypted. Email with people outside Totality is the exception. Public posts, and articles and forms you publish, can be read by anyone you publish them to. Like any email, what you send them can be read by the services that carry it, and what they send you reaches our mail server readable. It's sealed to your key the moment it arrives, before it touches a disk. Calendars already on your iPhone are read where they are and never stored by Totality. The people and plans on this page are made up.</p>
     <nav aria-label="Footer"><a href="https://app.usetotality.com">app.usetotality.com</a><a href="/privacy">Privacy</a></nav>
   </footer>
 </main>

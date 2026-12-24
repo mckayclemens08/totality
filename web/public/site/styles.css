@@ -31,6 +31,7 @@ h1,h2 { text-wrap:balance; }
 .serif { font-family:var(--serif); font-weight:400; }
 em { font-style:normal; }
 a { color:inherit; }
+ul { margin:0; padding:0; }
 svg { fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
 :focus-visible { outline:2px solid var(--fg); outline-offset:4px; border-radius:8px; }
 .sprite { position:absolute; width:0; height:0; }
@@ -228,10 +229,11 @@ a.btn:active { transform:scale(.97); opacity:.85; }
 .rm .cap { position:relative; top:auto; bottom:auto; margin-block:5svh; }
 .rm #fly .pin { display:block; } .rm .world,.rm .stop,.rm .stop .phone,.rm .say { position:relative; inset:auto; left:auto; top:auto; margin:0; }
 .rm .stop { display:flex; align-items:center; justify-content:center; gap:6vw; flex-wrap:wrap; padding:7svh 22px; }
+.rm .line { white-space:normal; width:auto; padding-inline:22px; font-size:clamp(52px,9vw,130px); } .rm .line span { display:none; }
 .rm .swap { position:relative; top:auto; height:auto; } .rm .swap p { position:relative; opacity:1; } .rm .stage { position:relative; top:auto; margin-top:6svh; }
 .rm .askcol h2 { display:block; } .rm .askcol h2 span { display:block; opacity:1; } .rm .card { position:relative; top:auto; opacity:1; }
 .rm #ask2,.rm #ecl2 { opacity:1; }
 .rm .morph { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:24px; width:auto; height:auto; overflow:visible; background:none; border:0; box-shadow:none; }
 .rm .m { position:relative; inset:auto; opacity:1; border-radius:34px; background:var(--surface); border:1px solid var(--edge); box-shadow:0 14px 34px var(--cast); } .rm .m2 { min-height:170px; } .rm .m3 { width:250px; height:250px; }
- .rm #eclipse .pin { min-height:100svh; }
+ .rm #eclipse .pin { min-height:100svh; overflow:hidden; }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none !important; transition-duration:0s !important; } }

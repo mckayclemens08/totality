@@ -127,7 +127,9 @@
     if (d === dark) return; dark = d;
     const body = document.body, still = d === 0 || d === 1;
     if (still) { KEYS.forEach(k => body.style.removeProperty(k)); body.dataset.skin = d ? 'dark' : 'light'; return; }
-    KEYS.forEach((k, j) => body.style.setProperty(k, mix(LOOKS[0][j], LOOKS[1][j], d)));
+    // The backdrop fades. Everything on it changes in one step, where black and white read equally well, so words
+    // never turn into the grey behind them.
+    KEYS.forEach((k, j) => body.style.setProperty(k, mix(LOOKS[0][j], LOOKS[1][j], j < 3 ? d : d < .535 ? 0 : 1)));
   }
   const eclS = $('#eclipse'), corona = $('#corona'), disc = $('#disc'), moon = $('#moon'), e1 = $('#ecl1'), e2 = $('#ecl2'), e3 = $('#ecl3'), noneS = $('#none');
   function eclipse(p) {
