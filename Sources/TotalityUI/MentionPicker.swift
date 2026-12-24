@@ -205,6 +205,20 @@ public struct MentionEditor<Field: View>: View {
     }
 
     public var body: some View {
+        // Someone's name is saved as it reads, so there's nothing to fold away or bring back.
+        if peopleOnly {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if active, let typed = MentionText.typing(text) {
+                    MentionPicker(query: typed, peopleOnly: true) { text = MentionText.picking($0, into: text).text }
+                }
+                field($text)
+            }
+        } else {
+            editor
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
         let collapsed = MentionText.collapse(text)
         let shown = Binding<String>(
             get: { MentionText.collapse(text).shown },
@@ -217,7 +231,7 @@ public struct MentionEditor<Field: View>: View {
         )
         VStack(alignment: .leading, spacing: Space.s2) {
             if active, let typed = MentionText.typing(collapsed.shown) {
-                MentionPicker(query: typed, peopleOnly: peopleOnly) { mention in
+                MentionPicker(query: typed) { mention in
                     let picks = collapsed.picks + extra
                     let (newShown, pick) = MentionText.picking(mention, into: collapsed.shown, picked: picks)
                     extra.append(pick)

@@ -5,7 +5,7 @@ import TotalityCore
 /// "Anything in the reader should be accessible to share thru groups").
 extension ReaderModule {
     static func mailAttachment(for file: DriveListedFile) -> ReaderAttachment? {
-        guard let kind = GoogleDrive.readerMime(for: file.entry) else { return nil }
+        guard file.entry.canDownload != false, let kind = GoogleDrive.readerMime(for: file.entry) else { return nil }
         let id = DriveModel.readerID(account: file.account, fileID: file.entry.id)
         // Google's own formats have no file, so they go as the PDF Google makes of them.
         let isPDF = kind.export != nil
@@ -14,7 +14,8 @@ extension ReaderModule {
             ref: ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: DriveModel.title(of: name))),
             filename: isPDF && !name.lowercased().hasSuffix(".pdf") ? "\(name).pdf" : name,
             mimeType: isPDF ? "application/pdf" : file.entry.mime,
-            detail: "\(file.entry.typeName) · Google Drive", byteCount: file.entry.size ?? 0
+            detail: "\(file.entry.typeName) · Google Drive", byteCount: file.entry.size ?? 0,
+            revision: file.entry.modifiedAt.map { String($0.timeIntervalSince1970) }
         )
     }
 
@@ -40,6 +41,19 @@ extension ReaderModule {
 extension GoogleDrive {
     func listedFile(_ id: UUID) throws -> DriveListedFile? {
         try files().first { DriveModel.readerID(account: $0.account, fileID: $0.entry.id) == id }
+    }
+
+    /// The same file, asked of Google again. Nil when Drive never listed it, and an error when it's gone or
+    /// can't be checked.
+    func current(_ id: UUID) async throws -> DriveListedFile? {
+        guard let file = try listedFile(id) else { return nil }
+        do {
+            let listing = try await refresh(file.folderID, account: file.account)
+            guard let entry = listing.entries.first(where: { $0.id == file.entry.id }) else { throw ReaderAttachmentError.missing }
+            return DriveListedFile(account: file.account, folderID: file.folderID, entry: entry)
+        } catch DriveProblem.notFound {
+            throw ReaderAttachmentError.missing
+        }
     }
 
     /// What's in a folder inside a linked one: what's kept, or from Google when it was never read here.

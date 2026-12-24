@@ -92,22 +92,25 @@ extension ReaderModule: ReaderAttachmentSource {
         return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
     }
 
-    public func find(_ query: String) async throws -> [ReaderAttachment] {
+    public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
         // Drive looks inside its files too, and in folders never opened here. Each is read down to first.
         var inside = Set<UUID>()
-        for hit in await drive?.drive.searchContents(query) ?? [] {
+        for hit in askingDrive ? await drive?.drive.searchContents(query) ?? [] : [] {
             try Task.checkCancellation()
             guard (try? await drive?.drive.prepareFound(hit.entry.id, folders: hit.folders, account: hit.account)) != nil else { continue }
             inside.insert(DriveModel.readerID(account: hit.account, fileID: hit.entry.id))
         }
-        return try await mailAttachments().filter {
+        let files = try await mailAttachments().filter {
             inside.contains($0.id) || $0.ref.preview.title.localizedCaseInsensitiveContains(query)
         }
+        let isLinked = ((try? await drive?.drive.links()) ?? []).isEmpty == false
+        return ReaderPage(files: files, canAskDrive: isLinked && !askingDrive)
     }
 
-    /// A Drive file as it's listed now, or nil when it's the library's own.
+    /// A Drive file as Google lists it now, or nil when it's the library's own. A copy kept here may be of one
+    /// that has since changed, or that its owner no longer lets anyone copy.
     private func listed(_ item: ReaderAttachment) async throws -> DriveListedFile? {
-        guard let file = try await drive?.drive.listedFile(item.id) else { return nil }
+        guard let file = try await drive?.drive.current(item.id) else { return nil }
         guard Self.mailAttachment(for: file) == item else { throw ReaderAttachmentError.changed }
         return file
     }

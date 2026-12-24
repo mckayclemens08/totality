@@ -24,5 +24,8 @@ import TotalityCore
         #expect(found.map(\.0) == ["@Priya_k", "@jordan"])
         #expect(found.map(\.1) == [Mention.person(handle: "priya_k").url, Mention.person(handle: "jordan").url])
         #expect(String(linked.characters) == words)
+        // A pasted mention that's saved another way is left alone, and the name after it still opens.
+        let pasted = AttributedString("@[Trip](totality:person/alice) @bob_").linkingPeople()
+        #expect(pasted.runs.compactMap { run in run.link.map { _ in String(pasted[run.range].characters) } } == ["@bob_"])
     }
 }

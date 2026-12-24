@@ -123,7 +123,7 @@ struct PostDetailView: View {
                         .likesOnDoubleTap { Task { await model.like(post) } }
                     }
                     actions(post)
-                    commentList
+                    commentList(post)
                 }
                 .frame(maxWidth: post.isArticle ? 660 : .infinity)
                 .padding(post.isArticle ? Space.s5 : Space.s4)
@@ -257,7 +257,7 @@ struct PostDetailView: View {
     }
 
     @ViewBuilder
-    private var commentList: some View {
+    private func commentList(_ post: SocialPost) -> some View {
         let theme = Theme.current
         if let commentsProblem {
             Text(commentsProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
@@ -454,7 +454,7 @@ struct PostDetailView: View {
                     if comments.isEmpty && commentsProblem == nil {
                         Text("No comments yet.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                     }
-                    commentList
+                    commentList(post)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s4)

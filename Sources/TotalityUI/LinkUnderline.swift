@@ -5,18 +5,13 @@ import TotalityCore
 extension AttributedString {
     /// Each `@name` made a link to that person, for words that are saved as they were typed, such as a post.
     public func linkingPeople() -> AttributedString {
+        let words = String(characters)
         var text = self
-        var start = text.startIndex
-        for segment in MentionText.parse(String(characters)) {
-            guard case .mention(let mention) = segment else {
-                if case .text(let words) = segment { start = text.characters.index(start, offsetBy: words.count) }
-                continue
-            }
-            // Only a person's mention is as long as it looks.
-            guard case .person = mention else { break }
-            let end = text.characters.index(start, offsetBy: mention.shown.count)
-            text[start..<end].link = mention.url
-            start = end
+        for (mention, place) in MentionText.places(in: words) {
+            // Written out as `@name`, not a mention pasted from somewhere that saves them another way.
+            guard case .person = mention, words[place].dropFirst().first != "[",
+                  let range = Range(place, in: text) else { continue }
+            text[range].link = mention.url
         }
         return text
     }

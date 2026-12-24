@@ -1168,14 +1168,15 @@ public final class GroupsModel {
         return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
     }
 
-    /// Opens the event editor, setting the group's calendar up first if it has none.
-    public func startEvent(titled title: String, in shown: Group) async {
+    /// Opens the event editor, setting the group's calendar up first if it has none. Returns why it couldn't.
+    public func startEvent(titled title: String, in shown: Group) async -> String? {
         if !shown.channels.contains(where: { $0.kind == .calendar }) { await setUpCalendar(in: shown) }
         guard let group = group(shown.room), group.channels.contains(where: { $0.kind == .calendar }) else {
-            if notice == nil { notice = "The calendar couldn’t be set up. Try again." }
-            return
+            defer { notice = nil }
+            return notice ?? "The calendar couldn’t be set up. Try again."
         }
         eventDraft = (group.room, title)
+        return nil
     }
 
     public func setUpWiki(in shown: Group) async {

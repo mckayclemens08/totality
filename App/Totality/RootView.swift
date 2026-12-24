@@ -1870,27 +1870,30 @@ struct RootView: View {
                     }
                 }
             }
+            // Nil once it opened, or why it couldn't.
             messages.openGroupCommand = { [weak groupModel] channel, command, words in
+                let refused = "That command isn’t available here."
                 guard let groupModel, groups === groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
-                      let role = groupModel.ownRole(in: group), role >= .member else { return false }
+                      let role = groupModel.ownRole(in: group), role >= .member else { return refused }
                 switch command {
                 case .task:
-                    guard tasks != nil else { return false }
+                    guard tasks != nil else { return refused }
                     newTaskRequest = NewTaskRequest(title: words)
-                    return true
+                    return nil
                 case .event:
-                    guard groupModel.canAddEvent(in: group) else { return false }
-                    Task { await groupModel.startEvent(titled: words, in: group) }
+                    guard groupModel.canAddEvent(in: group) else { return refused }
+                    if let problem = await groupModel.startEvent(titled: words, in: group) { return problem }
+                    guard groups === groupModel else { return refused }
                 case .doc:
-                    guard groupModel.canCreateDocs(in: group) else { return false }
+                    guard groupModel.canCreateDocs(in: group) else { return refused }
                     groupModel.documentDraft = (group.room, words)
                 case .ask:
-                    return groupModel.askGroupSources(group: group.room, question: words)
+                    return groupModel.askGroupSources(group: group.room, question: words) ? nil : refused
                 }
                 open = nil
                 homeGroup = group.room
-                return true
+                return nil
             }
             groupModel?.showAskReview = { [weak groupModel] room in
                 guard let groupModel, groups === groupModel else { return }

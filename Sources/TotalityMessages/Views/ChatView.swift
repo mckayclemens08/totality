@@ -110,6 +110,7 @@ struct ChatView: View {
     @Environment(\.openMention) private var openMention
     /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
     @State private var picked: [PickedMention] = []
+    @State private var openingCommand = false
     /// Freeze the selected mentions through sharing and delivery.
     @State private var sendingPicks: [PickedMention]?
     /// Your docs or lists mentioned in the message being sent, while the "can't open" sheet asks about them.
@@ -1003,11 +1004,19 @@ struct ChatView: View {
     }
 
     private func openCommand(_ command: ComposerSlashCommand, words: String) {
-        guard model.isManaged, messages.openGroupCommand?(model.chatID, command, words) == true else {
+        guard !openingCommand else { return }
+        guard model.isManaged, let open = messages.openGroupCommand else {
             model.notice = "That command isn’t available here."
             return
         }
-        model.draft = ""
+        let typed = model.draft
+        openingCommand = true
+        Task {
+            let problem = await open(model.chatID, command, words)
+            openingCommand = false
+            // What was typed stays when it couldn't be used.
+            if let problem { model.notice = problem } else if model.draft == typed { model.draft = "" }
+        }
     }
 
     private func requestSend() {

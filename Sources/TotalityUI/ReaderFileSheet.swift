@@ -99,9 +99,12 @@ private struct ReaderFileLevel: View {
     @State private var found: ReaderPage?
     @State private var loadError = false
     @State private var tries = 0
+    /// The words Google may be asked about, once the button for it is pressed.
+    @State private var askedDrive: String?
 
     private struct Load: Equatable {
         let query: String
+        let askingDrive: Bool
         let retry: Int
         let tries: Int
     }
@@ -123,11 +126,15 @@ private struct ReaderFileLevel: View {
                 } else {
                     list(shown)
                 }
+                // Asking Google about what's inside files sends it the words, so it's a choice.
+                if shown.canAskDrive {
+                    HeaderPill("Search inside Google Drive files", systemImage: "externaldrive") { askedDrive = words }
+                }
             } else {
                 LoadingCard(place?.title ?? "Reader", status: words.isEmpty ? "Opening" : "Searching")
             }
         }
-        .task(id: Load(query: words, retry: retry, tries: tries)) { await load() }
+        .task(id: Load(query: words, askingDrive: askedDrive == words, retry: retry, tries: tries)) { await load() }
     }
 
     private func list(_ page: ReaderPage) -> some View {
@@ -207,9 +214,9 @@ private struct ReaderFileLevel: View {
             } else {
                 found = nil
                 try await Task.sleep(for: Motion.askingPause)
-                let files = try await source.find(words)
+                let page = try await source.find(words, askingDrive: askedDrive == words)
                 try Task.checkCancellation()
-                found = ReaderPage(files: files)
+                found = page
             }
         } catch {
             if !Task.isCancelled { loadError = true }
