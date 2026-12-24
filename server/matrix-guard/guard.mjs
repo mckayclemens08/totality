@@ -30,6 +30,7 @@ export const MAX_BODY = 256 * 1024
 /// person's use; it stops one account from flooding everyone with invites. Counted in memory.
 export const INVITES_PER_HOUR = 30
 const HOUR = 60 * 60 * 1000
+const DAY = 24 * HOUR
 /// To-device types that carry encryption keys and may go to anyone the sender shares a room with.
 /// Tuwunel itself only delivers them; they are encrypted or carry nothing a person sees.
 export const TO_ANYONE = new Set([
@@ -731,6 +732,43 @@ export function guard({
     if (invited.size > 1000) for (const [name, times] of invited) if (!times.some((at) => now - at < HOUR)) invited.delete(name)
   }
 
+  // Handing a group over moves everyone to rooms its new owner made. When each old room's person was last let into
+  // its successor without counting.
+  const movedOn = new Map()
+
+  async function clientState(roomId, token, rest = '') {
+    const answer = await fetch(new URL(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state${rest}`, target), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8_000),
+    })
+    return answer.ok ? await answer.json() : null
+  }
+
+  /// Whether this invites someone from an old room to the one replacing it: the inviter made the new room, it names
+  /// the old one, both are in the old one now, and the inviter is an admin there. Once a day for each old room and
+  /// person, so it can't be used to pester. Anything that can't be checked counts as an ordinary invite.
+  async function followsRoom(token, roomId, inviter, invitee) {
+    try {
+      const old = (await clientState(roomId, token, '/m.room.create'))?.predecessor?.room_id
+      if (!isServerRoomId(old, serverName) || old === roomId) return false
+      const [now, before] = await Promise.all([clientState(roomId, token), clientState(old, token)])
+      if (!Array.isArray(now) || !Array.isArray(before)) return false
+      const made = findState(now, 'm.room.create')
+      if (made?.sender !== inviter || made.content?.predecessor?.room_id !== old) return false
+      const isIn = (mxid) => findState(before, 'm.room.member', mxid)?.content?.membership === 'join'
+      const createEv = findState(before, 'm.room.create')
+      if (!createEv || !isIn(inviter) || !isIn(invitee)) return false
+      if (effectivePower(createEv, findState(before, 'm.room.power_levels'), inviter) < ADMIN_POWER_LEVEL) return false
+      const at = clock(), key = `${old} ${invitee}`
+      if (at - (movedOn.get(key) ?? -Infinity) < DAY) return false
+      movedOn.set(key, at)
+      if (movedOn.size > 5000) for (const [name, last] of movedOn) if (at - last >= DAY) movedOn.delete(name)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   function pass(req, res, body, stripHeaders = null) {
     const headers = forwardHeaders(req.headers, stripHeaders)
     if (body !== undefined) {
@@ -1294,7 +1332,8 @@ export function guard({
         }
       }
     }
-    spendInvites(sender, names.length)
+    const token = !kind.createRoom && names.length === 1 && !linkClaim.claimed && isServerRoomId(kind.room, serverName) ? extractRequestToken(req) : null
+    if (!token || !await followsRoom(token, kind.room, who.user, `@${names[0]}:${serverName}`)) spendInvites(sender, names.length)
     let channel
     try {
       channel = kind.createRoom ? createsChannel(body) : await roomIsChannel(req, kind.room)

@@ -21,6 +21,8 @@ const TOKENS = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:use
 const allows = (sender, to) => !(sender === 'leo_m' && to === 'mia_r')
 
 let upstream, front, seen, gateCalls, gateDown
+// Rooms whose whole state a test needs, by ID.
+const states = {}
 before(async () => {
   upstream = createServer((req, res) => {
     if (req.url.startsWith('/_matrix/client/v3/account/whoami')) {
@@ -36,6 +38,12 @@ before(async () => {
         : { '@leo_m:usetotality.com': {}, '@bo_t:usetotality.com': {} }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ joined }))
+    }
+    if (req.method === 'GET' && (/\/state(\/m\.room\.create)?$/).test(req.url)) {
+      const [room, , type] = decodeURIComponent(req.url.split('/rooms/')[1]).split('/')
+      const events = states[room]
+      res.writeHead(events ? 200 : 404, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify(!events ? {} : type ? events.find((e) => e.type === type)?.content ?? {} : events))
     }
     if (req.method === 'GET' && req.url.includes('/state/m.room.power_levels')) {
       const room = decodeURIComponent(req.url.split('/rooms/')[1].split('/')[0])
@@ -369,6 +377,74 @@ describe('invite limits', () => {
     } finally {
       up.close(); limited.close()
     }
+  })
+})
+
+describe('handing a group over', () => {
+  const id = (name) => `@${name}:usetotality.com`
+  const OLD = '!old:usetotality.com', NEW = '!new:usetotality.com'
+  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'] } = {}) => [
+    { type: 'm.room.create', state_key: '', sender: id('zed_q'), content: { room_version: '12' } },
+    { type: 'm.room.power_levels', state_key: '', content: { users: { [id('leo_m')]: level } } },
+    ...joined.map((name) => ({ type: 'm.room.member', state_key: id(name), content: { membership: 'join' } })),
+  ]
+  const successor = (sender = 'leo_m', from = OLD) => [
+    { type: 'm.room.create', state_key: '', sender: id(sender), content: { room_version: '12', predecessor: { room_id: from } } },
+  ]
+  let now, gateSays
+
+  /// A guard of its own with these rooms, and how many ordinary invites it still takes after `count` to `who`.
+  async function left(rooms, who, count = 1) {
+    now = 1_700_000_000_000
+    for (const key of Object.keys(states)) delete states[key]
+    Object.assign(states, rooms)
+    const g = createServer(guard({ upstream: `http://127.0.0.1:${upstream.address().port}`, serverName: SERVER,
+      gate: async (_, names) => Object.fromEntries(names.map((n) => [n, gateSays])), clock: () => now })).listen(0)
+    await new Promise((r) => g.once('listening', r))
+    const invite = (room, name) => new Promise((resolve, reject) => {
+      const req = request({ port: g.address().port, method: 'POST', path: `/_matrix/client/v3/rooms/${room}/invite`,
+        headers: { authorization: 'Bearer token-leo', 'content-type': 'application/json' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+      req.on('error', reject)
+      req.end(JSON.stringify({ user_id: id(name) }))
+    })
+    try {
+      const answers = []
+      for (let i = 0; i < count; i++) answers.push(await invite(NEW, who))
+      let free = 0
+      while (await invite('!a:usetotality.com', 'bo_t') !== 429) { free++; if (free > INVITES_PER_HOUR || !gateSays) break }
+      return { answers, free, invite }
+    } finally { g.close() }
+  }
+
+  test('someone in the old room now goes to its successor without counting, once a day', async () => {
+    gateSays = true
+    let r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k')
+    assert.deepEqual([r.answers, r.free], [[200], INVITES_PER_HOUR])
+    // The second one that day counts like any other.
+    r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k', 3)
+    assert.equal(r.free, INVITES_PER_HOUR - 2)
+  })
+
+  test('anything that does not check out counts', async () => {
+    gateSays = true
+    const cases = {
+      'no predecessor': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12' } }] },
+      'an old room this account cannot see': { [NEW]: successor() },
+      'a new room someone else made': { [OLD]: old(), [NEW]: successor('mia_r') },
+      'a member, not an admin': { [OLD]: old({ level: 50 }), [NEW]: successor() },
+      'an inviter who left': { [OLD]: old({ joined: ['ana_k', 'zed_q'] }), [NEW]: successor() },
+      'someone who left the old room': { [OLD]: old({ joined: ['leo_m', 'zed_q'] }), [NEW]: successor() },
+      'a room that names itself': { [NEW]: [...old(), ...successor('leo_m', NEW)].filter((e, i) => i !== 0) },
+    }
+    for (const [name, rooms] of Object.entries(cases)) {
+      assert.equal((await left(rooms, 'ana_k')).free, INVITES_PER_HOUR - 1, name)
+    }
+  })
+
+  test('a block or a messages setting still refuses them', async () => {
+    gateSays = false
+    const r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k')
+    assert.deepEqual(r.answers, [403])
   })
 })
 
@@ -957,7 +1033,8 @@ describe('group invite guard endpoints and invite enforcement', () => {
         membership: 'invite',
       })
       assert.equal(ordinary.status, 200)
-      assert.equal(env.upstreamSeen.length, 1)
+      // Besides the guard's own look at whether the room follows an older one.
+      assert.equal(env.upstreamSeen.filter((r) => r.method !== 'GET').length, 1)
       env.upstreamSeen.length = 0
 
       // 2. Link-claimed m.room.member invite without a receipt is refused.
