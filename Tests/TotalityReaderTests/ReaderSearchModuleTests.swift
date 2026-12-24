@@ -219,12 +219,13 @@ import TotalityCore
 
     @Test("The same file handed over twice is kept once")
     func sameFile() async throws {
-        let module = ReaderModule(vault: try newVault())
+        let vault = try newVault()
+        let module = ReaderModule(vault: vault)
         let first = try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt")
         #expect(try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt").id == first.id)
         #expect(try await module.receive(file: Data("Tram notes 2".utf8), named: "tram.txt").id != first.id)
         // One in Recently deleted doesn't count.
-        try await module.vault?.delete(first.id)
+        try await vault.delete(first.id)
         #expect(try await module.receive(file: Data("Tram notes".utf8), named: "tram.txt").id != first.id)
     }
 
