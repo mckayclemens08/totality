@@ -696,6 +696,8 @@ export function liveGate({ url, secret, fetcher = fetch, timeoutMs = 8_000 }) {
 /// homeserver hands back on every notify. The gateway then wakes only for notes that came from a pusher
 /// set this way, so nobody outside can make it wake or probe phones (S24).
 export const PUSHERS_SET = /^\/_matrix\/client\/(v3|r0)\/pushers\/set$/
+/// Reading them back would hand that secret to whoever is signed in, and the app never does.
+export const PUSHERS = /^\/+_matrix\/+client\/+[^/]+\/+pushers\/*$/
 
 export function guard({
   upstream,
@@ -1205,6 +1207,10 @@ export function guard({
     // whatever the client put there.
     if (body.kind !== null && body.kind !== undefined) {
       const data = body.data !== null && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {}
+      // The homeserver sends the secret to this address, so it's only ever our own gateway.
+      if (data.url !== `https://${serverName}/_matrix/push/v1/notify`) {
+        throw new Refusal(403, 'M_FORBIDDEN', 'Pushes go through Totality only.')
+      }
       body.data = { ...data, totality_gate: pushGate }
     }
     pass(req, res, JSON.stringify(body))
@@ -1326,6 +1332,7 @@ export function guard({
         return await handleGroupInviteEndpoint(req, res, rawPath)
       }
       if (pushGate && req.method === 'POST' && PUSHERS_SET.test(rawPath)) return await stampPusher(req, res)
+      if (pushGate && PUSHERS.test(decodedPath)) throw new Refusal(403, 'M_FORBIDDEN', 'Not available.')
       const kind = classify(req.method, req.url)
       if (!kind.gated) return pass(req, res)
       await gated(req, res, kind)
