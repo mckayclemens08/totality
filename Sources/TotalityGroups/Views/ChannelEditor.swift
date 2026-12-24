@@ -24,7 +24,7 @@ struct ChannelEditor: View {
         _name = State(initialValue: channel?.name ?? "")
     }
 
-    private var canEdit: Bool { model.canRenameChannels(in: group) }
+    private var canEdit: Bool { channel == nil ? model.canAddChannels(in: group) : model.canRenameChannels(in: group) }
     private var manages: Bool { model.ownRole(in: group)?.manages == true }
     private var roles: [GroupCustomRole] { (model.group(group.room) ?? group).roles.list }
 

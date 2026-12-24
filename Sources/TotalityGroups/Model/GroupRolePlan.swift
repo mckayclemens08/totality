@@ -45,10 +45,10 @@ struct GroupRolePlan: Equatable {
     var remove: [String] = []
     /// People to ask in, with their level.
     var add: [String: Int] = [:]
-    /// Someone who left was an admin, and only the owner can clear that.
-    var needsOwner = false
+    /// Whether anyone gets more than they have, so the roles are looked at again first.
+    var opens = false
 
-    var isEmpty: Bool { change.isEmpty && remove.isEmpty && add.isEmpty && !needsOwner }
+    var isEmpty: Bool { change.isEmpty && remove.isEmpty && add.isEmpty }
     /// Everyone it's about, for saying who isn't done.
     var people: [String] { Set(remove).union(add.keys).union(change.users.keys).sorted() }
 
@@ -56,40 +56,54 @@ struct GroupRolePlan: Equatable {
     typealias Occupants = [String: Int]
 
     private mutating func set(_ handle: String, to level: Int, from now: Int, below mine: Int) {
-        if now != level, now < mine { change.users[handle] = level }
+        guard now != level, now < mine else { return }
+        change.users[handle] = level
+        if level > now { opens = true }
     }
 
-    /// The group's own room: who may invite and remove, and each person's level.
+    private mutating func ask(_ handle: String, at level: Int) {
+        add[handle] = level
+        opens = true
+    }
+
+    /// Takes out people who left the group, once someone with a custom role removed them.
+    private mutating func clear(_ occupants: Occupants, roster: [GroupMember], roles: GroupRoles, mine: Int) {
+        let known = Set(roster.map { $0.username.lowercased() })
+        remove += occupants.filter { !known.contains($0.key) && roles.removed[$0.key] != nil && $0.value < mine }.map(\.key)
+        remove.sort()
+    }
+
+    /// The group's own room: who may remove people, and each person's level.
     static func groupRoom(_ roster: [GroupMember], levels: Occupants, rules: RoomPowerSettings, roles: GroupRoles, mine: Int) -> Self {
         var plan = Self()
         for person in roster where person.role < .admin {
             let handle = person.username.lowercased(), now = levels[handle] ?? 0
+            // Someone leaving, or becoming a Guest, keeps their level until every other room has let them go.
+            if roles.isLeaving(handle) { continue }
             if let role = roles.role(roles.assigned[handle]) {
                 // Given a role while still a Guest or just invited: the level follows.
                 plan.set(handle, to: role.groupLevel, from: now, below: mine)
             } else if now > GroupRole.member.rawValue {
                 plan.set(handle, to: GroupRole.member.rawValue, from: now, below: mine)
-            } else if now == 0, let invite = roles.invited.first(where: { $0.username == handle }) {
-                let level: Int = switch invite.joinAs {
-                case .guest: GroupRole.guest.rawValue
-                case .member: GroupRole.member.rawValue
-                case .role(let id): roles.role(id)?.groupLevel ?? GroupRole.guest.rawValue
-                }
-                plan.set(handle, to: level, from: now, below: mine)
             }
         }
-        // The room remembers a level after someone's gone, and an invitation from a custom role can't set one, so
-        // an admin who left would come back as an admin. Nobody but admins may invite until that's cleared.
+        // The room remembers a level after someone's gone. Nobody comes back with it.
         let known = Set(roster.map { $0.username.lowercased() })
-        let gone = rules.users.filter { $0.value > 0 && $0.value < GroupRole.owner.rawValue && !known.contains($0.key.lowercased()) }
-        for (user, level) in gone { plan.set(user.lowercased(), to: 0, from: level, below: mine) }
-        plan.needsOwner = gone.contains { $0.value >= mine }
-        let invites = roles.list.contains { $0.people != .neither }, removes = roles.list.contains { $0.people == .inviteAndRemove }
-        let invite = invites && !plan.needsOwner ? GroupCustomRole.inviteLevel : GroupRole.manageLevel
-        let kick = removes ? GroupCustomRole.removeLevel : GroupRole.manageLevel
-        if rules.invite != invite { plan.change.invite = invite }
+        for (user, level) in rules.users where level > 0 && level < GroupRole.owner.rawValue {
+            let handle = user.lowercased()
+            if !known.contains(handle), roles.adding[handle] == nil { plan.set(handle, to: 0, from: level, below: mine) }
+        }
+        let kick = roles.list.contains { $0.people == .inviteAndRemove } ? GroupCustomRole.removeLevel : GroupRole.manageLevel
+        if rules.invite != GroupRole.manageLevel { plan.change.invite = GroupRole.manageLevel }
         if rules.kick != kick { plan.change.kick = kick }
         return plan
+    }
+
+    /// The level someone below Admin has in a channel, forum, calendar or wiki, or nil if they aren't in it. The
+    /// one answer for settling roles, invite links and anything else that puts a person in a channel.
+    static func channelLevel(_ role: GroupCustomRole?, in room: String) -> Int? {
+        guard let role else { return GroupRole.member.rawValue }
+        return role.level(inChannel: room)
     }
 
     /// A channel, forum, calendar or wiki. Members, Guests and admins are left as they are.
@@ -97,27 +111,23 @@ struct GroupRolePlan: Equatable {
         _ room: String, roster: [GroupMember], occupants: Occupants, rules: RoomPowerSettings, roles: GroupRoles, mine: Int
     ) -> Self {
         var plan = Self()
-        let known = Set(roster.map { $0.username.lowercased() })
         for person in roster where person.role == .member {
-            let handle = person.username.lowercased()
-            if let role = person.customRole {
-                guard let level = role.level(inChannel: room) else {
-                    if let now = occupants[handle], now < mine { plan.remove.append(handle) }
-                    continue
-                }
-                if let now = occupants[handle] { plan.set(handle, to: level, from: now, below: mine) } else { plan.add[handle] = level }
-            } else if let now = occupants[handle] {
-                plan.set(handle, to: GroupRole.member.rawValue, from: now, below: mine)
-            } else if roles.invited.contains(where: { $0.username == handle }) {
-                plan.add[handle] = GroupRole.member.rawValue
+            let handle = person.username.lowercased(), now = occupants[handle]
+            guard !roles.isLeaving(handle), let level = channelLevel(person.customRole, in: room) else {
+                if let now, now < mine { plan.remove.append(handle) }
+                continue
             }
+            if let now { plan.set(handle, to: level, from: now, below: mine) }
+            else if person.customRole != nil || roles.adding[handle] != nil { plan.ask(handle, at: level) }
         }
-        plan.remove += occupants.filter { !known.contains($0.key) && roles.removed[$0.key] != nil && $0.value < mine }.map(\.key)
-        plan.remove.sort()
+        plan.clear(occupants, roster: roster, roles: roles, mine: mine)
         // Everyone who may post is at a Guest's level or above, so this stops readers and nobody else.
         let post = roles.list.isEmpty ? 0 : GroupCustomRole.postLevel
         let kick = roles.list.contains { $0.people == .inviteAndRemove } ? GroupCustomRole.removeLevel : GroupRole.manageLevel
-        if rules.eventsDefault != post { plan.change.eventsDefault = post }
+        if rules.eventsDefault != post {
+            plan.change.eventsDefault = post
+            if post < rules.eventsDefault { plan.opens = true }
+        }
         if rules.kick != kick { plan.change.kick = kick }
         return plan
     }
@@ -129,28 +139,30 @@ struct GroupRolePlan: Equatable {
         roles: GroupRoles, mine: Int
     ) -> Self {
         var plan = Self()
-        let known = Set(roster.map { $0.username.lowercased() })
-        for person in roster where person.role == .member && !(doc.restricted && grants == nil) && !doc.pool {
-            let handle = person.username.lowercased()
+        for person in roster where person.role == .member && !doc.pool {
+            let handle = person.username.lowercased(), now = occupants[handle]
+            if roles.isLeaving(handle) {
+                if let now, now < mine { plan.remove.append(handle) }
+                continue
+            }
             let level: Int?
             if doc.restricted {
                 // Someone without a custom role keeps what the doc's own list gave them.
-                guard person.customRole != nil || grants?.userGrants[handle] != nil || occupants[handle] != nil else { continue }
-                level = grants?.expectedLevel(for: person)
+                guard let grants, person.customRole != nil || grants.userGrants[handle] != nil || now != nil else { continue }
+                level = grants.expectedLevel(for: person)
             } else if let role = person.customRole {
                 level = role.level(inDoc: doc.room)
             } else {
-                guard occupants[handle] != nil || roles.invited.contains(where: { $0.username == handle }) else { continue }
+                guard now != nil || roles.adding[handle] != nil else { continue }
                 level = docDefault.powerLevel
             }
             if let level {
-                if let now = occupants[handle] { plan.set(handle, to: level, from: now, below: mine) } else { plan.add[handle] = level }
-            } else if let now = occupants[handle], now < mine {
+                if let now { plan.set(handle, to: level, from: now, below: mine) } else { plan.ask(handle, at: level) }
+            } else if let now, now < mine {
                 plan.remove.append(handle)
             }
         }
-        plan.remove += occupants.filter { !known.contains($0.key) && roles.removed[$0.key] != nil && $0.value < mine }.map(\.key)
-        plan.remove.sort()
+        plan.clear(occupants, roster: roster, roles: roles, mine: mine)
         return plan
     }
 }
@@ -160,7 +172,7 @@ public struct GroupRoleWork: Equatable, Sendable {
     public enum Phase: Equatable, Sendable {
         case changing(done: Int, total: Int)
         case failed(String)
-        /// Only the owner's phone can change a level in a doc.
+        /// Something only another phone can do or check.
         case waiting(String)
     }
 

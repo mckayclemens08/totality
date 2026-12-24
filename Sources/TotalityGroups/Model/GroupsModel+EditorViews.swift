@@ -22,7 +22,8 @@ extension GroupsModel {
         let people = Set(access.roster.map { $0.username.lowercased() })
         return GroupDocGrants(
             roleGrants: Dictionary(uniqueKeysWithValues: GroupDocAccessSnapshot.roles.map { ($0, editorsOnly(access.access(for: $0))) }),
-            userGrants: access.grants.userGrants.filter { people.contains($0.key.lowercased()) }.mapValues(editorsOnly)
+            userGrants: access.grants.userGrants.filter { people.contains($0.key.lowercased()) }.mapValues(editorsOnly),
+            customRoles: Dictionary(uniqueKeysWithValues: access.customRoles.map { ($0.id, editorsOnly(access.access(for: $0))) })
         )
     }
 
@@ -291,9 +292,8 @@ extension GroupsModel {
               let inside = try? await rooms.freshMembers(of: room.room).map({ $0.username.lowercased() }) else { return false }
         let editors = (try? await databaseEditors(of: database, in: live)) ?? []
         let leaving = roster.filter { member in
-            let handle = member.username.lowercased(), role = GroupRole(level: member.level) ?? .guest
-            return role != .owner && (inside.contains(handle) || editors.contains(handle))
-                && isLeaving(GroupMember(username: member.username, role: role))
+            let handle = member.username.lowercased(), person = live.member(member)
+            return person.role != .owner && (inside.contains(handle) || editors.contains(handle)) && isLeaving(person)
         }.map { $0.username.lowercased() }
         guard !leaving.isEmpty else { return true }
         let hold = EditorViewsHold(id: UUID(), people: leaving.sorted())

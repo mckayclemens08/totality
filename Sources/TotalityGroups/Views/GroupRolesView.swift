@@ -63,6 +63,7 @@ struct GroupRolesView: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .pushedHeader("Roles")
+        .task { await model.askAboutRoles(in: live) }
         .onAppear { model.appeared() }
         .onDisappear { model.disappeared() }
         .navigationDestination(isPresented: $making) {
@@ -166,7 +167,7 @@ private struct NewRoleView: View {
                 FilterPills([GroupRole.guest, .member, .admin], selection: $start, title: \.name)
                 VStack(spacing: Space.s4) {
                     fact("All channels", role.channels.name)
-                    fact("All docs", role.docs.roleName)
+                    fact("Docs that follow group access", role.docs.roleName)
                     fact("Invite or remove people", role.people.name)
                     fact("Add and rename channels", role.addsChannels ? "Yes" : "No")
                 }
@@ -216,7 +217,8 @@ extension GroupDocAccess {
 struct RoleEditorView: View {
     let model: GroupsModel
     let group: Group
-    let original: GroupCustomRole
+    /// As it was when this opened, whatever other phones have done to it since.
+    @State private var original: GroupCustomRole
     let isNew: Bool
     let onSaved: () -> Void
     @State private var role: GroupCustomRole
@@ -230,7 +232,7 @@ struct RoleEditorView: View {
         self.group = group
         self.isNew = isNew
         self.onSaved = onSaved
-        original = role
+        _original = State(initialValue: role)
         _role = State(initialValue: role)
     }
 
@@ -322,7 +324,7 @@ struct RoleEditorView: View {
         let list = model.roleDocs(in: live)
         let different = list.filter { role.access(toDoc: $0.doc.room) != role.docs }.count
         return VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("All docs, new ones too")
+            SectionLabel("Docs that follow group access")
             FilterPills(GroupDocAccess.allCases, selection: $role.docs, title: \.roleName)
             NavigationLink {
                 RoleExceptionsView(
@@ -380,7 +382,7 @@ struct RoleEditorView: View {
         saving = true
         model.notice = nil
         Task {
-            let done = await model.saveRole(role, in: live)
+            let done = await model.saveRole(role, replacing: isNew ? nil : original, in: live)
             saving = false
             // Saved but not finished everywhere: the Roles page says what's left, with a way to try again.
             guard done || live.roles.role(role.id)?.name == GroupNames.role(role.name) && model.notice == nil else { return }

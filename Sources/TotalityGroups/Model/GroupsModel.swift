@@ -95,6 +95,13 @@ public final class GroupsModel {
     @ObservationIgnored var settlingRoles = false
     @ObservationIgnored var settledRoles: [String: Int] = [:]
     @ObservationIgnored var announcedRoles: Set<String> = []
+    @ObservationIgnored var triedRoleInvites: [String: Date] = [:]
+    /// Key changes and copies still to be sent after a role change, by group. Kept, so closing the app loses none.
+    @ObservationIgnored var owedRoleSteps: [String: [String]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(owedRoleSteps, forKey: homeKey + ".roleSteps") }
+        }
+    }
     public var notice: String?
     /// Whether the invitations waiting for an answer are on screen, so a chat can open them too.
     public var answeringInvites = false
@@ -308,6 +315,7 @@ public final class GroupsModel {
             let store = defaults ?? .standard
             awaitingForget = Set(store.stringArray(forKey: key + ".forget") ?? [])
             tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
+            owedRoleSteps = store.dictionary(forKey: key + ".roleSteps") as? [String: [String]] ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
@@ -1255,11 +1263,14 @@ public final class GroupsModel {
         let exceptions = group.roles.list.compactMap { role -> (GroupCustomRole, RoleChannelAccess)? in
             roleAccess[role.id].flatMap { $0 == role.channels ? nil : (role, $0) }
         }
+        if let full = exceptions.first(where: { $0.0.channelExceptions.count >= GroupCustomRole.exceptionLimit })?.0 {
+            notice = "\(full.name) already differs in \(GroupCustomRole.exceptionLimit) channels. Change some back to its default first."
+            return false
+        }
         guard let channel = await makeChannel(name, order: order, in: group.room, members: people, kind: kind, request: request, beforeListing: { room in
             for (role, access) in exceptions {
-                var role = role
-                role.channelExceptions[room] = access
-                try await self.rooms.post(GroupPost.role(role).encoded(), to: group.room)
+                // Only this one setting, so a change another admin just made to the role stays.
+                try await self.rooms.post(GroupPost.roleException(role.id, room: room, access: access).encoded(), to: group.room)
             }
         }) else { return false }
         // Anyone removed from the group on another phone while this was being made is taken back out.
@@ -1332,6 +1343,10 @@ public final class GroupsModel {
             return false
         }
         guard mayManage(handle, as: role, existing: existing, in: group) else { return false }
+        guard group.roles.removed[handle] == nil else {
+            notice = "@\(handle) is still being removed from \(group.name). Invite them again once that’s done."
+            return false
+        }
         guard !isWorking else { return false }
         isWorking = true
         defer { isWorking = false }
@@ -1577,12 +1592,20 @@ public final class GroupsModel {
         defer { isWorking = false }
         let handle = member.username.lowercased()
         guard mayManage(handle, as: role, existing: member, in: group) else { return false }
-        if !keepingCustomRole, group.roles.assigned[handle] != nil {
-            do { try await rooms.post(GroupPost.roleAssigned(nil, to: handle).encoded(), to: group.room) }
-            catch {
+        if !keepingCustomRole, !role.manages, member.role == .member, group.roles.assigned[handle] != nil {
+            // They keep the custom role until every room has let go of it. Ended first, a change that stopped half
+            // way would leave them a plain Member, with more than the role gave. Becoming an Admin ends it by itself.
+            do {
+                try await rooms.post((role == .guest ? GroupPost.memberLowered(handle) : .roleAssigned(nil, to: handle)).encoded(), to: group.room)
+            } catch {
                 notice = Self.describe(error)
                 return false
             }
+            guard let updated = await self.group(group, showing: { role == .guest ? $0.lowering.contains(handle) : $0.assigned[handle] == nil }) else {
+                if notice == nil { notice = "Couldn’t confirm @\(member.username)’s role. Try again." }
+                return false
+            }
+            return await settle(updated, title: "Making @\(member.username) a \(role.name)")
         }
         var missed = unchecked(in: group).map(\.name)
             + uncheckedInheritedOrPoolDocs(in: group, forLevel: max(role.rawValue, member.role.rawValue)).map { _ in "docs" }
@@ -1703,6 +1726,8 @@ public final class GroupsModel {
         }
         var rollbackBlocked = false
         if !missed.isEmpty, role > member.role {
+            // Put back at a Member's level below, so the rooms are compared with a custom role again.
+            settledRoles[group.room] = nil
             let wikis = await revokeAdminWikis(handle, in: group)
             let retained = wikis + (await revokePoolRooms(handle, in: group))
             missed += retained

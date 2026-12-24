@@ -42,6 +42,7 @@ struct GroupMembersView: View {
                     }
                     VStack(spacing: Space.s2) {
                         ForEach(current.members) { member in row(member) }
+                        ForEach(asked, id: \.username) { invite in askedRow(invite) }
                         ForEach(leaving, id: \.self) { handle in leavingRow(handle) }
                     }
                     if model.ownRole(in: current)?.manages == true || model.customRole(in: current)?.people == .inviteAndRemove {
@@ -88,6 +89,35 @@ struct GroupMembersView: View {
                 GuestChannelsView(model: model, group: current, member: member) { guest = nil }
             }
         }
+    }
+
+    /// People a custom role asked for whom no admin's phone has invited yet.
+    private var asked: [GroupRoleInvite] {
+        let here = Set(current.members.map { $0.username.lowercased() })
+        return current.roles.invited.filter { !here.contains($0.username) }
+    }
+
+    private func askedRow(_ invite: GroupRoleInvite) -> some View {
+        HStack(spacing: Space.s3) {
+            MemberFace(invite.username)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("@\(invite.username)").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                Text("Waiting for an admin").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: 0)
+            if ownRole?.manages == true {
+                Button { Task { await model.dismissInvite(invite, in: current) } } label: {
+                    Image(systemName: "xmark").font(Typeface.body).fixedIcon()
+                        .frame(width: Metric.headerButton, height: Metric.headerButton)
+                }
+                .buttonStyle(TextPress())
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityLabel("Don’t invite @\(invite.username)")
+                .disabled(model.isWorking)
+            }
+        }
+        .itemCard()
     }
 
     /// Removed by someone whose role can't take people out of docs.
@@ -259,6 +289,9 @@ struct GroupMembersView: View {
         var parts = [member.roleName]
         if member.isInvited { parts.append("Invited") }
         if member.username.lowercased() == model.ownUsername?.lowercased() { parts.append("You") }
+        if current.roles.isLeaving(member.username.lowercased()) {
+            parts.append(current.roles.removed[member.username.lowercased()] == nil ? "Becoming a Guest" : "Being removed")
+        }
         if let stillIn { parts.append("Still in " + stillIn.map { "#\($0)" }.joined(separator: ", ")) }
         if let missed = model.unfinishedRoles[current.room]?[member.username.lowercased()] {
             parts.append("Role not changed in " + missed.map { "#\($0)" }.joined(separator: ", "))

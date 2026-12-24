@@ -79,6 +79,9 @@ public protocol GroupRooms: AnyObject {
     func inviteViaLink(_ mxid: String, to room: String, receipt: String, linkId: String, requestId: String) async throws -> String
     /// Reads authoritative membership and effective power state for `mxid` in `room`.
     func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState?
+    /// The ID of someone's latest membership event in a room, by handle, whatever it says. Nil if they never had
+    /// one. Straight from the server.
+    func lastMembershipEvent(of username: String, in room: String) async throws -> String?
     /// Confirms an incoming Matrix invite matches the group room marker and the sender it was shown with.
     func isGroupInvite(for invite: SharedRoomInvite) async -> Bool
     /// Whether `room` is encrypted.

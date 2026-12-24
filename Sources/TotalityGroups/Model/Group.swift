@@ -191,6 +191,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
         var roles = GroupRoles()
+        var lastDate = Date.distantPast
         // A database has one room for its editors' views: the first one listed. A second phone's claim is ignored, so
         // its room stays in the pool. One listed as open to the group is never right.
         func isExtra(_ kind: GroupDocKind?, _ docID: UUID?, restricted: Bool, room: String) -> Bool {
@@ -203,21 +204,23 @@ public struct Group: Hashable, Sendable, Identifiable {
             case .roles(let now):
                 let before = levels
                 levels = index == 0 ? history.groupOpening(now) : now
-                if index > 0 { roles.levelsChanged(from: before, to: levels) }
+                if index > 0 { roles.levelsChanged(from: before, to: levels, docDefault: header?.docDefault ?? .edit, at: lastDate) }
                 for (user, level) in levels {
                     let key = user.lowercased()
                     maxHistorical[key] = max(maxHistorical[key] ?? 0, level)
                 }
-            case .post(_, let sender, _, let body):
-                guard let post = GroupPost.decode(body), !roles.take(post, from: sender, levels: levels) else { continue }
+            case .post(_, let sender, let date, let body):
+                lastDate = max(lastDate, date)
+                guard let post = GroupPost.decode(body),
+                      !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
                 // Someone whose custom role lets them may rename a channel the group already lists, and no more.
                 let renames = post.kind == .channel && post.channelKind == .text && roles.renames(sender, levels: levels)
                     && post.room.flatMap { channels[$0] }.map { $0.kind == .text && $0.order == post.order } == true
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel || renames else { continue }
                 switch post.kind {
                 case .group:
+                    roles.docDefaultChanged(from: header?.docDefault ?? .edit, to: post.docDefault ?? .edit, levels: levels, at: date)
                     header = post
-                    roles.sawDocDefault(post.docDefault ?? .edit)
                 case .channel:
                     if let channelRoom = post.room, !removed.contains(channelRoom), let name = post.name, let order = post.order {
                         // Decoding requires canonical names. Resolve collisions in timeline order.
@@ -261,8 +264,8 @@ public struct Group: Hashable, Sendable, Identifiable {
                     if let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                         emptied.insert(id)
                     }
-                case .binding, .role, .roleRemoved, .roleAssigned, .supports, .channelRequest, .channelRequestDone,
-                     .memberInvited, .memberRemoved:
+                case .binding, .role, .roleRemoved, .roleException, .roleAssigned, .memberLowered, .rolesAsked, .supports, .rolesSettled,
+                     .channelRequest, .channelRequestDone, .memberInvited, .memberRemoved, .memberAdded:
                     continue
                 case .snapshot:
                     if header == nil { header = post }

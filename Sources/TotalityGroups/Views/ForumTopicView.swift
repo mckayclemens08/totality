@@ -174,7 +174,11 @@ struct ForumTopicView: View {
             }
             Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
         } else if !model.canPost(to: .forum, in: group) {
-            Label("You can read this forum but not post", systemImage: "eye").font(Typeface.callout).itemCard()
+            if model.isSettled(.forum, in: group) {
+                Label("You can read this forum but not post", systemImage: "eye").font(Typeface.callout).itemCard()
+            } else {
+                Label("Changing to read only", systemImage: "clock").font(Typeface.callout).itemCard()
+            }
         } else {
             if let parent = draft.parent {
                 HStack(spacing: Space.s2) {

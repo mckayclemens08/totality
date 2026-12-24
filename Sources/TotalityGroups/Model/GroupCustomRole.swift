@@ -103,9 +103,9 @@ public struct GroupCustomRole: Codable, Hashable, Sendable, Identifiable {
 
     // MARK: Power levels
 
-    /// Levels sit between Member and Admin only where the server needs them to: a room's invite and kick
-    /// levels. An app from before custom roles reads both as Member.
-    static let inviteLevel = 55
+    /// The one level between Member and Admin, for removing people. Inviting never has one: a room remembers the
+    /// level of an admin who left, so only an admin's phone, which resets it first, sends an invitation. An app
+    /// from before custom roles reads this as Member.
     static let removeLevel = 60
     static let readLevel = 0
     /// What posting in a channel needs once a group has custom roles. Guests are at it; readers are below it.
@@ -113,11 +113,7 @@ public struct GroupCustomRole: Codable, Hashable, Sendable, Identifiable {
     static let postLevel = GroupRole.guest.rawValue
 
     var groupLevel: Int {
-        switch people {
-        case .neither: GroupRole.member.rawValue
-        case .invite: Self.inviteLevel
-        case .inviteAndRemove: Self.removeLevel
-        }
+        people == .inviteAndRemove ? Self.removeLevel : GroupRole.member.rawValue
     }
 
     /// Nil means out of the room. Someone who only reads a channel can't remove people from it either: the
@@ -143,10 +139,10 @@ public struct GroupCustomRole: Codable, Hashable, Sendable, Identifiable {
 
     /// Without exceptions that say what the role says anyway, or that are about rooms the group no longer has.
     func tidied(for group: Group) -> Self {
-        let channelRooms = Set(group.channels.map(\.room)), docRooms = Set(group.docs.map(\.room))
+        // One for a channel being made comes before the channel is listed, so only what was taken away goes.
         var role = self
-        role.channelExceptions = channelExceptions.filter { channelRooms.contains($0.key) && $0.value != channels }
-        role.docExceptions = docExceptions.filter { docRooms.contains($0.key) && $0.value != docs }
+        role.channelExceptions = channelExceptions.filter { !group.removedRooms.contains($0.key) && $0.value != channels }
+        role.docExceptions = docExceptions.filter { !group.removedRooms.contains($0.key) && $0.value != docs }
         return role
     }
 }
@@ -173,11 +169,32 @@ public struct GroupChannelRequest: Codable, Hashable, Sendable, Identifiable {
     public let access: [String: RoleChannelAccess]
 }
 
-/// Someone invited by a person with a custom role, who gets their role from an admin's or the owner's phone.
+/// Someone a person with a custom role asked to have invited. Only an admin's or the owner's phone does it.
 public struct GroupRoleInvite: Codable, Hashable, Sendable {
     public let username: String
     public let by: String
     public let joinAs: RoleJoin
+}
+
+/// Someone whose channels and docs an admin's phone is still opening.
+struct GroupRoleAdding: Codable, Hashable, Sendable {
+    let joinAs: RoleJoin
+    /// Invited because of a request. Otherwise they were in the group already.
+    let isInvitation: Bool
+    /// Their last membership event before the invitation. Once it's another one the invitation was used, so one
+    /// they declined, or were removed after, is never sent again.
+    let before: String?
+}
+
+/// What someone could do in docs until a change took it away. The doc's room keeps their old level until the
+/// owner's phone is online, and this is how the others know it was once theirs.
+struct GroupEarlierDocs: Codable, Hashable, Sendable {
+    /// Nil for a plain Member, and for someone on their way out.
+    let roleID: UUID?
+    let docs: GroupDocAccess
+    let exceptions: [String: GroupDocAccess]
+    let isOut: Bool
+    let until: Date
 }
 
 /// A group's custom roles and everything around them, replayed from the group room. Also what a snapshot
@@ -189,24 +206,38 @@ public struct GroupRoles: Codable, Hashable, Sendable {
     public private(set) var assigned: [String: UUID] = [:]
     /// People whose phone said it understands custom roles.
     public private(set) var supports: Set<String> = []
+    /// The last time an admin asked who does, and who answered since. An admin who joined later can't read the
+    /// answers from before.
+    private(set) var ask: UUID?
+    private(set) var answered: Set<String> = []
     public private(set) var requests: [GroupChannelRequest] = []
     public private(set) var invited: [GroupRoleInvite] = []
+    private(set) var adding: [String: GroupRoleAdding] = [:]
+    /// People becoming Guests who still have a custom role until every room has let them go.
+    private(set) var lowering: Set<String> = []
     /// People someone with a custom role removed, by handle, whose docs an admin's phone still has to clear.
     public private(set) var removed: [String: String] = [:]
+    /// Goes up with every change to what someone may do.
+    private(set) var revision = 0
+    /// How many times each role was changed. An edit made from an older one counts for nothing.
+    private(set) var versions: [UUID: Int] = [:]
+    /// Deleted roles, which a late edit never brings back.
+    private(set) var deleted: Set<UUID> = []
+    /// The change each room was last found to match, and the change that last touched each person.
+    private(set) var confirmed: [String: Int] = [:]
+    private(set) var since: [String: Int] = [:]
+    private(set) var earlier: [String: [GroupEarlierDocs]] = [:]
     /// Something about the roles couldn't be read on this device, so nothing is changed on their say-so.
     public private(set) var isIncomplete = false
-    /// The most any role, or Members, ever had in the group's docs. Nil in a group that never had custom
-    /// roles. Doc levels change only on the owner's phone, so an older, higher level can outlast the change.
-    public private(set) var docCeiling: GroupDocAccess?
-    private var highestDocDefault = GroupDocAccess.noAccess
-    /// Someone has posted everything about roles in one piece, for phones that can't read what came before.
-    private(set) var hasSnapshot = false
 
     static let feature = "roles"
     static let limit = 20
+    static let requestsEach = 20
+    private static let earlierEach = 8
 
     enum CodingKeys: String, CodingKey {
-        case list, assigned, supports, requests, invited, removed, docCeiling
+        case list, assigned, supports, ask, answered, requests, invited, adding, lowering, removed
+        case revision, versions, deleted, confirmed, since, earlier
     }
 
     public init() {}
@@ -219,7 +250,27 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         return role(assigned[username.lowercased()])
     }
 
-    public var everExisted: Bool { docCeiling != nil }
+    /// Whether the group has, or once had, a role of its own. Nothing about roles is done in one that hasn't.
+    public var everExisted: Bool { !list.isEmpty || !deleted.isEmpty }
+
+    /// Whether an admin's phone has found the room as the roles say since this person's access last changed.
+    func isConfirmed(_ room: String, for username: String) -> Bool {
+        confirmed[room].map { $0 >= since[username.lowercased()] ?? 0 } ?? false
+    }
+
+    /// On their way out of every channel and doc.
+    func isLeaving(_ handle: String) -> Bool { lowering.contains(handle) || removed[handle] != nil }
+
+    /// For the group's snapshot, which has to fit in one post.
+    func forSnapshot() -> Self {
+        var roles = self
+        var kept = Self.earlierEach
+        while kept > 0, let size = try? JSONEncoder().encode(roles.earlier).count, size > 12_000 {
+            kept /= 2
+            roles.earlier = kept == 0 ? [:] : earlier.mapValues { Array($0.suffix(kept)) }
+        }
+        return roles
+    }
 
     // MARK: Replay
 
@@ -228,19 +279,59 @@ public struct GroupRoles: Codable, Hashable, Sendable {
         return levels[handle] ?? levels.first { $0.key.lowercased() == handle }?.value ?? 0
     }
 
-    mutating func sawDocDefault(_ access: GroupDocAccess) {
-        highestDocDefault = max(highestDocDefault, access)
-        if let docCeiling { self.docCeiling = max(docCeiling, access) }
+    /// What someone below Admin may do now.
+    private struct Standing: Equatable {
+        var role: GroupCustomRole?
+        var docDefault: GroupDocAccess
+        var isOut: Bool
+
+        func earlier(until date: Date) -> GroupEarlierDocs {
+            GroupEarlierDocs(roleID: role?.id, docs: isOut ? .noAccess : role?.docs ?? docDefault,
+                             exceptions: role?.docExceptions ?? [:], isOut: isOut, until: date)
+        }
+    }
+
+    private func standing(_ handle: String, levels: [String: Int], docDefault: GroupDocAccess) -> Standing? {
+        if removed[handle] != nil { return Standing(docDefault: .noAccess, isOut: true) }
+        guard (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(Self.level(handle, in: levels)) else { return nil }
+        if lowering.contains(handle) { return Standing(docDefault: .noAccess, isOut: true) }
+        return Standing(role: role(assigned[handle]), docDefault: docDefault, isOut: false)
+    }
+
+    private mutating func changed(_ handle: String, from old: Standing?, to new: Standing?, at date: Date) {
+        guard old != new else { return }
+        since[handle] = revision
+        guard let old, new.map({ $0.earlier(until: date) }) != old.earlier(until: date) else { return }
+        earlier[handle] = Array((earlier[handle] ?? []).suffix(Self.earlierEach - 1)) + [old.earlier(until: date)]
     }
 
     mutating func sawGap() { isIncomplete = true }
 
-    /// Becoming an Admin or a Guest ends a custom role.
-    mutating func levelsChanged(from old: [String: Int], to new: [String: Int]) {
+    /// Becoming an Admin or a Guest ends a custom role. `date` is that of the last post before it.
+    mutating func levelsChanged(from old: [String: Int], to new: [String: Int], docDefault: GroupDocAccess = .edit, at date: Date = .distantPast) {
         for handle in assigned.keys {
             let before = Self.level(handle, in: old), after = Self.level(handle, in: new)
             if (after >= GroupRole.manageLevel && before < GroupRole.manageLevel)
-                || (after < GroupRole.member.rawValue && before >= GroupRole.member.rawValue) { assigned[handle] = nil }
+                || (after < GroupRole.member.rawValue && before >= GroupRole.member.rawValue) {
+                assigned[handle] = nil
+                adding[handle] = nil
+                lowering.remove(handle)
+                revision += 1
+                since[handle] = revision
+            } else if before >= GroupRole.manageLevel, after < GroupRole.manageLevel {
+                // An admin given a custom role is a plain Member in the docs for a moment.
+                revision += 1
+                changed(handle, from: Standing(docDefault: docDefault, isOut: false),
+                        to: standing(handle, levels: new, docDefault: docDefault), at: date)
+            }
+        }
+    }
+
+    /// What Members get in docs changed. Only people whose own access changed before need it remembered.
+    mutating func docDefaultChanged(from old: GroupDocAccess, to new: GroupDocAccess, levels: [String: Int], at date: Date) {
+        guard old != new else { return }
+        for handle in earlier.keys {
+            changed(handle, from: standing(handle, levels: levels, docDefault: old), to: standing(handle, levels: levels, docDefault: new), at: date)
         }
     }
 
@@ -254,81 +345,145 @@ public struct GroupRoles: Codable, Hashable, Sendable {
     }
 
     /// Applies one post about roles, if its sender was allowed to send it. Says whether it was about roles.
-    mutating func take(_ post: GroupPost, from sender: String, levels: [String: Int]) -> Bool {
-        let senderLevel = Self.level(sender, in: levels)
-        let manages = senderLevel >= GroupRole.manageLevel
-        let own = role(of: sender, level: senderLevel)
-        let by = sender.lowercased()
+    mutating func take(_ post: GroupPost, from sender: String, levels: [String: Int], docDefault: GroupDocAccess = .edit, at date: Date = .now) -> Bool {
         let target = post.username.map(GroupsModel.handle)
-        switch post.kind {
-        case .supports:
-            if post.features?.contains(Self.feature) == true { supports.insert(by) }
-        case .role:
-            guard manages, let role = post.role else { break }
-            if let index = list.firstIndex(where: { $0.id == role.id }) {
-                list[index] = role
-            } else if list.count < Self.limit {
-                list.append(role)
-            } else { break }
-            docCeiling = ([docCeiling ?? highestDocDefault, role.docs] + role.docExceptions.values).max()
-        case .roleRemoved:
-            // Someone may have been given it a moment ago on another phone. They'd turn into a Member, with
-            // more than was ever meant, so the role stays until everyone has another.
-            guard manages, let id = post.roleID, !assigned.contains(where: {
-                $0.value == id && Self.level($0.key, in: levels) < GroupRole.manageLevel
-            }) else { break }
-            list.removeAll { $0.id == id }
-        case .roleAssigned:
-            // Only for people below the sender: never an admin's own role, another admin's or the owner's.
-            guard manages, let target, Self.level(target, in: levels) < senderLevel, target != by else { break }
-            if let id = post.roleID {
-                if role(id) != nil { assigned[target] = id }
-            } else { assigned[target] = nil }
-        case .channelRequest:
-            guard manages || own?.addsChannels == true, let id = post.requestID, let name = post.name,
-                  !requests.contains(where: { $0.id == id }), requests.count < 50 else { break }
-            requests.append(GroupChannelRequest(id: id, name: name, by: by, access: manages ? post.roleAccess ?? [:] : [:]))
-        case .channelRequestDone:
-            guard let id = post.requestID, senderLevel >= GroupRole.owner.rawValue
-                || requests.contains(where: { $0.id == id && $0.by == by }) else { break }
-            finished(request: id)
-        case .memberInvited:
-            guard let target else { break }
-            // From an admin's phone, it means they have their role and their channels.
-            if manages { invited.removeAll { $0.username == target }; break }
-            guard let own, own.people != .neither, Self.level(target, in: levels) < GroupRole.manageLevel else { break }
-            invited.removeAll { $0.username == target }
-            if invited.count >= 100 { invited.removeFirst() }
-            invited.append(GroupRoleInvite(username: target, by: by, joinAs: own.joinAs))
-            // A role from an earlier time in the group doesn't come back with them.
-            if Self.level(target, in: levels) < GroupRole.member.rawValue { assigned[target] = nil }
-            removed[target] = nil
-        case .memberRemoved:
-            guard let target else { break }
-            // From an admin's phone, it means they're out of the docs too.
-            if manages { removed[target] = nil; break }
-            guard own?.people == .inviteAndRemove, Self.level(target, in: levels) < senderLevel else { break }
-            removed[target] = by
-            invited.removeAll { $0.username == target }
-        default:
-            return false
+        let watched = Set(assigned.keys).union([target].compactMap { $0 })
+        let before = watched.map { ($0, standing($0, levels: levels, docDefault: docDefault)) }
+        guard let changes = apply(post, from: sender, target: target, levels: levels) else { return false }
+        if changes {
+            revision += 1
+            if let target { since[target] = revision }
+        }
+        for (handle, old) in before {
+            changed(handle, from: old, to: standing(handle, levels: levels, docDefault: docDefault), at: date)
         }
         return true
     }
 
+    /// Whether it changed what anyone may do. Nil when it isn't about roles.
+    private mutating func apply(_ post: GroupPost, from sender: String, target: String?, levels: [String: Int]) -> Bool? {
+        let senderLevel = Self.level(sender, in: levels)
+        let manages = senderLevel >= GroupRole.manageLevel
+        let own = role(of: sender, level: senderLevel)
+        let by = sender.lowercased()
+        switch post.kind {
+        case .rolesAsked:
+            guard manages, let id = post.requestID else { return false }
+            ask = id
+            answered = []
+        case .supports:
+            guard post.features?.contains(Self.feature) == true else { return false }
+            supports.insert(by)
+            answered.insert(by)
+        case .role:
+            guard manages, let role = post.role, !deleted.contains(role.id), post.version ?? 0 == versions[role.id] ?? 0 else { return false }
+            if let index = list.firstIndex(where: { $0.id == role.id }) {
+                list[index] = role
+            } else if list.count < Self.limit {
+                list.append(role)
+            } else { return false }
+            versions[role.id, default: 0] += 1
+            return true
+        case .roleException:
+            guard manages, let room = post.room, let access = post.channelAccess,
+                  let index = list.firstIndex(where: { $0.id == post.roleID }) else { return false }
+            var role = list[index]
+            role.channelExceptions[room] = access == role.channels ? nil : access
+            guard role.isValid else { return false }
+            list[index] = role
+            versions[role.id, default: 0] += 1
+            return true
+        case .roleRemoved:
+            // Someone may have been given it a moment ago on another phone. They'd turn into a Member, with
+            // more than was ever meant, so the role stays until everyone has another.
+            guard manages, let id = post.roleID, role(id) != nil, !assigned.contains(where: {
+                $0.value == id && Self.level($0.key, in: levels) < GroupRole.manageLevel
+            }) else { return false }
+            list.removeAll { $0.id == id }
+            versions[id] = nil
+            deleted.insert(id)
+            return true
+        case .roleAssigned:
+            // Only for people below the sender: never an admin's own role, another admin's or the owner's.
+            guard manages, let target, Self.level(target, in: levels) < senderLevel, target != by else { return false }
+            if let id = post.roleID {
+                guard role(id) != nil else { return false }
+                assigned[target] = id
+                adding[target] = nil
+            } else if assigned.removeValue(forKey: target) != nil {
+                // What the role kept closed still has to open.
+                adding[target] = GroupRoleAdding(joinAs: .member, isInvitation: false, before: nil)
+            }
+            lowering.remove(target)
+            return true
+        case .memberLowered:
+            guard manages, let target, assigned[target] != nil,
+                  (GroupRole.member.rawValue..<GroupRole.manageLevel).contains(Self.level(target, in: levels)) else { return false }
+            lowering.insert(target)
+            adding[target] = nil
+            return true
+        case .rolesSettled:
+            guard manages, let settled = post.revision, settled <= revision else { return false }
+            for room in post.settled ?? [] { confirmed[room] = max(confirmed[room] ?? 0, settled) }
+        case .channelRequest:
+            guard !list.isEmpty, manages || own?.addsChannels == true, let id = post.requestID, let name = post.name,
+                  !requests.contains(where: { $0.id == id }), requests.count < 50 else { return false }
+            requests.append(GroupChannelRequest(id: id, name: name, by: by, access: manages ? post.roleAccess ?? [:] : [:]))
+        case .channelRequestDone:
+            guard let id = post.requestID, senderLevel >= GroupRole.owner.rawValue
+                || requests.contains(where: { $0.id == id && $0.by == by }) else { return false }
+            finished(request: id)
+        case .memberInvited:
+            guard let target else { return false }
+            // From an admin's phone, it means they have their role and their channels, or won't be invited.
+            if manages {
+                invited.removeAll { $0.username == target }
+                adding[target] = nil
+                return false
+            }
+            // Only a request. Naming someone who's already here changes nothing about them.
+            guard let own, own.people != .neither, !invited.contains(where: { $0.username == target }),
+                  invited.count < 100, invited.count(where: { $0.by == by }) < Self.requestsEach else { return false }
+            invited.append(GroupRoleInvite(username: target, by: by, joinAs: own.joinAs))
+        case .memberAdded:
+            guard manages, let target, let joinAs = post.joinAs, adding[target] == nil,
+                  invited.contains(where: { $0.username == target }), Self.level(target, in: levels) < senderLevel else { return false }
+            adding[target] = GroupRoleAdding(joinAs: joinAs, isInvitation: true, before: post.before)
+            // Never one that can invite in turn, and never one from an earlier time in the group.
+            if case .role(let id) = joinAs, let role = role(id), role.people == .neither { assigned[target] = id } else { assigned[target] = nil }
+            lowering.remove(target)
+            return true
+        case .memberRemoved:
+            guard let target else { return false }
+            // From an admin's phone, it means they're out of the docs too.
+            if manages { removed[target] = nil; return false }
+            guard own?.people == .inviteAndRemove, Self.level(target, in: levels) < senderLevel else { return false }
+            removed[target] = by
+            adding[target] = nil
+            invited.removeAll { $0.username == target }
+            return true
+        default:
+            return nil
+        }
+        return false
+    }
+
+    /// The group level someone gets with an invitation that was asked for.
+    func level(joiningAs join: RoleJoin) -> Int {
+        switch join {
+        case .guest: GroupRole.guest.rawValue
+        case .member: GroupRole.member.rawValue
+        case .role(let id): role(id).map { $0.people == .neither ? $0.groupLevel : GroupRole.guest.rawValue } ?? GroupRole.guest.rawValue
+        }
+    }
+
     /// After a gap, a snapshot from an admin or the owner stands in for what couldn't be read.
     mutating func take(snapshot: GroupRoles?) {
-        guard let snapshot else { return }
-        hasSnapshot = true
-        guard isIncomplete else { return }
-        let highest = highestDocDefault, known = supports
+        guard let snapshot, isIncomplete else { return }
+        let known = supports
         self = snapshot
-        hasSnapshot = true
-        highestDocDefault = highest
         supports.formUnion(known)
         isIncomplete = false
-        // What came before the gap isn't known, so neither is how high doc access once was.
-        if docCeiling != nil { docCeiling = .edit }
     }
 
     var isValid: Bool {

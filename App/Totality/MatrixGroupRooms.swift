@@ -801,6 +801,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         throw SharedRoomError.failed("Invite sent without a server event ID.")
     }
 
+    func lastMembershipEvent(of username: String, in id: String) async throws -> String? {
+        try await roomMemberState(for: MatrixTaskRooms.userID(username), in: id)?.eventId
+    }
+
     func roomMemberState(for mxid: String, in id: String) async throws -> GroupRoomMemberState? {
         let service = try await groupRooms.service()
         guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state") else {

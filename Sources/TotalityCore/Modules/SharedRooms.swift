@@ -187,6 +187,17 @@ extension SharedRoomHistory {
         history.touchedPinnedState = touchedPinnedState
         return history
     }
+
+    /// The same history with levels this device counts for less than the room says.
+    public func judged(events: [SharedRoomEvent], members: [SharedRoomMember], powerSettingsHistory: [RoomPowerSettings]) -> SharedRoomHistory {
+        var history = SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
+        history.openingCreators = openingCreators
+        history.reachedStart = reachedStart
+        history.messageTypes = messageTypes
+        history.powerSettingsHistory = powerSettingsHistory
+        history.touchedPinnedState = touchedPinnedState
+        return history
+    }
 }
 
 public enum SharedRoomError: Error, Equatable, Sendable {

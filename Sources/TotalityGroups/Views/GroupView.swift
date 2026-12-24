@@ -85,7 +85,8 @@ public struct GroupView: View {
             }
 
             if let closed = closedTab {
-                EmptyCard("Your role can’t open \(closed)", systemImage: "lock")
+                if closed.isSettled { EmptyCard("Your role can’t open \(closed.name)", systemImage: "lock") }
+                else { EmptyCard("Changing to no access to \(closed.name)", systemImage: "clock") }
             } else if model.showingForum == group.room {
                 ForumView(model: model, group: group).id(group.room)
             } else if calendarRoom == group.room {
@@ -214,10 +215,10 @@ public struct GroupView: View {
     }
 
     /// The open tab, when this person's role has no access to it.
-    private var closedTab: String? {
+    private var closedTab: (name: String, isSettled: Bool)? {
         let kind: ChannelKind? = model.showingForum == group.room ? .forum : calendarRoom == group.room ? .calendar : wikiRoom == group.room ? .wiki : nil
         guard let kind, let channel = group.channels.first(where: { $0.kind == kind }), !model.opens(channel, in: group) else { return nil }
-        return "the \(kind.rawValue)"
+        return ("the \(kind.rawValue)", model.isSettled(channel, in: group))
     }
 
     /// Which tab is open. Each is kept by room, so another group starts at its chat.
@@ -300,7 +301,10 @@ public struct GroupView: View {
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                             Spacer(minLength: Space.s2)
-                            if !model.canPost(in: channel, of: group) { tag("Read only", systemImage: "eye") }
+                            if !model.canPost(in: channel, of: group) {
+                                if model.isSettled(channel, in: group) { tag("Read only", systemImage: "eye") }
+                                else { tag("Changing to read only", systemImage: "clock") }
+                            }
                             if let count = model.unread[channel.room], count > 0 {
                                 Text(count > 99 ? "99+" : "\(count)")
                                     .font(Typeface.micro)
@@ -330,9 +334,13 @@ public struct GroupView: View {
             }
             // Everyone sees every channel's name, whether or not their role opens it (owner, 2026-12-23).
             ForEach(closed) { channel in
-                channelTag(channel.name, tag: "No access", systemImage: "lock").itemCard()
+                if model.isSettled(channel, in: group) {
+                    channelTag(channel.name, tag: "No access", systemImage: "lock").itemCard()
+                } else {
+                    channelTag(channel.name, tag: "Changing to no access", systemImage: "clock").itemCard()
+                }
             }
-            if model.canRenameChannels(in: group) {
+            if model.canAddChannels(in: group) {
                 HeaderPill("Channel", systemImage: "plus") { addingChannel = true }
                     .disabled(model.isWorking)
             }
@@ -359,6 +367,6 @@ public struct GroupView: View {
     private func channelLabel(_ channel: GroupChannel) -> String {
         let count = model.unread[channel.room] ?? 0
         return (count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)")
-            + (model.canPost(in: channel, of: group) ? "" : ", read only")
+            + (model.canPost(in: channel, of: group) ? "" : model.isSettled(channel, in: group) ? ", read only" : ", changing to read only")
     }
 }
