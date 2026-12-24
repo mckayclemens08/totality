@@ -743,6 +743,18 @@ export function guard({
 
   // Per sender, when they asked for each ring in the last hour, and in which chat.
   const rung = new Map()
+  // Each call that rang, by chat, and when. Asked for again, it rings nobody.
+  const calledIn = new Map()
+
+  /// Whether this call hasn't rung in this chat yet.
+  function isNewCall(room, call) {
+    const now = clock()
+    for (const [key, at] of calledIn) if (now - at >= HOUR) calledIn.delete(key)
+    const key = `${room} ${call}`
+    if (calledIn.has(key)) return false
+    calledIn.set(key, now)
+    return true
+  }
 
   /// Counts this ring against the caller's limits, or refuses it.
   function spendRing(sender, room) {
@@ -781,7 +793,7 @@ export function guard({
     if (other) {
       let allowed
       try { allowed = await gate(caller, [other]) } catch { throw new Refusal(503, 'M_UNKNOWN', 'Try again in a moment.') }
-      if (allowed[other] === true) ringPhones({ username: other, room, call }).catch(() => {})
+      if (allowed[other] === true && isNewCall(room, call)) ringPhones({ username: other, room, call }).catch(() => {})
     }
     jsonReply(res, 200, {})
   }

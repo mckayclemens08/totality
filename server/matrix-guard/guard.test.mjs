@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -1201,6 +1202,7 @@ describe('ringing', () => {
     '!alone:usetotality.com': ['@leo_m:usetotality.com'],
   }
   const CALL = '0b9c1f6e-5d6f-4a51-9a53-0d1f1b2c3d4e'
+  const fresh = () => ({ room_id: '!two:usetotality.com', call_id: randomUUID() })
   let matrix, door, rings, reached, allowed, now
 
   before(async () => {
@@ -1243,10 +1245,11 @@ describe('ringing', () => {
   test('rings the other person in a chat of two, and never the caller', async () => {
     await open()
     assert.equal((await ask()).status, 200)
-    assert.equal((await ask(undefined, { token: 'token-mia' })).status, 200)
+    const back = fresh()
+    assert.equal((await ask(back, { token: 'token-mia' })).status, 200)
     assert.deepEqual(rings, [
       { username: 'mia_r', room: '!two:usetotality.com', call: CALL },
-      { username: 'leo_m', room: '!two:usetotality.com', call: CALL },
+      { username: 'leo_m', room: '!two:usetotality.com', call: back.call_id },
     ])
     assert.deepEqual(reached, [], 'the homeserver never sees it')
   })
@@ -1255,7 +1258,7 @@ describe('ringing', () => {
     await open()
     const rang = await ask()
     allowed = false
-    const refused = await ask()
+    const refused = await ask(fresh())
     assert.equal(refused.status, rang.status)
     assert.equal(await refused.text(), await rang.text())
     assert.equal(rings.length, 1)
@@ -1289,24 +1292,41 @@ describe('ringing', () => {
     assert.deepEqual(rings, [])
   })
 
+  test('one call rings once in a chat, however often and by whoever it is asked for', async () => {
+    await open()
+    assert.equal((await ask()).status, 200)
+    const again = await ask({ room_id: '!two:usetotality.com', call_id: CALL.toUpperCase() })
+    assert.equal(again.status, 200)
+    assert.equal(await again.text(), '{}')
+    assert.equal((await ask(undefined, { token: 'token-mia' })).status, 200)
+    assert.equal(rings.length, 1)
+    // One the gate couldn't answer for never rang, so it may be asked for again.
+    const call = fresh()
+    allowed = 'down'
+    assert.equal((await ask(call)).status, 503)
+    allowed = true
+    assert.equal((await ask(call)).status, 200)
+    assert.equal(rings.length, 2)
+  })
+
   test('one chat can be rung only so often, refused calls counted too', async () => {
     await open()
     allowed = false
-    for (let n = 0; n < RINGS_PER_CHAT; n++) assert.equal((await ask()).status, 200)
+    for (let n = 0; n < RINGS_PER_CHAT; n++) assert.equal((await ask(fresh())).status, 200)
     allowed = true
-    assert.equal((await ask()).status, 429)
-    assert.equal((await ask(undefined, { token: 'token-mia' })).status, 200, 'the other person can still call back')
+    assert.equal((await ask(fresh())).status, 429)
+    assert.equal((await ask(fresh(), { token: 'token-mia' })).status, 200, 'the other person can still call back')
     now += 10 * 60 * 1000
-    assert.equal((await ask()).status, 200)
+    assert.equal((await ask(fresh())).status, 200)
     assert.equal(rings.length, 2)
   })
 
   test('and one account only so often in an hour, whatever the chats', async () => {
     await open()
     for (let n = 0; n < RINGS_PER_HOUR; n++) assert.equal((await ask({ room_id: `!room${n}:usetotality.com`, call_id: CALL })).status, 200)
-    assert.equal((await ask()).status, 429)
+    assert.equal((await ask(fresh())).status, 429)
     now += 60 * 60 * 1000
-    assert.equal((await ask()).status, 200)
+    assert.equal((await ask(fresh())).status, 200)
   })
 
   test('is off without the push secret', async () => {

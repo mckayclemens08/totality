@@ -595,12 +595,13 @@ describe('calls', () => {
   const secret = 'call-secret-call-secret-call-secret'
   const room = '!abc123:usetotality.com'
   const id = randomUUID()
+  const registration = randomUUID()
   const invite = { username: 'dana_whitfield', room, call: id }
 
   test('a call token is kept apart from the ordinary one, and only it rings', async () => {
     const { gate, store, sent } = await newGate({ callSecret: secret })
     await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(1), sandbox: false } })
-    assert.equal((await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false } })).status, 204)
+    assert.equal((await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })).status, 204)
     assert.deepEqual((await store.devices(DANA.id)).map((d) => d.token), [phone(1)])
     assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(2)])
     assert.equal(await store.device(phone(2)), null, 'a call token is no Matrix pushkey')
@@ -621,15 +622,15 @@ describe('calls', () => {
 
   test('the push says which room, which call and when, and nothing else', async () => {
     const { gate, sent } = await newGate({ callSecret: secret, clock: () => 1_800_000_000_500 })
-    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
     await call(gate, '/push/call', { token: secret, body: { ...invite, caller: 'mckayclemens', words: 'hello' } })
     await gate.waking
-    assert.deepEqual(JSON.parse(sent[0].body), { aps: {}, room_id: room, call_id: id, sent: 1_800_000_000 })
+    assert.deepEqual(JSON.parse(sent[0].body), { aps: {}, room_id: room, call_id: id, registration, sent: 1_800_000_000 })
   })
 
   test('only the guard can ring anyone', async () => {
     const { gate, sent } = await newGate({ callSecret: secret })
-    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
     for (const token of ['token-mckay', 'token-dana', 'wrong', null]) {
       assert.equal((await call(gate, '/push/call', { token, body: invite })).status, 401)
     }
@@ -650,21 +651,34 @@ describe('calls', () => {
 
   test('a call token belongs to one account at a time, and only its owner removes it', async () => {
     const { gate, store } = await newGate()
-    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true } })
-    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true } })
+    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true, registration } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true, registration } })
     assert.deepEqual(await store.devices(MCKAY.id, 'calls'), [])
     await call(gate, '/push/voip/remove', { body: { token: phone(2) } })
     assert.equal((await store.devices(DANA.id, 'calls')).length, 1)
     await call(gate, '/push/voip/remove', { token: 'token-dana', body: { token: phone(2) } })
     assert.deepEqual(await store.devices(DANA.id, 'calls'), [])
-    assert.equal((await call(gate, '/push/voip', { token: null, body: { token: phone(2), sandbox: true } })).status, 401)
-    assert.equal((await call(gate, '/push/voip', { body: { token: phone(2) } })).status, 400)
+    assert.equal((await call(gate, '/push/voip', { token: null, body: { token: phone(2), sandbox: true, registration } })).status, 401)
+    for (const body of [{ registration }, { sandbox: true }, { sandbox: true, registration: 'abc' }]) {
+      assert.equal((await call(gate, '/push/voip', { body: { token: phone(2), ...body } })).status, 400)
+    }
+  })
+
+  test('each phone gets back its own registration, and the newest one', async () => {
+    const { gate, sent } = await newGate({ callSecret: secret })
+    const [first, second, other] = [randomUUID(), randomUUID(), randomUUID()]
+    for (const [n, made] of [[2, first], [2, second], [3, other]]) {
+      await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(n), sandbox: false, registration: made } })
+    }
+    await call(gate, '/push/call', { token: secret, body: invite })
+    await gate.waking
+    assert.deepEqual(Object.fromEntries(sent.map((s) => [s.token, JSON.parse(s.body).registration])), { [phone(2)]: second, [phone(3)]: other })
   })
 
   test('signing out of alerts leaves the call token, and the other way round', async () => {
     const { gate, store } = await newGate()
     await call(gate, '/push/device', { body: { token: phone(1), sandbox: true } })
-    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true } })
+    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true, registration } })
     await call(gate, '/push/device/remove', { body: { token: phone(1) } })
     assert.equal(await store.accountNamed('mckayclemens'), MCKAY.id)
     await call(gate, '/push/voip/remove', { body: { token: phone(2) } })
@@ -673,8 +687,8 @@ describe('calls', () => {
 
   test('forgets a call token Apple says is gone, and keeps the rest over a restart', async () => {
     const { root, gate, store } = await newGate({ callSecret: secret, answers: { [phone(2)]: { status: 410 } } })
-    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false } })
-    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(3), sandbox: false } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(3), sandbox: false, registration } })
     await call(gate, '/push/call', { token: secret, body: invite })
     await gate.waking
     assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])

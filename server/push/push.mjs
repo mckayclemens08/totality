@@ -148,7 +148,7 @@ export class PushStore {
 
   /** Adds or refreshes a phone. A token belongs to one account at a time, so a phone that signs in to
    *  another account moves with it. */
-  async addDevice(account, token, sandbox, name = null, visible = false, kind = 'devices') {
+  async addDevice(account, token, sandbox, name = null, visible = false, kind = 'devices', registration = null) {
     await this.load()
     if (name && NAME.test(name)) {
       const hash = this.nameHash(name)
@@ -161,7 +161,7 @@ export class PushStore {
       if (kept.length !== list.length) this.setDevices(other, kept, kind)
     }
     const mine = (await this.devices(account, kind)).filter((device) => device.token !== token)
-    mine.push({ token, sandbox, seen: this.clock(), ...(visible ? { visible: true } : {}) })
+    mine.push({ token, sandbox, seen: this.clock(), ...(visible ? { visible: true } : {}), ...(registration ? { registration } : {}) })
     mine.sort((a, b) => b.seen - a.seen)
     this.setDevices(account, mine.slice(0, MAX_DEVICES), kind)
     await this.save()
@@ -277,10 +277,11 @@ export function messageAlert(roomId, eventId) {
   }))
 }
 
-/** What makes a phone ring: where the call is, its random ID and when it was made. No name and no words, so
- *  Apple learns only that this phone has a call, in a room it knows as an ID. */
-export function callPush(roomId, call, now = Date.now()) {
-  return Buffer.from(JSON.stringify({ aps: {}, room_id: roomId, call_id: call, sent: Math.floor(now / 1000) }))
+/** What makes a phone ring: where the call is, its random ID, when it was made, and the random ID the phone made
+ *  for this registration, so it can tell a push meant for whoever was signed in on it before. No name and no
+ *  words, so Apple learns only that this phone has a call, in a room it knows as an ID. */
+export function callPush(roomId, call, registration, now = Date.now()) {
+  return Buffer.from(JSON.stringify({ aps: {}, room_id: roomId, call_id: call, registration, sent: Math.floor(now / 1000) }))
 }
 
 /** Sends silent pushes over one HTTP/2 connection per Apple host. `request(host, headers, body)` returns
@@ -495,7 +496,8 @@ export class PushGate {
     if (typeof device !== 'string' || !DEVICE.test(device)) return empty(400)
     if (path === '/push/voip') {
       if (typeof request.sandbox !== 'boolean') return empty(400)
-      await this.store.addDevice(account.id, device, request.sandbox, account.name, false, 'calls')
+      if (typeof request.registration !== 'string' || !ID.test(request.registration)) return empty(400)
+      await this.store.addDevice(account.id, device, request.sandbox, account.name, false, 'calls', request.registration)
       return empty(204)
     }
     if (path === '/push/voip/remove') {
@@ -712,8 +714,8 @@ export class PushGate {
     if (account) {
       const phones = await this.store.devices(account, 'calls')
       // All at once: a phone Apple is slow to answer for mustn't hold up the others.
-      const push = callPush(room, call, this.clock())
-      this.waking = Promise.all(phones.map((phone) => this.wakeDevices([phone], false, push, true))).catch(() => 0)
+      this.waking = Promise.all(phones.map((phone) =>
+        this.wakeDevices([phone], false, callPush(room, call, phone.registration, this.clock()), true))).catch(() => 0)
     }
     return empty(204)
   }
