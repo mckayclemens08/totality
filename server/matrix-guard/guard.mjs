@@ -1271,6 +1271,10 @@ export function guard({
       if (!applicantEligibility(roomInfo, targetMxid)) {
         throw new Refusal(403, 'M_FORBIDDEN', 'This person cannot be invited to the group.')
       }
+      // A former admin keeps their level after leaving. A link only ever makes members, so it must be lowered first.
+      if (effectivePower(roomInfo.createEv, roomInfo.powerEv, targetMxid) >= ADMIN_POWER_LEVEL) {
+        throw new Refusal(403, 'M_FORBIDDEN', 'This person still has an admin level. Lower it before inviting them.')
+      }
       const inspected = await store.inspectReceipt(linkClaim.receipt)
       if (!inspected.valid) {
         throw new Refusal(403, 'M_FORBIDDEN', 'Invite receipt is invalid, expired, or already used.')
