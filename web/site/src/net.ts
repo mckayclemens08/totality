@@ -5,7 +5,7 @@ import { b64, toHex } from "./pairing/protocol";
 
 export interface Session { accessToken: string; refreshToken: string; expiresAt: number; userId: string; username: string }
 export class NetError extends Error {
-  constructor(readonly kind: "wrongPassword" | "offline" | "rateLimited" | "notChecked" | "failed") { super(kind); }
+  constructor(readonly kind: "wrongPassword" | "offline" | "rateLimited" | "notChecked" | "wrongCode" | "codeExpired" | "failed") { super(kind); }
 }
 
 const headers = (token?: string): Record<string, string> => ({
@@ -22,11 +22,15 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   }
 }
 
-function toSession(body: { access_token: string; refresh_token: string; expires_in: number; user: { id: string; email?: string } }): Session {
+/** The password was right, and the account has two-factor on. Nothing here opens until a code turns it into a Session. */
+export interface HalfSession { waiting: Session; factors: string[] }
+interface SignedIn { access_token: string; refresh_token: string; expires_in: number; user: { id: string; email?: string; factors?: { id: string; status: string }[] } }
+
+function toSession(body: SignedIn): Session {
   return { accessToken: body.access_token, refreshToken: body.refresh_token, expiresAt: Date.now() + body.expires_in * 1000, userId: body.user.id.toLowerCase(), username: (body.user.email ?? "").replace(config.domain, "") };
 }
 
-export async function signIn(username: string, password: string, check?: string): Promise<Session> {
+export async function signIn(username: string, password: string, check?: string): Promise<Session | HalfSession> {
   const res = await call("/auth/v1/token?grant_type=password", {
     method: "POST", headers: headers(), body: JSON.stringify({ email: username.trim().toLowerCase() + config.domain, password, ...(check ? { gotrue_meta_security: { captcha_token: check } } : {}) }),
   });
@@ -37,7 +41,39 @@ export async function signIn(username: string, password: string, check?: string)
   }
   if (res.status === 400 || res.status === 401) throw new NetError("wrongPassword");
   if (!res.ok) throw new NetError("failed");
-  return toSession(await res.json());
+  const body = (await res.json()) as SignedIn;
+  // Only an authenticator that has given a first code counts.
+  const factors = (body.user.factors ?? []).filter((f) => f.status === "verified").map((f) => f.id);
+  return factors.length ? { waiting: toSession(body), factors } : toSession(body);
+}
+
+/** The second step. The code goes only into this request, and the answer is a new session that has passed it. */
+export async function verifyCode(half: HalfSession, code: string): Promise<Session> {
+  let refused = new NetError("failed");
+  for (const factor of half.factors) {
+    const path = `/auth/v1/factors/${encodeURIComponent(factor)}`;
+    try {
+      const asked = await factorCall(`${path}/challenge`, half.waiting.accessToken, {});
+      const { id } = (await asked.json()) as { id?: unknown };
+      if (typeof id !== "string") throw new NetError("failed");
+      return toSession(await (await factorCall(`${path}/verify`, half.waiting.accessToken, { challenge_id: id, code })).json());
+    } catch (e) {
+      // There are two authenticators for a moment while moving to another app, so a wrong code is tried on both.
+      if (!(e instanceof NetError) || e.kind !== "wrongCode") throw e;
+      refused = e;
+    }
+  }
+  throw refused;
+}
+
+async function factorCall(path: string, token: string, body: Record<string, string>): Promise<Response> {
+  const res = await call(path, { method: "POST", headers: headers(token), body: JSON.stringify(body) });
+  if (res.ok) return res;
+  const reason = await res.json().then((b: { error_code?: unknown }) => b.error_code, () => undefined);
+  if (reason === "mfa_verification_failed") throw new NetError("wrongCode");
+  if (reason === "mfa_challenge_expired" || reason === "mfa_ip_address_mismatch") throw new NetError("codeExpired");
+  if (res.status === 429 || reason === "mfa_verification_rejected") throw new NetError("rateLimited");
+  throw new NetError(res.status === 401 || res.status === 403 ? "wrongPassword" : "failed");
 }
 
 export async function refresh(refreshToken: string): Promise<Session> {

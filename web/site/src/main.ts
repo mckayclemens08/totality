@@ -85,14 +85,53 @@ function signInScreen(message = ""): Node {
     go.disabled = true; status.textContent = "Signing in…";
     try {
       const check = await botCheck(form, "account");
-      session = await net.signIn(user.value, pass.value, check);
-            pass.value = "";
+      const signed = await net.signIn(user.value, pass.value, check);
+      pass.value = "";
+      if ("waiting" in signed) { show(codeScreen(signed)); return; }
+      session = signed;
       startPairing();
     } catch (err) {
       pass.value = "";
       const kind = err instanceof net.NetError ? err.kind : "failed";
       status.textContent = kind === "wrongPassword" ? "That username and password don't match." : kind === "offline" ? "Couldn't reach Totality. Check your connection." : kind === "rateLimited" ? "Too many tries. Wait a minute and try again." : kind === "notChecked" ? "Couldn’t check that you’re a person. Try again." : "Couldn't sign in. Try again.";
       go.disabled = false;
+    }
+  });
+  return h("main", { class: "stage" }, intro(), form);
+}
+
+/** After the password, for an account with two-factor on. `session` stays empty until the code is right. */
+function codeScreen(half: net.HalfSession): Node {
+  let misses = 0;
+  const status = h("p", { class: "status", role: "status", "aria-live": "polite" });
+  const code = h("input", { name: "code", type: "text", inputmode: "numeric", autocomplete: "one-time-code", autocapitalize: "none", spellcheck: "false", required: true });
+  const go = h("button", { type: "submit" }, "Sign in");
+  const back = h("button", { type: "button", class: "quiet", onclick: () => { void net.signOut(half.waiting.accessToken); show(signInScreen()); } }, "Back");
+  const form = h("form", { class: "card" },
+    h("h2", {}, "Enter code"), h("p", { class: "lede small" }, "Open Passwords, or the app that makes your codes."),
+    h("label", {}, "6-digit code", code), go, status,
+    h("p", { class: "fineprint" }, "Lost your codes? Sign in to Totality on your iPhone with your recovery key. Never type your recovery key into a website."), back);
+  code.addEventListener("input", () => { if (/^\d{6}$/.test(code.value.replace(/\s/g, ""))) form.requestSubmit(); });
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const typed = code.value.replace(/\s/g, "");
+    if (go.disabled) return;
+    if (!/^\d{6}$/.test(typed)) { status.textContent = "Enter the 6 digits."; return; }
+    go.disabled = true; back.disabled = true; status.textContent = "Signing in…";
+    try {
+      const passed = await net.verifyCode(half, typed);
+      code.value = "";
+      session = passed;
+      startPairing();
+    } catch (err) {
+      code.value = "";
+      const kind = err instanceof net.NetError ? err.kind : "failed";
+      if (kind === "wrongPassword") { show(signInScreen("That took too long. Please sign in again.")); return; }
+      if (kind === "wrongCode") misses++;
+      status.textContent = kind === "wrongCode" ? (misses > 1 ? "That code didn’t match. Check that the clock on the device making your codes is set automatically." : "That code didn’t match. Try the newest one.")
+        : kind === "codeExpired" ? "That took too long. Enter the newest code." : kind === "offline" ? "Couldn't reach Totality. Check your connection."
+        : kind === "rateLimited" ? "Too many tries. Wait a minute and try again." : "Couldn't sign in. Try again.";
+      go.disabled = false; back.disabled = false; code.focus();
     }
   });
   return h("main", { class: "stage" }, intro(), form);
