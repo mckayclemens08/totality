@@ -76,7 +76,7 @@ enum AccountSetup {
         #if canImport(MatrixRustSDK)
         var connector: MessagesConnector?
         if let pass = matrixPass {
-            connector = { account in try await MatrixMessagesService.connect(account: account, pass: pass) }
+            connector = { account in try await MatrixMessagesService.open(account: account, pass: pass) }
         }
         let recovery: @Sendable (String) async -> String? = { account in
             let secret = await MainActor.run { AccountSetup.messagesRecovery }

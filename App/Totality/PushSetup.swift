@@ -40,6 +40,9 @@ final class PushSetup {
     func start() {
         guard AccountSetup.searchToken != nil else { return }
         UIApplication.shared.registerForRemoteNotifications()
+        #if canImport(MatrixRustSDK) && canImport(WebRTC)
+        CallRinger.shared.start()
+        #endif
         if let device = Self.device { Task { await refreshDevice(device) } }
     }
 
@@ -77,9 +80,15 @@ final class PushSetup {
         SharedContainer.showsVisibleAlerts = false
         SharedContainer.matrixPusherActive = false
         UIApplication.shared.unregisterForRemoteNotifications()
-        guard let device = Self.device else { return }
-        Self.device = nil
         var jobs: [@MainActor () async -> Void] = []
+        #if canImport(MatrixRustSDK) && canImport(WebRTC)
+        jobs.append { await CallRinger.shared.signedOut() }
+        #endif
+        guard let device = Self.device else {
+            await FirstContent.wait(for: jobs, cap: .seconds(5))
+            return
+        }
+        Self.device = nil
         if let token = AccountSetup.searchToken {
             jobs.append { try? await PushClient(token: token).remove(device: device) }
         }
@@ -131,6 +140,10 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
     ) -> Bool {
         SystemTaskReminders.shared.start()
         NotificationHub.shared.start()
+        #if canImport(MatrixRustSDK) && canImport(WebRTC)
+        // Before launch finishes, since a call may be what started Totality.
+        CallRinger.shared.launch()
+        #endif
         return true
     }
 

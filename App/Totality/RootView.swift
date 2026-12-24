@@ -129,7 +129,7 @@ struct RootView: View {
     @State private var newTaskRequest: NewTaskRequest?
     @State private var messages: MessagesModel
     #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-    @State private var voiceCalls = VoiceCalls()
+    @State private var voiceCalls = VoiceCalls.shared
 
     private var voiceChats: [ChatSummary] {
         messages.chats.filter(\.canLinkCalendarCall)
@@ -523,8 +523,15 @@ struct RootView: View {
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
         .environment(\.chatGroupInvites, chatGroupInvites)
-        .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
-            await voiceCalls.watch(voiceService, chats: voiceChats)
+        .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), chats: Dictionary(voiceChats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }), blocked: messages.blockedPeople)) {
+            await voiceCalls.watch(voiceService, chats: voiceChats, blocked: messages.blockedPeople)
+        }
+        .environment(\.chatCalls, Dictionary(grouping: contacts?.calls ?? [], by: \.room).mapValues { $0.compactMap(\.chatRow) })
+        // A call tapped in the Phone app's Recents.
+        .onContinueUserActivity("INStartCallIntent") { activity in
+            guard let handle = CallRinger.handle(in: activity),
+                  let chat = voiceChats.first(where: { $0.otherPerson.map(MessagesUsername.display) == handle }) else { return }
+            dialVoiceChat(chat.id)
         }
         // People keeps each finished call and calls back through the same chat.
         .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
@@ -2457,7 +2464,7 @@ struct RootView: View {
                 await stopClock()
                 await previousGroups?.closeCalendar()
                 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-                await voiceCalls.watch(nil, chats: [])
+                await voiceCalls.watch(nil, chats: [], leaving: true)
                 #endif
                 await messages.checkAccount()
                 // The last account's reminders stop ringing here. They come back when it signs in again.
@@ -3514,7 +3521,9 @@ private struct NewTaskRequest: Identifiable {
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
 private struct VoiceWatchKey: Equatable {
     let service: ObjectIdentifier?
-    let rooms: Set<String>
+    /// Names too, since a call says who it's from before Messages has opened.
+    let chats: [String: String]
+    let blocked: [String]
 }
 
 private struct PeopleCallsKey: Equatable {
