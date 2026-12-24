@@ -8,13 +8,17 @@ All of it is encrypted posts in the group's own room (`GroupPost`), replayed on 
 
 | Post | Says | Counts from |
 |---|---|---|
-| `role`, `roleRemoved` | what a role allows; it's gone | owner, admins |
+| `role`, `roleRemoved` | what a role allows; it's gone | owner, admins. An edit names the version it was made from, and an older one counts for nothing. A deleted role's ID never comes back |
+| `roleException` | one role's access to one channel | owner, admins |
 | `roleAssigned` | who has it, or nobody | owner, admins, and only about people below them, so never themselves |
-| `supports` | this person's phone understands roles | anyone, about themselves |
+| `memberLowered` | someone is on their way from a custom role to Guest | owner, admins |
+| `rolesAsked`, `supports` | an admin opened the roles page and asks which phones understand roles; this one does | owner, admins; anyone, about themselves |
+| `rolesSettled` | rooms found just as the roles say, and as of which revision | owner, admins |
 | `channelRequest`, `channelRequestDone` | a channel for the owner's phone to make | admins, roles that add channels; done: the owner or who asked |
-| `memberInvited`, `memberRemoved` | someone with a role invited or removed a person | roles that may; from an admin it means "finished" |
+| `memberInvited`, `memberRemoved` | someone with a role asks for a person to be invited, or removed one | roles that may; from an admin it means "finished" |
+| `memberAdded` | an admin's phone is about to send that invitation, with the role it gives | owner, admins |
 
-A role holds: all channels (No access, Read, Post) and the ones that differ; all docs (No access, View, Comment, Edit) and the ones that differ; people (neither, invite, invite and remove); what invited people join as (never Admin, never a role that can invite); and adding and renaming channels. `roleRemoved` counts for nothing while someone still has the role. A role ends when the server's level for that person becomes Admin or Guest. Group snapshots carry all of it for people who join later. A phone that can't read all of it changes nothing.
+A role holds: all channels (No access, Read, Post) and the ones that differ; docs that follow group access (No access, View, Comment, Edit) and the ones that differ; people (neither, invite, invite and remove); what invited people join as (never Admin, never a role that can invite); and adding and renaming channels. `roleRemoved` counts for nothing while someone still has the role. A role ends when the server's level for that person becomes Admin or Guest. Group snapshots carry all of it for people who join later. A phone that can't read all of it changes nothing.
 
 A doc with its own access list keeps custom roles under `customRoles` in that list. A role that isn't there has no access, whatever its default.
 
@@ -22,11 +26,11 @@ A doc with its own access list keeps custom roles under `customRoles` in that li
 
 | Where | Level |
 |---|---|
-| Group room | 50; 55 with invite; 60 with invite and remove. The room's invite and kick levels drop to 55 and 60 only while a role needs them |
+| Group room | 50, or 60 with invite and remove. The room's kick level drops to 60 only while a role needs it. Its invite level is always 75 |
 | Channel, forum, calendar, wiki | No access: not in the room. Read: 0. Post: 50, or 60 with remove. `events_default` is 10 (a Guest's level) while the group has custom roles, so readers can't post |
 | Doc | not in the room, 0, 25 or 50 |
 
-`events_default` stays far under 50, where Messages and the server's guard take a room for a broadcast channel. An app from before roles reads 55 and 60 as Member.
+`events_default` stays far under 50, where Messages and the server's guard take a room for a broadcast channel. An app from before roles reads 60 as Member.
 
 ## What enforces each permission
 
@@ -35,22 +39,43 @@ A doc with its own access list keeps custom roles under `customRoles` in that li
 | Opening a channel or doc | Server (membership) |
 | Read only in a channel | Server (`events_default`) |
 | View, comment, edit in a doc | Server stops a viewer posting; comment or edit is checked by every phone's replay, as before |
-| Inviting, removing | Server (the room's invite and kick levels). A remover could take someone out of a single channel with another Matrix app |
+| Inviting | Server: only admins and the owner can. A role's invitation is a request that an admin's phone carries out |
+| Removing | Server (the room's kick level). A remover could take someone out of a single channel with another Matrix app |
 | Adding and renaming channels | App only: phones accept the posts from that role. Only the owner's phone makes a room |
-| What invited people join as | App only: an invitation from a role gives no level. An admin's phone gives the role and channels |
+| What invited people join as | App only: the admin's phone that invites them gives the role and channels |
 | Channel names | Visible to everyone in the group |
 
-A room remembers the level of someone who left, and an invitation from a role can't reset it. Before a role may invite, those levels are set to 0. If one of them was an admin's, only the owner's phone can, and inviting waits for it.
+## Inviting
+
+A room remembers the level of someone who left, so an admin who left would come back as one if anybody else could invite them. The request waits ("Waiting for an admin") for an admin's phone, which:
+
+1. drops it if the person is already here, or the one who asked no longer may;
+2. posts `memberAdded` with the person's last membership event;
+3. sets their level to exactly what the role gives, then invites them. If their old level was an Admin's, only the owner's phone can.
+
+If the phone stops after 2, the next one compares the membership event. The same one means the invitation never went, so it's sent. Another means it was used: they joined and left, or said no, and it's never sent again. Naming someone who's already in the group does nothing. One role can have 20 requests waiting.
 
 ## Changing the rooms
 
-The post goes out first, then `GroupsModel.settle` compares every room with the posts and changes what differs: people out first, then one power-level event per room, then invitations. It reads each room again and says what's left on the Roles page. Nothing depends on remembering steps, so any admin's phone finishes what another started; the check runs after each load (`settlesRoles`).
+The post goes out first, then `GroupsModel.settle` compares every room with the posts and changes what differs: people out first, then one power-level event per room, then invitations. It reads each room again and says what's left on the Roles page. Any admin's phone finishes what another started; the check runs after each load (`settlesRoles`).
 
-Doc rooms let only their creator, the owner, change levels. An admin's phone can take someone out of a doc but not lower, raise or add them, so the page says it waits for the owner's phone. Until then a doc accepts an old level no higher than the group once gave (`docCeiling`) instead of treating it as tampering. An admin's level held by anyone else still voids the doc.
+- Every room the group lists is accounted for. One this phone can't open counts only once another phone's `rolesSettled` covers it, and until then the page says it's waiting.
+- Before anyone gets more than they have, and at the end, the group is read again. If its revision, people, channels or docs changed, the check starts over, up to three times.
+- Changing the encryption key after a removal, and sending someone new the binding and a copy, leave nothing in the room to compare. They're written down on the phone first (`owedRoleSteps`) and crossed off when they go through. A room with one owed isn't confirmed.
+- Someone going from a custom role to Guest keeps the role until they're out of every room; the server's new level is what ends it.
+- "Read only" and "No access" show only once a `rolesSettled` covers the change. Before that it says "Changing to…".
+
+## Docs
+
+Doc rooms let only their creator, the owner, change levels. An admin's phone can take someone out of a doc but not lower, raise or add them, so the page says it waits for the owner's phone.
+
+Until then the room still has the person's old level. `GroupRoles.earlier` keeps what that person could do in docs before each change, and when it ended. A level counts as a leftover only if this same person really had it in this doc, and even then every phone holds them to what they may do now: what they post after the change is refused, by the server's dates. Any other level that's too high voids the doc, as in a group without roles. A doc with its own list still needs its list to be readable.
 
 ## Rollout check
 
-Roles can be made or changed only once the owner and every admin, invited ones included, have posted `supports`. While a group has roles, nobody becomes an admin until they have. It counts people, not devices: someone who updated one phone and still uses an older one on another isn't caught. Members and Guests on older versions keep working, see "Member" for custom roles, and may see a doc as changed outside Totality when a role gives more in docs than Members get.
+A group where nobody has opened the roles page sends and does nothing new. When the owner or an admin opens it and someone who manages the group hasn't said their phone understands roles, their phone asks once per launch; the owner's and admins' phones answer, and the owner's posts a snapshot for admins who joined later. Roles can be made or changed only once all of them, invited ones included, have answered. Once the group has a role, everyone's phone says so once, and nobody becomes an admin until theirs has. Channel requests exist only in a group with roles.
+
+It counts people, not devices: someone who updated one phone and still uses an older one on another isn't caught. Members and Guests on older versions keep working, see "Member" for custom roles, and may see a doc as changed outside Totality when a role gives more in docs than Members get, or while a lowered role waits for the owner's phone.
 
 ## Limits
 
