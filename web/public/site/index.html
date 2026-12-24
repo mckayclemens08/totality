@@ -4,172 +4,219 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="Totality puts mail, calendar, tasks, books, messages, photos and search in one iPhone app, encrypted on your iPhone before any of it is uploaded.">
+<meta name="description" content="Messages, mail, calendar, books, photos, music, health and the people you share them with, in one iPhone app. What's private is encrypted on your iPhone before it's uploaded.">
 <meta name="referrer" content="no-referrer">
 <title>Totality</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/GeistSerif-Regular.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="preload" href="/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/styles.css">
 <script src="/main.js" defer></script>
 </head>
 <body>
 <svg class="sprite" aria-hidden="true"><defs>
-<symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m4 7 8 6 8-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-<symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3.5 10h17M8 3v4M16 3v4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
-<symbol id="i-task" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m8.5 12.2 2.4 2.4 4.8-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-<symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4H11v16H5.5A1.5 1.5 0 0 1 4 18.5zM20 5.5A1.5 1.5 0 0 0 18.5 4H13v16h5.5a1.5 1.5 0 0 0 1.5-1.5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
-<symbol id="i-msg" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
-<symbol id="i-photo" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.8" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m4 18 5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
-<symbol id="i-web" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m16 16 4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-back" viewBox="0 0 24 24"><path d="m14.5 5.5-6.5 6.5 6.5 6.5"/></symbol>
+<symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5h4"/></symbol>
+<symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11 12 4l8 7v8.5h-5.5V14h-5v5.5H4z"/></symbol>
+<symbol id="i-find" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></symbol>
+<symbol id="i-ask" viewBox="0 0 24 24"><path d="M13 4c.6 5 2.5 7 7 7.5-4.5.5-6.4 2.5-7 7.5-.6-5-2.5-7-7-7.5 4.5-.5 6.4-2.5 7-7.5zM5 3v4M3 5h4"/></symbol>
+<symbol id="i-me" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c.5-4.5 3.5-6.5 7.5-6.5s7 2 7.5 6.5z"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="i-call" viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4c0 1-1 1.5-2 1.5C10.5 20 4 13.5 3.5 6c0-1 .5-2 1.5-2z"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+<symbol id="i-more" viewBox="0 0 24 24"><path d="M5.5 12h.01M12 12h.01M18.5 12h.01"/></symbol>
 </defs></svg>
 
 <header class="nav gut">
-  <a class="mark" href="#top"><i class="soft"></i>Totality</a>
-  <a class="btn btn-s" href="https://app.usetotality.com">Open the web app</a>
+  <a class="mark glass" href="#top"><i></i>Totality</a>
+  <a class="btn glass" href="https://app.usetotality.com">Open the web app</a>
 </header>
 
 <main id="top">
-  <section class="hero gut" id="hero">
-    <h1 class="sr">Totality</h1>
-    <div class="word" id="word" aria-hidden="true">Totality</div>
-    <div class="orbs" aria-hidden="true">
-      <div class="orb o1" data-d=".9"><div class="raised"><svg><use href="#i-mail"/></svg></div></div>
-      <div class="orb o2" data-d=".45"><div class="raised"><svg><use href="#i-cal"/></svg></div></div>
-      <div class="orb o3" data-d="1.2"><div class="raised"><svg><use href="#i-task"/></svg></div></div>
-      <div class="orb o4" data-d=".7"><div class="raised"><svg><use href="#i-book"/></svg></div></div>
-      <div class="orb o5" data-d="1.05"><div class="raised"><svg><use href="#i-msg"/></svg></div></div>
-      <div class="orb o6" data-d=".35"><div class="raised"><svg><use href="#i-photo"/></svg></div></div>
-      <div class="orb o7" data-d=".6"><div class="raised"><svg><use href="#i-web"/></svg></div></div>
+  <section class="hero" id="hero" aria-labelledby="hero-h">
+    <div class="sun" id="hsun" aria-hidden="true"></div>
+    <h1 class="word serif" id="hero-h"><span id="word">Totality</span></h1>
+    <div class="drift" aria-hidden="true">
+      <div class="glass bit b1" data-d=".55"><b>Ava</b><span>Trailhead at nine?</span></div>
+      <div class="glass bit b2" data-d="1.15"><b class="big">8.4</b><span>miles</span></div>
+      <div class="glass bit b3" data-d=".8"><b class="serif big">12</b><span>Friday</span></div>
+      <div class="glass bit b4" data-d="1.4"><b>Harbor Lights</b><span>Now playing</span><i class="track"></i></div>
     </div>
-    <div class="hero-copy" id="hcopy">
-      <p>Mail, calendar, tasks, books, messages, photos and search in one app. Encrypted on your iPhone before any of it is uploaded.</p>
-      <div class="row">
-        <span class="btn btn-a" id="get">Coming soon to iPhone</span>
-        <a class="btn btn-s" href="#seal">See how</a>
+    <div class="hphone" id="hphone" aria-hidden="true"><div class="phone" id="hphone-in"><div class="scr"><div class="ui home">
+      <div class="st"><span>9:41</span><i></i></div>
+      <div class="r top"><span class="pill g">Friday, June 12</span><span class="rd g"><svg><use href="#i-bell"/></svg></span></div>
+      <div class="r tabs"><span class="pill on">Home</span><span class="pill g">Trail Crew</span><span class="pill g">+</span></div>
+      <p class="hi serif">Good<br>morning</p>
+      <div class="tiles">
+        <div class="g t wide"><small>READER</small><div class="read"><i class="cover"></i><div><b>The Lighthouse Keeper</b><span>Chapter six</span><i class="bar"><i class="w42"></i></i></div></div></div>
+        <div class="g t"><small>CALENDAR</small><p class="n serif">12</p><b class="end">Dinner with Ava</b><span>7:30 PM</span></div>
+        <div class="g t"><small>TASKS</small><div class="ring"><em class="serif">2/3</em></div><span class="mid">Next: Pack the stove</span></div>
+        <div class="g t"><small>MESSAGES</small><i class="face">AV</i><b class="end">Ava</b><span>Trailhead at nine?</span></div>
+        <div class="g t"><small>HIKING</small><p class="n thin">8.4</p><b class="end">Ridge loop</b><span>Tomorrow, 9:00 AM</span></div>
       </div>
-    </div>
-    <div class="phone-wrap" id="hphone" aria-hidden="true">
-      <div class="phone raised" id="hphone-in">
-        <div class="screen">
-          <div class="mini soft span2"><b>Mail</b><span>Jonah: Cabin's booked for the 12th</span><span>Dr. Okafor: Thursday, 2:30</span></div>
-          <div class="mini soft"><b>Today</b><span>8:15 Dentist</span><span>19:30 Ava</span></div>
-          <div class="mini soft"><b>Tasks</b><span>1 of 3 done</span></div>
-          <div class="mini soft"><b>Reading</b><span>The Lighthouse Keeper</span><span>42%</span></div>
-          <div class="mini soft"><b>Ava</b><span>Dinner Friday?</span></div>
-          <div class="mini soft"><b>Photos</b><span>Sunday, 8 new</span></div>
-          <div class="mini soft"><b>Search</b><span>sourdough ratio</span></div>
-        </div>
-      </div>
+      <div class="dock g"><i class="on"><svg><use href="#i-home"/></svg></i><i><svg><use href="#i-find"/></svg></i><i><svg><use href="#i-ask"/></svg></i><i><svg><use href="#i-me"/></svg></i></div>
+    </div></div></div></div>
+    <div class="hero-copy gut" id="hcopy">
+      <p>Everything you open your phone for, in one app. What's private is encrypted on your iPhone before it's uploaded.</p>
+      <span class="btn solid" id="get">Coming soon to iPhone</span>
     </div>
   </section>
 
   <section class="scene" id="seal" aria-labelledby="seal-h">
     <div class="pin gut">
-      <p class="seal-cap top" id="cap1">You write it.</p>
-      <p class="sentence" id="sentence" aria-label="Dinner with Ava, Friday at 7:30. As you scroll, it turns into ciphertext.">Dinner with Ava, Friday at 7:30.</p>
-      <div class="seal-cap bot" id="cap2">
-        <h2 id="seal-h">We store this. We can't read it.</h2>
-        <small>Your iPhone seals every note, event, task, photo and file with a key Totality never sees. Filenames and captions too.</small>
+      <p class="cap top serif" id="cap1">You write it.</p>
+      <p class="sentence" id="sentence" role="text" aria-label="Dinner with Ava, Friday at 7:30. As you scroll, it turns into ciphertext.">Dinner with Ava, Friday at 7:30.</p>
+      <div class="cap bot" id="cap2">
+        <h2 class="serif" id="seal-h">We store this. We can't read it.</h2>
+        <p>Your iPhone seals your notes, events, tasks, photos and files with a key Totality never sees. Filenames and captions too.</p>
       </div>
     </div>
   </section>
 
-  <section class="scene" id="apps" aria-labelledby="apps-h">
+  <section class="scene" id="fly" aria-label="What's inside">
+    <div class="pin"><div class="world">
+      <article class="stop" data-side="1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r head"><span class="rd g"><svg><use href="#i-back"/></svg></span><span class="who"><i class="face">AV</i>Ava</span><span class="rd g"><svg><use href="#i-call"/></svg></span></div>
+          <span class="tag"><svg><use href="#i-lock"/></svg>END-TO-END ENCRYPTED</span>
+          <p class="when">Today 9:12 AM</p>
+          <span class="bub g">Trailhead at nine tomorrow?</span><span class="bub me">Nine's good. I'll bring the stove.</span>
+          <div class="g mapcard"><svg viewBox="0 0 220 120" preserveAspectRatio="xMidYMid slice"><path class="topo" d="M-5 90C40 40 80 100 120 60S200 20 230 50M-5 70C40 20 80 80 120 40S200 0 230 30M-5 110C40 60 80 120 120 80S200 40 230 70"/><path class="way" d="M20 96C50 60 86 92 112 62S168 34 200 44"/></svg><b>Ridge loop</b><span>8.4 mi · 2,130 ft</span></div>
+          <span class="bub g">That last climb. Bring snacks.</span>
+          <div class="r field"><span class="rd g"><svg><use href="#i-plus"/></svg></span><span class="pill g in">Message</span></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Messages</h2><p>End-to-end encrypted.</p></div>
+      </article>
+      <article class="stop" data-side="-1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r head"><span class="rd g"><svg><use href="#i-back"/></svg></span><em class="serif ttl">Calendar</em><span class="rd g"><svg><use href="#i-plus"/></svg></span></div>
+          <div class="g t month"><small>JUNE 2026</small><div class="days" id="days"></div></div>
+          <div class="g t ev"><small>TODAY</small><div class="e"><i></i><div><b>Pick up the permit</b><span>12:15 PM · Ranger station</span></div></div><div class="e"><i></i><div><b>Dinner with Ava</b><span>7:30 PM</span></div></div></div>
+          <div class="g t ev"><small>TOMORROW</small><div class="e"><i></i><div><b>Ridge loop</b><span>9:00 AM · Trail Crew</span></div></div></div>
+          <div class="g t ev"><small>MONDAY</small><div class="e"><i></i><div><b>Dentist</b><span>8:30 AM</span></div></div><div class="e"><i></i><div><b>Call with Priya</b><span>4:00 PM</span></div></div></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Calendar</h2><p>Yours, your group's and Google's, on one page.</p></div>
+      </article>
+      <article class="stop" data-side="1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r head"><span class="rd g"><svg><use href="#i-back"/></svg></span><em class="serif ttl">Library</em><span class="rd g"><svg><use href="#i-find"/></svg></span></div>
+          <div class="r tabs"><span class="pill on">All</span><span class="pill g">Books</span><span class="pill g">Docs</span><span class="pill g">Articles</span></div>
+          <small class="lbl">ON YOUR SHELF</small>
+          <div class="shelf"><i class="cover"></i><i class="cover c2"></i><i class="cover c3"></i></div>
+          <small class="lbl">FILES</small>
+          <div class="g t files"><div class="f"><i class="cover c2"></i><div><b>Packing notes</b><span>Note · Yesterday</span></div></div><div class="f"><i class="cover c3"></i><div><b>Camp permit.pdf</b><span>Google Drive</span></div></div><div class="f"><i class="cover"></i><div><b>Field guide to lichens</b><span>Book · 118 pages left</span></div></div></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Reader</h2><p>Books, notes and Google Drive on one shelf.</p></div>
+      </article>
+      <article class="stop" data-side="-1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r head"><span class="rd g"><svg><use href="#i-back"/></svg></span><em class="serif ttl">Health</em><span class="rd g"><svg><use href="#i-more"/></svg></span></div>
+          <div class="r tabs"><span class="pill on">Today</span><span class="pill g">Food</span><span class="pill g">Training</span></div>
+          <div class="g t eat"><small>EATEN TODAY</small><p class="n thin">512</p><span>of 2,000 kcal</span><div class="macs"><div><span>Protein</span><b>38 g</b><i class="bar"><i class="w32"></i></i></div><div><span>Carbs</span><b>54 g</b><i class="bar"><i class="w23"></i></i></div><div><span>Fat</span><b>16 g</b><i class="bar"><i class="w25"></i></i></div></div></div>
+          <div class="tiles"><div class="g t"><small>SLEEP</small><p class="n thin">7:42</p><span class="end">11:06 to 6:48</span></div><div class="g t"><small>STEPS</small><p class="n thin">2,140</p><span class="end">so far today</span></div></div>
+          <div class="g t ev"><small>LAST WORKOUT</small><b>Lower body</b><span>Yesterday · 46 min · 9,200 lb lifted</span></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Health</h2><p>Food, training and sleep in one place.</p></div>
+      </article>
+      <article class="stop" data-side="1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r head"><span class="rd g"><svg><use href="#i-back"/></svg></span><em class="serif ttl">Ridge loop</em><span class="rd g"><svg><use href="#i-more"/></svg></span></div>
+          <div class="g t trail"><svg viewBox="0 0 300 330" preserveAspectRatio="xMidYMid slice"><g class="topo"><path d="M-10 250C60 170 90 290 160 210S250 150 320 190"/><path d="M-10 220C60 140 90 260 160 180S250 120 320 160"/><path d="M-10 190C60 110 90 230 160 150S250 90 320 130"/><path d="M-10 160C60 80 90 200 160 120S250 60 320 100"/><path d="M-10 130C60 50 90 170 160 90S250 30 320 70"/><path d="M-10 280C60 200 90 320 160 240S250 180 320 220"/><path d="M120 150c10-30 60-36 74-8s-20 54-46 46-34-18-28-38zM136 152c8-16 36-18 42-2s-12 28-26 24-20-10-16-22z"/></g><path class="way" id="way" pathLength="1" d="M42 286C60 240 34 206 74 182S128 196 142 158 176 96 214 110 262 172 236 210 172 224 150 262 90 306 42 286z"/><circle class="here" cx="42" cy="286" r="7"/></svg></div>
+          <div class="tiles"><div class="g t"><small>DISTANCE</small><p class="n thin">8.4 mi</p></div><div class="g t"><small>CLIMB</small><p class="n thin">2,130 ft</p></div></div>
+          <div class="btnrow"><span class="pill on">Start hike</span></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Hiking</h2><p>Trails before you go, and the climb after.</p></div>
+      </article>
+      <article class="stop" data-side="-1">
+        <div class="phone" aria-hidden="true"><div class="scr"><div class="ui">
+          <div class="st"><span>9:41</span><i></i></div>
+          <div class="r tabs sp"><span class="pill g">Home</span><span class="pill on">Trail Crew</span><span class="pill g">+</span></div>
+          <p class="hi serif sm">Trail Crew</p><span class="sub">6 members</span>
+          <div class="r secs"><b>Chat</b><span>Forum</span><span>Calendar</span><span>Wiki</span><span>Docs</span></div>
+          <div class="g row1"><em>#</em>general<i>3</i></div><div class="g row1"><em>#</em>gear</div><div class="g row1"><em>#</em>photos</div>
+          <div class="g t ev"><small>NEXT HIKE</small><b>Ridge loop</b><span>Saturday, 9:00 AM · 5 going</span></div>
+          <div class="g t ev"><small>PINNED DOC</small><b>Packing list</b><span>Edited by Jonah today</span></div>
+        </div></div></div>
+        <div class="say"><h2 class="serif">Groups</h2><p>A chat, a calendar, a wiki and docs for the people you do things with.</p></div>
+      </article>
+    </div></div>
+  </section>
+
+  <section id="rest" aria-labelledby="rest-h">
+    <h2 class="sr" id="rest-h">Also inside: Mail, Tasks, Photos, Music, Social, Clock, Weather, News, People, Calls and Web.</h2>
+    <div class="line serif" data-x="-1" aria-hidden="true">Mail Tasks Photos Music Mail Tasks</div>
+    <div class="line serif dim" data-x="1" aria-hidden="true">Social Clock Weather News Social</div>
+    <div class="line serif" data-x="-.7" aria-hidden="true">People Calls Web People Calls Web</div>
+  </section>
+
+  <section class="scene" id="once" aria-labelledby="once-h">
     <div class="pin gut">
-      <h2 class="apps-h" id="apps-h">Seven apps on one home screen.</h2>
-      <div class="cards">
-        <article class="card raised span2"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-mail"/></svg>Mail</h3>
-          <p>Your own address at usetotality.com, with Gmail and iCloud beside it.</p>
-          <div class="live"><div class="mrow"><b>Jonah Reyes</b><span>Cabin's booked for the 12th. Can you bring the cooler?</span></div><div class="mrow"><b>Dr. Okafor</b><span>Thursday is confirmed for 2:30</span></div></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-cal"/></svg>Calendar</h3>
-          <p>Day, week and month, Google Calendar alongside.</p>
-          <div class="live"><div class="mrow"><b>8:15</b><span>Dentist</span></div><div class="mrow"><b>19:30</b><span>Dinner with Ava</span></div></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-task"/></svg>Tasks</h3>
-          <p>Lists, deadlines and shared lists.</p>
-          <div class="live"><div class="mrow"><span class="done">Renew passport</span></div><div class="mrow"><span class="fg">Call the landlord</span></div></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-book"/></svg>Reader</h3>
-          <p>Books, documents and notes, read aloud.</p>
-          <div class="live"><span class="hide-s muted">The Lighthouse Keeper</span><div class="bar"><i></i></div></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-msg"/></svg>Messages</h3>
-          <p>End-to-end encrypted.</p>
-          <div class="live"><span class="bub t">Dinner Friday?</span><span class="bub m">Yes! 7:30</span></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-photo"/></svg>Photos</h3>
-          <p>Backed up as ciphertext.</p>
-          <div class="live"><div class="thumbs" id="thumbs"></div></div>
-        </div></article>
-        <article class="card raised"><div class="in">
-          <h3><svg width="24" height="24" aria-hidden="true"><use href="#i-web"/></svg>Web</h3>
-          <p>Search through our own server, which keeps no log of it.</p>
-          <div class="live"><div class="mrow"><span class="fg">sourdough starter ratio</span></div></div>
-        </div></article>
-      </div>
-      <div class="stage-phone" id="sphone" aria-hidden="true">
-        <div class="phone raised">
-          <div class="screen" id="slots">
-            <div class="span2"></div><div></div><div></div><div></div><div></div><div></div><div></div>
-          </div>
+      <h2 class="sr" id="once-h">A plan made in a chat goes on your calendar, then shows on your Home screen.</h2>
+      <div class="swap serif" aria-hidden="true"><p>Ava asks.</p><p>It's on your calendar.</p><p>It's there Friday morning.</p></div>
+      <div class="stage" aria-hidden="true">
+        <div class="morph glass" id="morph">
+          <div class="m m1">Dinner Friday, 7:30?</div>
+          <div class="m m2"><i></i><div><b>Dinner with Ava</b><span>Friday, June 12</span><span>7:30 to 9:00 PM</span></div></div>
+          <div class="m m3"><small>CALENDAR</small><p class="serif">12</p><b>Dinner with Ava</b><span>7:30 PM</span></div>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="scene" id="themes" aria-labelledby="th-h">
+  <section class="scene" id="ask" aria-labelledby="ask-h">
     <div class="pin gut">
-      <h2 class="th-h" id="th-h">Pick one of six themes, and every screen follows it.</h2>
-      <div class="th-names" id="thnames" aria-hidden="true">
-        <span>Light</span><span>Blush</span><span>Sky</span><span>Sage</span><span>Lilac</span><span>Graphite</span>
+      <div class="askcol">
+        <h2 class="serif" id="ask-h"><span id="ask1">Ask starts with access to nothing.</span><span id="ask2">Then it waits for your tap.</span></h2>
+        <p>Ask Totality runs on your iPhone. You choose what it can read, and nothing is sent, posted or deleted until you say so.</p>
       </div>
-      <div class="discs" role="group" aria-label="Theme for this page">
-        <button class="disc sw-light" type="button" data-skin="light" aria-pressed="false" aria-label="Light"><i></i></button>
-        <button class="disc sw-blush" type="button" data-skin="blush" aria-pressed="false" aria-label="Blush"><i></i></button>
-        <button class="disc sw-sky" type="button" data-skin="sky" aria-pressed="false" aria-label="Sky"><i></i></button>
-        <button class="disc sw-sage" type="button" data-skin="sage" aria-pressed="false" aria-label="Sage"><i></i></button>
-        <button class="disc sw-lilac" type="button" data-skin="lilac" aria-pressed="false" aria-label="Lilac"><i></i></button>
-        <button class="disc sw-graphite" type="button" data-skin="graphite" aria-pressed="false" aria-label="Graphite"><i></i></button>
+      <div class="askstage" aria-hidden="true">
+        <div class="glass sw" data-k="0"><b>Calendar</b><i></i></div>
+        <div class="glass sw" data-k="1"><b>Messages</b><i></i></div>
+        <div class="glass sw" data-k="2"><b>Photos</b><i></i></div>
+        <div class="glass card" id="askcard"><small>MESSAGE TO AVA</small><p>I'll be ten minutes late, save me a seat.</p><div><span class="btn">Cancel</span><span class="btn solid">Send</span></div></div>
       </div>
-      <p class="th-sub">Each one meets WCAG AA contrast. Tap one to keep it on this page.</p>
+    </div>
+  </section>
+
+  <section class="scene" id="eclipse" aria-labelledby="ecl-h">
+    <div class="pin">
+      <div class="sky" aria-hidden="true"><div class="corona" id="corona"></div><div class="disc" id="disc"></div><div class="moon" id="moon"></div></div>
+      <h2 class="ecl serif" id="ecl-h"><span id="ecl1">Light.</span> <span id="ecl2">Dark.</span></h2>
+      <p class="eclp" id="ecl3">Or whichever your iPhone is.</p>
     </div>
   </section>
 
   <section class="scene" id="listen" aria-labelledby="listen-h">
     <div class="pin gut">
       <h2 class="sr" id="listen-h">Listen</h2>
-      <p class="para" id="para">The keeper wrote one line in the log each night. Wind from the west. Lamp lit at dusk. On the last night of the season, he wrote two.</p>
-      <p class="listen-cap">Listen reads to you in a natural voice that runs on your iPhone. It works offline, and your words never leave to be spoken.</p>
+      <p class="para serif" id="para">The keeper wrote one line in the log each night. Wind from the west. Lamp lit at dusk. On the last night of the season, he wrote two.</p>
+      <p class="listen-cap">Listen reads your books aloud in a natural voice that runs on your iPhone, offline.</p>
     </div>
   </section>
 
   <section id="none" aria-labelledby="none-h">
-    <div class="line e" data-x="-1" aria-hidden="true">No email. No email. No email.</div>
-    <div class="line fg" data-x="1">No phone number. No phone number.</div>
-    <div class="line e" data-x="-.6" aria-hidden="true">No sign-in emails. No sign-in emails.</div>
+    <div class="line serif" data-x="-1" aria-hidden="true">No email. No email. No email.</div>
+    <div class="line serif dim" data-x="1">No phone number. No phone number.</div>
     <div class="none-copy gut">
-      <h2 id="none-h">Sign up with a username and a password.</h2>
-      <p>Your password signs you in and does nothing else. It never unlocks your things, so even our own account server can't use it to read them. You still get a real address: yourname@usetotality.com.</p>
+      <h2 class="serif" id="none-h">A username and a password. That's the whole sign-up.</h2>
+      <p>Your password signs you in and does nothing else. It never unlocks your things, so our account server can't use it to read them. You still get a real address: yourname@usetotality.com.</p>
     </div>
   </section>
 
   <section id="close" class="gut" aria-labelledby="close-h">
-    <h2 id="close-h">Coming to <em>iPhone.</em></h2>
-    <div class="ctas">
-      <a class="btn btn-s" href="https://app.usetotality.com">Open the web app</a>
-    </div>
+    <div class="ringed" aria-hidden="true" id="ringed"></div>
+    <h2 class="serif" id="close-h">Coming to iPhone.</h2>
+    <a class="btn solid" href="https://app.usetotality.com">Open the web app</a>
   </section>
 
   <footer class="fine gut">
-    <p>Private content is encrypted on your iPhone before upload, with a key Totality never sees. Messages are end-to-end encrypted. Email from outside Totality travels the internet readable, like all email, and our mail server seals it to your key the moment it arrives, before it touches a disk. Calendars already on your iPhone are read where they are and never stored by Totality.</p>
-    <nav aria-label="Footer"><a href="https://app.usetotality.com">app.usetotality.com</a><span>Totality</span></nav>
+    <p>Private content is encrypted on your iPhone before upload, with a key Totality never sees. Messages are end-to-end encrypted. Public posts, and articles and forms you publish, can be read by anyone you publish them to. Email from outside Totality travels the internet readable, like all email, and our mail server seals it to your key the moment it arrives, before it touches a disk. Calendars already on your iPhone are read where they are and never stored by Totality. The people and plans on this page are made up.</p>
+    <nav aria-label="Footer"><a href="https://app.usetotality.com">app.usetotality.com</a><a href="/privacy">Privacy</a></nav>
   </footer>
 </main>
 </body>
