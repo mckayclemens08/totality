@@ -1857,13 +1857,15 @@ struct RootView: View {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
             }
-            messages.groupCommands = { [weak groupModel] channel in
-                guard let groupModel, groups === groupModel,
+            // The chat asks while it draws, when this view's own state reads as an old copy, so none is read here.
+            // It's cleared with the groups.
+            messages.groupCommands = { [weak groupModel, weak taskList = content.tasks] channel in
+                guard let groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
                       let role = groupModel.ownRole(in: group), role >= .member else { return [] }
                 return ComposerSlashCommand.allCases.filter { command in
                     switch command {
-                    case .task: tasks != nil
+                    case .task: taskList != nil
                     case .event: groupModel.canAddEvent(in: group)
                     case .doc: groupModel.canCreateDocs(in: group)
                     case .ask: groupModel.canAsk(in: group)
