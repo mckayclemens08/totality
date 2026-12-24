@@ -13,6 +13,8 @@ const SUPABASE_STUB = `
   create role anon nologin;
   create role authenticated nologin;
   create role service_role nologin bypassrls;
+  -- The role the Data API connects as. Its settings are how a migration configures that API.
+  create role authenticator noinherit login;
   create schema auth;
   create schema storage;
   create schema extensions;
@@ -28,6 +30,12 @@ const SUPABASE_STUB = `
   $$;
   -- Supabase keeps one row per sign-in; its refresh tokens go when the row does.
   create table auth.sessions (id uuid primary key, user_id uuid references auth.users(id) on delete cascade);
+  -- An authenticator app added to an account counts once a code from it has been confirmed.
+  create type auth.factor_status as enum ('unverified', 'verified');
+  create table auth.mfa_factors (
+    id uuid primary key, user_id uuid not null references auth.users(id) on delete cascade,
+    status auth.factor_status not null
+  );
   create table storage.buckets (
     id text primary key, name text, public boolean default false,
     file_size_limit bigint, allowed_mime_types text[]
@@ -76,7 +84,7 @@ export async function newUser(db, handle, username = handle ?? `u_${randomUUID()
 export async function as(db, user, fn) {
   return db.transaction(async (tx) => {
     await tx.query(`select set_config('request.jwt.claims', $1, true)`,
-      [user ? JSON.stringify({ sub: user.id, role: 'authenticated', ...(user.session ? { session_id: user.session } : {}) }) : ''])
+      [user ? JSON.stringify({ sub: user.id, role: 'authenticated', ...(user.session ? { session_id: user.session } : {}), ...(user.claims ?? {}) }) : ''])
     await tx.exec(`set local role ${user ? 'authenticated' : 'anon'}`)
     const q = async (sql, params) => (await tx.query(sql, params)).rows
     return fn(q)
@@ -98,6 +106,11 @@ export async function addObject(db, user, fields = {}) {
       `insert into storage.objects (bucket_id, name) values ('content', $1)`, [o.storage_key]))
   }
   return { id, ...o }
+}
+
+// Two-factor on, as Supabase records it once the first code is confirmed.
+export async function addFactor(db, user, status = 'verified') {
+  await db.query('insert into auth.mfa_factors (id, user_id, status) values ($1, $2, $3)', [randomUUID(), user.id, status])
 }
 
 // A new sign-in for the user, as Supabase makes one: returns the user as seen through that session.

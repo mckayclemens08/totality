@@ -39,7 +39,8 @@ describe('schema', () => {
         created_at timestamptz, updated_at timestamptz, body text);
       alter table public.loose enable row level security;
       create policy loose_select on public.loose for select using (true);
-      create policy loose_change on public.loose for all using (owner_id = auth.uid()) with check (owner_id = auth.uid());`)
+      create policy loose_change on public.loose for all using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+      select gate.guard_tables();`)
     const rows = (await fresh.query(check)).rows
     assert.deepEqual(rows, [{ table_name: 'loose', problem: 'plaintext content column: body' }])
   })
