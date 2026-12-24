@@ -339,6 +339,75 @@ struct GroupHandoverMoveTests {
         #expect(crew.rooms.allowedMoves.isEmpty)
     }
 
+    /// Phone A is letting Sam in when phone B calls it off, gives everything back and says so. A's change lands after
+    /// that, and A closes before it can look again.
+    @Test func whatLandsAfterEverythingWasGivenBackIsTakenBackToo() async throws {
+        let suite = "handover-\(UUID().uuidString)", account = UUID()
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let crew = try await Crew(), rooms = crew.rooms, home = crew.room
+        /// The owner's own phone, opened again with what it had written down.
+        func opened() -> GroupsModel {
+            rooms.me = "mckay"
+            let model = GroupsModel(rooms: rooms, defaults: defaults, accountID: account)
+            model.renameRecheck = .milliseconds(1)
+            return model
+        }
+        crew.phones["mckay"] = opened()
+        try await crew.startHandover(to: "sam")
+        let other = GroupsModel(rooms: rooms)
+        other.renameRecheck = .milliseconds(1)
+        rooms.beforeLevel = { room, who in
+            guard room == home, who == "sam" else { return }
+            rooms.beforeLevel = nil
+            await other.load()
+            if let group = other.group(home) { #expect(await other.cancelHandover(in: group)) }
+            await other.moveGroups()
+            await other.docLevelsTask?.value
+            // From here on, phone A hears nothing more.
+            rooms.beforeAccessCheck = { _ in rooms.offline = true }
+        }
+        let first = crew.phone("mckay")
+        await first.load()
+        await first.moveGroups()
+        await first.docLevelsTask?.value
+        #expect(rooms.beforeLevel == nil)
+        rooms.beforeAccessCheck = nil
+        rooms.offline = false
+        #expect(says(.returned, in: crew) == 1)
+        #expect(rooms.rooms[home]?.levels["sam"] == 75)
+
+        crew.phones["mckay"] = opened()
+        #expect(crew.phones["mckay"]?.lending[home]?.count == 1)
+        await crew.turn("mckay")
+        for (name, held) in rooms.rooms where held.creator == "mckay" { #expect(held.levels["sam"] ?? 0 < 75, "\(name)") }
+        #expect(rooms.rooms[home]?.levels["sam"] == 50)
+        #expect(rooms.allowedMoves.isEmpty)
+        #expect(crew.phones["mckay"]?.lending.isEmpty == true)
+        #expect(crew.phones["mckay"]?.canHandOver(try crew.group("mckay")) == true)
+    }
+
+    // MARK: Whose turn it is
+
+    @Test func aTurnThatRanOutWhileAskingCountsForNothing() async throws {
+        let crew = try await Crew(), home = crew.room
+        try await crew.startHandover(to: "dana")
+        await crew.turn("mckay")
+        crew.rooms.invitesLeft = 4
+        let dana = await crew.turn("dana")
+        let turn = try #require(dana.turns[home])
+        try await dana.checkTurn(home, heir: "dana")
+        // The phone sleeps while it waits for the answer.
+        crew.rooms.beforeAccessCheck = { [weak dana] _ in dana?.turns[home] = HandoverTurn(offer: turn.offer, ends: .now - .seconds(1)) }
+        await #expect(throws: (any Error).self) { try await dana.checkTurn(home, heir: "dana") }
+        crew.rooms.beforeAccessCheck = nil
+        // A turn for an earlier offer is no turn for this one.
+        dana.turns[home] = HandoverTurn(offer: UUID(), ends: turn.ends)
+        await #expect(throws: (any Error).self) { try await dana.checkTurn(home, heir: "dana") }
+        dana.turns[home] = turn
+        try await dana.checkTurn(home, heir: "dana")
+    }
+
     // MARK: What deleting a post takes
 
     @Test func whatDeletingTookComesBackExactlyAndGoesAlong() async throws {
@@ -397,6 +466,22 @@ struct GroupHandoverMoveTests {
         for name in ["dana", "mckay"] { await crew.turn(name) }
         #expect(try crew.group("mckay").owner == "dana")
         #expect(crew.rooms.allowedMoves.isEmpty)
+    }
+
+    @Test func anAllowanceInARoomThatCantBeCheckedYetIsEndedLater() async throws {
+        let crew = try await Crew(), gear = try crew.channel("gear")
+        try await crew.startHandover(to: "dana")
+        for name in ["mckay", "dana"] { await crew.turn(name) }
+        #expect(crew.rooms.allowedMoves[gear] != nil)
+        crew.rooms.failAccessCheck = [gear]
+        let mckay = await crew.turn("mckay")
+        let new = try crew.group("mckay").room
+        #expect(crew.rooms.allowedMoves.keys.sorted() == [gear])
+        #expect(mckay.follows[new]?.chores.contains(.allowance) == true)
+        crew.rooms.failAccessCheck = []
+        await crew.turn("mckay")
+        #expect(crew.rooms.allowedMoves.isEmpty)
+        #expect(mckay.follows[new]?.chores.contains(.allowance) == false)
     }
 
     // MARK: What a phone does without asking

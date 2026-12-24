@@ -84,7 +84,7 @@ public struct GroupHandover: Hashable, Sendable {
     static let moveTime: TimeInterval = 7 * 24 * 60 * 60
 
     /// What the old owner's phone gave the new owner so they can make the copies, and what they had before.
-    struct Lent: Hashable, Sendable {
+    struct Lent: Codable, Hashable, Sendable {
         let to: String
         var level: Int?
         var role: UUID?
@@ -303,11 +303,19 @@ struct GroupFollow: Codable, Equatable, Sendable {
     /// The new group is shown and the old one isn't. False while the new owner's phone is about to finish.
     var isDone = false
     var chores: Set<Chore> = []
+    /// Old rooms where this phone has ended the server's allowance.
+    var ended: Set<String>?
     /// This person was the owner and hasn't chosen to stay or leave.
     var asksToStay = false
     var missing: [Missing] = []
     /// This person had links of their own from before. They end once this phone has ended them.
     var hadLinks = false
+}
+
+/// One device's turn to move a group, by a clock nobody can set.
+struct HandoverTurn: Equatable, Sendable {
+    let offer: UUID
+    let ends: ContinuousClock.Instant
 }
 
 /// How far this phone has got with a move it's making or helping.

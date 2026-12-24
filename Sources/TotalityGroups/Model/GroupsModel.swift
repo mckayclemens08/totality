@@ -111,8 +111,14 @@ public final class GroupsModel {
     @ObservationIgnored var leftBehind: [String: Set<String>] = [:]
     /// Offers whose new owner this phone, the old owner's, has let into everything.
     @ObservationIgnored var helpedHeirs: Set<UUID> = []
-    /// What this phone gave a new owner and hasn't since seen the move still wanted, by group.
-    @ObservationIgnored var lending: [String: GroupHandover.Lent] = [:]
+    /// What a new owner had before this phone began letting them in, by group and offer, until it's done and the move was
+    /// still wanted afterwards. Written down first and kept, so it goes back even if another of the owner's phones called
+    /// the move off and gave everything back while a change from here was still on its way.
+    @ObservationIgnored var lending: [String: [UUID: GroupHandover.Lent]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(try? JSONEncoder().encode(lending), forKey: homeKey + ".lending") }
+        }
+    }
     /// Handovers this phone asked the other admins' apps about.
     @ObservationIgnored var askedForHandover: Set<UUID> = []
     /// What this phone posted into each new room it's copying to, as digests, written down before it's sent. Only
@@ -122,8 +128,8 @@ public final class GroupsModel {
             if let homeKey { (defaults ?? .standard).set(handoverCopies, forKey: homeKey + ".handoverCopies") }
         }
     }
-    /// Until when this device may move each group, by a clock nobody can set. By the old group's room.
-    @ObservationIgnored var leaseEnds: [String: ContinuousClock.Instant] = [:]
+    /// For which offer and until when this device may move each group. By the old group's room.
+    @ObservationIgnored var turns: [String: HandoverTurn] = [:]
     /// Comments as they stand in rooms from before a handover, by room and event.
     @ObservationIgnored var earlierComments: [String: [String: GroupDocComment]] = [:]
     /// Groups followed to their new rooms, by the new group's room. Kept, so closing the app loses nothing.
@@ -362,6 +368,8 @@ public final class GroupsModel {
             tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
             owedRoleSteps = store.dictionary(forKey: key + ".roleSteps") as? [String: [String]] ?? [:]
             handoverCopies = store.dictionary(forKey: key + ".handoverCopies") as? [String: [String]] ?? [:]
+            lending = store.data(forKey: key + ".lending")
+                .flatMap { try? JSONDecoder().decode([String: [UUID: GroupHandover.Lent]].self, from: $0) } ?? [:]
             follows = store.data(forKey: key + ".follows").flatMap { try? JSONDecoder().decode([String: GroupFollow].self, from: $0) } ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []

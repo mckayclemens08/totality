@@ -9,7 +9,7 @@ extension GroupsModel {
     // MARK: Asking and answering
 
     func canHandOver(_ group: Group) -> Bool {
-        guard ownRole(in: group) == .owner, !group.listingIncomplete, !stale.contains(group.room), group.handover?.lent == nil else { return false }
+        guard ownRole(in: group) == .owner, !group.listingIncomplete, !stale.contains(group.room), group.handover?.lent == nil, lending[group.room] == nil else { return false }
         return switch group.handover?.phase {
         case .moving, .finished: false
         case .asked: group.handover?.hasExpired(at: .now) == true
@@ -38,7 +38,7 @@ extension GroupsModel {
             return true
         }
         // Now, or when the group is next opened.
-        await takeBack(group.room)
+        if let now = try? await handoverNow(of: group.room) { await takeBack(group.room, now) }
         return false
     }
 
@@ -125,7 +125,7 @@ extension GroupsModel {
         }
         guard let handover = group.handover, let own = ownUsername?.lowercased() else { return nil }
         let isOwner = own == handover.owner
-        if isOwner, handover.phase == .none, let lent = handover.lent { return .takingBack(from: lent.to) }
+        if isOwner, handover.phase == .none, let lent = handover.lent ?? lending[group.room]?.values.first { return .takingBack(from: lent.to) }
         guard let heir = handover.heir else { return nil }
         guard isOwner || own == heir else { return nil }
         if handover.hasGap, handover.phase == .asked || handover.phase == .moving { return .broken(owner: handover.owner, canCancel: isOwner) }
@@ -229,6 +229,8 @@ extension GroupsModel {
         follows[new.room] = follow
         handoverWork[old.room] = nil
         leftBehind[old.room] = nil
+        // It's theirs now.
+        lending[old.room] = nil
         for room in handover.moved.values where handoverCopies[room] != nil { handoverCopies[room] = nil }
 
         homeOrder = homeOrder.map { $0 == old.room ? new.room : $0 }
@@ -362,10 +364,11 @@ extension GroupsModel {
     /// Nobody is brought along any more.
     private func endAllowance(of room: String) async -> Bool {
         var isDone = true
-        for old in follows[room]?.verified ?? [] where rooms.membership(in: old) == .joined {
-            if (try? await rooms.endMove(in: old)) == nil { isDone = false }
+        for old in follows[room]?.verified ?? [] where rooms.membership(in: old) == .joined && follows[room]?.ended?.contains(old) != true {
+            if (try? await rooms.endMove(in: old)) == nil { isDone = false } else { follows[room]?.ended = (follows[room]?.ended ?? []).union([old]) }
         }
-        return isDone
+        // One that can't be checked yet may have it too, so this isn't over until they've all said whose they are.
+        return isDone && follows[room]?.unverified.contains { rooms.membership(in: $0.room) == .joined } != true
     }
 
     private func endOldLinks(_ follow: GroupFollow) async -> Bool {
@@ -403,9 +406,7 @@ extension GroupsModel {
         defer { movingGroups = false }
         for shown in groups where !stale.contains(shown.room) {
             guard !closed, !isWorking, let own = ownUsername?.lowercased(), let handover = shown.handover else { continue }
-            if own == handover.owner, handover.isOver(at: .now), handover.lent != nil || handover.lockID != nil || lending[shown.room] != nil {
-                await takeBack(shown.room)
-            }
+            if own == handover.owner { await takeBack(shown.room, handover) }
             if handover.phase != .finished, handover.cancelled.values.contains(own) { await cleanUp(shown, handover, own: own) }
             switch handover.phase {
             case .moving where own == handover.owner: await help(shown, handover)
@@ -428,13 +429,12 @@ extension GroupsModel {
                   now.phase == .moving, now.id == id, !now.hasGap, !closed else { throw HandoverStop.ended }
             return (group, now)
         }
-        /// Kept in mind until the room says the move was still wanted afterwards. If it wasn't, `takeBack` has it.
+        /// Written down here before anything is given, for `takeBackOwn`.
         func lend(_ lent: GroupHandover.Lent, _ give: () async -> Bool) async throws {
+            lending[room, default: [:]][id] = lent
             _ = try await live()
-            lending[room] = lent
             guard await give() else { throw HandoverStop.somethingChanged }
             _ = try await live()
-            lending[room] = nil
         }
         do {
             var (group, now) = try await live()
@@ -445,6 +445,7 @@ extension GroupsModel {
                 (lent.level, lent.role) = (person.role.rawValue, person.customRole?.id)
                 try await post(.lent(id, level: person.role.rawValue, role: person.customRole?.id), in: room)
             }
+            lending[room, default: [:]][id] = lent
             // The server is told who accepted, or it would count everyone's invitations against the limit.
             (group, now) = try await live()
             for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) {
@@ -475,15 +476,58 @@ extension GroupsModel {
             // Finishes any room they aren't in yet, and sends them a copy of what came before they joined.
             try await lend(lent) { await self.invite(heir, as: .admin, to: group) }
             helpedHeirs.insert(id)
+            settled(id, in: room)
         } catch {
             // Called off meanwhile, so what was just given goes straight back.
-            if lending[room] != nil { await takeBack(room) }
+            if let now = try? await handoverNow(of: room) { await takeBack(room, now) }
         }
     }
 
     /// After a handover came to nothing, the old owner's phone gives the other person back exactly what they had, and
     /// lets people delete posts as before. What they opened meanwhile they've seen: the sheet says so before they're asked.
-    private func takeBack(_ room: String) async {
+    private func takeBack(_ room: String, _ shown: GroupHandover) async {
+        if shown.isOver(at: .now), shown.lent != nil || shown.lockID != nil { await takeBackShared(room) }
+        if lending[room] != nil { await takeBackOwn(room) }
+    }
+
+    private func handoverNow(of room: String) async throws -> GroupHandover? {
+        readGroup(try await rooms.historyForAccessCheck(of: room), room: room)?.handover
+    }
+
+    private func settled(_ id: UUID, in room: String) {
+        lending[room]?[id] = nil
+        if lending[room]?.isEmpty == true { lending[room] = nil }
+    }
+
+    /// What this phone was still giving when a move was called off. `returned` may have been said by then, on another
+    /// phone and too early, so what's written down here is what counts, whatever the room says about that offer.
+    private func takeBackOwn(_ room: String) async {
+        let said = notice, report = accessReport
+        defer { (notice, accessReport) = (said, report) }
+        for (id, lent) in lending[room] ?? [:] {
+            guard !closed, let history = try? await rooms.historyForAccessCheck(of: room), let group = readGroup(history, room: room),
+                  let now = group.handover, now.phase != .finished else { return }
+            // They're to have it for now. What they had before this offer goes back when the later one is over too.
+            if now.phase == .moving, now.id == id || now.heir == lent.to { continue }
+            // Said for everyone first, by `takeBackShared`.
+            if now.lent?.to == lent.to { continue }
+            guard (try? await putBack(lent, in: group)) == true else { continue }
+            if now.phase != .moving {
+                var isEnded = true
+                for place in places(ofAll: group) where (try? await rooms.endMove(in: place)) == nil { isEnded = false }
+                guard isEnded else { continue }
+            }
+            settled(id, in: room)
+            await load()
+        }
+    }
+
+    /// The group's rooms this phone is in.
+    private func places(ofAll group: Group) -> [String] {
+        ([group.room] + channels(of: group).map(\.room) + docs(of: group).map(\.room)).filter { rooms.membership(in: $0) == .joined }
+    }
+
+    private func takeBackShared(_ room: String) async {
         let said = notice, report = accessReport
         defer { (notice, accessReport) = (said, report) }
         func over() async throws -> (group: Group, handover: GroupHandover) {
@@ -493,13 +537,10 @@ extension GroupsModel {
         }
         do {
             var (group, now) = try await over()
-            if let lent = now.lent ?? lending[room] {
+            if let lent = now.lent {
                 guard try await putBack(lent, in: group) else { return }
-                for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) where rooms.membership(in: place) == .joined {
-                    try await rooms.endMove(in: place)
-                }
-                if now.lent != nil, let last = now.lastID { try await post(.returned(last), in: room) }
-                lending[room] = nil
+                for place in places(ofAll: group) { try await rooms.endMove(in: place) }
+                if let last = now.lastID { try await post(.returned(last), in: room) }
             }
             guard now.lockID != nil else { return await load() }
             guard !isWorking, !closed else { return }
@@ -652,32 +693,40 @@ extension GroupsModel {
 
     /// One device moves the group at a time. The room decides whose turn it is, by the server's own dates; this device
     /// counts from before it asked, on a clock that runs while it's asleep, so it always stops first.
-    private func takeTurn(_ room: String, heir: String) async throws -> String {
+    private func takeTurn(_ room: String, heir: String, for offer: UUID? = nil) async throws -> String {
         guard let device = await rooms.deviceID else { throw HandoverStop.waitsForOwner }
         let (_, now, id) = try await movingGroup(room, heir: heir)
+        // Called off and offered again: what was being moved belongs to the first one.
+        guard offer == nil || offer == id else { throw HandoverStop.somethingChanged }
         if let lease = now.lease, lease.device != device, lease.until > .now { throw HandoverStop.otherDevice }
         let asked = ContinuousClock.now
         try await post(.lease(id, device: device), in: room)
-        guard try await movingGroup(room, heir: heir).handover.lease?.device == device else {
-            leaseEnds[room] = nil
+        let after = try await movingGroup(room, heir: heir)
+        guard after.id == id, after.handover.lease?.device == device else {
+            turns[room] = nil
             throw HandoverStop.otherDevice
         }
-        leaseEnds[room] = asked + .seconds(GroupHandover.leaseTime)
+        turns[room] = HandoverTurn(offer: id, ends: asked + .seconds(GroupHandover.leaseTime))
         return device
     }
 
     /// Called before every change to the new rooms.
     private func keepTurn(_ room: String, heir: String) async throws {
-        guard let ends = leaseEnds[room], ends > .now else { throw HandoverStop.somethingChanged }
-        if ContinuousClock.now.duration(to: ends) < .seconds(GroupHandover.leaseTime / 2) { _ = try await takeTurn(room, heir: heir) }
+        guard let turn = turns[room], turn.ends > .now else { throw HandoverStop.somethingChanged }
+        guard ContinuousClock.now.duration(to: turn.ends) < .seconds(GroupHandover.leaseTime / 2) else { return }
+        _ = try await takeTurn(room, heir: heir, for: turn.offer)
+        // The phone may have slept while it asked.
+        guard let turn = turns[room], turn.ends > .now else { throw HandoverStop.somethingChanged }
     }
 
     /// Asks the room as well, right before something is taken from someone: whether the move is still wanted, and
-    /// still this device's.
-    private func checkTurn(_ room: String, heir: String) async throws {
+    /// still this device's. The phone may sleep while it waits for the answer, so its own clock is looked at last.
+    func checkTurn(_ room: String, heir: String) async throws {
         try await keepTurn(room, heir: heir)
-        let (_, now, _) = try await movingGroup(room, heir: heir)
+        let turn = turns[room]
+        let (_, now, id) = try await movingGroup(room, heir: heir)
         guard let device = await rooms.deviceID, now.lease?.device == device else { throw HandoverStop.otherDevice }
+        guard let turn, turn.offer == id, turns[room] == turn, turn.ends > .now else { throw HandoverStop.somethingChanged }
     }
 
     /// The rooms this account made for these offers, by the room of the group's each one follows. A room says which it
@@ -710,6 +759,7 @@ extension GroupsModel {
         let device = try await takeTurn(room, heir: own)
         for left in try await closedRooms(old, handover) { try await post(.left(id, left), in: room) }
         (old, handover, id) = try await movingGroup(room, heir: own)
+        guard turns[room]?.offer == id else { throw HandoverStop.somethingChanged }
         let open = Set(channels(of: old).map(\.room) + docs(of: old).map(\.room))
         let places = places(in: old, handover)
         guard places.allSatisfy({ open.contains($0.room) && rooms.membership(in: $0.room) == .joined }) else { throw HandoverStop.waitsForOwner }
@@ -785,6 +835,7 @@ extension GroupsModel {
         var copied: [String: HandoverSource] = [:], gone = Set<String>(), details: GroupPost?
         for _ in 0..<5 {
             let (old, handover, id) = try await movingGroup(home.room, heir: heir)
+            guard turns[home.room]?.offer == id else { throw HandoverStop.somethingChanged }
             guard tooOld(in: old, handover).isEmpty else { throw HandoverStop.oldApps }
             try await keepTurn(home.room, heir: heir)
             let places = places(in: old, handover)
@@ -837,7 +888,7 @@ extension GroupsModel {
                 follows[newHome] = nil
                 throw HandoverStop.somethingChanged
             }
-            leaseEnds[home.room] = nil
+            turns[home.room] = nil
             await tidy(old, handover, made: made)
             return
         }
@@ -868,7 +919,7 @@ extension GroupsModel {
         guard handover.phase != .moving else { return }
         handoverWork[old.room] = nil
         leftBehind[old.room] = nil
-        leaseEnds[old.room] = nil
+        turns[old.room] = nil
         if follows.contains(where: { $0.value.old == old.room && !$0.value.isDone }) {
             follows = follows.filter { $0.value.old != old.room || $0.value.isDone }
         }
@@ -990,8 +1041,11 @@ extension GroupsModel {
         let own = await resolvedOwnUsername()?.lowercased()
         let here = Set(power.members.map { $0.username.lowercased() })
         for person in here.subtracting(people.keys) where person != own {
+            // Nothing else is waited for between the check and the removal.
             try await checkTurn(old, heir: heir)
-            guard await removeAndRotate(person, from: room) else { throw SharedRoomError.notAllowed }
+            try? await rooms.remove(person, from: room)
+            guard try await !rooms.freshMembers(of: room).contains(where: { $0.username.lowercased() == person }) else { throw SharedRoomError.notAllowed }
+            try await rooms.rotateSession(in: room)
         }
         let listed = Dictionary(power.rules.users.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: max)
         var change = RoomLevelChange()

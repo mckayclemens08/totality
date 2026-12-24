@@ -221,6 +221,13 @@ struct GroupHandoverTests {
         #expect(take(.offer(UUID(), to: "sam"), "mckay", in: &handover))
     }
 
+    /// Kept on the owner's phone too, where a doc that didn't name them has to stay apart from one that isn't in it.
+    @Test func whatWasLentReadsBackTheSame() throws {
+        let lent = GroupHandover.Lent(to: "dana", level: 50, role: UUID(), docs: [gear: GroupDocAccess?.none, group: .comment])
+        let data = try JSONEncoder().encode([group: [id: lent]])
+        #expect(try JSONDecoder().decode([String: [UUID: GroupHandover.Lent]].self, from: data) == [group: [id: lent]])
+    }
+
     @Test func whatDeletingTookIsKeptUntilItsPutBack() {
         var handover = GroupHandover(owner: "mckay", room: group)
         let lock = UUID()

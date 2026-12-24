@@ -51,6 +51,10 @@ final class FakeRooms: GroupRooms {
     var failRotate: Set<String> = []
     var rotatedRooms: [String] = []
     var beforeFreshMembers: (@MainActor (String) async -> Void)?
+    /// Runs while a level is on its way to the server, with the room and whose it is.
+    var beforeLevel: (@MainActor (String, String) async -> Void)?
+    var beforeAccessCheck: (@MainActor (String) async -> Void)?
+    var failAccessCheck: Set<String> = []
     /// Every invitation, joining, leaving and removal is a new event, as on the server.
     private var memberEvents: [String: [String: String]] = [:]
     /// Everyone invited, in order, by whom.
@@ -301,6 +305,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
+        await beforeLevel?(room, username)
         guard !failLevel.contains(room) else { throw SharedRoomError.failed("Level failed.") }
         // A doc's levels take its maker, as on the server. Any other room's take an admin.
         guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
@@ -443,7 +448,8 @@ final class FakeRooms: GroupRooms {
     }
 
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
-        if offline { throw SharedRoomError.unavailable("Offline") }
+        await beforeAccessCheck?(room)
+        if offline || failAccessCheck.contains(room) { throw SharedRoomError.unavailable("Offline") }
         accessCheckReads.append(room)
         return try await history(of: room)
     }
