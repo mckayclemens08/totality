@@ -68,6 +68,7 @@ enum AccountSetup {
             keyIsBackedUp: { if case .ready = backup.phase { true } else { false } }
         )
         model.browsers = BrowsersModel(service: service)
+        model.twoFactor = TwoFactorModel(service: service, backup: backup)
         return model
     }
 

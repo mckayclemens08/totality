@@ -41,7 +41,9 @@ public final class BackupModel {
     /// Check the sealed copy without joining, replacing keys or writing to either service.
     func verify(_ typed: String) -> Bool {
         guard case .ready = phase, let existing, let recovery = try? RecoveryKey(encoded: typed) else { return false }
-        return existing.backup.opens(with: recovery) && (try? existing.backup.open(with: recovery)) != nil
+        guard existing.backup.opens(with: recovery), (try? existing.backup.open(with: recovery)) != nil else { return false }
+        Task { await onRecoveryKey?(recovery) }
+        return true
     }
 
     /// True when this account owns the device and can still give it up.
@@ -50,6 +52,9 @@ public final class BackupModel {
     public private(set) var canProveOwnership = false
     /// Called once this device has joined, so sync can start.
     public var onJoined: (() async -> Void)?
+    /// The right recovery key was just typed, which is the only time the app holds it. Two-factor makes its
+    /// way back in from it then. It must not be kept.
+    @ObservationIgnored var onRecoveryKey: ((RecoveryKey) async -> Void)?
     /// Someone signed in or out, or the device changed hands, so what it keeps for them may have changed.
     public var onOwnerChanged: (() async -> Void)?
 
@@ -264,6 +269,7 @@ public final class BackupModel {
             try await content.markJoined(backup.fingerprint)
             self.newKey = nil
             existing = saved
+            await onRecoveryKey?(newKey)
             phase = .ready(await copies(of: saved))
             await onOwnerChanged?()
             await onJoined?()
@@ -311,6 +317,7 @@ public final class BackupModel {
             let report = try await content.adopt(try existing.backup.open(with: recovery))
             try await content.claim(for: account)
             try await content.markJoined(existing.backup.fingerprint)
+            await onRecoveryKey?(recovery)
             phase = .ready(await copies(of: existing))
             if report.unreadable > 0 {
                 notice = "\(report.unreadable) items can't be opened with this key. They're untouched."

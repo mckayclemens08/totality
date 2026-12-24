@@ -12,6 +12,12 @@ public final class AccountModel {
         case signedIn(username: String)
     }
 
+    /// Where a sign-in is up to. An account with two-factor on needs a code after its password, or the recovery
+    /// key if the authenticator is lost.
+    public enum SignInStep: Equatable {
+        case password, code, recoveryKey
+    }
+
     /// Matches `minimum_password_length` in supabase/config.toml.
     public static let minimumPasswordLength = 12
     /// The server's hash only reads this many bytes, and it refuses anything longer.
@@ -74,6 +80,13 @@ public final class AccountModel {
     public var onOpenSocialProfile: (@MainActor () -> Void)?
     /// Browsers paired with the website, listed under Devices with Remove.
     public var browsers: BrowsersModel?
+    /// Nil when this build has nothing to back up with.
+    public var twoFactor: TwoFactorModel? {
+        didSet { twoFactor?.endingOthers = { [weak self] change in try await self?.endingOtherSessions(change) ?? false } }
+    }
+    public private(set) var signInStep = SignInStep.password
+    /// Whose password was right, while the code is still to come. They aren't signed in.
+    private var awaitingCode: String?
     private let service: any AccountService
     public var backgroundStore: (any ProfileBackgroundStore)? { service as? any ProfileBackgroundStore }
 
@@ -143,10 +156,83 @@ public final class AccountModel {
             return
         }
         await run {
-            try await service.signIn(username: name, password: password)
+            do {
+                try await service.signIn(username: name, password: password)
+            } catch AccountError.codeNeeded {
+                awaitingCode = name.value
+                signInStep = .code
+                return
+            }
             signedIn(as: name.value)
         }
         await waitForSignIn()
+    }
+
+    public func enterCode(_ typed: String) async {
+        guard signInStep == .code, let code = TwoFactorModel.code(typed) else { return }
+        await finishSignIn { try await service.finishSignIn(code: code) }
+    }
+
+    /// Two-factor turns off on the server, so it's offered again from Account.
+    public func signIn(recoveryKey typed: String) async {
+        guard signInStep == .recoveryKey else { return }
+        guard let key = try? RecoveryKey(encoded: typed) else {
+            notice = "That isn't a recovery key. Check each character."
+            return
+        }
+        await finishSignIn {
+            try await service.finishSignIn(recoveryKey: key)
+            twoFactor?.showPromptAgain()
+        }
+    }
+
+    private func finishSignIn(_ rest: () async throws -> Void) async {
+        guard let username = awaitingCode, !isWorking else { return }
+        await run {
+            do {
+                try await rest()
+            } catch AccountError.signInEnded {
+                // Left too long: the password has to be typed again.
+                backToPassword()
+                throw AccountError.signInEnded
+            }
+            signedIn(as: username)
+        }
+        await waitForSignIn()
+    }
+
+    public func useRecoveryKey() {
+        guard signInStep == .code else { return }
+        notice = nil
+        signInStep = .recoveryKey
+    }
+
+    public func signInBack() {
+        guard !isWorking else { return }
+        notice = nil
+        switch signInStep {
+        case .password: break
+        case .recoveryKey: signInStep = .code
+        case .code:
+            backToPassword()
+            Task { await service.cancelSignIn() }
+        }
+    }
+
+    private func backToPassword() {
+        awaitingCode = nil
+        signInStep = .password
+    }
+
+    /// For a device that was signed in when another one turned two-factor on, or signed it out. Its session is
+    /// over on the server, so it asks for a sign-in rather than failing at everything. Being offline changes nothing.
+    public func leaveIfSessionEnded() async {
+        let checked = phase
+        guard case .signedIn = checked, !isWorking, await service.sessionEnded(), phase == checked, !isWorking else { return }
+        phase = .signedOut
+        deviceRegistered = false
+        forgetProfile()
+        notice = AccountError.signInEnded.message
     }
 
     /// Passwords stay out of the model. A typo here can't be fixed later, so it's typed twice.
@@ -242,6 +328,13 @@ public final class AccountModel {
         let removed = await browsers?.removeAll(list ?? [])
         let revoked = await revokeOtherMatrixSessions?()
         return list != nil && removed == true && revoked == true
+    }
+
+    /// The change can end other sessions itself, and `my_browsers` only lists live ones, so they're read first.
+    private func endingOtherSessions(_ change: @MainActor () async throws -> Void) async throws -> Bool {
+        let list = await browsers?.load()
+        try await change()
+        return await finishOtherSignOuts(list)
     }
 
     /// Decision B9: signs out every other device without signing out this phone.
@@ -365,6 +458,7 @@ public final class AccountModel {
         webPage = nil
         webPageProblem = nil
         syncedHomeLayout = nil
+        twoFactor?.forget()
     }
 
     /// Reads the sign-in-linked Home layout from the account server (no recovery key needed).
@@ -401,6 +495,7 @@ public final class AccountModel {
     /// watching the phase change can wait for it with `waitForSignIn`.
     private func signedIn(as username: String) {
         forgetProfile()
+        backToPassword()
         phase = .signedIn(username: username)
         finishing = Task { await finishSigningIn() }
     }

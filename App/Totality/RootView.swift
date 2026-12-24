@@ -600,6 +600,7 @@ struct RootView: View {
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .active:
+                Task { await account?.leaveIfSessionEnded() }
                 Task {
                     await account?.restoreIfNeeded()
                     // Home is never left empty: content that couldn't open before opens now.
@@ -2408,6 +2409,9 @@ struct RootView: View {
             #else
             return false
             #endif
+        }
+        account?.twoFactor?.managedPublicGroup = {
+            groups?.groups.first { $0.isPublic && $0.role(of: groups?.ownUsername)?.manages == true }?.name
         }
         account?.signOutFailed = {
             mail.signOutFailed()
