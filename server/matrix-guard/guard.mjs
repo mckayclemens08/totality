@@ -778,8 +778,8 @@ export function guard({
 
   /// Whether this invites someone from an old room to the one replacing it: the inviter made the new room, it names
   /// the old one, both are in the old one now, and the old one's own maker has said, in its state, that the inviter
-  /// accepted this very handover. An admin can write that state too, so who wrote it is what counts. Anything that
-  /// can't be checked counts as an ordinary invite.
+  /// accepted this very handover, until a date. An admin can write that state too, so who wrote it is what counts.
+  /// Anything that can't be checked counts as an ordinary invite.
   async function followsRoom(token, roomId, inviter, invitee) {
     try {
       const old = (await clientState(roomId, token, '/m.room.create'))?.predecessor?.room_id
@@ -793,7 +793,8 @@ export function guard({
       if (!createEv || !isIn(inviter) || !isIn(invitee)) return false
       const id = made.content[HANDOVER], agreed = findState(before, HANDOVER)
       if (typeof id !== 'string' || !UUID.test(id) || typeof createEv.sender !== 'string') return false
-      if (agreed?.sender !== createEv.sender || agreed.content?.heir !== inviter || agreed.content?.id !== id) return false
+      if (typeof agreed?.content?.expires !== 'number' || agreed.content.expires <= clock()) return false
+      if (agreed.sender !== createEv.sender || agreed.content?.heir !== inviter || agreed.content?.id !== id) return false
       return spendMove(inviter, `${old} ${invitee}`)
     } catch {
       return false

@@ -384,11 +384,12 @@ describe('handing a group over', () => {
   const id = (name) => `@${name}:usetotality.com`
   const OLD = '!old:usetotality.com', NEW = '!new:usetotality.com'
   const HANDOVER = '3f2c8a50-6d4e-4b7a-9c1d-2e5f60718293', OTHER = '9b1d7e42-0a3c-4f58-8e6d-7c2b1a504f3e'
+  const NOW = 1_700_000_000_000
   // The old room's maker, zed_q, says leo_m accepted.
-  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'], heir = 'leo_m', says = 'zed_q', which = HANDOVER } = {}) => [
+  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'], heir = 'leo_m', says = 'zed_q', which = HANDOVER, expires = NOW + 60_000 } = {}) => [
     { type: 'm.room.create', state_key: '', sender: id('zed_q'), content: { room_version: '12' } },
     { type: 'm.room.power_levels', state_key: '', content: { users: { [id('leo_m')]: level } } },
-    ...(heir ? [{ type: 'app.totality.handover', state_key: '', sender: id(says), content: { id: which, heir: id(heir) } }] : []),
+    ...(heir ? [{ type: 'app.totality.handover', state_key: '', sender: id(says), content: { id: which, heir: id(heir), expires } }] : []),
     ...joined.map((name) => ({ type: 'm.room.member', state_key: id(name), content: { membership: 'join' } })),
   ]
   const successor = (sender = 'leo_m', from = OLD) => [
@@ -398,7 +399,7 @@ describe('handing a group over', () => {
 
   /// A guard of its own with these rooms, and how many ordinary invites it still takes after `count` to `who`.
   async function left(rooms, who, count = 1, limits = {}) {
-    now = 1_700_000_000_000
+    now = NOW
     for (const key of Object.keys(states)) delete states[key]
     Object.assign(states, rooms)
     const g = createServer(guard({ upstream: `http://127.0.0.1:${upstream.address().port}`, serverName: SERVER,
@@ -437,6 +438,9 @@ describe('handing a group over', () => {
       'an admin nobody handed it to': { [OLD]: old({ heir: null }), [NEW]: successor() },
       'an admin when someone else accepted': { [OLD]: old({ heir: 'ana_k' }), [NEW]: successor() },
       'an admin who wrote that they accepted': { [OLD]: old({ says: 'leo_m' }), [NEW]: successor() },
+      'a handover whose time ran out': { [OLD]: old({ expires: NOW }), [NEW]: successor() },
+      'a handover with no end': { [OLD]: old({ expires: null }), [NEW]: successor() },
+      'a handover whose end is no number': { [OLD]: old({ expires: '9999999999999' }), [NEW]: successor() },
       'a room made for another handover': { [OLD]: old({ which: OTHER }), [NEW]: successor() },
       'a room that names no handover': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12', predecessor: { room_id: OLD } } }] },
       'an inviter who left': { [OLD]: old({ joined: ['ana_k', 'zed_q'] }), [NEW]: successor() },
