@@ -178,6 +178,13 @@ public struct Group: Hashable, Sendable, Identifiable {
         var unreadable = false
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
+        // A database has one room for its editors' views: the first one listed. A second phone's claim is ignored, so
+        // its room stays in the pool. One listed as open to the group is never right.
+        func isExtra(_ kind: GroupDocKind?, _ docID: UUID?, restricted: Bool, room: String) -> Bool {
+            guard kind?.isCompanion == true else { return false }
+            return !restricted || docID == nil
+                || docsByRoom.values.contains { $0.room != room && $0.docKind == kind && $0.docID == docID }
+        }
         for (index, event) in history.events.enumerated() {
             switch event {
             case .roles(let now):
@@ -206,6 +213,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                         guard (levels[sender] ?? 0) >= GroupRole.owner.rawValue, docsByRoom[docRoom] == nil else { continue }
                         docsByRoom[docRoom] = GroupDoc(room: docRoom, docKind: nil, restricted: false, pool: true, order: order)
                     } else if let docKind = post.docKind, let restricted = post.restricted {
+                        guard !isExtra(docKind, post.docID, restricted: restricted, room: docRoom) else { continue }
                         if let existing = docsByRoom[docRoom], !existing.pool {
                             // First claim in timeline order wins; only restricted toggles with matching identity count.
                             guard existing.docKind == docKind,
@@ -268,7 +276,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                         if removed.contains(id) || (entry.retired && fromOwner) {
                             removed.insert(id)
                             retiredDocs[id] = retiredDocs[id] ?? docsByRoom.removeValue(forKey: id) ?? doc
-                        } else if entry.retired {
+                        } else if entry.retired || isExtra(entry.docKind, entry.docID, restricted: entry.restricted, room: id) {
                             continue
                         } else if docsByRoom[id] == nil {
                             docsByRoom[id] = doc

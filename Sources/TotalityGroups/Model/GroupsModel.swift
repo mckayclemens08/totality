@@ -192,6 +192,8 @@ public final class GroupsModel {
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
+    /// Changes under way here that hold people out of a database's editors' views, by that room.
+    @ObservationIgnored var editorViewsHolds: [String: [UUID]] = [:]
 
     let rooms: any GroupRooms
     let inviteService: (any GroupInviteService)?
@@ -1273,6 +1275,10 @@ public final class GroupsModel {
     /// since someone joining can't read posts from before they were invited.
     @discardableResult
     public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
+        await syncEditorViews(after: await add(typed, as: role, to: shown), in: shown)
+    }
+
+    private func add(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
         // The group as it is now, so someone another admin just removed isn't let back into its channels.
         guard let group = await current(shown) else { return false }
         guard !stale.contains(group.room) else {
@@ -1502,6 +1508,10 @@ public final class GroupsModel {
     /// didn't take is listed in `unfinishedRoles`, and the group's own role waits, so trying again finishes it.
     @discardableResult
     public func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
+        await syncEditorViews(after: await changeRole(role, for: shown, in: shownGroup), in: shownGroup)
+    }
+
+    private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
         guard let group = await current(shownGroup) else { return false }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
@@ -1521,6 +1531,7 @@ public final class GroupsModel {
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
+        if role < member.role { missed += await closeEditorViews(to: handle, becoming: role, in: group) }
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
             missed += await revokePoolRooms(handle, in: group)
@@ -1690,9 +1701,12 @@ public final class GroupsModel {
         for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
+        // The next loop is what counts for being out; this keeps other admins' phones from letting them back in.
+        for doc in docs(of: group) { _ = await closeEditorViews(of: doc, to: { $0.username.lowercased() == handle }, in: group) }
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
             if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
+        await releaseEditorViews(in: group)
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
         unfinished[handle] = stillIn.isEmpty ? nil : stillIn

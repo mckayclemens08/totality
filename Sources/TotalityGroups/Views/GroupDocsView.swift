@@ -425,6 +425,7 @@ struct GroupDocsView: View {
                     .environment(\.groupDocBlobDownloader) { location in
                         try await model.downloadAttachment(from: location)
                     }
+                    .environment(\.editorViews, model.editorViewsStore(for: opened.doc, accessLevel: opened.accessLevel, in: group))
                 } else {
                     ProblemCard(
                         "Couldn’t open document",

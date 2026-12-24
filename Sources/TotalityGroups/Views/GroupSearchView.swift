@@ -28,7 +28,7 @@ struct GroupSearchView: View {
 
     private func accessibleDocs(_ group: Group) -> [GroupDoc] {
         guard model.ownRole(in: group) != nil, model.rooms.membership(in: group.room) == .joined else { return [] }
-        return model.docs(of: group).filter { !$0.pool }
+        return model.listedDocs(of: group).filter { !$0.pool }
     }
 
     private func allowed(_ group: Group) -> [GroupChannel] {

@@ -149,6 +149,9 @@ public struct DBView: Codable, Equatable, Identifiable, Sendable {
     public var dateProperty: UUID?
     /// Timeline starts its bar here; without it, a bar is one day.
     public var startProperty: UUID?
+    /// Set on an editors' view that was once in the database's own room, where everyone in it received it. The
+    /// app never says one of these was only for editors.
+    public var wasForEveryone: Bool?
 
     public init(
         id: UUID = UUID(), name: String, layout: Layout = .gallery, filters: [DBFilter] = [], matchAll: Bool = true,

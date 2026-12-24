@@ -188,6 +188,8 @@ public struct DatabaseState: Equatable, Sendable {
             switch post.kind {
             case .snapshot: return
             case .doc:
+                // A database is opened once. A second opening, from two phones starting it together, says nothing new.
+                guard state.schema == nil else { return }
                 state.docID = post.docID
                 state.schema = post.schema
             case .dbSchema:
