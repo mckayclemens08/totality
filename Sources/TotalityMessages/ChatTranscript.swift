@@ -1,9 +1,18 @@
 import Foundation
+import TotalityCore
 
 enum ChatTranscript {
     nonisolated static func startsDay(_ message: ChatMessage, after previous: ChatMessage?, calendar: Calendar) -> Bool {
         guard let previous else { return true }
         return !calendar.isDate(previous.time, inSameDayAs: message.time)
+    }
+
+    /// The calls that go after `message` and before `next`, oldest first. The newest message takes every call since;
+    /// one from before the oldest message loaded isn't shown until the messages around it are.
+    nonisolated static func calls(_ calls: [ChatCallRow], after message: ChatMessage?, before next: ChatMessage?) -> [ChatCallRow] {
+        calls.filter { call in
+            (message.map { $0.time <= call.at } ?? true) && (next.map { call.at < $0.time } ?? true)
+        }.sorted { $0.at < $1.at }
     }
 
     nonisolated static func sameRun(_ first: ChatMessage?, _ second: ChatMessage?, calendar: Calendar) -> Bool {

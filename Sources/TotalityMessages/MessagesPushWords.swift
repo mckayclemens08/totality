@@ -17,6 +17,8 @@ public enum PushedMessage: Sendable, Equatable {
     case onceStatus(String)
     case reaction
     case invite
+    /// Someone is calling. The other steps of a call never alert.
+    case call
     /// Something with nothing to show, or a message that couldn't be opened.
     case unknown
 }
@@ -42,6 +44,7 @@ public enum MessagesPushWords {
                 body: "Open Messages to accept or decline.", thread: roomID, target: target, date: date
             )
         }
+        if message == .call { return call(from: who, room: roomID, body: "Voice call", id: "\(Int(date.timeIntervalSince1970 * 1000))", date: date) }
         let mentioned = asMention && mentions(ownUserID, in: message)
         // A group's rooms carry a plain marker for a name; the real one is encrypted inside the group.
         let isMarked = SharedRoomMarker.all.contains { $0.name == roomName }
@@ -52,6 +55,19 @@ public enum MessagesPushWords {
             title: mentioned ? "\(who) mentioned you\(place)" : "\(who)\(place)",
             body: body(message, ownUserID: ownUserID), isPrivate: true, thread: roomID, target: target,
             actions: [.reply, .markRead], date: date
+        )
+    }
+
+    /// The alert a missed call leaves, posted by the app once the ringing stops.
+    public static func missedCall(from name: String, room: String, call: UUID, date: Date) -> AppNotification {
+        self.call(from: name, room: room, body: "Missed voice call", id: call.uuidString.lowercased(), date: date)
+    }
+
+    /// Its target is a call and not a chat, so reading the chat's messages doesn't clear it. A tap opens the chat.
+    private static func call(from name: String, room: String, body: String, id: String, date: Date) -> AppNotification {
+        AppNotification(
+            id: "messages.call.\(id)", kind: MessagesNotifications.message, title: name, subtitle: "", body: body, thread: room,
+            target: NotificationTarget(module: .messages, kind: "call", item: room), date: date
         )
     }
 
@@ -102,6 +118,7 @@ public enum MessagesPushWords {
             case .screenshot: return "Took a screenshot of your \(what)"
             case .saved: return "Saved your \(what) in the chat"
             }
+        case .call: return "Voice call"
         case .invite, .unknown: return "New message"
         }
     }

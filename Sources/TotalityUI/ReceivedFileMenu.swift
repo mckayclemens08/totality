@@ -19,19 +19,19 @@ public struct ReceivedFileMenu<Label: View>: View {
     ) {
         self.name = name
         self.opensOnTap = opensOnTap
-        self.read = Self.isReadable(name) ? read : nil
+        self.read = read
         self.contents = contents
         self.label = label
     }
-
-    /// What the Reader opens, by the name the file came with.
-    public static func isReadable(_ name: String) -> Bool { ReadableFile.opens(name) }
 
     public var body: some View {
         Group {
             if opensOnTap {
                 if read == nil { Button(action: save) { label(isBusy) } }
-                else { Menu { choices } label: { label(isBusy) } primaryAction: { open() } }
+                else if ReadableFile.opens(name) {
+                    Menu { choices } label: { label(isBusy) } primaryAction: { open() }
+                        .accessibilityHint("Opens in the Reader")
+                } else { Menu { choices } label: { label(isBusy) } primaryAction: { save() } }
             } else {
                 Menu { choices } label: { label(isBusy) }
             }
@@ -43,7 +43,7 @@ public struct ReceivedFileMenu<Label: View>: View {
     }
 
     @ViewBuilder private var choices: some View {
-        if read != nil { Button("Open in Reader", systemImage: "book", action: open) }
+        if read != nil { Button(ReadableFile.opens(name) ? "Open in Reader" : "Save to Reader", systemImage: "book", action: open) }
         Button("Save to Files", systemImage: "folder", action: save)
     }
 

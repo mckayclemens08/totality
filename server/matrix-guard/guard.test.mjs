@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,9 @@ import {
   localpart,
   MAX_BODY,
   INVITES_PER_HOUR,
+  RING,
+  RINGS_PER_CHAT,
+  RINGS_PER_HOUR,
 } from './guard.mjs'
 
 const SERVER = 'usetotality.com'
@@ -398,6 +402,18 @@ describe('pushers', () => {
       assert.equal(first.data.format, 'event_id_only')
       assert.equal(await set({ kind: null, app_id: 'app.totality.ios', pushkey: 'ab' }), 200)
       assert.equal(JSON.parse(seen[1].body).data, undefined)
+      // Nobody can have the secret sent to an address of their own, or read it back.
+      for (const url of ['https://example.com/_matrix/push/v1/notify', 'https://usetotality.com.example.com/_matrix/push/v1/notify', undefined]) {
+        assert.equal(await set({ kind: 'http', app_id: 'app.totality.ios', pushkey: 'ab', data: { url } }), 403)
+      }
+      for (const path of ['/_matrix/client/v3/pushers', '/_matrix/client/v3/pushers/', '/_matrix/client/v3/%70ushers?x=1', '/_matrix/client/r0/pushers', '//_matrix/client/v3/pushers']) {
+        const status = await new Promise((resolve, reject) => {
+          const req = request({ port: g.address().port, method: 'GET', path, headers: { authorization: 'Bearer z' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+          req.on('error', reject); req.end()
+        })
+        assert.equal(status, 403, path)
+      }
+      assert.equal(seen.length, 2)
     } finally {
       up.close(); g.close()
     }
@@ -1187,5 +1203,147 @@ describe('group invite guard endpoints and invite enforcement', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('ringing', () => {
+  const NAMES = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:usetotality.com', 'token-odd': '@Odd!:usetotality.com' }
+  const ROOMS = {
+    '!two:usetotality.com': ['@leo_m:usetotality.com', '@mia_r:usetotality.com'],
+    '!three:usetotality.com': ['@leo_m:usetotality.com', '@mia_r:usetotality.com', '@ana_k:usetotality.com'],
+    '!alone:usetotality.com': ['@leo_m:usetotality.com'],
+  }
+  const CALL = '0b9c1f6e-5d6f-4a51-9a53-0d1f1b2c3d4e'
+  const fresh = () => ({ room_id: '!two:usetotality.com', call_id: randomUUID() })
+  let matrix, door, rings, reached, allowed, now
+
+  before(async () => {
+    // As the homeserver does, it shows a room's members only to someone in it.
+    matrix = createServer((req, res) => {
+      const user = NAMES[(req.headers.authorization ?? '').replace('Bearer ', '')]
+      const reply = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
+      if (!user) return reply(401, { errcode: 'M_UNKNOWN_TOKEN' })
+      if (req.url.startsWith('/_matrix/client/v3/account/whoami')) return reply(200, { user_id: user })
+      const room = /\/rooms\/([^/]+)\/joined_members/.exec(req.url)?.[1]
+      const members = room && ROOMS[decodeURIComponent(room)]
+      if (members) return members.includes(user) ? reply(200, { joined: Object.fromEntries(members.map((m) => [m, {}])) }) : reply(403, { errcode: 'M_FORBIDDEN' })
+      reached.push(req.url)
+      reply(404, { errcode: 'M_UNRECOGNIZED' })
+    }).listen(0)
+    await new Promise((r) => matrix.once('listening', r))
+  })
+  after(() => matrix.close())
+
+  async function open({ ringing = true } = {}) {
+    rings = []; reached = []; allowed = true; now = 1_800_000_000_000
+    door?.close()
+    door = createServer(guard({
+      upstream: `http://127.0.0.1:${matrix.address().port}`, serverName: SERVER, clock: () => now,
+      gate: async (sender, names) => {
+        if (allowed === 'down') throw new Error('down')
+        return Object.fromEntries(names.map((name) => [name, allowed]))
+      },
+      ringPhones: ringing ? async (ring) => { rings.push(ring) } : null,
+    })).listen(0)
+    await new Promise((r) => door.once('listening', r))
+  }
+  after(() => door?.close())
+  const ask = (body = { room_id: '!two:usetotality.com', call_id: CALL }, { token = 'token-leo', method = 'POST' } = {}) =>
+    fetch(`http://127.0.0.1:${door.address().port}${RING}`, {
+      method, headers: token ? { authorization: `Bearer ${token}` } : {},
+      ...(method === 'POST' ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+    })
+
+  test('rings the other person in a chat of two, and never the caller', async () => {
+    await open()
+    assert.equal((await ask()).status, 200)
+    const back = fresh()
+    assert.equal((await ask(back, { token: 'token-mia' })).status, 200)
+    assert.deepEqual(rings, [
+      { username: 'mia_r', room: '!two:usetotality.com', call: CALL },
+      { username: 'leo_m', room: '!two:usetotality.com', call: back.call_id },
+    ])
+    assert.deepEqual(reached, [], 'the homeserver never sees it')
+  })
+
+  test('someone blocked, or not allowed to message them, rings nobody and is told nothing', async () => {
+    await open()
+    const rang = await ask()
+    allowed = false
+    const refused = await ask(fresh())
+    assert.equal(refused.status, rang.status)
+    assert.equal(await refused.text(), await rang.text())
+    assert.equal(rings.length, 1)
+  })
+
+  test('a group, an empty chat and a room the caller is not in ring nobody', async () => {
+    await open()
+    for (const room_id of ['!three:usetotality.com', '!alone:usetotality.com', '!unknown:usetotality.com']) {
+      assert.equal((await ask({ room_id, call_id: CALL })).status, 200)
+    }
+    ROOMS['!others:usetotality.com'] = ['@mia_r:usetotality.com', '@ana_k:usetotality.com']
+    assert.equal((await ask({ room_id: '!others:usetotality.com', call_id: CALL })).status, 200)
+    assert.deepEqual(rings, [])
+  })
+
+  test('needs a sign-in, a room here and a call ID', async () => {
+    await open()
+    assert.equal((await ask(undefined, { token: null })).status, 401)
+    assert.equal((await ask(undefined, { token: 'token-odd' })).status, 403)
+    assert.equal((await ask(undefined, { method: 'GET' })).status, 405)
+    for (const body of ['nope', {}, { room_id: '!two:elsewhere.org', call_id: CALL }, { room_id: '!two:usetotality.com', call_id: 'abc' }]) {
+      assert.equal((await ask(body)).status, 400)
+    }
+    assert.deepEqual(rings, [])
+  })
+
+  test('when the gate is down nobody rings', async () => {
+    await open()
+    allowed = 'down'
+    assert.equal((await ask()).status, 503)
+    assert.deepEqual(rings, [])
+  })
+
+  test('one call rings once in a chat, however often and by whoever it is asked for', async () => {
+    await open()
+    assert.equal((await ask()).status, 200)
+    const again = await ask({ room_id: '!two:usetotality.com', call_id: CALL.toUpperCase() })
+    assert.equal(again.status, 200)
+    assert.equal(await again.text(), '{}')
+    assert.equal((await ask(undefined, { token: 'token-mia' })).status, 200)
+    assert.equal(rings.length, 1)
+    // One the gate couldn't answer for never rang, so it may be asked for again.
+    const call = fresh()
+    allowed = 'down'
+    assert.equal((await ask(call)).status, 503)
+    allowed = true
+    assert.equal((await ask(call)).status, 200)
+    assert.equal(rings.length, 2)
+  })
+
+  test('one chat can be rung only so often, refused calls counted too', async () => {
+    await open()
+    allowed = false
+    for (let n = 0; n < RINGS_PER_CHAT; n++) assert.equal((await ask(fresh())).status, 200)
+    allowed = true
+    assert.equal((await ask(fresh())).status, 429)
+    assert.equal((await ask(fresh(), { token: 'token-mia' })).status, 200, 'the other person can still call back')
+    now += 10 * 60 * 1000
+    assert.equal((await ask(fresh())).status, 200)
+    assert.equal(rings.length, 2)
+  })
+
+  test('and one account only so often in an hour, whatever the chats', async () => {
+    await open()
+    for (let n = 0; n < RINGS_PER_HOUR; n++) assert.equal((await ask({ room_id: `!room${n}:usetotality.com`, call_id: CALL })).status, 200)
+    assert.equal((await ask(fresh())).status, 429)
+    now += 60 * 60 * 1000
+    assert.equal((await ask(fresh())).status, 200)
+  })
+
+  test('is off without the push secret', async () => {
+    await open({ ringing: false })
+    assert.equal((await ask()).status, 404)
+    assert.deepEqual(reached, [])
   })
 })

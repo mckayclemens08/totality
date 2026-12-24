@@ -54,7 +54,7 @@ extension GroupsModel {
     /// The docs and text channels an export could include. Docs this account can't open are left out later.
     public func exportScope(of group: Group) -> GroupExportScope {
         GroupExportScope(
-            docs: docs(of: group).filter { !$0.pool && $0.docKind != nil },
+            docs: listedDocs(of: group).filter { !$0.pool && $0.docKind != nil },
             channels: channels(of: group).filter { $0.kind == .text }
         )
     }

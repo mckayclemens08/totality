@@ -894,7 +894,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     let trouble = false;
     try {
       for (const d of g.docs) {
-        if (!d.docKind) continue;
+        if (!d.docKind || d.docKind === "other") continue;
         let joinedNow = false;
         if (e.membership(d.room) === "invite") {
           // Taken up only when one of this group's admins sent it and the room says it's a group doc.

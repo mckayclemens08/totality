@@ -506,10 +506,10 @@ extension NotificationHub {
 
 /// Posts to iOS.
 @MainActor
-final class SystemAlertPoster: AlertPoster {
-    static let shared = SystemAlertPoster()
+public final class SystemAlertPoster: AlertPoster {
+    public static let shared = SystemAlertPoster()
 
-    func post(_ alert: PlannedAlert) async {
+    public func post(_ alert: PlannedAlert) async {
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.subtitle = alert.subtitle
@@ -526,7 +526,7 @@ final class SystemAlertPoster: AlertPoster {
         try? await UNUserNotificationCenter.current().add(request)
     }
 
-    func setBadge(_ count: Int) async {
+    public func setBadge(_ count: Int) async {
         try? await UNUserNotificationCenter.current().setBadgeCount(count)
     }
 }

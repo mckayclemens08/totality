@@ -43,6 +43,13 @@ public enum SharedContainer {
         set { defaults.set(newValue, forKey: "push.matrix") }
     }
 
+    /// Whether the push service has this phone's call token, so a call rings it. The extension then leaves the
+    /// chat's own "Voice call" alert quiet, since the phone is already ringing.
+    public static var ringsCalls: Bool {
+        get { defaults.bool(forKey: "push.rings") }
+        set { defaults.set(newValue, forKey: "push.rings") }
+    }
+
     /// Copies a value saved in the app's own settings into the group's, once, so the extension sees it.
     public static func adopt(_ key: String, from old: UserDefaults = .standard) {
         let shared = defaults

@@ -52,6 +52,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var pusherRegistration: (key: String, at: Date)?
     private var registeringPusher = false
     private var isOnline = false
+    private var callsHolding = 0
 
     private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
         self.searchStore = searchStore
@@ -63,10 +64,69 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         userID = try client.userId()
     }
 
+    private typealias Opening = (task: Task<MatrixMessagesService, any Error>, isForCall: Bool)
+    /// The one connection each account may have opening. Messages and a call both wait for it, so a store is never
+    /// opened twice. It stays here until it has finished, whoever is waiting.
+    @MainActor private static var opening: [String: Opening] = [:]
+    /// Opened by a call before Messages was, and kept alive until Messages takes it over.
+    @MainActor private static var openedForCall: MatrixMessagesService?
+
+    @MainActor private static func start(
+        account: String, isForCall: Bool, pass: @escaping @Sendable () async throws -> String
+    ) -> Task<MatrixMessagesService, any Error> {
+        let task = Task { @MainActor in
+            defer { opening[account] = nil }
+            let service = try await connect(account: account, isForCall: isForCall, pass: pass)
+            if isForCall { openedForCall = service }
+            return service
+        }
+        opening[account] = (task, isForCall)
+        return task
+    }
+
+    /// Messages' own connection. One a call is opening or has opened is taken over. If that one failed, perhaps
+    /// for want of a sign-in, this opens its own.
+    @MainActor static func open(account: String, pass: @escaping @Sendable () async throws -> String) async throws -> MatrixMessagesService {
+        while let running = opening[account] {
+            if let service = try? await running.task.value, latest === service { return await takeOver(service) }
+        }
+        if let early = openedForCall, early.account == account, latest === early { return await takeOver(early) }
+        return try await start(account: account, isForCall: false, pass: pass).value
+    }
+
+    @MainActor private static func takeOver(_ service: MatrixMessagesService) async -> MatrixMessagesService {
+        if openedForCall === service { openedForCall = nil }
+        // Paused if the call ended with Totality in the background.
+        await service.syncForCall()
+        return service
+    }
+
+    /// The connection for a call, which may be the first thing to need one: iOS starts Totality for it, perhaps
+    /// with the phone locked, when Messages can't tell who is signed in. Only a store this phone already has and
+    /// can read is opened. It never signs in and never starts a store afresh.
+    @MainActor static func openForCall(account: String) async throws -> MatrixMessagesService {
+        if let running = opening[account] { return try await running.task.value }
+        if let latest, latest.account == account { return latest }
+        let keys = KeychainKeyStore(service: "app.totality.messages", afterFirstUnlock: true)
+        let secrets = MessagesSecrets(keys: keys, account: account)
+        guard MessagesStorePaths.existing(account: account) != nil,
+              try keys.load(secrets.storeKeyName) != nil, try keys.load(secrets.sessionName) != nil else { throw MessagesError.notSignedIn }
+        return try await start(account: account, isForCall: true) { throw MessagesError.notSignedIn }.value
+    }
+
+    /// Signing out ends a connection only a call was using.
+    @MainActor static func closeOpenedForCall() async {
+        for running in opening.values where running.isForCall { _ = try? await running.task.value }
+        guard let early = openedForCall else { return }
+        openedForCall = nil
+        await early.stop()
+    }
+
     /// Opens this account's stores, signs in with a fresh one-minute pass if there's no saved session,
     /// and starts syncing.
-    static func connect(
+    private static func connect(
         account: String,
+        isForCall: Bool = false,
         keys: any KeyStore = KeychainKeyStore(service: "app.totality.messages", afterFirstUnlock: true),
         pass: @Sendable () async throws -> String
     ) async throws -> MatrixMessagesService {
@@ -118,8 +178,12 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 Self.latest = service
                 if current == account { SharedContainer.account = account }
             }
-            await service.ensureEncryptedPushRules()
-            if let device = await MainActor.run(body: { PushSetup.device }) { await service.setPusher(device: device) }
+            let settle: @Sendable () async -> Void = {
+                await service.ensureEncryptedPushRules()
+                if let device = await MainActor.run(body: { PushSetup.device }) { await service.setPusher(device: device) }
+            }
+            // A ringing call doesn't wait for either.
+            if isForCall { Task { await settle() } } else { await settle() }
             return service
         } catch {
             throw Self.translate(error)
@@ -287,7 +351,33 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     func pauseSync() async {
+        guard lock.withLock({ callsHolding == 0 }) else { return }
         await sync.stop()
+    }
+
+    /// A call keeps the sync going with Totality in the background, so its end reaches this phone.
+    func holdForCall() {
+        lock.withLock { callsHolding += 1 }
+    }
+
+    func syncForCall() async {
+        await sync.start()
+    }
+
+    func releaseAfterCall() {
+        lock.withLock { callsHolding = max(0, callsHolding - 1) }
+    }
+
+    /// Asks the server to ring the other person's phones (server/matrix-guard). It learns that this account is
+    /// calling in this chat, and says nothing about whether anyone could be rung. False means too many calls.
+    func ring(room: String, call: UUID) async -> Bool {
+        guard let url = URL(string: Self.homeserver + "/_matrix/client/unstable/app.totality.ring"),
+              var request = try? Self.freshRead(url, client: client) else { return true }
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["room_id": room, "call_id": call.uuidString.lowercased()])
+        let answer = try? await URLSession.shared.data(for: request)
+        return (answer?.1 as? HTTPURLResponse)?.statusCode != 429
     }
 
     func stop() async {

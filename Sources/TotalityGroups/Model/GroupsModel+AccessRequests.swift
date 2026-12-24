@@ -175,7 +175,7 @@ extension GroupsModel {
         guard let link = GroupDocLink(url) else { return nil }
         if group(link.group) == nil { await load() }
         guard let group = group(link.group), ownRole(in: group) != nil,
-              group.docs.contains(where: { $0.room == link.doc && !$0.pool }) else { return nil }
+              group.docs.contains(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else { return nil }
         linkedDoc = link
         return group.room
     }
@@ -197,7 +197,7 @@ extension GroupsModel {
         do {
             let history = try await rooms.historyForAccessCheck(of: shown.room)
             guard let live = readGroup(history, room: shown.room),
-                  let doc = live.docs.first(where: { $0.room == link.doc && !$0.pool }) else { return .noAccess }
+                  let doc = live.docs.first(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else { return .noAccess }
             let own = await rooms.ownUsername
             let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
             let ledger = await accessLedger(history, group: live, own: own, members: members)
@@ -237,7 +237,7 @@ extension GroupsModel {
         do {
             let history = try await rooms.historyForAccessCheck(of: shown.room)
             guard let live = readGroup(history, room: shown.room),
-                  live.docs.contains(where: { $0.room == link.doc && !$0.pool }) else {
+                  live.docs.contains(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else {
                 notice = "This doc isn’t in the group any more."
                 return false
             }
@@ -250,7 +250,7 @@ extension GroupsModel {
                 return true
             }
             guard let owner = live.owner, let own, members.contains(own.lowercased()), owner.lowercased() != own.lowercased(),
-                  live.docs.contains(where: { $0.room == link.doc && $0.restricted && !$0.pool }) else {
+                  live.docs.contains(where: { $0.room == link.doc && $0.restricted && !$0.pool && $0.docKind?.isCompanion != true }) else {
                 notice = "Couldn’t find an owner to send this request to."
                 return false
             }
@@ -327,7 +327,7 @@ extension GroupsModel {
         guard let live = readGroup(history, room: shown.room), live.role(of: own)?.manages == true else { return [] }
         let events = await rooms.privateEvents(in: live)
         let open = GroupDocAccessLedger.reading(history, own: nil, members: members, privateEvents: events).open
-            .filter { request in live.docs.contains { $0.room == request.room && !$0.pool } }
+            .filter { request in live.docs.contains { $0.room == request.room && !$0.pool && $0.docKind?.isCompanion != true } }
         var result: [GroupDocAccessRequest] = []
         var managed: [String: Set<String>?] = [:]
         for request in open {

@@ -129,7 +129,7 @@ struct RootView: View {
     @State private var newTaskRequest: NewTaskRequest?
     @State private var messages: MessagesModel
     #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-    @State private var voiceCalls = VoiceCalls()
+    @State private var voiceCalls = VoiceCalls.shared
 
     private var voiceChats: [ChatSummary] {
         messages.chats.filter(\.canLinkCalendarCall)
@@ -139,6 +139,18 @@ struct RootView: View {
     private func dialVoiceChat(_ id: String) {
         guard let chat = voiceChats.first(where: { $0.id == id }) else { return }
         Task { await voiceCalls.dial(chat) }
+    }
+
+    private var voiceWatchKey: VoiceWatchKey {
+        VoiceWatchKey(
+            service: voiceService.map(ObjectIdentifier.init),
+            chats: Dictionary(voiceChats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }),
+            blocked: messages.blockedPeople
+        )
+    }
+
+    private var chatCallRows: [String: [ChatCallRow]] {
+        Dictionary(grouping: contacts?.calls ?? [], by: \.room).mapValues { $0.compactMap(\.chatRow) }
     }
 
     private var voiceService: MatrixMessagesService? {
@@ -349,9 +361,7 @@ struct RootView: View {
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
             .environment(\.peopleFaces, messages.people)
-            .environment(\.personCard, account.map { account in
-                { username, onClose in personCard(username, account: account, onClose: onClose) }
-            })
+            .environment(\.personCard, lentPersonCard)
             .environment(\.mentionSharing, mentionSharing)
             // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
             .environment(\.openURL, OpenURLAction { url in
@@ -525,15 +535,24 @@ struct RootView: View {
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
         .environment(\.chatGroupInvites, chatGroupInvites)
-        .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
-            await voiceCalls.watch(voiceService, chats: voiceChats)
+        .task(id: voiceWatchKey) {
+            await voiceCalls.watch(voiceService, chats: voiceChats, blocked: messages.blockedPeople)
+        }
+        .environment(\.chatCalls, chatCallRows)
+        // A call tapped in the Phone app's Recents.
+        .onContinueUserActivity("INStartCallIntent") { activity in
+            guard let handle = CallRinger.handle(in: activity),
+                  let chat = voiceChats.first(where: { $0.otherPerson.map(MessagesUsername.display) == handle }) else { return }
+            dialVoiceChat(chat.id)
         }
         // People keeps each finished call and calls back through the same chat.
-        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
-            guard let contacts else { return }
+        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), owner: followedAccount, canCall: voiceService != nil)) {
+            guard let contacts, let owner = followedAccount, owner == SignedInAccount.shared.id else {
+                return voiceCalls.keepCalls(for: nil, save: nil)
+            }
             contacts.canCall = voiceService != nil
             contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
-            voiceCalls.onEnded = { [weak contacts] call in Task { await contacts?.record(call) } }
+            voiceCalls.keepCalls(for: owner) { [weak contacts] call in await contacts?.record(call) ?? false }
         }
         #endif
         .onChange(of: Outbox.shared.isOffline) { _, offline in
@@ -1862,40 +1881,45 @@ struct RootView: View {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
             }
-            messages.groupCommands = { [weak groupModel] channel in
-                guard let groupModel, groups === groupModel,
+            // The chat asks while it draws, when this view's own state reads as an old copy, so none is read here.
+            // It's cleared with the groups.
+            messages.groupCommands = { [weak groupModel, weak taskList = content.tasks] channel in
+                guard let groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
                       let role = groupModel.ownRole(in: group), role >= .member else { return [] }
                 return ComposerSlashCommand.allCases.filter { command in
                     switch command {
-                    case .task: tasks != nil
+                    case .task: taskList != nil
                     case .event: groupModel.canAddEvent(in: group)
                     case .doc: groupModel.canCreateDocs(in: group)
                     case .ask: groupModel.canAsk(in: group)
                     }
                 }
             }
+            // Nil once it opened, or why it couldn't.
             messages.openGroupCommand = { [weak groupModel] channel, command, words in
+                let refused = "That command isn’t available here."
                 guard let groupModel, groups === groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
-                      let role = groupModel.ownRole(in: group), role >= .member else { return false }
+                      let role = groupModel.ownRole(in: group), role >= .member else { return refused }
                 switch command {
                 case .task:
-                    guard tasks != nil else { return false }
+                    guard tasks != nil else { return refused }
                     newTaskRequest = NewTaskRequest(title: words)
-                    return true
+                    return nil
                 case .event:
-                    guard groupModel.canAddEvent(in: group) else { return false }
-                    Task { await groupModel.startEvent(titled: words, in: group) }
+                    guard groupModel.canAddEvent(in: group) else { return refused }
+                    if let problem = await groupModel.startEvent(titled: words, in: group) { return problem }
+                    guard groups === groupModel else { return refused }
                 case .doc:
-                    guard groupModel.canCreateDocs(in: group) else { return false }
+                    guard groupModel.canCreateDocs(in: group) else { return refused }
                     groupModel.documentDraft = (group.room, words)
                 case .ask:
-                    return groupModel.askGroupSources(group: group.room, question: words)
+                    return groupModel.askGroupSources(group: group.room, question: words) ? nil : refused
                 }
                 open = nil
                 homeGroup = group.room
-                return true
+                return nil
             }
             groupModel?.showAskReview = { [weak groupModel] room in
                 guard let groupModel, groups === groupModel else { return }
@@ -2453,7 +2477,7 @@ struct RootView: View {
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil
-        messages.groupCommands = nil
+            messages.groupCommands = nil
         let previousGroups = groups
             groups = nil
             homeGroup = nil
@@ -2463,7 +2487,7 @@ struct RootView: View {
                 await stopClock()
                 await previousGroups?.closeCalendar()
                 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-                await voiceCalls.watch(nil, chats: [])
+                await voiceCalls.watch(nil, chats: [], leaving: true)
                 #endif
                 await messages.checkAccount()
                 // The last account's reminders stop ringing here. They come back when it signs in again.
@@ -3294,6 +3318,11 @@ struct RootView: View {
         })
     }
 
+    private var lentPersonCard: PersonCard? {
+        guard let account else { return nil }
+        return { username, onClose in personCard(username, account: account, onClose: onClose) }
+    }
+
     /// One card for a person, wherever they're met: the one Messages shows. Signed out, it says to sign in.
     private func personCard(_ username: String, account: AccountModel, onClose: @escaping () -> Void) -> AnyView {
         guard contentSession != nil else {
@@ -3520,11 +3549,14 @@ private struct NewTaskRequest: Identifiable {
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
 private struct VoiceWatchKey: Equatable {
     let service: ObjectIdentifier?
-    let rooms: Set<String>
+    /// Names too, since a call says who it's from before Messages has opened.
+    let chats: [String: String]
+    let blocked: [String]
 }
 
 private struct PeopleCallsKey: Equatable {
     let contacts: ObjectIdentifier?
+    let owner: String?
     let canCall: Bool
 }
 #endif
