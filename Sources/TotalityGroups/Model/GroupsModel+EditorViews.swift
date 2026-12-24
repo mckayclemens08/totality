@@ -40,7 +40,8 @@ extension GroupsModel {
     public func editorViewsStore(for database: GroupDoc, accessLevel: Int, in shown: Group) -> EditorViewsStore? {
         guard database.docKind == .database, let databaseID = database.docID, accessLevel >= GroupRole.member.rawValue else { return nil }
         let live = group(shown.room) ?? shown
-        let manages = canManageAccess(of: database, in: live, accessLevel: accessLevel)
+        // Any admin in the database can make the editors' room: it's then theirs to let people into.
+        let manages = !database.pool && ownRole(in: live)?.manages == true && accessLevel >= GroupRole.manageLevel
         // Below zero until this phone is in the room, so the screen reads again when it is.
         let changes = joinedEditorViews(for: database, in: live).map { docChanges[$0.room] ?? 0 } ?? -1
         return EditorViewsStore(

@@ -143,6 +143,7 @@ final class FakeRooms: GroupRooms {
     func invite(_ username: String, level: Int, to room: String) async throws {
         guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
         guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        guard r.kind != .doc || power(me, in: r) >= 100 || r.levels[username] ?? 0 == level else { throw SharedRoomError.notAllowed }
         r.levels[username] = level
         r.invited.insert(username)
         if !r.joined.contains(username) { invitedAt[room, default: [:]][username] = r.timeline.count }
@@ -156,9 +157,16 @@ final class FakeRooms: GroupRooms {
         rooms[room] = r
     }
 
+    func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState? {
+        guard let r = rooms[room], let name = mxid.dropFirst().split(separator: ":").first.map(String.init) else { return nil }
+        let membership = r.joined.contains(name) ? "join" : r.invited.contains(name) ? "invite" : "leave"
+        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r))
+    }
+
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
         guard !failLevel.contains(room) else { throw SharedRoomError.failed("Level failed.") }
-        guard var r = rooms[room], power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        // A doc's levels take its maker, as on the server. Any other room's take an admin.
+        guard var r = rooms[room], power(me, in: r) >= (r.kind == .doc ? 100 : 75), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {

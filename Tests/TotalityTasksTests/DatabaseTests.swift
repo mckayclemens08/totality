@@ -758,7 +758,8 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         moved.wasForEveryone = true
         let mine = DBView(name: "Needs watering")
         let read = try replay([(opening([moved]), "mckay"), (DatabasePost(kind: .dbView, docID: roomID, view: mine), "ana")])
-        let copy = try #require(DatabasePost.decode(try #require(try host.snapshotPayloads(room: "", replay: read).first)))
+        let payload = try #require(try host.snapshotPayloads(room: "", replay: read).first)
+        let copy = try #require(DatabasePost.decode(payload))
         #expect(copy.docID == roomID)
         #expect(copy.schema?.views == [moved, mine])
         // It's never made from the docs list, and never exported.
