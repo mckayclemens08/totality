@@ -10,9 +10,10 @@ extension GroupDocKind {
     /// Rooms that belong to another doc and are never listed, searched, exported or opened on their own.
     public var isCompanion: Bool { self == .databaseViews }
 
-    /// The one editors' views room a database can have, worked out from the database's own ID.
-    public static func editorViewsID(for database: UUID) -> UUID {
-        let hash = SHA256.hash(data: Data("app.totality.database.editor-views.\(database.uuidString.lowercased())".utf8))
+    /// The one editors' views room a database can have, worked out from the database's ID and its room, so two
+    /// databases that say they have the same ID never share one.
+    public static func editorViewsID(for database: UUID, in room: String) -> UUID {
+        let hash = SHA256.hash(data: Data("app.totality.database.editor-views.\(database.uuidString.lowercased()).\(room)".utf8))
         var bytes = Array(hash.prefix(16))
         bytes[6] = (bytes[6] & 0x0F) | 0x80
         bytes[8] = (bytes[8] & 0x3F) | 0x80
@@ -22,6 +23,8 @@ extension GroupDocKind {
 
 /// Where a database keeps its editors' views. Groups provides it, so the database never deals with rooms or access.
 public struct EditorViewsStore: Sendable {
+    /// The ID everything in the room is posted under.
+    public let id: UUID
     /// What the room holds, or nil when it doesn't exist yet.
     public let load: @MainActor @Sendable () async throws -> GroupDocReplay?
     /// Makes the room with its first posts. Only an admin or the owner can.
@@ -32,11 +35,12 @@ public struct EditorViewsStore: Sendable {
     public let changes: Int
 
     public init(
-        canMake: Bool, changes: Int,
+        id: UUID, canMake: Bool, changes: Int,
         load: @escaping @MainActor @Sendable () async throws -> GroupDocReplay?,
         make: @escaping @MainActor @Sendable ([String]) async throws -> Void,
         post: @escaping @MainActor @Sendable (String) async throws -> Void
     ) {
+        self.id = id
         self.canMake = canMake
         self.changes = changes
         self.load = load

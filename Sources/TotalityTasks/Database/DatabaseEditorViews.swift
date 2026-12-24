@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 
 /// The views only a database's editors use. They're kept in a room of their own that people who can only view
-/// or comment are never in (decision A16), under an ID worked out from the database's.
+/// or comment are never in (decision A16), which Groups finds, makes and keeps to editors.
 extension DatabaseDocView {
     /// Reads the editors' room. An admin's phone makes it the first time, and any editor's phone moves over views
     /// still in the database's own room from before there was one.
@@ -19,41 +19,62 @@ extension DatabaseDocView {
             view.wasForEveryone = true
             return view
         }
-        let roomID = GroupDocKind.editorViewsID(for: docID)
         do {
-            if let replay = try await store.load() {
-                var views = DatabaseState.build(history: replay.sanitizedHistory).schema?.views ?? []
-                for view in older where !views.contains(where: { $0.id == view.id }) && views.count < DBLimits.views {
-                    try await store.post(try DatabasePost(kind: .dbView, docID: roomID, view: view).encoded())
-                    views.append(view)
+            var room = try await store.load()
+            if room == nil {
+                guard store.canMake else {
+                    editorList = []
+                    editorViews = .missing("Editors’ views are ready once an admin opens this database.")
+                    return
                 }
-                showEditorViews(views)
-            } else if store.canMake {
                 do {
-                    try await store.make([try DatabasePost(kind: .doc, docID: roomID, schema: DBSchema(title: "Views", properties: [], views: older)).encoded()])
+                    try await store.make([try Self.openingPost(older, docID: store.id).encoded()])
                 } catch {
                     editorViews = .missing(Self.describe(error))
                     return
                 }
-                showEditorViews(older)
-            } else {
-                editorList = []
-                editorViews = .missing("Editors’ views are ready once an admin opens this database.")
-                return
+                room = try await store.load()
             }
+            var views = Self.views(in: room)
+            // What the room holds is what counts, not what this phone sent: another phone may have started it too.
+            let missing = Self.unmoved(older, in: views)
+            if !missing.isEmpty {
+                for view in missing { try await store.post(try DatabasePost(kind: .dbView, docID: store.id, view: view).encoded()) }
+                views = Self.views(in: try await store.load())
+            }
+            showEditorViews(views)
         } catch {
             // What was read before stays, unless this account isn't let in any more.
             if case .notAllowed = error as? SharedRoomError { editorList = [] }
-            if !Task.isCancelled { editorViews = .failed }
+            if !Task.isCancelled {
+                if case .failed(let reason) = error as? SharedRoomError { editorProblem = reason } else { editorProblem = nil }
+                editorViews = .failed
+            }
             return
         }
-        // Only once they're safely in the editors' room.
-        for view in older where editorList.contains(where: { $0.id == view.id }) {
+        // Only the ones read back from the editors' room exactly as they were.
+        for view in Self.safelyMoved(older, in: editorList) {
             let gone = DatabasePost(kind: .dbRemoveView, docID: docID, viewID: view.id)
             guard let body = try? gone.encoded(), (try? await post(body)) != nil else { return }
             state.apply(gone)
         }
     }
+
+    /// The room's first post. A copy, so it also counts in a room whose earlier posts don't any more.
+    static func openingPost(_ views: [DBView], docID: UUID) -> DatabasePost {
+        DatabasePost(kind: .snapshot, docID: docID, schema: DBSchema(title: "Views", properties: [], views: views), rows: [])
+    }
+
+    static func views(in room: GroupDocReplay?) -> [DBView] {
+        room.flatMap { DatabaseState.build(history: $0.sanitizedHistory).schema?.views } ?? []
+    }
+
+    /// Older views the editors' room doesn't have, as many as fit.
+    static func unmoved(_ older: [DBView], in views: [DBView]) -> [DBView] {
+        Array(older.filter { old in !views.contains { $0.id == old.id } }.prefix(max(0, DBLimits.views - views.count)))
+    }
+
+    static func safelyMoved(_ older: [DBView], in views: [DBView]) -> [DBView] { older.filter(views.contains) }
 
     private func showEditorViews(_ views: [DBView]) {
         let before = saved
@@ -76,24 +97,24 @@ extension DatabaseDocView {
     }
 
     func sendToEditors(_ view: DBView) async -> Bool {
-        guard canEdit, let docID = state.docID else { return false }
+        guard canEdit else { return false }
         if editorViews != .ready { await loadEditorViews() }
         guard editorViews == .ready, let store = editorStore else {
-            if case .missing(let reason) = editorViews { errorMessage = reason } else { errorMessage = "Couldn’t reach the editors’ views. Try again." }
+            if case .missing(let reason) = editorViews { errorMessage = reason } else { errorMessage = editorProblem ?? "Couldn’t reach the editors’ views. Try again." }
             return false
         }
         guard editorList.contains(where: { $0.id == view.id }) || editorList.count < DBLimits.views else {
             errorMessage = "Editors can share \(DBLimits.views) views. Delete one first."
             return false
         }
-        guard await postToEditors(DatabasePost(kind: .dbView, docID: GroupDocKind.editorViewsID(for: docID), view: view), store) else { return false }
+        guard await postToEditors(DatabasePost(kind: .dbView, docID: store.id, view: view), store) else { return false }
         if let index = editorList.firstIndex(where: { $0.id == view.id }) { editorList[index] = view } else { editorList.append(view) }
         return true
     }
 
     func removeFromEditors(_ view: DBView) async -> Bool {
-        guard canEdit, let docID = state.docID, let store = editorStore,
-              await postToEditors(DatabasePost(kind: .dbRemoveView, docID: GroupDocKind.editorViewsID(for: docID), viewID: view.id), store) else { return false }
+        guard canEdit, let store = editorStore,
+              await postToEditors(DatabasePost(kind: .dbRemoveView, docID: store.id, viewID: view.id), store) else { return false }
         editorList.removeAll { $0.id == view.id }
         return true
     }

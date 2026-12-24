@@ -26,6 +26,8 @@ struct DatabaseDocView: View {
     @State var personal: [DBView]
     /// The views only editors get, once their own room has been read.
     @State var editorViews = EditorViews.waiting
+    /// Why they didn't load, when there's more to say than that.
+    @State var editorProblem: String?
     /// What the editors' room held when it was last read.
     @State var editorList: [DBView] = []
     @Environment(\.editorViews) var editorStore
@@ -231,6 +233,7 @@ struct DatabaseDocView: View {
         .sheet(isPresented: $showingSave) {
             DatabaseSaveView(view: current, properties: properties, canShare: canEdit, updating: saved,
                              updatingShared: saved.map { view in sharedViews.contains { $0.id == view.id } } ?? false,
+                             wasForEveryone: saved.map(wasForEveryone) ?? false,
                              editors: state.members.filter { $0.level >= 50 }.count, problem: errorMessage) { view, shared in
                 await save(view: view, shared: shared)
             }
@@ -307,6 +310,11 @@ struct DatabaseDocView: View {
                 if editorViews == .waiting, editorStore != nil { Button("Loading…") {}.disabled(true) }
             }
         }
+    }
+
+    /// Whether everyone in the database once received this view.
+    func wasForEveryone(_ view: DBView) -> Bool {
+        view.wasForEveryone == true || state.schema?.views.contains { $0.id == view.id } == true
     }
 
     /// Whether only editors ever received this view: it's in their own room and was never in the database's.
@@ -561,6 +569,9 @@ struct DatabaseDocView: View {
 
     func save(view: DBView, shared: Bool) async -> Bool {
         if shared {
+            var view = view
+            // Everyone in the database has the version it replaces.
+            if wasForEveryone(view) { view.wasForEveryone = true }
             guard await sendToEditors(view) else { return false }
             personal.removeAll { $0.id == view.id }
             current = view

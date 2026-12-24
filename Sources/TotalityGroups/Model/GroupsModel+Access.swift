@@ -161,7 +161,7 @@ extension GroupsModel {
         guard await closeEditorViews(of: snapshot.doc, exceptEditorsUnder: grants, callerIsOwner: snapshot.callerIsOwner, in: group) else {
             accessReport = nil
             notice = Self.editorViewsStillOpen
-            return false
+            return await syncEditorViews(after: false, of: snapshot.doc, in: group)
         }
         let saved = snapshot.restricted
             ? await setDocAccess(snapshot.doc, grants: grants, in: group)
@@ -176,7 +176,7 @@ extension GroupsModel {
         let inherited = GroupDocAccessSnapshot.inheritedGrants(docDefault: (self.group(group.room) ?? group).docDefault)
         guard await closeEditorViews(of: doc, exceptEditorsUnder: inherited, in: group) else {
             notice = Self.editorViewsStillOpen
-            return false
+            return await syncEditorViews(after: false, of: doc, in: group)
         }
         let restored = await syncEditorViews(after: await restoreInheritance(doc, in: group), of: doc, in: group)
         if restored { await loadDocs(in: group) }

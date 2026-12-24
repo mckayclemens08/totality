@@ -192,6 +192,8 @@ public final class GroupsModel {
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
+    /// Changes under way here that hold people out of a database's editors' views, by that room.
+    @ObservationIgnored var editorViewsHolds: [String: [UUID]] = [:]
 
     let rooms: any GroupRooms
     let inviteService: (any GroupInviteService)?
@@ -1528,6 +1530,7 @@ public final class GroupsModel {
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
+        if role < member.role { missed += await closeEditorViews(to: handle, becoming: role, in: group) }
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
             missed += await revokePoolRooms(handle, in: group)
@@ -1535,7 +1538,6 @@ public final class GroupsModel {
                 missed += await capRestrictedAdminDocs(handle, to: role, in: group)
             }
         }
-        if role < member.role { missed += await closeEditorViews(to: handle, becoming: role, in: group) }
         for channel in channels(of: group) where channel.kind != .adminWiki {
             do {
                 let inIt = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
@@ -1698,9 +1700,12 @@ public final class GroupsModel {
         for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
+        // The next loop is what counts for being out; this keeps other admins' phones from letting them back in.
+        for doc in docs(of: group) { _ = await closeEditorViews(of: doc, to: { $0.username.lowercased() == handle }, in: group) }
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
             if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
+        await releaseEditorViews(in: group)
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
         unfinished[handle] = stillIn.isEmpty ? nil : stillIn

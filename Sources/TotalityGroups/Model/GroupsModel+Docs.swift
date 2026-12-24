@@ -113,7 +113,8 @@ extension GroupsModel {
     /// Sends the whole doc again. False when this phone can't: it doesn't have all of it either.
     @discardableResult
     func postDocSnapshotIfPossible(_ doc: GroupDoc, in group: Group) async throws -> Bool {
-        guard let docKind = doc.docKind, let host = docHosts[docKind] else { return false }
+        // Editors' views have a stricter check of who's there, in `settleEditorViews`.
+        guard let docKind = doc.docKind, !docKind.isCompanion, let host = docHosts[docKind] else { return false }
         let history = try await rooms.historyForAccessCheck(of: doc.room)
         let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
         guard !state.isVoided, !state.hasUncoveredGap, state.isComplete else { return false }
@@ -1192,7 +1193,7 @@ extension GroupsModel {
             for doc in ordered {
                 // Never listed, whatever state it's in.
                 if doc.docKind?.isCompanion == true {
-                    await settleEditorViews(doc, own: own, in: liveGroup)
+                    await settleEditorViews(doc, in: liveGroup)
                     continue
                 }
                 do {

@@ -47,7 +47,7 @@ private func names(_ replay: GroupDocReplay?) -> [String] {
 }
 
 private let databaseID = UUID(uuidString: "6B1F0C52-7A0E-4C39-9E0B-2F6C1B7D9A11")!
-private let viewsID = GroupDocKind.editorViewsID(for: databaseID)
+private let viewsID = GroupDocKind.editorViewsID(for: databaseID, in: "!d:totality")
 private struct NoGroup: Error {}
 
 @MainActor private func live(_ phone: GroupsModel, _ room: String) throws -> Group {
@@ -108,12 +108,22 @@ private struct Garden {
         try #require(phone.editorViewsStore(for: try database(phone), accessLevel: level, in: try group(phone)))
     }
 
-    /// The database's ID is made with it, so the views' room follows from that.
     func post(_ name: String, by phone: GroupsModel) throws -> String {
         Post(kind: "dbView", docID: try id(phone), names: [name]).body
     }
 
-    func id(_ phone: GroupsModel) throws -> UUID { GroupDocKind.editorViewsID(for: try #require(try database(phone).docID)) }
+    /// The database's ID and room are made with it, so the views' ID follows from those.
+    func id(_ phone: GroupsModel) throws -> UUID {
+        let database = try database(phone)
+        return GroupDocKind.editorViewsID(for: try #require(database.docID), in: database.room)
+    }
+
+    /// The owner changes what one person can do in the database, as this version of the app does.
+    func set(_ level: GroupDocAccess, for person: String) async throws -> Bool {
+        let access = try await owner.docAccessSnapshot(try database(owner), in: try group(owner))
+        let member = try #require(access.roster.first { $0.username == person })
+        return await owner.saveDocAccess(access.setting(level, for: member), for: access, in: try group(owner))
+    }
 
     /// The owner opens the database, which makes the room. Returns the room.
     @discardableResult
@@ -131,9 +141,10 @@ private struct Garden {
 @MainActor
 @Suite struct EditorViewsTests {
     @Test func everyoneWorksOutTheSameRoomAndItIsNotTheDatabase() {
-        #expect(GroupDocKind.editorViewsID(for: databaseID) == viewsID)
+        #expect(GroupDocKind.editorViewsID(for: databaseID, in: "!d:totality") == viewsID)
         #expect(viewsID != databaseID)
-        #expect(GroupDocKind.editorViewsID(for: UUID()) != viewsID)
+        #expect(GroupDocKind.editorViewsID(for: UUID(), in: "!d:totality") != viewsID)
+        #expect(GroupDocKind.editorViewsID(for: databaseID, in: "!other:totality") != viewsID)
         #expect(GroupDocKind.databaseViews.isCompanion && !GroupDocKind.database.isCompanion)
     }
 
@@ -196,6 +207,72 @@ private struct Garden {
         try await store.make([Post(kind: "doc", docID: id, names: ["All plants"]).body])
         #expect(names(try await store.load()) == ["All plants"])
         #expect(garden.inside(pool[1]) == ["mckay", "ana", "priya"])
+    }
+
+    @Test func aSecondDatabaseWithTheSameIDNeverGetsTheFirstOnesViews() async throws {
+        let garden = try await Garden()
+        let views = try await garden.makeViews()
+        let owner = garden.owner
+        let first = try garden.database(owner)
+        // Sam can edit the second one, and it says it has the first one's ID.
+        let made = await owner.createDocImpl(
+            kind: .database, docID: first.docID, restricted: true, grants: GroupDocGrants(roleGrants: [.member: .edit]),
+            initialPayloads: { id in [Post(kind: "doc", docID: id).body] }, in: try garden.group(owner)
+        )
+        let second = try #require(try garden.group(owner).docs.first { $0.room == made })
+        #expect(second.docID == first.docID && second.room != first.room)
+        #expect(owner.editorViewsRoom(for: second, in: try garden.group(owner)) == nil)
+        let store = try #require(owner.editorViewsStore(for: second, accessLevel: 100, in: try garden.group(owner)))
+        #expect(try await store.load() == nil)
+        #expect(owner.editorViewsRoom(for: first, in: try garden.group(owner))?.room == views)
+        #expect(garden.inside(views) == ["mckay", "priya"])
+    }
+
+    @Test func aRoomLeftHalfMadeIsFinishedByTheNextAdminsPhone() async throws {
+        let garden = try await Garden()
+        let owner = garden.owner
+        let id = try garden.id(owner)
+        // The room is claimed, and the phone stops before saying who may be in it.
+        garden.rooms.failPostTo = Set(owner.poolDocs(of: try garden.group(owner)).map(\.room))
+        await #expect(throws: SharedRoomError.self) { try await garden.makeViews() }
+        garden.rooms.failPostTo = []
+        await owner.load()
+        let room = try #require(owner.editorViewsRoom(for: try garden.database(owner), in: try garden.group(owner)))
+        // One made by an earlier version already let Priya in, so no phone would read it.
+        try await garden.rooms.invite("priya", level: 50, to: room.room)
+        await #expect(throws: SharedRoomError.self) { _ = try await owner.readDoc(room, in: try garden.group(owner)) }
+
+        let rotations = garden.rooms.rooms[room.room]?.sessionRotations ?? 0
+        let store = try garden.store(owner, level: 100)
+        #expect(try await store.load() == nil)
+        #expect((garden.rooms.rooms[room.room]?.sessionRotations ?? 0) > rotations)
+        try await store.make([Post(kind: "snapshot", docID: id, names: ["All plants"]).body])
+        #expect(names(try await store.load()) == ["All plants"])
+        #expect(garden.inside(room.room) == ["mckay", "priya"])
+        let priya = try await garden.use("priya")
+        #expect(names(try await garden.store(priya).load()) == ["All plants"])
+    }
+
+    @Test func onlyAnAdminHoldsSomeoneOutAndNotForever() throws {
+        let hold = EditorViewsHold(id: UUID(), people: ["priya"])
+        let over = EditorViewsHold(id: hold.id, people: [])
+        func reading(_ posts: [(EditorViewsHold, String)], age: TimeInterval = 0) throws -> Set<String> {
+            let events = try posts.enumerated().map {
+                SharedRoomEvent.post(id: "\($0.offset)", sender: $0.element.1, date: .now.addingTimeInterval(-age), body: try $0.element.0.encoded())
+            }
+            return EditorViewsHold.reading(SharedRoomHistory(
+                events: [.roles(["mckay": 100, "ana": 75, "sam": 50])] + events, members: [], isEncrypted: true
+            )).people
+        }
+        #expect(try reading([(hold, "ana")]) == ["priya"])
+        #expect(try reading([(hold, "sam")]).isEmpty)
+        #expect(try reading([(hold, "ana"), (over, "sam")]) == ["priya"])
+        #expect(try reading([(hold, "ana"), (over, "ana")]).isEmpty)
+        #expect(try reading([(hold, "ana")], age: EditorViewsHold.lifetime + 1).isEmpty)
+        // An admin's post this phone can't open might be one, so nobody is let in on a guess.
+        let unread = SharedRoomHistory(events: [.roles(["mckay": 100, "ana": 75]), .unreadable(id: "1", sender: "ana", date: .now)],
+                                       members: [], isEncrypted: true)
+        #expect(!EditorViewsHold.reading(unread).isKnown)
     }
 
     @Test func theRoomIsNeverListedSearchedExportedOrAskedFor() async throws {
@@ -295,6 +372,88 @@ private struct Garden {
             if case .post(_, "mckay", _, let body) = $0 { body.contains("\"snapshot\"") && body.contains("All plants") } else { false }
         }
         #expect(copied == true)
+        let sam = try await garden.use("sam")
+        #expect(names(try await garden.store(sam).load()) == ["All plants"])
+    }
+
+    @Test func accessThatNeverReachedTheDatabaseLetsNobodyIn() async throws {
+        let garden = try await Garden()
+        let views = try await garden.makeViews()
+        let owner = garden.owner
+        // The database's settings say Sam can edit, but the server never raised Sam's level there.
+        let database = try garden.database(owner)
+        garden.rooms.post(try GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .edit])).encoded(), to: database.room, as: "mckay")
+        #expect(garden.rooms.rooms[database.room]?.levels["sam"] == 0)
+        #expect(names(try await garden.store(owner, level: 100).load()) == ["All plants"])
+        #expect(garden.inside(views) == ["mckay", "priya"])
+
+        // Nor does a change that fails on the way.
+        garden.rooms.failLevel = [database.room]
+        _ = try await garden.set(.edit, for: "sam")
+        #expect(garden.rooms.rooms[database.room]?.levels["sam"] == 0)
+        #expect(garden.inside(views) == ["mckay", "priya"])
+    }
+
+    @Test func anotherAdminsPhoneNeverLetsSomeoneBackInWhileTheyAreBeingTakenOut() async throws {
+        let garden = try await Garden(people: ["ana": .admin, "priya": .member])
+        let views = try await garden.makeViews()
+        let ana = try await garden.use("ana")
+        let store = try garden.store(ana, level: 75)
+        #expect(names(try await store.load()) == ["All plants"])
+        try await garden.use("mckay")
+        let database = try garden.database(garden.owner).room
+
+        // Priya is out of the views, the database still says Priya can edit, and Ana opens it right then.
+        var opened = false
+        garden.rooms.beforeFreshMembers = { [weak rooms = garden.rooms] room in
+            guard let rooms, !opened, room == database, rooms.rooms[database]?.levels["priya"] == 50,
+                  let held = rooms.rooms[views], !held.joined.union(held.invited).contains("priya") else { return }
+            opened = true
+            rooms.me = "ana"
+            _ = try? await store.load()
+            rooms.me = "mckay"
+            let after = rooms.rooms[views]
+            #expect(after?.joined.contains("priya") == false && after?.invited.contains("priya") == false)
+        }
+        #expect(try await garden.set(.view, for: "priya"))
+        garden.rooms.beforeFreshMembers = nil
+        #expect(opened)
+        #expect(garden.inside(views) == ["mckay", "ana"])
+        #expect(garden.rooms.rooms[database]?.levels["priya"] == 0)
+
+        // Once it's over, being made an editor again works.
+        #expect(try await garden.set(.edit, for: "priya"))
+        #expect(garden.inside(views) == ["mckay", "ana", "priya"])
+    }
+
+    @Test func whatSomeonePostsAfterTheyStopEditingNeverCounts() async throws {
+        let garden = try await Garden(people: ["ana": .member, "priya": .member])
+        let views = try await garden.makeViews()
+        let owner = garden.owner
+        // An older version of the app lowers Priya in the database only, and Priya's phone keeps posting.
+        let access = try await owner.docAccessSnapshot(try garden.database(owner), in: try garden.group(owner))
+        let person = try #require(access.roster.first { $0.username == "priya" })
+        #expect(await owner.setDocAccess(access.doc, grants: access.setting(.view, for: person), in: try garden.group(owner)))
+        garden.rooms.post(try garden.post("Sneaked in", by: owner), to: views, as: "priya")
+
+        // The owner's phone takes Priya out and sends a copy without it, which every other phone goes by.
+        #expect(names(try await garden.store(owner, level: 100).load()) == ["All plants"])
+        #expect(garden.inside(views) == ["mckay", "ana"])
+        let ana = try await garden.use("ana")
+        let read = try #require(try await garden.store(ana).load())
+        #expect(names(read) == ["All plants"])
+        #expect(!read.hasUncoveredGap)
+    }
+
+    @Test func whatSomeoneSavedWhileTheyCouldEditStays() async throws {
+        let garden = try await Garden(people: ["ana": .member, "priya": .member])
+        try await garden.makeViews()
+        let priya = try await garden.use("priya")
+        try await garden.store(priya).post(try garden.post("Needs watering", by: priya))
+        try await garden.use("mckay")
+        #expect(try await garden.set(.view, for: "priya"))
+        let ana = try await garden.use("ana")
+        #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
     }
 
     @Test func someoneWhoStopsEditingIsOutBeforeTheirAccessChanges() async throws {

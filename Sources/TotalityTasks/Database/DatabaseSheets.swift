@@ -365,6 +365,8 @@ struct DatabaseSaveView: View {
     let updating: DBView?
     /// Whether the view being updated is the editors' already; a view kept only for you stays that way unless you share it.
     let updatingShared: Bool
+    /// Whether everyone in the database once received the view being updated.
+    let wasForEveryone: Bool
     /// How many people can edit the database, you included.
     let editors: Int
     let problem: String?
@@ -398,7 +400,7 @@ struct DatabaseSaveView: View {
                             FilterPills([false, true], selection: $shared) { $0 ? "Editors" : "Only you" }
                         }
                         if shared {
-                            Text("Encrypted for the \(editors == 1 ? "one person" : "\(editors) people") who can edit. People who can only view or comment never receive it.")
+                            Text(Self.privacy(editors: editors, wasForEveryone: wasForEveryone && !asNew))
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -442,6 +444,14 @@ struct DatabaseSaveView: View {
             name = new ? "" : (updating?.name ?? view.name)
             shared = canShare && !new && updatingShared
         }
+    }
+
+    /// Who gets the view. One that was once sent to everyone can't be called back.
+    static func privacy(editors: Int, wasForEveryone: Bool) -> String {
+        let people = "encrypted for the \(editors == 1 ? "one person" : "\(editors) people") who can edit"
+        return wasForEveryone
+            ? "Earlier versions stay readable to people who could open this database before. Changes from now on are \(people)."
+            : "\(people.prefix(1).uppercased() + people.dropFirst()). People who can only view or comment never receive it."
     }
 
     private func label(_ text: String) -> some View {
