@@ -383,23 +383,26 @@ describe('invite limits', () => {
 describe('handing a group over', () => {
   const id = (name) => `@${name}:usetotality.com`
   const OLD = '!old:usetotality.com', NEW = '!new:usetotality.com'
-  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'] } = {}) => [
+  const HANDOVER = '3f2c8a50-6d4e-4b7a-9c1d-2e5f60718293', OTHER = '9b1d7e42-0a3c-4f58-8e6d-7c2b1a504f3e'
+  // The old room's maker, zed_q, says leo_m accepted.
+  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'], heir = 'leo_m', says = 'zed_q', which = HANDOVER } = {}) => [
     { type: 'm.room.create', state_key: '', sender: id('zed_q'), content: { room_version: '12' } },
     { type: 'm.room.power_levels', state_key: '', content: { users: { [id('leo_m')]: level } } },
+    ...(heir ? [{ type: 'app.totality.handover', state_key: '', sender: id(says), content: { id: which, heir: id(heir) } }] : []),
     ...joined.map((name) => ({ type: 'm.room.member', state_key: id(name), content: { membership: 'join' } })),
   ]
   const successor = (sender = 'leo_m', from = OLD) => [
-    { type: 'm.room.create', state_key: '', sender: id(sender), content: { room_version: '12', predecessor: { room_id: from } } },
+    { type: 'm.room.create', state_key: '', sender: id(sender), content: { room_version: '12', predecessor: { room_id: from }, 'app.totality.handover': HANDOVER } },
   ]
   let now, gateSays
 
   /// A guard of its own with these rooms, and how many ordinary invites it still takes after `count` to `who`.
-  async function left(rooms, who, count = 1) {
+  async function left(rooms, who, count = 1, limits = {}) {
     now = 1_700_000_000_000
     for (const key of Object.keys(states)) delete states[key]
     Object.assign(states, rooms)
     const g = createServer(guard({ upstream: `http://127.0.0.1:${upstream.address().port}`, serverName: SERVER,
-      gate: async (_, names) => Object.fromEntries(names.map((n) => [n, gateSays])), clock: () => now })).listen(0)
+      gate: async (_, names) => Object.fromEntries(names.map((n) => [n, gateSays])), clock: () => now, ...limits })).listen(0)
     await new Promise((r) => g.once('listening', r))
     const invite = (room, name) => new Promise((resolve, reject) => {
       const req = request({ port: g.address().port, method: 'POST', path: `/_matrix/client/v3/rooms/${room}/invite`,
@@ -409,7 +412,7 @@ describe('handing a group over', () => {
     })
     try {
       const answers = []
-      for (let i = 0; i < count; i++) answers.push(await invite(NEW, who))
+      for (const name of [who].flat()) for (let i = 0; i < count; i++) answers.push(await invite(NEW, name))
       let free = 0
       while (await invite('!a:usetotality.com', 'bo_t') !== 429) { free++; if (free > INVITES_PER_HOUR || !gateSays) break }
       return { answers, free, invite }
@@ -428,10 +431,14 @@ describe('handing a group over', () => {
   test('anything that does not check out counts', async () => {
     gateSays = true
     const cases = {
-      'no predecessor': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12' } }] },
+      'no predecessor': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12', 'app.totality.handover': HANDOVER } }] },
       'an old room this account cannot see': { [NEW]: successor() },
       'a new room someone else made': { [OLD]: old(), [NEW]: successor('mia_r') },
-      'a member, not an admin': { [OLD]: old({ level: 50 }), [NEW]: successor() },
+      'an admin nobody handed it to': { [OLD]: old({ heir: null }), [NEW]: successor() },
+      'an admin when someone else accepted': { [OLD]: old({ heir: 'ana_k' }), [NEW]: successor() },
+      'an admin who wrote that they accepted': { [OLD]: old({ says: 'leo_m' }), [NEW]: successor() },
+      'a room made for another handover': { [OLD]: old({ which: OTHER }), [NEW]: successor() },
+      'a room that names no handover': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12', predecessor: { room_id: OLD } } }] },
       'an inviter who left': { [OLD]: old({ joined: ['ana_k', 'zed_q'] }), [NEW]: successor() },
       'someone who left the old room': { [OLD]: old({ joined: ['leo_m', 'zed_q'] }), [NEW]: successor() },
       'a room that names itself': { [NEW]: [...old(), ...successor('leo_m', NEW)].filter((e, i) => i !== 0) },
@@ -439,6 +446,16 @@ describe('handing a group over', () => {
     for (const [name, rooms] of Object.entries(cases)) {
       assert.equal((await left(rooms, 'ana_k')).free, INVITES_PER_HOUR - 1, name)
     }
+  })
+
+  test('there is a daily ceiling for the sender, and only so much is remembered', async () => {
+    gateSays = true
+    const rooms = () => ({ [OLD]: old(), [NEW]: successor() }), three = ['ana_k', 'zed_q', 'mia_r']
+    const all = () => ({ [OLD]: old({ joined: ['leo_m', ...three] }), [NEW]: successor() })
+    assert.equal((await left(all(), three)).free, INVITES_PER_HOUR)
+    assert.equal((await left(all(), three, 1, { movesPerDay: 2 })).free, INVITES_PER_HOUR - 1)
+    assert.equal((await left(all(), three, 1, { movesRemembered: 1 })).free, INVITES_PER_HOUR - 2)
+    assert.equal((await left(rooms(), 'ana_k', 1, { movesPerDay: 0 })).free, INVITES_PER_HOUR - 1)
   })
 
   test('a block or a messages setting still refuses them', async () => {

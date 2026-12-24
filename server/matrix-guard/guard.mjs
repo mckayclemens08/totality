@@ -31,6 +31,11 @@ export const MAX_BODY = 256 * 1024
 export const INVITES_PER_HOUR = 30
 const HOUR = 60 * 60 * 1000
 const DAY = 24 * HOUR
+/// Handing a group over: the invitations into its new rooms that one person can send in a day without them counting
+/// against the hour, and how many the guard remembers in all. A group has at most 200 people.
+export const MOVES_PER_DAY = 5000
+export const MOVES_REMEMBERED = 50_000
+const HANDOVER = 'app.totality.handover'
 /// To-device types that carry encryption keys and may go to anyone the sender shares a room with.
 /// Tuwunel itself only delivers them; they are encrypted or carry nothing a person sees.
 export const TO_ANYONE = new Set([
@@ -712,6 +717,8 @@ export function guard({
   receiptTtlMs = DEFAULT_RECEIPT_TTL_MS,
   markerTtlMs = DEFAULT_MARKER_TTL_MS,
   groupInviteStore = null,
+  movesPerDay = MOVES_PER_DAY,
+  movesRemembered = MOVES_REMEMBERED,
 }) {
   const target = new URL(upstream)
   const store = groupInviteStore ?? new GroupInviteStore(dataDir, { clock, receiptTtlMs, markerTtlMs })
@@ -732,9 +739,34 @@ export function guard({
     if (invited.size > 1000) for (const [name, times] of invited) if (!times.some((at) => now - at < HOUR)) invited.delete(name)
   }
 
-  // Handing a group over moves everyone to rooms its new owner made. When each old room's person was last let into
-  // its successor without counting.
+  // Handing a group over moves everyone to rooms its new owner made. By sender: when each old room's person was let
+  // into its successor without counting, oldest first. Kept in memory, so a restart starts the day again.
   const movedOn = new Map()
+  let movesKept = 0
+
+  /// Whether one more move goes uncounted: once a day for each old room and person, with a daily ceiling for the
+  /// sender and a hard limit on what's remembered. At either it counts as an ordinary invite.
+  function spendMove(sender, key) {
+    const now = clock()
+    const forget = (name) => {
+      const moves = movedOn.get(name)
+      if (!moves) return
+      for (const [k, at] of moves) {
+        if (now - at < DAY) break
+        moves.delete(k)
+        movesKept--
+      }
+      if (moves.size === 0) movedOn.delete(name)
+    }
+    forget(sender)
+    if (movesKept >= movesRemembered) for (const name of [...movedOn.keys()]) forget(name)
+    const moves = movedOn.get(sender) ?? new Map()
+    if (moves.has(key) || moves.size >= movesPerDay || movesKept >= movesRemembered) return false
+    moves.set(key, now)
+    movesKept++
+    movedOn.set(sender, moves)
+    return true
+  }
 
   async function clientState(roomId, token, rest = '') {
     const answer = await fetch(new URL(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state${rest}`, target), {
@@ -745,8 +777,9 @@ export function guard({
   }
 
   /// Whether this invites someone from an old room to the one replacing it: the inviter made the new room, it names
-  /// the old one, both are in the old one now, and the inviter is an admin there. Once a day for each old room and
-  /// person, so it can't be used to pester. Anything that can't be checked counts as an ordinary invite.
+  /// the old one, both are in the old one now, and the old one's own maker has said, in its state, that the inviter
+  /// accepted this very handover. An admin can write that state too, so who wrote it is what counts. Anything that
+  /// can't be checked counts as an ordinary invite.
   async function followsRoom(token, roomId, inviter, invitee) {
     try {
       const old = (await clientState(roomId, token, '/m.room.create'))?.predecessor?.room_id
@@ -758,12 +791,10 @@ export function guard({
       const isIn = (mxid) => findState(before, 'm.room.member', mxid)?.content?.membership === 'join'
       const createEv = findState(before, 'm.room.create')
       if (!createEv || !isIn(inviter) || !isIn(invitee)) return false
-      if (effectivePower(createEv, findState(before, 'm.room.power_levels'), inviter) < ADMIN_POWER_LEVEL) return false
-      const at = clock(), key = `${old} ${invitee}`
-      if (at - (movedOn.get(key) ?? -Infinity) < DAY) return false
-      movedOn.set(key, at)
-      if (movedOn.size > 5000) for (const [name, last] of movedOn) if (at - last >= DAY) movedOn.delete(name)
-      return true
+      const id = made.content[HANDOVER], agreed = findState(before, HANDOVER)
+      if (typeof id !== 'string' || !UUID.test(id) || typeof createEv.sender !== 'string') return false
+      if (agreed?.sender !== createEv.sender || agreed.content?.heir !== inviter || agreed.content?.id !== id) return false
+      return spendMove(inviter, `${old} ${invitee}`)
     } catch {
       return false
     }
