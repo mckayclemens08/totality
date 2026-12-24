@@ -347,9 +347,7 @@ struct RootView: View {
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
             .environment(\.peopleFaces, messages.people)
-            .environment(\.personCard, account.map { account in
-                { username, onClose in personCard(username, account: account, onClose: onClose) }
-            })
+            .environment(\.personCard, lentPersonCard)
             .environment(\.mentionSharing, mentionSharing)
             // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
             .environment(\.openURL, OpenURLAction { url in
@@ -3286,6 +3284,11 @@ struct RootView: View {
         return SessionPhotoCopySaver(photos: destination, isCurrent: {
             contentSession == session && photos === destination
         })
+    }
+
+    private var lentPersonCard: PersonCard? {
+        guard let account else { return nil }
+        return { username, onClose in personCard(username, account: account, onClose: onClose) }
     }
 
     /// One card for a person, wherever they're met: the one Messages shows. Signed out, it says to sign in.
