@@ -33,6 +33,12 @@ public enum Birthdays {
         return calendar.date(from: DateComponents(year: year, month: birthday.month, day: day))
     }
 
+    /// The same day and month in a leap year, for a birthday whose year isn't known.
+    static func withoutYear(_ date: Date, calendar: Calendar) -> Date {
+        let day = calendar.dateComponents([.month, .day], from: date)
+        return calendar.date(from: DateComponents(year: 2000, month: day.month, day: day.day)) ?? date
+    }
+
     static func isLeap(_ year: Int) -> Bool {
         (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
     }

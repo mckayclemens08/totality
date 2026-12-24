@@ -62,8 +62,8 @@ struct WorkoutSummaryView: View {
         }
         .sheetHeader(isNew ? "Workout done" : "Workout", onClose: onDone) {
             HeaderMenu("Share", systemImage: "square.and.arrow.up") {
-                Button("Share to Social", systemImage: "person.2") { model.shareToSocial(workout); onDone() }
-                Button("Send in Messages", systemImage: "paperplane") { model.sendInMessages(workout); onDone() }
+                Button(ShareWords.social, systemImage: "person.2") { model.shareToSocial(workout); onDone() }
+                Button(ShareWords.chat, systemImage: "bubble.left") { model.sendInMessages(workout); onDone() }
             }
         }
         .background(Backdrop())

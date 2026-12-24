@@ -398,7 +398,7 @@ struct PostFooter: View {
                         Image(systemName: "paperplane").font(Typeface.callout)
                             .frame(minWidth: Space.s6, minHeight: Space.s6).contentShape(Rectangle())
                     }
-                    .accessibilityLabel("Send to a chat")
+                    .accessibilityLabel(ShareWords.chat)
                 }
             } else {
                 SendMenu(model: model, post: post, color: ink)
@@ -445,7 +445,7 @@ private struct SendMenu: View {
         if canShare || canRepost {
             Menu {
                 if canShare {
-                    Button("Send to a chat", systemImage: "paperplane") { model.share(post) }
+                    Button(ShareWords.chat, systemImage: "paperplane") { model.share(post) }
                 }
                 if canRepost {
                     Button(post.reposted ? "Undo repost" : "Repost", systemImage: "arrow.2.squarepath") {

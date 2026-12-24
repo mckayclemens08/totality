@@ -346,6 +346,31 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
         #expect(try await drive.seen.isEmpty)
     }
 
+    @Test func aFileChangedWhileItWasComingIsNotSent() async throws {
+        let (module, fake, _, _) = try await library()
+        fake.children["root"] = [driveFile("1permit", "Camp permit.pdf", mime: "application/pdf", size: 15)]
+        fake.contents["1permit"] = Data("%PDF-1.7 permit".utf8)
+        let mine = try #require(try await module.page(in: nil).folders.last)
+        let permit = try #require(try await module.page(in: mine).files.first)
+        fake.duringDownload = { fake.children["root"]?[0]["modifiedTime"] = "2026-12-01T09:00:00Z" }
+        await #expect(throws: ReaderAttachmentError.changed) { _ = try await module.copy(permit) }
+        await #expect(throws: ReaderAttachmentError.changed) { _ = try await module.mailAttachment(permit, maxBytes: 10_000) }
+    }
+
+    /// Google counts its own formats' size its own way, and only the PDF it makes of one is ever sent.
+    @Test func aBigGoogleSheetGoesAsItsPDF() async throws {
+        let (module, fake, _, _) = try await library()
+        fake.children["root"] = [driveFile("1sheet", "Trip costs", mime: "application/vnd.google-apps.spreadsheet", size: 200_000_000)]
+        fake.exports["1sheet"] = Data("%PDF-1.7 costs".utf8)
+        let mine = try #require(try await module.page(in: nil).folders.last)
+        let sheet = try #require(try await module.page(in: mine).files.first)
+        #expect(sheet.byteCount == 0)
+        let copy = try await module.copy(sheet)
+        defer { ReaderCopies.remove(copy) }
+        #expect(copy.lastPathComponent == "Trip costs.pdf")
+        #expect(try Data(contentsOf: copy) == Data("%PDF-1.7 costs".utf8))
+    }
+
     /// A copy opened earlier is kept here, but it only goes to anyone else while Drive still allows it.
     @Test func aKeptCopyIsNotSentOnceItsOwnerStopsCopiesOrChangesIt() async throws {
         let (module, fake, _, _) = try await library()

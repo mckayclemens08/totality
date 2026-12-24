@@ -536,8 +536,8 @@ extension GroupsModel {
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: docHistory, in: group, doc: liveDoc)
             guard state.binding == .bound, !state.isVoided,
                   let docRole = docHistory.members.first(where: { $0.username.lowercased() == own.lowercased() }),
-                  docRole.level >= GroupRole.manageLevel else {
-                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only doc managers can restrict this doc."
+                  docRole.level >= GroupRole.owner.rawValue else {
+                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only the group’s owner can change access to this doc."
                 return false
             }
 
@@ -631,8 +631,8 @@ extension GroupsModel {
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: docHistory, in: group, doc: liveDoc)
             guard state.binding == .bound, !state.isVoided,
                   let docRole = docHistory.members.first(where: { $0.username.lowercased() == own.lowercased() }),
-                  docRole.level >= GroupRole.manageLevel else {
-                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only doc managers can change access."
+                  docRole.level >= GroupRole.owner.rawValue else {
+                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only the group’s owner can change access to this doc."
                 return false
             }
 
@@ -708,8 +708,8 @@ extension GroupsModel {
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: docHistory, in: group, doc: liveDoc)
             guard state.binding == .bound, !state.isVoided,
                   let docRole = docHistory.members.first(where: { $0.username.lowercased() == own.lowercased() }),
-                  docRole.level >= GroupRole.manageLevel else {
-                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only doc managers can restore inheritance."
+                  docRole.level >= GroupRole.owner.rawValue else {
+                notice = state.isVoided ? GroupDocReplay.voidMessage : "Only the group’s owner can change access to this doc."
                 return false
             }
 

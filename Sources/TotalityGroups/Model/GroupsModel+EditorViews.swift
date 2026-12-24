@@ -31,8 +31,9 @@ extension GroupsModel {
     }
 
     static let editorViewsLate = SharedRoomError.failed("The editors’ views haven’t reached this phone yet.")
-    static let editorViewsNeedAdmin = SharedRoomError.failed("Editors’ views can’t be shown until the group’s owner opens this database.")
-    static let editorViewsStillOpen = "Access didn’t change. Someone couldn’t be taken out of the editors’ views yet. Try again."
+    static let editorViewsNeedAdmin = SharedRoomError.failed(editorViewsNeedAdminMessage)
+    private static let editorViewsNeedAdminMessage = "Editors’ views can’t be shown until the group’s owner opens this database."
+    static let editorViewsStillOpen = "Access didn’t change. The editors’ views couldn’t be updated yet. Try again."
 
     // MARK: - For the database's screen
 
@@ -307,9 +308,15 @@ extension GroupsModel {
         for handle in leaving {
             guard await removeAndRotate(handle, from: room.room) else { return false }
         }
-        // While what they saved still counts, a copy keeps it. Taking them out matters more if it can't be sent.
+        // While what they saved still counts, a copy keeps it. They're out already, so a change that can wait does until
+        // the copy is sent. Views that count for nothing until the owner opens them have nothing to keep.
         unfinishedDocCopies.insert(room.room)
-        _ = try? await settleEditorViews(room, of: database, in: live)
+        do {
+            _ = try await settleEditorViews(room, of: database, in: live)
+        } catch SharedRoomError.failed(Self.editorViewsNeedAdminMessage) {
+        } catch {
+            return false
+        }
         return true
     }
 

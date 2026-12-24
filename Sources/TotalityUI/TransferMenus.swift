@@ -44,6 +44,7 @@ public struct ShareMenu<Label: View>: View {
 
 public enum ShareWords {
     public static let chat = "Send in a chat"
+    public static let social = "Post to Social"
     public static let system = "Share to…"
     public static let copy = "Copy link"
 }

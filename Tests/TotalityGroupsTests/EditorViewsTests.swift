@@ -50,7 +50,7 @@ private let databaseID = UUID(uuidString: "6B1F0C52-7A0E-4C39-9E0B-2F6C1B7D9A11"
 private let viewsID = GroupDocKind.editorViewsID(for: databaseID, in: "!d:totality")
 private struct NoGroup: Error {}
 
-@MainActor private func live(_ phone: GroupsModel, _ room: String) throws -> Group {
+@MainActor private func live(_ phone: GroupsModel, _ room: String) throws -> TotalityGroups.Group {
     guard let group = phone.group(room) else { throw NoGroup() }
     return group
 }
@@ -98,7 +98,7 @@ private struct Garden {
         return phone
     }
 
-    func group(_ phone: GroupsModel) throws -> Group { try live(phone, room) }
+    func group(_ phone: GroupsModel) throws -> TotalityGroups.Group { try live(phone, room) }
 
     func database(_ phone: GroupsModel) throws -> GroupDoc {
         try #require(try group(phone).docs.first { $0.docKind == .database })
@@ -452,6 +452,25 @@ private struct Garden {
         try await garden.store(priya).post(try garden.post("Needs watering", by: priya))
         try await garden.use("mckay")
         #expect(try await garden.set(.view, for: "priya"))
+        let ana = try await garden.use("ana")
+        #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
+    }
+
+    @Test func accessWaitsUntilWhatSomeoneSavedIsKept() async throws {
+        let garden = try await Garden(people: ["ana": .member, "priya": .member])
+        let views = try await garden.makeViews()
+        let priya = try await garden.use("priya")
+        try await garden.store(priya).post(try garden.post("Needs watering", by: priya))
+        try await garden.use("mckay")
+        // The copy that keeps Priya's view can't be sent.
+        garden.rooms.failDocPost = { $0.contains("snapshot") }
+        #expect(try await !garden.set(.view, for: "priya"))
+        let database = try garden.database(garden.owner).room
+        #expect(garden.rooms.rooms[database]?.levels["priya"] == 50)
+        #expect(garden.inside(views) == ["mckay", "ana"])
+        garden.rooms.failDocPost = nil
+        #expect(try await garden.set(.view, for: "priya"))
+        #expect(garden.rooms.rooms[database]?.levels["priya"] == 0)
         let ana = try await garden.use("ana")
         #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
     }

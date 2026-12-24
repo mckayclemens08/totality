@@ -97,6 +97,13 @@ import TotalityCore
         #expect(utc.dateComponents([.year, .month, .day], from: date) == DateComponents(year: 2027, month: 2, day: 28))
     }
 
+    @Test func aBirthdayWithoutAYearCanBeTheLeapDay() throws {
+        let known = try #require(utc.date(from: DateComponents(year: 1999, month: 2, day: 28)))
+        let date = Birthdays.withoutYear(known, calendar: utc)
+        #expect(utc.dateComponents([.year, .month, .day], from: date) == DateComponents(year: 2000, month: 2, day: 28))
+        #expect(utc.range(of: .day, in: .month, for: date)?.count == 29)
+    }
+
     @Test func calendarGetsAllDayItemsWithTitlesOnly() {
         let start = utc.date(from: DateComponents(year: 2026, month: 11, day: 16))!
         let end = utc.date(byAdding: .day, value: 7, to: start)!

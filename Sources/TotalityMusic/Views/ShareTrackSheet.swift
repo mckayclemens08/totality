@@ -47,13 +47,13 @@ struct ShareTrackSheet: View {
 
                     VStack(spacing: Space.s2) {
                         if let onSendToChat = model.onSendToChat {
-                            HeaderPill("Send in Messages… (opens draft)", systemImage: "paperplane", isProminent: true, expands: true) {
+                            HeaderPill(ShareWords.chat, systemImage: "bubble.left", isProminent: true, expands: true) {
                                 onHandoff { onSendToChat(item.chatRequest()) }
                                 dismiss()
                             }
                         }
                         if let onShareToSocial = model.onShareToSocial {
-                            HeaderPill("Draft Social post… (opens composer)", systemImage: "square.and.pencil", expands: true) {
+                            HeaderPill(ShareWords.social, systemImage: "person.2", expands: true) {
                                 onHandoff { onShareToSocial(item.socialDraft()) }
                                 dismiss()
                             }

@@ -43,6 +43,21 @@ struct DateTimeFieldTests {
         #expect(MonthGrid.years(around: date(1850, 5, 5), in: all, calendar: calendar, now: date(2026, 12, 23)).first == date(1850, 1, 1))
     }
 
+    @Test func anotherYearKeepsTheMonthInCalendarsWithLeapMonths() throws {
+        var hebrew = Calendar(identifier: .hebrew)
+        hebrew.timeZone = .gmt
+        // 5784 has a leap month and 5785 doesn't, so the months after it sit one place earlier in 5785.
+        let leap = try #require(hebrew.date(from: DateComponents(year: 5784, month: 1, day: 1)))
+        let plain = try #require(hebrew.date(from: DateComponents(year: 5785, month: 1, day: 1)))
+        #expect(MonthGrid.months(ofYear: leap, calendar: hebrew).count == 13)
+        #expect(MonthGrid.months(ofYear: plain, calendar: hebrew).count == 12)
+        for month in MonthGrid.months(ofYear: plain, calendar: hebrew) {
+            let there = try #require(MonthGrid.month(like: month, inYear: leap, calendar: hebrew))
+            #expect(hebrew.component(.month, from: there) == hebrew.component(.month, from: month))
+            #expect(MonthGrid.month(like: there, inYear: plain, calendar: hebrew) == month)
+        }
+    }
+
     @Test func aDayWithNoYearSaysNone() {
         #expect(DateFieldText.value(date(2000, 1, 1), parts: .date, calendar: calendar(), showsYear: false) == "January 1")
         #expect(MonthGrid(containing: date(2000, 1, 1), calendar: calendar(), aligned: false).days.first == date(2000, 1, 1))

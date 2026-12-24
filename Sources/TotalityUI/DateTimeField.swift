@@ -166,6 +166,14 @@ struct MonthGrid: Equatable {
         return (0..<count).compactMap { calendar.date(byAdding: .month, value: $0, to: year) }
     }
 
+    /// The same month in another year, by its first day. A leap month that year doesn't have gives the one it goes by there.
+    static func month(like month: Date, inYear year: Date, calendar: Calendar) -> Date? {
+        let wanted = calendar.dateComponents([.month], from: month)
+        let others = months(ofYear: year, calendar: calendar).map { ($0, calendar.dateComponents([.month], from: $0)) }
+        return (others.first { $0.1.month == wanted.month && $0.1.isLeapMonth == wanted.isLeapMonth }
+            ?? others.first { ($0.1.month ?? 0) >= (wanted.month ?? 0) } ?? others.last)?.0
+    }
+
     /// The years on offer, by their first day: about a lifetime back and fifty years on, and always the one shown.
     static func years(around date: Date, in range: ClosedRange<Date>, calendar: Calendar, now: Date = Date()) -> [Date] {
         guard let current = calendar.dateInterval(of: .year, for: now)?.start,
@@ -270,8 +278,7 @@ struct MonthPicker: View {
             }
             if showsYear {
                 Picker("Year", selection: Binding(get: { year }, set: { new in
-                    let others = MonthGrid.months(ofYear: new, calendar: calendar)
-                    if !others.isEmpty { go(to: others[min(index, others.count - 1)]) }
+                    if let month = MonthGrid.month(like: grid.first, inYear: new, calendar: calendar) { go(to: month) }
                 })) {
                     ForEach(MonthGrid.years(around: shown, in: range, calendar: calendar), id: \.self) { Text(name($0) { $0.year() }).tag($0) }
                 }

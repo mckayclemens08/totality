@@ -54,6 +54,8 @@ final class FakeRooms: GroupRooms {
     var beforePost: (() -> Void)?
     var afterPost: (() -> Void)?
     var failPostTo: Set<String> = []
+    /// Refuses only some of what's posted to a doc's room, by its words.
+    var failDocPost: ((String) -> Bool)?
     var delayed: Set<String> = []
     var failListing: Set<String> = []
     var loseReceipt: Set<GroupPost.Kind> = []
@@ -331,6 +333,7 @@ final class FakeRooms: GroupRooms {
 
     func post(_ body: String, msgtype: String, to room: String) async throws {
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
+        if failDocPost?(body) == true { throw SharedRoomError.failed("Couldn’t send it.") }
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
         if r.kind == .doc, power(me, in: r) < 25 { throw SharedRoomError.notAllowed }
         let eid = UUID().uuidString
