@@ -610,3 +610,54 @@ private struct ExportTwoUserMissing: Error {}
     @Test("Two-user live: free/busy search between two iPhones", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+@MainActor
+@Suite struct HandoverTwoUserTests {
+    @Test("The owner asks, a member accepts, and both end up in the member's group")
+    func handover() async throws {
+        let rooms = FakeRooms()
+        rooms.hidesRedacted = true
+        rooms.hidesEarlierPosts = true
+        rooms.pinsDocLevels = true
+        let owner = GroupsModel(rooms: rooms), member = GroupsModel(rooms: rooms)
+        member.copyDelay = .zero
+        func turn(_ model: GroupsModel, _ name: String) async {
+            rooms.me = name
+            for _ in 0..<2 {
+                await model.load()
+                await model.moveGroups()
+                await model.poolTopUpTask?.value
+            }
+        }
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(try await owner.invite("ana", as: .member, to: #require(owner.group(room))))
+        await owner.poolTopUpTask?.value
+        rooms.me = "ana"
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        // A member can't take the group: only its owner can offer it.
+        #expect(await member.handOver(try #require(member.group(room)), to: GroupMember(username: "ana", role: .member)) == false)
+
+        await turn(owner, "mckay")
+        let group = try #require(owner.group(room))
+        #expect(await owner.handOver(group, to: try #require(group.members.first { $0.username == "ana" })))
+        await turn(member, "ana")
+        #expect(await member.answerHandover(true, in: try #require(member.group(room))))
+        for (model, name) in [(owner, "mckay"), (member, "ana"), (owner, "mckay")] { await turn(model, name) }
+
+        let new = try #require(member.group(room))
+        #expect(new.room != room && new.owner == "ana" && new.role(of: "mckay") == .admin)
+        #expect(owner.groups.map(\.room) == [new.room])
+        // The new owner can now do what only an owner can, and the old one can't.
+        rooms.me = "mckay"
+        let ana = try #require(owner.group(room)?.members.first { $0.username == "ana" })
+        #expect(await owner.setRole(.member, for: ana, in: new) == false)
+        rooms.me = "ana"
+        let mckay = try #require(member.group(room)?.members.first { $0.username == "mckay" })
+        #expect(await member.setRole(.member, for: mckay, in: new))
+    }
+
+    @Test("Two-user live: hand a group over, close the new owner's app halfway, and finish",
+          .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}

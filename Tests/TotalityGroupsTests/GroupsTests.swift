@@ -157,6 +157,48 @@ final class FakeRooms: GroupRooms {
         return GroupRoomAllocation(id: id, arrived: !delayed.contains(id))
     }
 
+    /// The old room each new one says it follows.
+    var follows: [String: String] = [:]
+    /// People whose settings don't let anyone in this group invite them.
+    var refusesInvites: Set<String> = []
+    /// How many more invitations to following rooms the server takes. Nil is no limit.
+    var invitesLeft: Int?
+
+    func allocate(_ kind: GroupRoomKind, following old: String, levels: [String: Int]) async throws -> GroupRoomAllocation {
+        guard let before = rooms[old], before.joined.contains(me) else { throw SharedRoomError.notAllowed }
+        let people = levels.filter { $0.key != me }
+        let made = try await allocate(kind, inviting: people)
+        rooms[made.id]?.invited = []
+        rooms[made.id]?.rules = before.rules
+        if var settings = before.powerSettingsHistory.last {
+            settings.users = people
+            settings.sender = me
+            rooms[made.id]?.powerSettingsHistory = [settings]
+        }
+        follows[made.id] = old
+        return made
+    }
+
+    func predecessor(of room: String) async -> String? { membership(in: room) == .joined ? follows[room] : nil }
+
+    func successors(of old: Set<String>) async throws -> [String: [String]] {
+        var found: [String: [String]] = [:]
+        for (new, from) in follows where old.contains(from) && rooms[new]?.creator == me && membership(in: new) == .joined {
+            found[from, default: []].append(new)
+        }
+        return found.mapValues { $0.sorted() }
+    }
+
+    func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong {
+        if refusesInvites.contains(username) { return .refused }
+        if let left = invitesLeft {
+            guard left > 0 else { return .later }
+            invitesLeft = left - 1
+        }
+        try await inviteOnly(username, to: room)
+        return .invited
+    }
+
     private func mayChangeLevels(in r: Room) -> Bool { power(me, in: r) >= (pinsDocLevels && r.kind == .doc ? 100 : 75) }
 
     func power(of room: String) async throws -> GroupRoomPower {
@@ -347,6 +389,7 @@ final class FakeRooms: GroupRooms {
             guard index < readableFrom, case .post(let id, let sender, let date, _) = event else { return event }
             return .unreadable(id: id, sender: sender, date: date)
         }
+        .filter { if case .post(let id, _, _, _) = $0 { !hidesRedacted || !redactions.contains(id) } else { true } }
         var history = SharedRoomHistory(events: timeline, members: try await members(of: room), isEncrypted: true)
         history.reachedStart = r.reachedStart
         history.messageTypes = r.messageTypes
@@ -372,8 +415,18 @@ final class FakeRooms: GroupRooms {
         return result
     }
 
+    /// How many more posts go through before this phone stops, as when the app is closed. Nil is no limit.
+    var postsLeft: Int?
+
+    private func countPost() throws {
+        guard let left = postsLeft else { return }
+        guard left > 0 else { throw SharedRoomError.failed("The app was closed.") }
+        postsLeft = left - 1
+    }
+
     func post(_ body: String, to room: String) async throws {
         beforePost?()
+        try countPost()
         let post = GroupPost.decode(body)
         if post?.kind == .channel, let id = post?.room, failListing.contains(id) {
             throw SharedRoomError.failed("Listing failed.")
@@ -391,6 +444,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func post(_ body: String, msgtype: String, to room: String) async throws {
+        try countPost()
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
         if r.kind == .doc, power(me, in: r) < 25 { throw SharedRoomError.notAllowed }
@@ -418,6 +472,8 @@ final class FakeRooms: GroupRooms {
         privateMessages.append((sender: me, recipients: recipients, title: title, text: text, date: .now))
     }
 
+    /// The real server's behaviour: a removed post is gone from the history. Older tests were written without it.
+    var hidesRedacted = false
     var redactions: [String] = []
     func redact(_ event: String, in room: String) async throws { redactions.append(event) }
 

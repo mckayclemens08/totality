@@ -278,7 +278,7 @@ extension GroupsModel {
         guard let channel = group.channels.first(where: { $0.kind == .calendar }),
               let old = follow.rooms.first(where: { $0.value == channel.room })?.key, let own = ownUsername,
               rooms.membership(in: old) == .joined, canPost(in: channel, of: group) else { return true }
-        guard let calendar = calendars[group.room], !calendarFailures.contains(group.room),
+        guard let calendar = try? await calendar(in: group), !calendar.hasUnreadable,
               let history = try? await rooms.history(of: old) else { return false }
         for item in GroupCalendar.reading(history).items.values {
             guard let answer = item.answers[own], let now = calendar.items[item.id], now.post.askAnswers == true, now.answers[own] == nil else { continue }

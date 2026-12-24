@@ -5,7 +5,7 @@ import TotalityCore
 
 /// One group on several phones: mckay owns it, dana is an admin, sam and leo are members.
 @MainActor
-private final class Crew {
+final class Crew {
     let rooms = FakeRooms()
     var phones: [String: GroupsModel] = [:]
     var room = ""
