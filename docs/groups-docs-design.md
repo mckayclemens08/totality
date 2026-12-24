@@ -122,3 +122,17 @@ An adversarial review found fourteen holes. Each is closed here.
 12. **Fresh reads.** `GroupRooms` and `SharedRooms` get a network-only `historyForAccessCheck(of:)` that fails closed offline. All access checks, doc opens, link cards and writes use it.
 13. **Tombstones.** `removedRooms` stays for owner-deleted docs only. Per-person revocation is membership plus fresh checks, so a re-grant works.
 14. **Consistency with core.** Admins may post doc listings (unlike channels, which stay owner-only), because docs are admin-created through the pool. Only the owner deletes docs (`channelRemoved`). Inherited docs have no per-person overrides: demoting someone to Guest removes them unless the doc is made restricted first.
+
+## 10. A database's editors' views (decision A16)
+
+- A database's editors-only views live in a second doc room, kind `databaseviews`, always restricted. Its doc ID is worked out from the database's ID and its room (`GroupDocKind.editorViewsID`), so every phone looks for the same one and two databases claiming one ID never share it. Someone who can only view or comment is never in it, so their phone never receives those views.
+- Everyone who can edit the database is in it, and nobody else. Who that is comes fresh from the database room's own members and levels, never from its access settings alone, and is checked again right before each invitation and each copy. People losing edit access are taken out, and the key changed, **before** their access changes. New editors are let in afterwards and sent a copy.
+- Before reading from or sending to it, each phone checks that everyone inside can edit the database. If not, it does nothing with the room until an admin's phone opens the database and takes them out.
+- While someone is being taken out, an encrypted `viewsHold` post names them, and no other admin's phone lets them back in. It ends with the change, or after 10 minutes if that phone never finishes; then the database room decides.
+- A post counts only from someone who can edit the database now. Anyone else's is a gap, covered only by a later copy from an admin. An admin's phone sends that copy when it opens the database, and before someone's access goes, so what they saved as an editor stays.
+- A room whose making stopped partway is finished by the next admin's phone: who may be in it is posted again and the key changed before anything is written.
+- An older view's original is deleted from the database only after it was read back, unchanged, from the editors' room.
+- The first room listed for a database counts; a second claim, or one listed as open to the group, is ignored.
+- It's never listed, searched, exported, opened from a link or asked for.
+- Views saved before this were sent to everyone in the database. They move to the room, but carry `wasForEveryone`, and the app never says those were encrypted for editors only.
+- The website doesn't read this room yet.

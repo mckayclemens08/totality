@@ -23,7 +23,7 @@ public final class MessagesModel {
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
     /// The commands that would open something in this group's channel. Nothing else is offered.
     @ObservationIgnored public var groupCommands: ((String) -> [ComposerSlashCommand])?
-    @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) -> Bool)?
+    @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) async -> String?)?
     var liveChats: [LiveChat] = []
     var localPosts: [LocalPost] = []
     /// The saved message on its way out now, which can't be cancelled any more.

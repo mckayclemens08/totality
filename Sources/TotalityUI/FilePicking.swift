@@ -80,7 +80,7 @@ private struct FileSaving: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileExporter(isPresented: $isPresented, document: contents, contentType: type, defaultFilename: name) { result in
+            .fileExporter(isPresented: $isPresented, document: contents, contentTypes: [type], defaultFilename: name) { result in
                 onDone()
                 switch result {
                 case .success: onSaved()

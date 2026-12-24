@@ -368,7 +368,7 @@ enum ContentSetup {
             HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
            groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks, publishing: publishing), TasksGroupDocHost(),
-                           DatabaseGroupDocHost(publishing: publishing)],
+                           DatabaseGroupDocHost(publishing: publishing), DatabaseViewsDocHost()],
            syncedBlocks: syncedBlocks, publishing: publishing)
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()

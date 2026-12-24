@@ -402,6 +402,18 @@ describe('pushers', () => {
       assert.equal(first.data.format, 'event_id_only')
       assert.equal(await set({ kind: null, app_id: 'app.totality.ios', pushkey: 'ab' }), 200)
       assert.equal(JSON.parse(seen[1].body).data, undefined)
+      // Nobody can have the secret sent to an address of their own, or read it back.
+      for (const url of ['https://example.com/_matrix/push/v1/notify', 'https://usetotality.com.example.com/_matrix/push/v1/notify', undefined]) {
+        assert.equal(await set({ kind: 'http', app_id: 'app.totality.ios', pushkey: 'ab', data: { url } }), 403)
+      }
+      for (const path of ['/_matrix/client/v3/pushers', '/_matrix/client/v3/pushers/', '/_matrix/client/v3/%70ushers?x=1', '/_matrix/client/r0/pushers', '//_matrix/client/v3/pushers']) {
+        const status = await new Promise((resolve, reject) => {
+          const req = request({ port: g.address().port, method: 'GET', path, headers: { authorization: 'Bearer z' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+          req.on('error', reject); req.end()
+        })
+        assert.equal(status, 403, path)
+      }
+      assert.equal(seen.length, 2)
     } finally {
       up.close(); g.close()
     }

@@ -101,8 +101,14 @@ public enum MentionText {
 
     /// The text split into words and mentions, in order. A person's `@handle` counts only at the start or
     /// after a space or punctuation, so an email address like `ana@usetotality.com` isn't one.
-    public static func parse(_ text: String) -> [Segment] {
+    public static func parse(_ text: String) -> [Segment] { read(text).segments }
+
+    /// Each mention, and where it is in the text as saved.
+    public static func places(in text: String) -> [(mention: Mention, place: Range<String.Index>)] { read(text).places }
+
+    private static func read(_ text: String) -> (segments: [Segment], places: [(mention: Mention, place: Range<String.Index>)]) {
         var segments: [Segment] = []
+        var places: [(mention: Mention, place: Range<String.Index>)] = []
         var plain = ""
         var index = text.startIndex
         func flush() { if !plain.isEmpty { segments.append(.text(plain)); plain = "" } }
@@ -122,6 +128,7 @@ public enum MentionText {
                    let mention = Mention(place: match.output.2, title: String(match.output.1)) {
                     flush()
                     segments.append(.mention(mention))
+                    places.append((mention, match.range))
                     index = match.range.upperBound
                     continue
                 }
@@ -131,6 +138,7 @@ public enum MentionText {
                     if endsWord, let handle = handle(String(match.output.1)) {
                         flush()
                         segments.append(.mention(.person(handle: handle)))
+                        places.append((.person(handle: handle), match.range))
                         index = match.range.upperBound
                         continue
                     }
@@ -140,7 +148,7 @@ public enum MentionText {
             index = text.index(after: index)
         }
         flush()
-        return segments
+        return (segments, places)
     }
 
     nonisolated(unsafe) private static let webLink = /(?i)\b(?:https?:\/\/|www\.)[^\s<>"]+/

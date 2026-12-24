@@ -75,6 +75,8 @@ extension MentionText {
 public struct MentionPicker: View {
     let query: String
     let onPick: (Mention) -> Void
+    /// For words other people read, such as a post: naming a private doc there would show its title to all.
+    var peopleOnly = false
     var now: () -> Date = Date.init
 
     @Environment(\.mentionSuggestions) private var source
@@ -82,12 +84,13 @@ public struct MentionPicker: View {
     @State private var items: [MentionItem] = []
     @State private var looked = false
 
-    public init(query: String, onPick: @escaping (Mention) -> Void) {
+    public init(query: String, peopleOnly: Bool = false, onPick: @escaping (Mention) -> Void) {
         self.query = query
+        self.peopleOnly = peopleOnly
         self.onPick = onPick
     }
 
-    private var dates: [Mention] { MentionText.dates(for: query, now: now()) }
+    private var dates: [Mention] { peopleOnly ? [] : MentionText.dates(for: query, now: now()) }
 
     public var body: some View {
         let theme = Theme.current
@@ -95,7 +98,7 @@ public struct MentionPicker: View {
         ScrollView {
         VStack(alignment: .leading, spacing: Space.s2) {
             if nothing {
-                Text(query.isEmpty ? "Type a name, a doc or a day." : "No one matches “@\(query)”. It stays as text.")
+                Text(query.isEmpty ? (peopleOnly ? "Type a name." : "Type a name, a doc or a day.") : "No one matches “@\(query)”. It stays as text.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.vertical, Space.s1)
@@ -103,7 +106,7 @@ public struct MentionPicker: View {
             if !people.isEmpty {
                 section("People")
                 ForEach(people.prefix(4)) { person in
-                    row(title: person.displayName ?? "@\(person.handle)", detail: "@\(person.handle)", symbol: nil, initial: person.displayName ?? person.handle) {
+                    row(title: person.displayName ?? "@\(person.handle)", detail: "@\(person.handle)", symbol: nil, handle: person.handle) {
                         onPick(.person(handle: person.handle))
                     }
                 }
@@ -111,13 +114,13 @@ public struct MentionPicker: View {
             if !items.isEmpty {
                 section("Docs")
                 ForEach(items.prefix(3)) { item in
-                    row(title: item.mention.shown, detail: item.detail, symbol: "doc.text", initial: nil) { onPick(item.mention) }
+                    row(title: item.mention.shown, detail: item.detail, symbol: "doc.text") { onPick(item.mention) }
                 }
             }
             if !dates.isEmpty {
                 section("Dates")
                 ForEach(dates, id: \.self) { date in
-                    row(title: date.shown, detail: "A reminder for you", symbol: "calendar", initial: nil) { onPick(date) }
+                    row(title: date.shown, detail: "A reminder for you", symbol: "calendar") { onPick(date) }
                 }
             }
         }
@@ -142,7 +145,7 @@ public struct MentionPicker: View {
         guard !Task.isCancelled else { return }
         let typed = query
         async let foundPeople = typed.isEmpty ? [] : (source?.people(typed) ?? [])
-        async let foundItems = typed.count < 2 ? [] : (source?.items(typed) ?? [])
+        async let foundItems = peopleOnly || typed.count < 2 ? [] : (source?.items(typed) ?? [])
         let (somePeople, someItems) = await (foundPeople, foundItems)
         guard !Task.isCancelled else { return }
         people = somePeople
@@ -158,20 +161,18 @@ public struct MentionPicker: View {
             .padding(.top, Space.s1)
     }
 
-    private func row(title: String, detail: String, symbol: String?, initial: String?, action: @escaping () -> Void) -> some View {
+    private func row(title: String, detail: String, symbol: String?, handle: String? = nil, action: @escaping () -> Void) -> some View {
         let theme = Theme.current
         return Button(action: action) {
             HStack(spacing: Space.s3) {
-                Group {
-                    if let symbol {
-                        Image(systemName: symbol).font(Typeface.callout)
-                    } else {
-                        Text(initial.flatMap(\.first).map { String($0).uppercased() } ?? "?").font(Typeface.callout)
-                    }
+                if let handle {
+                    MemberFace(handle, diameter: Space.s6, opens: false)
+                } else if let symbol {
+                    Image(systemName: symbol).font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s6, height: Space.s6)
+                        .neumorphic(.raised, in: Circle())
                 }
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s6, height: Space.s6)
-                .neumorphic(.raised, in: Circle())
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(title).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(1)
                     Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
@@ -190,18 +191,34 @@ public struct MentionPicker: View {
 public struct MentionEditor<Field: View>: View {
     @Binding private var text: String
     private let active: Bool
+    private let peopleOnly: Bool
     private let field: (Binding<String>) -> Field
     /// Picks made while editing, before the text holds them.
     @State private var extra: [PickedMention] = []
 
     /// `active` is whether the field is being edited; the picker shows only then.
-    public init(text: Binding<String>, active: Bool, @ViewBuilder field: @escaping (Binding<String>) -> Field) {
+    public init(text: Binding<String>, active: Bool, peopleOnly: Bool = false, @ViewBuilder field: @escaping (Binding<String>) -> Field) {
         _text = text
         self.active = active
+        self.peopleOnly = peopleOnly
         self.field = field
     }
 
     public var body: some View {
+        // Someone's name is saved as it reads, so there's nothing to fold away or bring back.
+        if peopleOnly {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if active, let typed = MentionText.typing(text) {
+                    MentionPicker(query: typed, peopleOnly: true) { text = MentionText.picking($0, into: text).text }
+                }
+                field($text)
+            }
+        } else {
+            editor
+        }
+    }
+
+    @ViewBuilder private var editor: some View {
         let collapsed = MentionText.collapse(text)
         let shown = Binding<String>(
             get: { MentionText.collapse(text).shown },

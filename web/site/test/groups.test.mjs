@@ -88,3 +88,15 @@ test("malformed snapshot entries and non-string doc IDs are dropped, not thrown"
   assert.equal(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room: "!a:usetotality.com", order: 0, docKind: "reader", restricted: false, docID: 5 })), null);
   assert.ok(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room: "!a:usetotality.com", order: 0, docKind: "reader", restricted: false, docID: "x" })));
 });
+
+test("a doc kind this version doesn't show never hides the rest of the group", () => {
+  const views = { room: "!v:usetotality.com", docKind: "databaseviews", restricted: true, pool: false, order: 1, docID: "x" };
+  const garden = { room: "!d:usetotality.com", docKind: "database", restricted: false, pool: false, order: 0, docID: "y" };
+  const snapshot = { kind: "snapshot", name: "Studio North", template: "workplace", entries: [], docs: [{ ...garden, retired: false }, { ...views, retired: false }] };
+  const listed = G.readGroup(G.buildHistory([{ type: "roles", levels: { ana: 75 } }, post("mckay", snapshot)], ["mckay"], members, true), "!g:usetotality.com");
+  assert.deepEqual(listed.docs.map((d) => d.docKind), ["database", "other"]);
+  const { room, ...rest } = views;
+  assert.ok(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room, ...rest })));
+  assert.equal(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room, ...rest, docKind: "two words" })), null);
+  assert.equal(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room, ...rest, docKind: undefined })), null);
+});

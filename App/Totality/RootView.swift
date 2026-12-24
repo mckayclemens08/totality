@@ -359,9 +359,7 @@ struct RootView: View {
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
             .environment(\.peopleFaces, messages.people)
-            .environment(\.personCard, account.map { account in
-                { username, onClose in personCard(username, account: account, onClose: onClose) }
-            })
+            .environment(\.personCard, lentPersonCard)
             .environment(\.mentionSharing, mentionSharing)
             // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
             .environment(\.openURL, OpenURLAction { url in
@@ -1880,40 +1878,45 @@ struct RootView: View {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
             }
-            messages.groupCommands = { [weak groupModel] channel in
-                guard let groupModel, groups === groupModel,
+            // The chat asks while it draws, when this view's own state reads as an old copy, so none is read here.
+            // It's cleared with the groups.
+            messages.groupCommands = { [weak groupModel, weak taskList = content.tasks] channel in
+                guard let groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
                       let role = groupModel.ownRole(in: group), role >= .member else { return [] }
                 return ComposerSlashCommand.allCases.filter { command in
                     switch command {
-                    case .task: tasks != nil
+                    case .task: taskList != nil
                     case .event: groupModel.canAddEvent(in: group)
                     case .doc: groupModel.canCreateDocs(in: group)
                     case .ask: groupModel.canAsk(in: group)
                     }
                 }
             }
+            // Nil once it opened, or why it couldn't.
             messages.openGroupCommand = { [weak groupModel] channel, command, words in
+                let refused = "That command isn’t available here."
                 guard let groupModel, groups === groupModel,
                       let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
-                      let role = groupModel.ownRole(in: group), role >= .member else { return false }
+                      let role = groupModel.ownRole(in: group), role >= .member else { return refused }
                 switch command {
                 case .task:
-                    guard tasks != nil else { return false }
+                    guard tasks != nil else { return refused }
                     newTaskRequest = NewTaskRequest(title: words)
-                    return true
+                    return nil
                 case .event:
-                    guard groupModel.canAddEvent(in: group) else { return false }
-                    Task { await groupModel.startEvent(titled: words, in: group) }
+                    guard groupModel.canAddEvent(in: group) else { return refused }
+                    if let problem = await groupModel.startEvent(titled: words, in: group) { return problem }
+                    guard groups === groupModel else { return refused }
                 case .doc:
-                    guard groupModel.canCreateDocs(in: group) else { return false }
+                    guard groupModel.canCreateDocs(in: group) else { return refused }
                     groupModel.documentDraft = (group.room, words)
                 case .ask:
-                    return groupModel.askGroupSources(group: group.room, question: words)
+                    return groupModel.askGroupSources(group: group.room, question: words) ? nil : refused
                 }
                 open = nil
                 homeGroup = group.room
-                return true
+                return nil
             }
             groupModel?.showAskReview = { [weak groupModel] room in
                 guard let groupModel, groups === groupModel else { return }
@@ -2468,7 +2471,7 @@ struct RootView: View {
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil
-        messages.groupCommands = nil
+            messages.groupCommands = nil
         let previousGroups = groups
             groups = nil
             homeGroup = nil
@@ -3307,6 +3310,11 @@ struct RootView: View {
         return SessionPhotoCopySaver(photos: destination, isCurrent: {
             contentSession == session && photos === destination
         })
+    }
+
+    private var lentPersonCard: PersonCard? {
+        guard let account else { return nil }
+        return { username, onClose in personCard(username, account: account, onClose: onClose) }
     }
 
     /// One card for a person, wherever they're met: the one Messages shows. Signed out, it says to sign in.

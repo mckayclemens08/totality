@@ -46,13 +46,19 @@ export interface Post {
   kind: "group" | "channel" | "doc" | "channelRemoved" | "channelEmptied" | "binding" | "snapshot";
   name?: string; template?: string; showStatus?: boolean; room?: string; order?: number;
   entries?: { room: string; name: string; order: number; retired: boolean; channelKind: ChannelKind }[];
-  channelKind: ChannelKind; adminTags?: boolean; docKind?: "reader" | "list" | "database"; restricted?: boolean;
+  channelKind: ChannelKind; adminTags?: boolean; docKind?: string; restricted?: boolean;
   docDefault?: string; pool?: boolean; docID?: string;
-  docs?: { room: string; docKind?: "reader" | "list" | "database"; restricted: boolean; pool: boolean; order: number; retired: boolean; docID?: string }[];
+  docs?: { room: string; docKind?: string; restricted: boolean; pool: boolean; order: number; retired: boolean; docID?: string }[];
 }
 
 const order = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 10_000;
 const kindOf = (k: unknown): ChannelKind | null => (k === undefined ? "text" : KINDS.includes(k as ChannelKind) ? (k as ChannelKind) : null);
+
+/** A kind this version doesn't show, such as a newer app's, still counts as a doc: one of them in a group's
+ * listing must not make the site drop the whole listing. */
+const isDocKind = (k: unknown): k is string => typeof k === "string" && /^[A-Za-z0-9]{1,32}$/.test(k);
+const docKindOf = (k: string | undefined): Doc["docKind"] =>
+  k === undefined ? null : k === "reader" || k === "list" || k === "database" ? k : "other";
 
 /** A post as read from a room, or null if it isn't one this version understands. Mirrors GroupPost.decode. */
 export function decodePost(body: string): Post | null {
@@ -73,7 +79,7 @@ export function decodePost(body: string): Post | null {
     case "doc":
       if (p.name !== undefined || !isRoomId(p.room) || !order(p.order) || (p.docID !== undefined && typeof p.docID !== "string")) return null;
       if (p.pool === true) { if (p.docKind !== undefined || p.restricted === true) return null; }
-      else if (!(p.docKind === "reader" || p.docKind === "list" || p.docKind === "database") || typeof p.restricted !== "boolean") return null;
+      else if (!isDocKind(p.docKind) || typeof p.restricted !== "boolean") return null;
       return p;
     case "channelRemoved": case "channelEmptied": case "binding":
       return isRoomId(p.room) ? p : null;
@@ -90,7 +96,7 @@ export function decodePost(body: string): Post | null {
         for (const d of p.docs) {
           if (!d || typeof d !== "object" || (d.docID !== undefined && typeof d.docID !== "string")) return null;
           if (!isRoomId(d.room) || !order(d.order) || typeof d.pool !== "boolean" || typeof d.restricted !== "boolean" || typeof d.retired !== "boolean") return null;
-          if (d.pool ? (d.docKind !== undefined || d.restricted) : !(d.docKind === "reader" || d.docKind === "list" || d.docKind === "database")) return null;
+          if (d.pool ? (d.docKind !== undefined || d.restricted) : !isDocKind(d.docKind)) return null;
         }
       }
       return p;
@@ -126,7 +132,7 @@ export interface History {
 }
 
 export interface Channel { room: string; name: string; order: number; kind: ChannelKind }
-export interface Doc { room: string; docKind: "reader" | "list" | "database" | null; restricted: boolean; pool: boolean; order: number; docID: string | null }
+export interface Doc { room: string; docKind: "reader" | "list" | "database" | "other" | null; restricted: boolean; pool: boolean; order: number; docID: string | null }
 export interface Member { username: string; role: Role; invited: boolean }
 export interface Group {
   room: string; name: string; template: string; showStatus: boolean; channels: Channel[]; members: Member[];
@@ -182,11 +188,12 @@ export function readGroup(h: History, room: string): Group | null {
         } else {
           const existing = docs.get(id);
           const docID = post.docID ?? null;
+          const docKind = docKindOf(post.docKind);
           if (existing && !existing.pool) {
-            if (existing.docKind !== post.docKind || !((existing.docID === null && docID === null) || existing.docID === docID)) break;
-            docs.set(id, { room: id, docKind: post.docKind!, restricted: post.restricted!, pool: false, order: post.order!, docID: existing.docID ?? docID });
+            if (existing.docKind !== docKind || !((existing.docID === null && docID === null) || existing.docID === docID)) break;
+            docs.set(id, { room: id, docKind, restricted: post.restricted!, pool: false, order: post.order!, docID: existing.docID ?? docID });
           } else {
-            docs.set(id, { room: id, docKind: post.docKind!, restricted: post.restricted!, pool: false, order: post.order!, docID });
+            docs.set(id, { room: id, docKind, restricted: post.restricted!, pool: false, order: post.order!, docID });
           }
         }
         break;
@@ -214,7 +221,7 @@ export function readGroup(h: History, room: string): Group | null {
           else if (!channels.has(e.room)) channels.set(e.room, c);
         }
         for (const d of post.docs ?? []) {
-          const doc: Doc = { room: d.room, docKind: d.docKind ?? null, restricted: d.restricted, pool: d.pool, order: d.order, docID: d.docID ?? null };
+          const doc: Doc = { room: d.room, docKind: docKindOf(d.docKind), restricted: d.restricted, pool: d.pool, order: d.order, docID: d.docID ?? null };
           if (removed.has(d.room) || (d.retired && fromOwner)) {
             removed.add(d.room);
             if (!retiredDocs.has(d.room)) retiredDocs.set(d.room, docs.get(d.room) ?? doc);

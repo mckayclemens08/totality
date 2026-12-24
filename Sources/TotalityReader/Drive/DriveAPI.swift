@@ -84,8 +84,13 @@ public struct DriveEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let version: String?
     /// Whether this account may change the file in Drive.
     public let canEdit: Bool
+    /// Whether its owner lets this account copy it. Nil in a listing kept from before this was asked.
+    public let canDownload: Bool?
 
-    public init(id: String, name: String, mime: String, modifiedAt: Date? = nil, size: Int? = nil, version: String? = nil, canEdit: Bool = false) {
+    public init(
+        id: String, name: String, mime: String, modifiedAt: Date? = nil, size: Int? = nil, version: String? = nil,
+        canEdit: Bool = false, canDownload: Bool? = nil
+    ) {
         self.id = id
         self.name = name
         self.mime = mime
@@ -93,6 +98,7 @@ public struct DriveEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.size = size
         self.version = version
         self.canEdit = canEdit
+        self.canDownload = canDownload
     }
 
     public var isFolder: Bool { mime == Self.folderMime }
@@ -133,7 +139,7 @@ struct DriveAPI: Sendable {
     /// So one huge folder can't fill the device or run forever.
     static let mostEntries = 5_000
     private static let pageSize = 1_000
-    private static let entryFields = "id,name,mimeType,modifiedTime,size,version,trashed,capabilities/canEdit"
+    private static let entryFields = "id,name,mimeType,modifiedTime,size,version,trashed,capabilities/canEdit,capabilities/canDownload"
 
     let signIn: GoogleSignIn
 
@@ -379,7 +385,7 @@ struct DriveAPI: Sendable {
     // MARK: Asking Google
 
     struct File: Decodable {
-        struct Capabilities: Decodable { let canEdit: Bool? }
+        struct Capabilities: Decodable { let canEdit: Bool?, canDownload: Bool? }
         let id: String
         let name: String?
         let mimeType: String?
@@ -401,7 +407,8 @@ struct DriveAPI: Sendable {
                 modifiedAt: modifiedTime.flatMap(DriveAPI.moment),
                 size: size.flatMap(Int.init).flatMap { $0 >= 0 ? $0 : nil },
                 version: version.flatMap { $0.count <= 30 && $0.allSatisfy(\.isNumber) ? $0 : nil },
-                canEdit: capabilities?.canEdit ?? false
+                canEdit: capabilities?.canEdit ?? false,
+                canDownload: capabilities?.canDownload
             )
         }
     }

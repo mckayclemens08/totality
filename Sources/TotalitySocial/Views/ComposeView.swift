@@ -17,6 +17,7 @@ struct ComposeView: View {
     @State private var kind: Kind = .text
     @State private var title = ""
     @State private var text = ""
+    @FocusState private var writing: Bool
     @State private var audience: Audience = .everyone
     @State private var posting = false
     @State private var submission: (id: UUID, audience: Audience, title: String, body: String, attachments: [UUID])?
@@ -76,10 +77,13 @@ struct ComposeView: View {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        TextField("", text: $text, prompt: .prompt(kind == .text ? "Write a post…" : "Write a caption…"), axis: .vertical)
-                            .font(Typeface.body)
-                            .lineLimit(6...20)
-                            .accessibilityLabel(kind == .text ? "Post" : "Caption")
+                        MentionEditor(text: $text, active: writing, peopleOnly: true) { words in
+                            TextField("", text: words, prompt: .prompt(kind == .text ? "Write a post…" : "Write a caption…"), axis: .vertical)
+                                .font(Typeface.body)
+                                .lineLimit(6...20)
+                                .focused($writing)
+                                .accessibilityLabel(kind == .text ? "Post" : "Caption")
+                        }
                         HStack(spacing: Space.s2) {
                             if !tags.isEmpty {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)
