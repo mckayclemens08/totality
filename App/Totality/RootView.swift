@@ -2448,7 +2448,7 @@ struct RootView: View {
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil
-        messages.groupCommands = nil
+            messages.groupCommands = nil
         let previousGroups = groups
             groups = nil
             homeGroup = nil

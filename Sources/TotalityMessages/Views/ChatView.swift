@@ -191,6 +191,7 @@ struct ChatView: View {
                             // A thread always has the message it's about, so an empty one is still opening.
                             if model.loaded, model.threadRoot == nil {
                                 EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
+                                    .padding(.top, Space.s3)
                             } else {
                                 ProgressView(model.threadRoot == nil ? "Opening channel…" : "Opening thread…")
                                     .font(Typeface.caption)
