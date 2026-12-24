@@ -323,7 +323,7 @@ private struct RoleAccessView: View {
         AccessScreen(title: role.pluralName) {
             AccessLabel("\(role.pluralName) · This doc")
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save role access", warn: !snapshot.restricted, disabled: isWorking || level == snapshot.access(for: role)) {
+            AccessButton("Save role access", warning: snapshot.warning(role, from: snapshot.access(for: role), to: level), disabled: isWorking || level == snapshot.access(for: role)) {
                 _ = await save(snapshot.setting(level, for: role)); dismiss()
             }
         }
@@ -379,13 +379,15 @@ private struct PersonAccessView: View {
         AccessScreen(title: "@\(member.username)") {
             AccessRow(person: member, detail: member.roleName + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save", warn: !snapshot.restricted, disabled: isWorking || level == snapshot.override(for: member)) {
+            AccessButton("Save", warning: snapshot.warning("@\(member.username)", from: snapshot.override(for: member) ?? snapshot.roleAccess(for: member), to: level), disabled: isWorking || level == snapshot.override(for: member)) {
                 _ = await save(snapshot.setting(level, for: member)); dismiss()
             }
             Text("@\(member.username) gets \(snapshot.roleAccess(for: member).label) \(member.customRole.map { "from the \($0.name) role" } ?? "as one of the \(member.role.pluralName.lowercased())") unless you choose something here.")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
-            AccessButton("Use the group’s access", prominent: false, disabled: isWorking) {
+            AccessButton("Use the group’s access", prominent: false,
+                         warning: snapshot.override(for: member).flatMap { snapshot.warning("@\(member.username)", from: $0, to: snapshot.roleAccess(for: member)) },
+                         disabled: isWorking) {
                 _ = await save(snapshot.removingOverride(for: member)); dismiss()
             }
         }
@@ -440,7 +442,7 @@ private struct AddPersonAccessView: View {
             }
             if let chosen {
                 LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-                AccessButton("Add @\(chosen.username)", warn: !snapshot.restricted, disabled: isWorking) {
+                AccessButton("Add @\(chosen.username)", warning: snapshot.warning("@\(chosen.username)", from: snapshot.roleAccess(for: chosen), to: level), disabled: isWorking) {
                     _ = await save(snapshot.setting(level, for: chosen)); dismiss()
                 }
             }
@@ -551,34 +553,104 @@ private struct LevelPicker: View {
     }
 }
 
+/// What to confirm before access changes.
+private struct AccessWarning: Identifiable {
+    let title: String
+    let button: String
+    let message: String
+    var id: String { title }
+}
+
+private extension GroupDocAccessSnapshot {
+    /// Giving a doc its own access is confirmed, and so is taking editing of a database away: its editors have
+    /// views nobody else gets.
+    func warning(_ who: String, from old: GroupDocAccess, to new: GroupDocAccess) -> AccessWarning? {
+        warning(who, from: old, to: new,
+                losing: "\(who) stops receiving editors’ views and new ones are locked with a new key. A view \(who) already opened may stay on their phone.")
+    }
+
+    func warning(_ role: GroupRole, from old: GroupDocAccess, to new: GroupDocAccess) -> AccessWarning? {
+        warning(role.pluralName, from: old, to: new,
+                losing: "\(role.pluralName) stop receiving editors’ views, unless they can edit by name, and new ones are locked with a new key. Views they already opened may stay on their phones.")
+    }
+
+    private func warning(_ who: String, from old: GroupDocAccess, to new: GroupDocAccess, losing: String) -> AccessWarning? {
+        let earlier = "Earlier versions stay readable to people who could open this doc before."
+        if doc.docKind == .database, old == .edit, new != .edit {
+            let level = switch new {
+            case .edit: "can edit"
+            case .comment: "comment only"
+            case .view: "view only"
+            case .noAccess: "no access"
+            }
+            return AccessWarning(title: "Change \(who) to \(level)?", button: "Change to \(level)",
+                                 message: losing + (restricted ? "" : " " + earlier))
+        }
+        return restricted ? nil : AccessWarning(title: "Restrict access?", button: "Restrict access", message: earlier)
+    }
+}
+
+/// The card that asks before access changes (approved editors' views mockup).
+private struct AccessConfirmSheet: View {
+    let warning: AccessWarning
+    let confirm: () -> Void
+    @State private var height: CGFloat = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text(warning.title)
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text(warning.message)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                VStack(spacing: Space.s3) {
+                    HeaderPill(warning.button, isProminent: true, expands: true) {
+                        dismiss()
+                        confirm()
+                    }
+                    HeaderPill("Cancel", expands: true) { dismiss() }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(Space.s4)
+            .padding(.top, Space.s3)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents(height > 0 ? [.height(height)] : [.medium])
+        .presentationDragIndicator(.visible)
+    }
+}
+
 private struct AccessButton: View {
     let title: String
     let prominent: Bool
     let disabled: Bool
     let action: () async -> Void
-    let warn: Bool
-    @State private var confirming = false
+    let warning: AccessWarning?
+    @State private var confirming: AccessWarning?
     @State private var running = false
 
-    init(_ title: String, prominent: Bool = true, warn: Bool = false, disabled: Bool, action: @escaping () async -> Void) {
+    init(_ title: String, prominent: Bool = true, warning: AccessWarning? = nil, disabled: Bool, action: @escaping () async -> Void) {
         self.title = title
         self.prominent = prominent
-        self.warn = warn
+        self.warning = warning
         self.disabled = disabled
         self.action = action
     }
 
     var body: some View {
         HeaderPill(title, isProminent: prominent, expands: true) {
-            if warn { confirming = true } else { save() }
+            if let warning { confirming = warning } else { save() }
         }
         .disabled(disabled || running)
-        .confirmationDialog("Restrict access?", isPresented: $confirming, titleVisibility: .visible) {
-            Button(title) { save() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Earlier versions stay readable to people who could open this doc before.")
-        }
+        .sheet(item: $confirming) { warning in AccessConfirmSheet(warning: warning) { save() } }
     }
 
     private func save() {

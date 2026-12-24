@@ -199,6 +199,8 @@ public final class GroupsModel {
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
+    /// Changes under way here that hold people out of a database's editors' views, by that room.
+    @ObservationIgnored var editorViewsHolds: [String: [UUID]] = [:]
 
     let rooms: any GroupRooms
     let inviteService: (any GroupInviteService)?
@@ -1185,14 +1187,15 @@ public final class GroupsModel {
         return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
     }
 
-    /// Opens the event editor, setting the group's calendar up first if it has none.
-    public func startEvent(titled title: String, in shown: Group) async {
+    /// Opens the event editor, setting the group's calendar up first if it has none. Returns why it couldn't.
+    public func startEvent(titled title: String, in shown: Group) async -> String? {
         if !shown.channels.contains(where: { $0.kind == .calendar }) { await setUpCalendar(in: shown) }
         guard let group = group(shown.room), group.channels.contains(where: { $0.kind == .calendar }) else {
-            if notice == nil { notice = "The calendar couldn’t be set up. Try again." }
-            return
+            defer { notice = nil }
+            return notice ?? "The calendar couldn’t be set up. Try again."
         }
         eventDraft = (group.room, title)
+        return nil
     }
 
     public func setUpWiki(in shown: Group) async {
@@ -1305,6 +1308,10 @@ public final class GroupsModel {
     /// since someone joining can't read posts from before they were invited.
     @discardableResult
     public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
+        await syncEditorViews(after: await add(typed, as: role, to: shown), in: shown)
+    }
+
+    private func add(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
         // The group as it is now, so someone another admin just removed isn't let back into its channels.
         guard let group = await current(shown) else { return false }
         guard !stale.contains(group.room) else {
@@ -1551,6 +1558,10 @@ public final class GroupsModel {
     }
 
     func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {
+        await syncEditorViews(after: await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole), in: shownGroup)
+    }
+
+    private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
         guard let group = await current(shownGroup) else { return false }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
@@ -1578,6 +1589,7 @@ public final class GroupsModel {
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
+        if role < member.role { missed += await closeEditorViews(to: handle, becoming: role, in: group) }
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
             missed += await revokePoolRooms(handle, in: group)
@@ -1747,12 +1759,15 @@ public final class GroupsModel {
         for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
+        // The next loop is what counts for being out; this keeps other admins' phones from letting them back in.
+        for doc in docs(of: group) { _ = await closeEditorViews(of: doc, to: { $0.username.lowercased() == handle }, in: group) }
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
             if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
         // The room keeps a level after someone's gone. A role that invites can't set one, so they'd come back
         // with it.
         if stillIn.isEmpty, group.roles.everExisted { try? await rooms.setLevel(0, for: handle, in: group.room) }
+        await releaseEditorViews(in: group)
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
         unfinished[handle] = stillIn.isEmpty ? nil : stillIn

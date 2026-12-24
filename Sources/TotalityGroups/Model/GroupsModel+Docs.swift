@@ -113,7 +113,8 @@ extension GroupsModel {
     /// Sends the whole doc again. False when this phone can't: it doesn't have all of it either.
     @discardableResult
     func postDocSnapshotIfPossible(_ doc: GroupDoc, in group: Group) async throws -> Bool {
-        guard let docKind = doc.docKind, let host = docHosts[docKind] else { return false }
+        // Editors' views have a stricter check of who's there, in `settleEditorViews`.
+        guard let docKind = doc.docKind, !docKind.isCompanion, let host = docHosts[docKind] else { return false }
         let history = try await rooms.historyForAccessCheck(of: doc.room)
         let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
         guard !state.isVoided, !state.hasUncoveredGap, state.isComplete else { return false }
@@ -319,6 +320,12 @@ extension GroupsModel {
                 }
             }
 
+            // A database has one room for its editors' views, so a second phone making one stops here.
+            func isMade(in group: Group) -> Bool {
+                kind.isCompanion && group.docs.contains { $0.docKind == kind && $0.docID == preferredDocID }
+            }
+            guard !isMade(in: group) else { return nil }
+
             // Collect valid bound pool rooms in order.
             var candidates = group.docPool
             var attempted = Set<String>()
@@ -362,6 +369,7 @@ extension GroupsModel {
                     claimedDocID = docID
                     break
                 }
+                guard !isMade(in: updated) else { return nil }
                 // Lost the race on this pool room: try remaining unclaimed pool rooms.
                 candidates = updated.docPool.filter { !attempted.contains($0.room) }
             }
@@ -756,6 +764,10 @@ extension GroupsModel {
     /// Updates the group-wide Member default for inherited docs, skipping restricted docs after re-reading fresh history.
     @discardableResult
     public func setDocDefault(_ access: GroupDocAccess, in shown: Group) async -> Bool {
+        await syncEditorViews(after: await changeDocDefault(access, in: shown), in: shown)
+    }
+
+    private func changeDocDefault(_ access: GroupDocAccess, in shown: Group) async -> Bool {
         guard !isWorking, !closed else { return false }
         isWorking = true
         defer { isWorking = false }
@@ -771,6 +783,13 @@ extension GroupsModel {
             guard uncheckedInheritedOrPoolDocs(in: group, forLevel: GroupRole.member.rawValue).isEmpty else {
                 notice = "Some docs haven't loaded on this phone yet. Try again."
                 return false
+            }
+            let inherited = GroupDocAccessSnapshot.inheritedGrants(docDefault: access)
+            for doc in docs(of: group) where !doc.restricted {
+                guard await closeEditorViews(of: doc, exceptEditorsUnder: inherited, in: group) else {
+                    notice = Self.editorViewsStillOpen
+                    return false
+                }
             }
 
             try await rooms.post(
@@ -1165,6 +1184,11 @@ extension GroupsModel {
             }
             var items: [GroupDocRowItem] = []
             for doc in ordered {
+                // Never listed, whatever state it's in.
+                if doc.docKind?.isCompanion == true {
+                    await settleEditorViews(doc, in: liveGroup)
+                    continue
+                }
                 do {
                     var state = try await readDoc(doc, in: liveGroup)
                     guard !state.isClosed else { continue }

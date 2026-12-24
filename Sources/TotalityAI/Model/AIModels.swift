@@ -609,8 +609,9 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
 public enum LocalOpenModel: CaseIterable, Sendable {
     case qwen1_5B, qwen3B
 
-    /// Every iPhone gets the 1.5B, the one the plan adapter was trained on: with it exact plans went from 3% to
-    /// 92%, which the 3B can't use. The 3B is only what 8 GB iPhones downloaded before 2026-12-23.
+    /// Every iPhone gets the 1.5B, the one the plan adapter was trained on: with it 88% of
+    /// plans come out exactly right, and the 3B can’t use it. The 3B is only what 8 GB iPhones downloaded before
+    /// 2026-12-23.
     public static let preferred = Self.qwen1_5B
 
     private var parameterCount: String { self == .qwen3B ? "3B" : "1.5B" }

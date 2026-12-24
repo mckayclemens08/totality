@@ -126,6 +126,8 @@ extension GoogleDrive {
                 version: entry.version, modifiedAt: entry.modifiedAt
             )
         }
+        // Text is always held whole, however big, so one that can't be is never fetched.
+        if let size = entry.size, size > ReaderFile.wholeLimit { throw DriveProblem.tooLarge }
         let data = try await api.download(entry, exportingAs: kind.export, accessToken: token)
         // Anything held whole stays within what memory can spare.
         guard data.count <= ReaderFile.wholeLimit else { throw DriveProblem.tooLarge }
