@@ -35,9 +35,10 @@ struct GroupHandoverBanner: View {
                 }
             }
             .disabled(model.isWorking)
-        case .moving(let moved, let total, let waitsFor, let isPaused, let canCancel):
+        case .moving(let moved, let total, let waitsFor, let needsUpdate, let isPaused, let isElsewhere, let canCancel):
             StateBanner("Moving \(moved) of \(total) chats", systemImage: icon,
-                        detail: movingDetail(waitsFor: waitsFor, isPaused: isPaused, isOwner: canCancel), isProblem: false) {
+                        detail: movingDetail(waitsFor: waitsFor, needsUpdate: needsUpdate, isPaused: isPaused, isElsewhere: isElsewhere, isOwner: canCancel),
+                        isProblem: false) {
                 ProgressView(value: Double(moved), total: Double(max(total, 1)))
                     .tint(Theme.current.textPrimary.color)
                 if canCancel {
@@ -45,6 +46,14 @@ struct GroupHandoverBanner: View {
                         .disabled(model.isWorking)
                 }
             }
+        case .broken(let owner, let canCancel):
+            StateBanner("Part of the handover is missing", systemImage: "exclamationmark.triangle",
+                        detail: canCancel ? "Cancel it, then ask again" : "Only \(name(owner)) can cancel it and ask again", isProblem: true) {
+                if canCancel { HeaderPill("Cancel", expands: true) { run { await model.cancelHandover(in: group) } } }
+            }
+            .disabled(model.isWorking)
+        case .takingBack(let heir):
+            StateBanner("Giving \(name(heir)) back their earlier access", systemImage: icon, detail: "Keep Totality open", isProblem: false)
         case .failed(let place, let moved, let total):
             StateBanner("Couldn’t move \(place)", systemImage: "exclamationmark.triangle",
                         detail: "\(moved) of \(total) chats moved. Everyone can still use the group.", isProblem: true) {
@@ -79,9 +88,11 @@ struct GroupHandoverBanner: View {
 
     private func name(_ username: String) -> String { firstName(username, faces) }
 
-    private func movingDetail(waitsFor: String?, isPaused: Bool, isOwner: Bool) -> String {
+    private func movingDetail(waitsFor: String?, needsUpdate: [String], isPaused: Bool, isElsewhere: Bool, isOwner: Bool) -> String {
+        if !needsUpdate.isEmpty { return "Waiting for \(needsUpdate.map { name($0) }.formatted(.list(type: .and))) to open the latest Totality" }
         if isOwner { return "On \(waitsFor.map { name($0) } ?? "the new owner")’s phone" }
         if let waitsFor { return "Waiting for \(name(waitsFor))’s phone" }
+        if isElsewhere { return "Open Totality on the phone that started it" }
         return isPaused ? "Paused. It carries on by itself." : "Keep Totality open"
     }
 
@@ -138,7 +149,7 @@ struct NewOwnerView: View {
                 if let member {
                     let name = firstName(member.username, faces)
                     VStack(spacing: Space.s3) {
-                        Text("You stay the owner until \(name) accepts.")
+                        Text("You stay the owner until the move to \(name) finishes.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         HeaderPill("Ask \(name)", isProminent: true, expands: true) { confirming = true }
@@ -168,14 +179,17 @@ struct NewOwnerView: View {
         .onDisappear { model.notice = nil }
     }
 
-    /// The second paragraph is what doesn't come along. Keep it true: see `docs/groups-handover-design.md`.
+    /// The second paragraph is what they can see before it's finished, the third what doesn't come along. Keep it true: see `docs/groups-handover-design.md`.
     static func consequence(_ name: String) -> String {
         """
         \(name) gets full control, including removing you or deleting the group. You become an admin and can then leave. \
         Chats carry on in new encrypted rooms, and earlier messages stay readable.
 
-        Invite links and open requests end. Doc comments become copies marked as \(name)’s, and earlier versions of docs stay \
-        in the old rooms. Everyone turns Ask and shared availability on again.
+        Once \(name) accepts, they can open every channel and doc, so their phone can copy them. Cancelling gives them back the \
+        access they had, but not what they’ve already seen.
+
+        Open requests end. Each invite link works until the phone that made it turns it off. Doc comments become copies made \
+        by \(name), and earlier versions of docs stay in the old rooms. Everyone turns Ask and shared availability on again.
         """
     }
 

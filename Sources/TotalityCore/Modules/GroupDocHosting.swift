@@ -136,17 +136,42 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
     public let author: String
     public let date: Date
     public let text: String
-    /// Who copied it here when the group was handed over. Then `author` and `date` are their word for who wrote it
-    /// and when, not the room's, so it's never shown without saying so.
+    /// Who copied it here when the group was handed over. Set only once this device has found the comment it was copied
+    /// from; until then `author` is the copier and `date` is when they posted it, as the room says.
     public var copiedBy: String?
+    /// The comment the copier says it's a copy of.
+    public var origin: Origin?
 
-    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil) {
+    public struct Origin: Codable, Equatable, Sendable {
+        public let room: String
+        public let event: String
+        public let author: String
+        public let date: Date
+
+        public init(room: String, event: String, author: String, date: Date) {
+            self.room = room
+            self.event = event
+            self.author = author
+            self.date = date
+        }
+    }
+
+    /// This comment as `real`'s writer's, if it says just what that one does. Otherwise unchanged.
+    public func vouched(by real: GroupDocComment) -> GroupDocComment {
+        guard let origin, real.id == origin.event, real.author.lowercased() == origin.author.lowercased(),
+              abs(real.date.timeIntervalSince(origin.date)) < 1, real.text == text, real.targetID == targetID else { return self }
+        // Copied by themselves: theirs either way.
+        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin)
+    }
+
+    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil) {
         self.id = id
         self.targetID = targetID
         self.author = author
         self.date = date
         self.text = text
         self.copiedBy = copiedBy
+        self.origin = origin
     }
 }
 
@@ -159,12 +184,19 @@ public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
     public var author: String
     public var date: Date
     public var text: String
+    /// The comment's own room and event, for others to check it against.
+    public var room: String?
+    public var event: String?
 
-    public init(_ comment: GroupDocComment) {
+    /// `room` is the one it's copied from now. One copied before still names where it was written.
+    public init(_ comment: GroupDocComment, in room: String) {
+        let origin = comment.copiedBy == nil ? nil : comment.origin
         targetID = comment.targetID
         author = comment.author
         date = comment.date
         text = comment.text
+        self.room = origin?.room ?? room
+        event = origin?.event ?? comment.id
     }
 
     public func encoded() throws -> String {
@@ -336,9 +368,16 @@ public struct GroupDocReplay: Equatable, Sendable {
     /// changes others see.
     public let hasUncoveredGap: Bool
     public let refused: Int
-    public let comments: [GroupDocComment]
+    public private(set) var comments: [GroupDocComment]
     public let acceptedEventIDs: Set<String>
     public let sanitizedHistory: SharedRoomHistory
+
+    /// The same with comments a module has checked against the ones they were copied from.
+    public func showing(_ comments: [GroupDocComment]) -> Self {
+        var replay = self
+        replay.comments = comments
+        return replay
+    }
 
     private struct Envelope: Decodable {
         struct ListHeader: Decodable { var id: UUID }
@@ -572,7 +611,10 @@ public struct GroupDocReplay: Equatable, Sendable {
                         continue
                     }
                     comments.append(GroupDocComment(
-                        id: eventID, targetID: copy.targetID, author: copy.author, date: copy.date, text: copy.text, copiedBy: sender
+                        id: eventID, targetID: copy.targetID, author: sender, date: date, text: copy.text,
+                        origin: copy.room.flatMap { room in
+                            copy.event.map { GroupDocComment.Origin(room: room, event: $0, author: copy.author, date: copy.date) }
+                        }
                     ))
                     accepted.insert(eventID)
 

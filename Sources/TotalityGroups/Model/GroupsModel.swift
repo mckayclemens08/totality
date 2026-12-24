@@ -111,6 +111,21 @@ public final class GroupsModel {
     @ObservationIgnored var leftBehind: [String: Set<String>] = [:]
     /// Offers whose new owner this phone, the old owner's, has let into everything.
     @ObservationIgnored var helpedHeirs: Set<UUID> = []
+    /// Handovers that came to nothing, once the owner's phone has put everything back.
+    @ObservationIgnored var endedHandovers: Set<UUID> = []
+    /// Handovers this phone asked the other admins' apps about.
+    @ObservationIgnored var askedForHandover: Set<UUID> = []
+    /// What this phone posted into each new room it's copying to, as digests, written down before it's sent. Only
+    /// that is ever cleared to copy again.
+    @ObservationIgnored var handoverCopies: [String: [String]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(handoverCopies, forKey: homeKey + ".handoverCopies") }
+        }
+    }
+    /// Until when this device may move each group, by a clock nobody can set. By the old group's room.
+    @ObservationIgnored var leaseEnds: [String: ContinuousClock.Instant] = [:]
+    /// Comments as they stand in rooms from before a handover, by room and event.
+    @ObservationIgnored var earlierComments: [String: [String: GroupDocComment]] = [:]
     /// Groups followed to their new rooms, by the new group's room. Kept, so closing the app loses nothing.
     var follows: [String: GroupFollow] = [:] {
         didSet {
@@ -337,6 +352,7 @@ public final class GroupsModel {
             awaitingForget = Set(store.stringArray(forKey: key + ".forget") ?? [])
             tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
             owedRoleSteps = store.dictionary(forKey: key + ".roleSteps") as? [String: [String]] ?? [:]
+            handoverCopies = store.dictionary(forKey: key + ".handoverCopies") as? [String: [String]] ?? [:]
             follows = store.data(forKey: key + ".follows").flatMap { try? JSONDecoder().decode([String: GroupFollow].self, from: $0) } ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []

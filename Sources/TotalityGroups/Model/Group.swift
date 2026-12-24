@@ -89,6 +89,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     public var roles = GroupRoles()
     /// Where handing the group to a new owner stands. Nil when nobody has offered it.
     public var handover: GroupHandover?
+    /// People whose app said it understands handovers.
+    var knowsHandover: Set<String> = []
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -196,6 +198,15 @@ public struct Group: Hashable, Sendable, Identifiable {
         // A long history is cut off at the start. What was there may be about roles, so nothing is assumed.
         if !history.reachedStart { roles.sawGap() }
         var handover: GroupHandover?
+        var knowsHandover = Set<String>()
+        // Deleted posts, put back in their place by date.
+        var removals = history.removals[...]
+        func missed(until date: Date) {
+            while let next = removals.first, next.date <= date {
+                handover?.missed(from: next.sender, at: next.date)
+                removals.removeFirst()
+            }
+        }
         let here = Set(history.members.map { $0.username.lowercased() })
         var lastDate = Date.distantPast
         // A database has one room for its editors' views: the first one listed. A second phone's claim is ignored, so
@@ -217,6 +228,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 }
             case .post(_, let sender, let date, let body):
                 lastDate = max(lastDate, date)
+                missed(until: date)
                 if let step = HandoverStep.decode(body) {
                     guard let owner = levels.first(where: { $0.value >= GroupRole.owner.rawValue })?.key else { continue }
                     var next = handover ?? GroupHandover(owner: owner, room: room)
@@ -225,7 +237,9 @@ public struct Group: Hashable, Sendable, Identifiable {
                                  rooms: Set([room] + channels.keys + docsByRoom.filter { !$0.value.pool }.keys)) { handover = next }
                     continue
                 }
-                guard let post = GroupPost.decode(body),
+                let decoded = GroupPost.decode(body)
+                if decoded?.kind == .supports, decoded?.features?.contains(GroupHandover.feature) == true { knowsHandover.insert(sender.lowercased()) }
+                guard let post = decoded,
                       !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
                 // Someone whose custom role lets them may rename a channel the group already lists, and no more.
                 let renames = post.kind == .channel && post.channelKind == .text && roles.renames(sender, levels: levels)
@@ -323,7 +337,9 @@ public struct Group: Hashable, Sendable, Identifiable {
                         }
                     }
                 }
-            case .unreadable(_, let sender, _):
+            case .unreadable(_, let sender, let date):
+                missed(until: date)
+                handover?.missed(from: sender, at: date)
                 // A missing management post could have removed any listed room.
                 // A snapshot carries no proof that it includes that change.
                 if levels[sender] == nil || (levels[sender] ?? 0) >= GroupRole.manageLevel {
@@ -336,6 +352,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 }
             }
         }
+        missed(until: .distantFuture)
         removed.formUnion(knownRemoved)
         for id in knownRemoved {
             if let old = channels.removeValue(forKey: id) { retired[id] = old }
@@ -357,6 +374,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.docDefault = header.docDefault ?? .edit
         group.roles = roles
         group.handover = handover
+        group.knowsHandover = knowsHandover
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

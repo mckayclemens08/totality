@@ -164,18 +164,41 @@ final class FakeRooms: GroupRooms {
     /// How many more invitations to following rooms the server takes. Nil is no limit.
     var invitesLeft: Int?
 
-    func allocate(_ kind: GroupRoomKind, following old: String, levels: [String: Int]) async throws -> GroupRoomAllocation {
+    /// Which handover each new room says it was made for.
+    var handovers: [String: UUID] = [:]
+    /// Invitations to these show less than it takes to check them.
+    var showsLittle: Set<String> = []
+    /// What each old room says about who accepted, and who wrote that.
+    private(set) var allowedMoves: [String: (heir: String, id: UUID, by: String)] = [:]
+    /// Each person's device, when they have more than one.
+    var devices: [String: String] = [:]
+    var deviceID: String? { get async { devices[me] ?? "\(me)-phone" } }
+
+    func successor(_ room: String) async -> GroupSuccessor? {
+        guard let r = rooms[room], let membership = membership(in: room), membership != .left, let old = follows[room], let id = handovers[room],
+              membership == .joined || !showsLittle.contains(room) else { return nil }
+        return GroupSuccessor(maker: r.creator, old: old, handover: id, isEncrypted: true, isGroup: r.kind == .group)
+    }
+
+    func allowMove(by heir: String?, handover: UUID, in room: String) async throws {
+        guard let r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        allowedMoves[room] = heir.map { ($0, handover, me) }
+    }
+
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation {
         guard let before = rooms[old], before.joined.contains(me) else { throw SharedRoomError.notAllowed }
         let people = levels.filter { $0.key != me }
         let made = try await allocate(kind, inviting: people)
         rooms[made.id]?.invited = []
         rooms[made.id]?.rules = before.rules
+        rooms[made.id]?.rules.redact = 75
         if var settings = before.powerSettingsHistory.last {
             settings.users = people
             settings.sender = me
             rooms[made.id]?.powerSettingsHistory = [settings]
         }
         follows[made.id] = old
+        handovers[made.id] = handover
         return made
     }
 
@@ -218,12 +241,13 @@ final class FakeRooms: GroupRooms {
             guard user != r.creator, level <= mine, user == me || (r.levels[user] ?? 0) < mine else { throw SharedRoomError.notAllowed }
             r.levels[user] = level
         }
-        for (new, now) in [(change.eventsDefault, r.rules.eventsDefault), (change.invite, r.rules.invite), (change.kick, r.rules.kick)] {
+        for (new, now) in [(change.eventsDefault, r.rules.eventsDefault), (change.invite, r.rules.invite), (change.kick, r.rules.kick), (change.redact, r.rules.redact)] {
             if let new, max(new, now) > mine { throw SharedRoomError.notAllowed }
         }
         if let level = change.eventsDefault { r.rules.eventsDefault = level }
         if let level = change.invite { r.rules.invite = level }
         if let level = change.kick { r.rules.kick = level }
+        if let level = change.redact { r.rules.redact = level }
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {
             var next = r.powerSettingsHistory.last ?? RoomPowerSettings()
@@ -395,6 +419,12 @@ final class FakeRooms: GroupRooms {
         history.messageTypes = r.messageTypes
         history.powerSettingsHistory = r.powerSettingsHistory
         history.touchedPinnedState = r.touchedPinnedState
+        if hidesRedacted {
+            history.removals = r.timeline.compactMap { event in
+                guard case .post(let id, let sender, let date, _) = event, redactions.contains(id) else { return nil }
+                return SharedRoomRemoval(id: id, sender: sender, date: date)
+            }
+        }
         return history
     }
 
@@ -475,7 +505,12 @@ final class FakeRooms: GroupRooms {
     /// The real server's behaviour: a removed post is gone from the history. Older tests were written without it.
     var hidesRedacted = false
     var redactions: [String] = []
-    func redact(_ event: String, in room: String) async throws { redactions.append(event) }
+    func redact(_ event: String, in room: String) async throws {
+        if let r = rooms[room], power(me, in: r) < (r.kind == .doc ? 75 : r.rules.redact) {
+            for case .post(let id, let sender, _, _) in r.timeline where id == event && sender != me { throw SharedRoomError.notAllowed }
+        }
+        redactions.append(event)
+    }
 
     var counts: [String: Int] = [:]
     func unreadCounts(_ rooms: [String]) async -> [String: Int] { counts.filter { rooms.contains($0.key) } }

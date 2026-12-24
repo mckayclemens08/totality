@@ -114,7 +114,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
-    func allocate(_ kind: GroupRoomKind, following old: String, levels: [String: Int]) async throws -> GroupRoomAllocation {
+    /// Which handover a new room belongs to, and in an old room which one was accepted and by whom.
+    private static let handoverType = "app.totality.handover"
+
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation {
         let service = try await groupRooms.service()
         let marker: RoomMarker = switch kind {
         case .group: SharedRoomMarker.group
@@ -129,13 +132,15 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 let id = MatrixTaskRooms.userID(name)
                 return id == service.userID ? nil : (id, min(level, GroupRole.admin.rawValue))
             })
+            // Raised in the old one only while it's handed over.
+            power["redact"] = GroupRole.manageLevel
             // The SDK can't say which room a new one follows, so this asks the server directly.
             var request = try MatrixMessagesService.freshRead(url, client: service.client)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: [
                 "name": marker.name, "topic": marker.topic, "visibility": "private", "preset": "private_chat",
-                "creation_content": ["predecessor": ["room_id": old]],
+                "creation_content": ["predecessor": ["room_id": old], Self.handoverType: handover.uuidString] as [String: Any],
                 "initial_state": [["type": "m.room.encryption", "state_key": "", "content": ["algorithm": "m.megolm.v1.aes-sha2"]]],
                 "power_level_content_override": power,
             ] as [String: Any])
@@ -154,6 +159,44 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         guard let room = try? await room(id), room.membership() == .joined else { return nil }
         return room.predecessorRoom()?.roomId
     }
+
+    func successor(_ id: String) async -> GroupSuccessor? {
+        struct Create: Decodable {
+            struct Room: Decodable { let room_id: String }
+            let predecessor: Room?
+            let additional_creators: [String]?
+            let handover: String?
+
+            enum CodingKeys: String, CodingKey {
+                case predecessor, additional_creators
+                case handover = "app.totality.handover"
+            }
+        }
+        struct Encryption: Decodable { let algorithm: String? }
+        // For an invitation this is only what the server showed with it.
+        guard let room = try? await room(id), let info = try? await room.roomInfo(),
+              let made = try? await room.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+              let maker = MatrixTaskRooms.handle(made.sender),
+              let content = try? JSONDecoder().decode(Create.self, from: Data(made.contentJson.utf8)),
+              content.additional_creators?.isEmpty ?? true,
+              let old = content.predecessor?.room_id, let handover = content.handover.flatMap(UUID.init(uuidString:)) else { return nil }
+        let locked = try? await room.stateEvents(eventType: .roomEncryption).first { $0.stateKey.isEmpty }
+        let algorithm = locked.flatMap { try? JSONDecoder().decode(Encryption.self, from: Data($0.contentJson.utf8)) }?.algorithm
+        return GroupSuccessor(maker: maker, old: old, handover: handover, isEncrypted: algorithm == "m.megolm.v1.aes-sha2",
+                              isGroup: SharedRoomMarker.group.matches(name: info.rawName, topic: info.topic))
+    }
+
+    func allowMove(by heir: String?, handover: UUID, in id: String) async throws {
+        let service = try await groupRooms.service()
+        let content = heir.map { ["id": handover.uuidString, "heir": MatrixTaskRooms.userID($0)] } ?? [:]
+        do {
+            _ = try await roomState(Self.handoverType, in: id, service: service, writing: try JSONSerialization.data(withJSONObject: content))
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    var deviceID: String? { get async { try? await groupRooms.service().client.deviceId() } }
 
     func successors(of old: Set<String>) async throws -> [String: [String]] {
         let service = try await groupRooms.service()
@@ -512,7 +555,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 isEncrypted: base.isEncrypted,
                 messageTypes: base.messageTypes,
                 powerSettingsHistory: base.powerSettingsHistory,
-                touchedPinnedState: base.touchedPinnedState
+                touchedPinnedState: base.touchedPinnedState,
+                removals: base.removals
             )
         } catch let error as SharedRoomError {
             throw error
@@ -1013,7 +1057,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                           }) else { continue }
                 }
                 let previous = privateCache[chat.id]
-                guard let (events, _) = try? await groupRooms.encryptedHistory(
+                guard let (events, _, _) = try? await groupRooms.encryptedHistory(
                     of: room, service: service, privateMessages: true, since: previous?.0
                 ) else { continue }
                 let older = previous?.1.filter { event in

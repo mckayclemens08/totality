@@ -404,7 +404,7 @@ extension GroupsModel {
         for shown in groups where !stale.contains(shown.room) && shown.handover?.isCopying(at: .now) != true {
             guard !closed, !isWorking, let own = ownUsername?.lowercased(), let role = ownRole(in: shown) else { continue }
             if role.manages, let ask = shown.roles.ask, !shown.roles.answered.contains(own), !announcedRoles.contains(ask.uuidString) {
-                if (try? await rooms.post(GroupPost.supports([GroupRoles.feature]).encoded(), to: shown.room)) != nil {
+                if (try? await rooms.post(GroupPost.supports([GroupRoles.feature, GroupHandover.feature]).encoded(), to: shown.room)) != nil {
                     announcedRoles.insert(ask.uuidString)
                     // An admin who joined later can't read anything from before they came.
                     if role == .owner, !shown.listingIncomplete, !shown.roles.isIncomplete {
@@ -412,7 +412,7 @@ extension GroupsModel {
                     }
                 }
             } else if !shown.roles.list.isEmpty, !shown.roles.supports.contains(own), !announcedRoles.contains(shown.room) {
-                if (try? await rooms.post(GroupPost.supports([GroupRoles.feature]).encoded(), to: shown.room)) != nil {
+                if (try? await rooms.post(GroupPost.supports([GroupRoles.feature, GroupHandover.feature]).encoded(), to: shown.room)) != nil {
                     announcedRoles.insert(shown.room)
                 }
             }

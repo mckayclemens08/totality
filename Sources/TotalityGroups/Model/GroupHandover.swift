@@ -1,10 +1,15 @@
 import Foundation
+import TotalityCore
 
 /// One step of handing a group over, posted in the group's old room. Apps from before handovers skip these.
 /// See `docs/groups-handover-design.md`.
 struct HandoverStep: Codable, Equatable, Sendable {
     enum Kind: String, Codable, Sendable {
         case offer, accept, decline, cancel
+        /// What the new owner had before the old one let them into everything, and that they have it again.
+        case lent, returned
+        /// Which of the new owner's devices is moving the group, and for how long.
+        case lease
         /// One room and the new one that follows it.
         case moved
         /// A doc nobody can open any more, so it has nothing to move.
@@ -23,6 +28,13 @@ struct HandoverStep: Codable, Equatable, Sendable {
     var links: Bool?
     var old: String?
     var new: String?
+    /// In `lent`: their level and role in the group, or what one doc's own list gave them, nil when it didn't name them.
+    var level: Int?
+    var role: UUID?
+    var access: GroupDocAccess?
+    /// Every step of the move names the device that holds the lease.
+    var device: String?
+    var seconds: Int?
 
     static func offer(_ id: UUID, to heir: String, links: Bool = false) -> Self {
         Self(handover: .offer, id: id, to: heir.lowercased(), links: links ? true : nil)
@@ -30,10 +42,18 @@ struct HandoverStep: Codable, Equatable, Sendable {
     static func accept(_ id: UUID) -> Self { Self(handover: .accept, id: id) }
     static func decline(_ id: UUID) -> Self { Self(handover: .decline, id: id) }
     static func cancel(_ id: UUID) -> Self { Self(handover: .cancel, id: id) }
-    static func moved(_ id: UUID, from old: String, to new: String) -> Self { Self(handover: .moved, id: id, old: old, new: new) }
+    static func lent(_ id: UUID, level: Int, role: UUID?) -> Self { Self(handover: .lent, id: id, level: level, role: role) }
+    static func lent(_ id: UUID, doc: String, access: GroupDocAccess?) -> Self { Self(handover: .lent, id: id, old: doc, access: access) }
+    static func returned(_ id: UUID) -> Self { Self(handover: .returned, id: id) }
+    static func lease(_ id: UUID, device: String) -> Self {
+        Self(handover: .lease, id: id, device: device, seconds: Int(GroupHandover.leaseTime))
+    }
+    static func moved(_ id: UUID, from old: String, to new: String, device: String) -> Self {
+        Self(handover: .moved, id: id, old: old, new: new, device: device)
+    }
     static func left(_ id: UUID, _ old: String) -> Self { Self(handover: .left, id: id, old: old) }
-    static func copying(_ id: UUID) -> Self { Self(handover: .copying, id: id) }
-    static func finished(_ id: UUID) -> Self { Self(handover: .finished, id: id) }
+    static func copying(_ id: UUID, device: String) -> Self { Self(handover: .copying, id: id, device: device) }
+    static func finished(_ id: UUID, device: String) -> Self { Self(handover: .finished, id: id, device: device) }
 
     func encoded() throws -> String { String(decoding: try JSONEncoder().encode(self), as: UTF8.self) }
 
@@ -48,9 +68,27 @@ struct HandoverStep: Codable, Equatable, Sendable {
 public struct GroupHandover: Hashable, Sendable {
     public enum Phase: Hashable, Sendable { case none, asked, declined, moving, finished }
 
+    /// What an app that understands handovers says it does.
+    static let feature = "handover"
     static let answerTime: TimeInterval = 7 * 24 * 60 * 60
     /// How long changes wait for a copy that never says it's done.
     static let copyTime: TimeInterval = 15 * 60
+    /// How long a device that went quiet keeps the others from carrying on.
+    static let leaseTime: TimeInterval = 10 * 60
+
+    /// What the old owner's phone gave the new owner so they can make the copies, and what they had before.
+    struct Lent: Hashable, Sendable {
+        let to: String
+        var level: Int?
+        var role: UUID?
+        /// By doc: what its own list gave them, nil when it didn't name them.
+        var docs: [String: GroupDocAccess?] = [:]
+    }
+
+    struct Lease: Hashable, Sendable {
+        let device: String
+        let until: Date
+    }
 
     /// The old room's creator, as the server gives it.
     public let owner: String
@@ -70,6 +108,14 @@ public struct GroupHandover: Hashable, Sendable {
     /// A move was called off, so the phone that was making it may have empty rooms to leave.
     private(set) var wasCancelled = false
     private(set) var copyingAt: Date?
+    private(set) var lease: Lease?
+    /// Kept after a move is called off, until it's all been given back.
+    private(set) var lent: Lent?
+    /// The latest offer, whatever came of it.
+    private(set) var lastID: UUID?
+    /// A post by either of the two is missing since the offer. It may have been the one that called this off, so
+    /// nothing is handed over until the owner cancels and asks again.
+    public private(set) var hasGap = false
     private var used: Set<UUID> = []
 
     init(owner: String, room: String) {
@@ -84,16 +130,41 @@ public struct GroupHandover: Hashable, Sendable {
     mutating func take(_ step: HandoverStep, from sender: String, at date: Date, people: Set<String>, rooms: Set<String>) -> Bool {
         let sender = sender.lowercased()
         if step.handover == .offer {
-            guard sender == owner, phase != .moving, phase != .finished, let to = step.to?.lowercased(),
+            guard sender == owner, phase != .moving, phase != .finished, lent == nil, let to = step.to?.lowercased(),
                   to != owner, people.contains(to), used.insert(step.id).inserted else { return false }
             (phase, id, heir, askedAt, declinedAt, moved, left, copyingAt) = (.asked, step.id, to, date, nil, [:], [], nil)
             hadLinks = step.links == true
+            (lastID, hasGap, lease) = (step.id, false, nil)
+            return true
+        }
+        if step.handover == .returned {
+            guard sender == owner, step.id == lastID, phase == .none, lent != nil else { return false }
+            lent = nil
             return true
         }
         guard step.id == id else { return false }
+        /// Only the device whose turn it is moves anything, so one that was asleep can't undo what another did.
+        let isTurn = sender == heir && phase == .moving && step.device != nil && step.device == lease?.device
+            && lease.map { date < $0.until } == true
         switch step.handover {
-        case .offer:
+        case .offer, .returned:
             return false
+        case .lent:
+            guard sender == owner, phase == .moving, let heir else { return false }
+            var now = lent ?? Lent(to: heir)
+            // The first one stands: one said again after a crash would name what they were lent.
+            if let doc = step.old {
+                guard rooms.contains(doc), now.docs[doc] == nil else { return false }
+                now.docs.updateValue(step.access, forKey: doc)
+            } else {
+                guard let level = step.level, now.level == nil else { return false }
+                (now.level, now.role) = (level, step.role)
+            }
+            lent = now
+        case .lease:
+            guard sender == heir, phase == .moving, let device = step.device, !device.isEmpty, let seconds = step.seconds, seconds > 0,
+                  lease.map({ $0.device == device || date >= $0.until }) ?? true else { return false }
+            lease = Lease(device: device, until: date + min(TimeInterval(seconds), Self.leaseTime))
         case .cancel:
             // Until it's finished the group is still the old owner's, and all of it still works. Without this, a new
             // owner whose phone never comes back would leave it stuck.
@@ -101,13 +172,14 @@ public struct GroupHandover: Hashable, Sendable {
             if phase == .moving { wasCancelled = true }
             abandoned.formUnion(moved.values)
             (phase, id, heir, askedAt, moved, left, copyingAt) = (.none, nil, nil, nil, [:], [], nil)
+            (lease, hasGap) = (nil, false)
         case .accept, .decline:
-            guard sender == heir, phase == .asked, !hasExpired(at: date) else { return false }
+            guard sender == heir, phase == .asked, !hasGap, !hasExpired(at: date) else { return false }
             phase = step.handover == .accept ? .moving : .declined
             if phase == .declined { declinedAt = date }
         case .moved:
             // The first one stands, so a phone that tried twice can't send people to two rooms.
-            guard sender == heir, phase == .moving, let old = step.old, let new = step.new, rooms.contains(old),
+            guard isTurn, let old = step.old, let new = step.new, rooms.contains(old),
                   GroupNames.isRoomID(new), !rooms.contains(new), !abandoned.contains(new), moved[old] == nil,
                   !moved.values.contains(new) else { return false }
             moved[old] = new
@@ -117,13 +189,20 @@ public struct GroupHandover: Hashable, Sendable {
                   moved[old] == nil else { return false }
             left.insert(old)
         case .copying:
-            guard sender == heir, phase == .moving else { return false }
+            guard isTurn else { return false }
             copyingAt = date
         case .finished:
-            guard sender == heir, phase == .moving, moved[room] != nil, rooms.isSubset(of: left.union(moved.keys)) else { return false }
+            guard isTurn, !hasGap, moved[room] != nil, rooms.isSubset(of: left.union(moved.keys)) else { return false }
             phase = .finished
         }
         return true
+    }
+
+    /// A post by one of the two was deleted, or can't be read here.
+    mutating func missed(from sender: String, at date: Date) {
+        guard phase == .asked || phase == .moving, let askedAt, date >= askedAt,
+              sender.lowercased() == owner || sender.lowercased() == heir else { return }
+        hasGap = true
     }
 
     func hasExpired(at now: Date) -> Bool {
@@ -184,15 +263,26 @@ struct GroupFollow: Codable, Equatable, Sendable {
     let heir: String
     /// Old rooms and the ones that follow them.
     var rooms: [String: String]
-    /// The old group's rooms that nothing follows, left together with the rest.
-    var others: [String] = []
+    /// A room the old group listed. Anyone who managed it could list one that isn't the group's.
+    struct Listed: Codable, Hashable, Sendable {
+        let room: String
+        let isDoc: Bool
+        let adminsOnly: Bool
+    }
+
+    /// The old group's own room and those this phone has seen say they're its rooms. Nobody leaves, or is taken out of,
+    /// any other on their own.
+    var verified: Set<String> = []
+    /// The rest, looked at again until they say either way.
+    var unverified: Set<Listed> = []
+    var oldOwner: String?
     /// The new group is shown and the old one isn't. False while the new owner's phone is about to finish.
     var isDone = false
     var chores: Set<Chore> = []
     /// This person was the owner and hasn't chosen to stay or leave.
     var asksToStay = false
     var missing: [Missing] = []
-    /// Links from before stopped working. Said where links are managed.
+    /// This person had links of their own from before. They end once this phone has ended them.
     var hadLinks = false
 }
 
@@ -204,6 +294,8 @@ struct GroupHandoverWork: Equatable {
         case waitsForOwner
         /// The server takes no more invitations for now.
         case paused
+        /// Another of this person's devices is moving it, or began the copies and left some.
+        case otherDevice
         case failed(String)
     }
 
@@ -220,7 +312,12 @@ struct GroupHandoverWork: Equatable {
 public enum GroupHandoverCard: Equatable, Sendable {
     case waiting(for: String, days: Int)
     case asked(by: String)
-    case moving(Int, of: Int, waitsFor: String?, isPaused: Bool, canCancel: Bool)
+    /// `needsUpdate` are admins whose app would undo what's moved.
+    case moving(Int, of: Int, waitsFor: String?, needsUpdate: [String], isPaused: Bool, isElsewhere: Bool, canCancel: Bool)
+    /// A post is missing, so it can't go on. Only the owner can cancel it.
+    case broken(owner: String, canCancel: Bool)
+    /// It was called off, and the owner's phone hasn't taken back all they were given.
+    case takingBack(from: String)
     case failed(String, moved: Int, of: Int)
     case declined(by: String)
     case unanswered(by: String)

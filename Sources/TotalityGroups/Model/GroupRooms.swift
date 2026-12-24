@@ -23,8 +23,16 @@ public protocol GroupRooms: AnyObject {
     /// Once allocated, always return the ID, even if local sync times out or is cancelled.
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
     /// Makes the empty room that follows `old` when a group is handed over: its settings, these levels and nobody
-    /// invited. The new room names the old one, so a phone that stopped here finds it again.
-    func allocate(_ kind: GroupRoomKind, following old: String, levels: [String: Int]) async throws -> GroupRoomAllocation
+    /// invited. The new room names the old one and the handover, so a phone that stopped here finds it again. The server
+    /// can read both.
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int]) async throws -> GroupRoomAllocation
+    /// What a room, or an invitation to one, says it follows. Nil when it doesn't show all of it.
+    func successor(_ room: String) async -> GroupSuccessor?
+    /// Tells the server who accepted this handover, so it doesn't count the invitations into the rooms that follow.
+    /// Nil takes it back. Owner only: the server looks at who said it.
+    func allowMove(by heir: String?, handover: UUID, in room: String) async throws
+    /// This device's own ID, which no other device has.
+    var deviceID: String? { get async }
     /// The old room a joined room says it follows. Whoever made the room says so, which proves nothing by itself.
     func predecessor(of room: String) async -> String?
     /// Rooms this account made, and is in, to follow one of these.
@@ -127,6 +135,25 @@ public struct GroupRoomPower: Sendable {
     public init(members: [SharedRoomMember], rules: RoomPowerSettings) {
         self.members = members
         self.rules = rules
+    }
+}
+
+/// A room made to follow another in a handover, as the server has it.
+public struct GroupSuccessor: Equatable, Sendable {
+    /// The one person who made it.
+    public let maker: String
+    public let old: String
+    public let handover: UUID
+    public let isEncrypted: Bool
+    /// It carries the mark of a group's own room.
+    public let isGroup: Bool
+
+    public init(maker: String, old: String, handover: UUID, isEncrypted: Bool, isGroup: Bool) {
+        self.maker = maker
+        self.old = old
+        self.handover = handover
+        self.isEncrypted = isEncrypted
+        self.isGroup = isGroup
     }
 }
 

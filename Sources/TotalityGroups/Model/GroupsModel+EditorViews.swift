@@ -148,7 +148,7 @@ extension GroupsModel {
         return editors
     }
 
-    private struct EditorViewsAudience {
+    struct EditorViewsAudience {
         let grants: GroupDocGrants
         /// Everyone who should be in the room, and their level there.
         let levels: [String: Int]
@@ -160,7 +160,7 @@ extension GroupsModel {
 
     /// Who should be in the room right now: allowed by the database's access, really an editor in its room, and not
     /// being taken out by another admin's phone.
-    private func editorViewsAudience(_ room: GroupDoc, of database: GroupDoc, in group: Group) async throws -> EditorViewsAudience {
+    func editorViewsAudience(_ room: GroupDoc, of database: GroupDoc, in group: Group) async throws -> EditorViewsAudience {
         let access = try await docAccessSnapshot(database, in: group)
         let editors = try await databaseEditors(of: database, in: group)
         let hold = EditorViewsHold.reading(try await rooms.historyForAccessCheck(of: room.room))

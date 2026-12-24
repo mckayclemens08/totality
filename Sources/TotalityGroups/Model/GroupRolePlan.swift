@@ -8,15 +8,18 @@ public struct RoomLevelChange: Equatable, Sendable {
     public var eventsDefault: Int?
     public var invite: Int?
     public var kick: Int?
+    /// What deleting someone else's post takes. Raised only while a group is handed over.
+    public var redact: Int?
 
-    public init(users: [String: Int] = [:], eventsDefault: Int? = nil, invite: Int? = nil, kick: Int? = nil) {
+    public init(users: [String: Int] = [:], eventsDefault: Int? = nil, invite: Int? = nil, kick: Int? = nil, redact: Int? = nil) {
         self.users = users
         self.eventsDefault = eventsDefault
         self.invite = invite
         self.kick = kick
+        self.redact = redact
     }
 
-    public var isEmpty: Bool { users.isEmpty && eventsDefault == nil && invite == nil && kick == nil }
+    public var isEmpty: Bool { users.isEmpty && eventsDefault == nil && invite == nil && kick == nil && redact == nil }
 
     /// The room's `m.room.power_levels` with this change made and everything else kept. `creators` never
     /// appear in it: in room version 12 the server refuses levels that name them. Nobody is raised above Admin.
@@ -33,6 +36,7 @@ public struct RoomLevelChange: Equatable, Sendable {
         if let eventsDefault { levels["events_default"] = eventsDefault }
         if let invite { levels["invite"] = invite }
         if let kick { levels["kick"] = kick }
+        if let redact { levels["redact"] = redact }
         return try JSONSerialization.data(withJSONObject: levels)
     }
 }

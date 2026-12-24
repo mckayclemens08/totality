@@ -41,7 +41,7 @@ struct GroupInviteLinksView: View {
                 }
 
                 if model.oldLinksEnded(in: group) {
-                    StateBanner("Links from before the new owner have stopped working", systemImage: "link")
+                    StateBanner("Links made on this phone before the new owner have stopped working", systemImage: "link")
                 }
 
                 if links.isEmpty {

@@ -918,7 +918,7 @@ extension GroupsModel {
             if state.isVoided {
                 throw SharedRoomError.failed(GroupDocReplay.voidMessage)
             }
-            return state
+            return await vouched(state)
         } catch SharedRoomError.notAllowed {
             evictDocFromListState(doc.room, in: shown.room)
             throw SharedRoomError.notAllowed
