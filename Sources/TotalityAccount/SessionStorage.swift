@@ -3,11 +3,20 @@ import Foundation
 import TotalityCore
 
 /// Keeps the login session in the Keychain, so tokens never sit in plain files.
-struct SessionStorage: AuthLocalStorage {
-    let store: any KeyStore
+final class SessionStorage: AuthLocalStorage, @unchecked Sendable {
+    private let store: any KeyStore
+    private let lock = NSLock()
+    private var removed = false
+
+    init(store: any KeyStore) { self.store = store }
+
+    /// Whether the session was taken out since the app opened, as when the account server says it's over. A
+    /// Keychain that can't be read leaves this false.
+    var wasRemoved: Bool { lock.withLock { removed } }
 
     func store(key: String, value: Data) throws {
         try store.save(value, as: key)
+        lock.withLock { removed = false }
     }
 
     func retrieve(key: String) throws -> Data? {
@@ -16,6 +25,7 @@ struct SessionStorage: AuthLocalStorage {
 
     func remove(key: String) throws {
         try store.delete(key)
+        lock.withLock { removed = true }
     }
 }
 

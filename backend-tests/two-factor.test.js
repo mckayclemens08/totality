@@ -108,6 +108,45 @@ describe('a password alone gets nothing once two-factor is on', () => {
   })
 })
 
+describe('taking it back', () => {
+  const script = (name) => readFileSync(new URL(`../scripts/${name}.sql`, import.meta.url), 'utf8')
+  const last = (results) => results.at(-1).rows
+
+  test('the check before turning it on wants a real token that names a live session', async () => {
+    const fresh = await newDatabase()
+    const results = async () => (await fresh.query(script('check-before-two-factor'))).rows.map((r) => r.result.slice(0, 4))
+    assert.deepEqual(await results(), ['STOP', 'STOP', 'ok'])
+    const web = await newUser(fresh, 'before_two')
+    assert.deepEqual(await results(), ['ok', 'STOP', 'ok'])
+    await as(fresh, web, (q) => q(`select public.browser_check_in('Safari on Mac')`))
+    assert.deepEqual(await results(), ['ok', 'ok', 'ok'])
+  })
+
+  test('stop lets everyone through, and remove waits for it and for accounts that still have two-factor on', async () => {
+    const fresh = await newDatabase()
+    const u = await newUser(fresh, 'roll_back')
+    const mine = await addObject(fresh, u)
+    const rows = () => as(fresh, passwordOnly(u), (q) => q('select id from public.content_objects where id = $1', [mine.id]))
+    await addFactor(fresh, u)
+    assert.equal((await rows()).length, 0)
+
+    await assert.rejects(fresh.exec(script('rollback-two-factor-2-remove')), /still set to call/)
+    await fresh.exec('rollback')
+    assert.match(last(await fresh.exec(script('rollback-two-factor-1-stop')))[0].result, /^ok/)
+    assert.equal((await rows()).length, 1)
+    await as(fresh, passwordOnly(u), (q) => q('select gate.check_session()'))
+    await as(fresh, null, (q) => q('select gate.check_session()'))
+    assert.equal((await fresh.query('select public.two_factor_ready() as r')).rows[0].r, false)
+
+    await assert.rejects(fresh.exec(script('rollback-two-factor-2-remove')), /still have two-factor on/)
+    await fresh.exec('rollback')
+    await fresh.query('delete from auth.mfa_factors')
+    assert.match(last(await fresh.exec(script('rollback-two-factor-2-remove')))[0].result, /^ok/)
+    assert.equal((await rows()).length, 1)
+    await as(fresh, null, (q) => q(`select public.public_page('nothing-here')`))
+  })
+})
+
 describe('the key that gets you back in', () => {
   test('belongs to one person, and only its public half is ever asked for', async () => {
     const u1 = await signIn(db, await person()), u2 = await signIn(db, await person())

@@ -117,7 +117,13 @@ private actor FakeTwoFactorServer: AccountService, TwoFactorService {
     }
     func finishTwoFactor(_ setup: TwoFactorSetup, code: String) async throws {
         try check(code)
-        factors = [setup.id: true]
+        factors[setup.id] = true
+    }
+    func removeOldAuthenticators() async throws {
+        if let error { throw error }
+        // "new-1", "new-2" and so on come after "first".
+        guard let newest = confirmed.last(where: { $0 != "first" }) ?? confirmed.last else { return }
+        factors = [newest: true]
     }
     func proveTwoFactor(code: String) async throws { try check(code) }
     func turnOffTwoFactor(code: String) async throws {
@@ -293,14 +299,53 @@ struct TwoFactorModelTests {
 
     @Test func movingNeedsACodeAndEndsTheOldAuthenticator() async throws {
         let parts = try await made(isOn: true)
-        parts.model.ask(for: .move)
+        try await startMoving(parts)
+        await parts.model.confirm(FakeTwoFactorServer.goodCode)
+        #expect(await parts.server.confirmed == ["new-1"])
+        #expect(parts.model.notice == nil)
+        #expect(try await parts.server.twoFactorResetKey() == TwoFactorResetKey(parts.recovery).publicKey)
+    }
+
+    /// Up to the new app's first code.
+    private func startMoving(_ parts: Parts) async throws {
+        await parts.model.move()
+        #expect(parts.model.step == .enterRecoveryKey)
+        await parts.model.enterRecoveryKey(parts.recovery.encoded)
+        #expect(parts.model.step == .currentCode(.move))
         await parts.model.enterCurrentCode("111111")
         #expect(await parts.server.made == 0)
         await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
         parts.model.next()
+    }
+
+    @Test func movingDoesNotStartWithoutTheRightRecoveryKey() async throws {
+        let parts = try await made(isOn: true)
+        await parts.model.move()
+        await parts.model.enterRecoveryKey(try RecoveryKey.generate().encoded)
+        #expect(parts.model.step == .enterRecoveryKey)
+        await parts.model.enterRecoveryKey(parts.recovery.encoded)
+        await parts.server.refuseKey(true)
+        await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.step == .currentCode(.move))
+        #expect(await parts.server.made == 0)
+        #expect(await parts.server.confirmed == ["first"])
+    }
+
+    @Test("The old authenticator stays until the server has the recovery key for the new one")
+    func anInterruptedMoveKeepsTheOldCodes() async throws {
+        let parts = try await made(isOn: true)
+        try await startMoving(parts)
+        await parts.server.refuseKey(true)
         await parts.model.confirm(FakeTwoFactorServer.goodCode)
+        #expect(await parts.server.confirmed == ["first", "new-1"])
+        #expect(!parts.model.recoveryReady)
+        #expect(parts.model.notice == AccountError.moveNotFinished.message)
+        await parts.server.refuseKey(false)
+        await parts.model.confirmRecoveryKey()
+        await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
         #expect(await parts.server.confirmed == ["new-1"])
-        #expect(parts.model.notice == nil)
+        #expect(parts.model.recoveryReady)
+        #expect(try await parts.server.twoFactorResetKey() == TwoFactorResetKey(parts.recovery).publicKey)
     }
 
     @Test func managingAPublicGroupKeepsItOnAndKeepsAsking() async throws {
@@ -313,8 +358,8 @@ struct TwoFactorModelTests {
         on.model.managedPublicGroup = { "Trail Crew" }
         on.model.ask(for: .turnOff)
         #expect(on.model.step == .status)
-        on.model.ask(for: .move)
-        #expect(on.model.step == .currentCode(.move))
+        await on.model.move()
+        #expect(on.model.step == .enterRecoveryKey)
     }
 
     @Test func notNowHidesTheCard() async throws {
@@ -480,6 +525,30 @@ struct TwoFactorSignInTests {
         #expect(SupabaseAccountService.accountError(from: refusal(.insufficientAAL)) == .signInEnded)
         #expect(SupabaseAccountService.accountError(from: refusal(.mfaTOTPEnrollDisabled)) == .twoFactorUnavailable)
         #expect(SupabaseAccountService.accountError(from: AuthError.sessionMissing) == .signInEnded)
+    }
+
+    @Test func onlyTheServerSayingSoEndsASession() {
+        for over in [ErrorCode.sessionNotFound, .sessionExpired, .refreshTokenNotFound, .userNotFound] {
+            #expect(SupabaseAccountService.saysSessionIsOver(refusal(over)))
+        }
+        #expect(SupabaseAccountService.saysSessionIsOver(AuthError.sessionMissing))
+        for unsure in [ErrorCode.unexpectedFailure, .overRequestRateLimit, .unknown] {
+            #expect(!SupabaseAccountService.saysSessionIsOver(refusal(unsure)))
+        }
+        #expect(!SupabaseAccountService.saysSessionIsOver(URLError(.notConnectedToInternet)))
+        #expect(!SupabaseAccountService.saysSessionIsOver(URLError(.timedOut)))
+    }
+
+    @Test("A session the SDK already dropped is told apart from a Keychain that can't be read")
+    func aDroppedSessionIsRemembered() throws {
+        let storage = SessionStorage(store: MemoryKeyStore())
+        #expect(!storage.wasRemoved)
+        try storage.store(key: "session", value: Data("one".utf8))
+        #expect(!storage.wasRemoved)
+        try storage.remove(key: "session")
+        #expect(storage.wasRemoved)
+        try storage.store(key: "session", value: Data("two".utf8))
+        #expect(!storage.wasRemoved)
     }
 
     @Test func aTokenSaysWhetherItGaveACode() {

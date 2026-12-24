@@ -96,7 +96,7 @@ struct TwoFactorScreen: View {
         switch purpose {
         case .turnOff: "Enter the newest code to turn two-factor off."
         case .move: "Enter the newest code from the app you use now."
-        case .confirmRecoveryKey: "Enter the newest code to confirm your recovery key."
+        case .confirmRecoveryKey: "Enter the newest code from your newest app to confirm your recovery key."
         }
     }
 
@@ -124,7 +124,7 @@ struct TwoFactorScreen: View {
                 }
             }
             GlassGroup {
-                Button { model.ask(for: .move) } label: { SettingsRow("Move to another app") }
+                Button { Task { await model.move() } } label: { SettingsRow("Move to another app") }
                 NavigationLink { BackupView(model: model.backup) } label: {
                     SettingsRow("Recovery key", value: AccountPage.recoveryValue(model.backup.phase))
                 }

@@ -45,6 +45,8 @@ public final class TwoFactorModel {
     private let service: any TwoFactorService
     private let marks: UserDefaults
     private var isMoving = false
+    /// What to do once the recovery key is typed.
+    private var afterRecoveryKey = Purpose.confirmRecoveryKey
     static let promptHiddenKey = "account.twoFactorPromptHidden"
     static let resetKeysKey = "account.twoFactorResetKeys"
 
@@ -137,12 +139,18 @@ public final class TwoFactorModel {
             return
         }
         await remember(key)
-        if case .on = phase { ask(for: .confirmRecoveryKey) } else { await turnOn() }
+        if case .on = phase { ask(for: afterRecoveryKey) } else { await turnOn() }
     }
 
     /// Two-factor is on without a way back in.
-    public func confirmRecoveryKey() async {
-        guard await knownResetKey() == nil else { return ask(for: .confirmRecoveryKey) }
+    public func confirmRecoveryKey() async { await askWithRecoveryKey(.confirmRecoveryKey) }
+
+    /// Moving ends the old codes, so the way back in has to be sure first.
+    public func move() async { await askWithRecoveryKey(.move) }
+
+    private func askWithRecoveryKey(_ purpose: Purpose) async {
+        afterRecoveryKey = purpose
+        guard await knownResetKey() == nil else { return ask(for: purpose) }
         await work {
             await backup.load()
             switch backup.phase {
@@ -176,8 +184,14 @@ public final class TwoFactorModel {
         await work {
             var problem: String?
             if isMoving {
-                do { try await finish(setup, code: code) } catch AccountError.oldAuthenticatorStillWorks {
-                    problem = AccountError.oldAuthenticatorStillWorks.message
+                try await service.finishTwoFactor(setup, code: code)
+                // Both apps work from here until the server has the recovery key for the new one.
+                do {
+                    try await confirmOnFile()
+                    problem = await removeOld()
+                } catch {
+                    recoveryReady = false
+                    problem = AccountError.moveNotFinished.message
                 }
             } else if let endingOthers {
                 if try await !endingOthers({ try await self.finish(setup, code: code) }) {
@@ -195,15 +209,21 @@ public final class TwoFactorModel {
 
     /// The recovery key is confirmed with the same code, before anything slower. Until it is, the server refuses it.
     private func finish(_ setup: TwoFactorSetup, code: String) async throws {
-        var oldStillWorks = false
-        do { try await service.finishTwoFactor(setup, code: code) } catch AccountError.oldAuthenticatorStillWorks {
-            oldStillWorks = true
-        }
+        try await service.finishTwoFactor(setup, code: code)
         do { try await confirmOnFile() } catch { recoveryReady = false }
-        if oldStillWorks { throw AccountError.oldAuthenticatorStillWorks }
     }
 
-    public func ask(for purpose: Purpose) {
+    /// Returns what to say if an old authenticator couldn't be removed.
+    private func removeOld() async -> String? {
+        do {
+            try await service.removeOldAuthenticators()
+            return nil
+        } catch {
+            return AccountError.oldAuthenticatorStillWorks.message
+        }
+    }
+
+    func ask(for purpose: Purpose) {
         // An owner or admin of a public group can move it to another app but not turn it off.
         guard case .on = phase, purpose != .turnOff || requiredBy == nil else { return }
         notice = nil
@@ -216,12 +236,16 @@ public final class TwoFactorModel {
             switch purpose {
             case .move:
                 try await service.proveTwoFactor(code: code)
+                // The server has to take the recovery key now, or nothing starts.
+                try await confirmOnFile()
                 isMoving = true
                 step = .scan(try await service.startTwoFactor())
             case .confirmRecoveryKey:
                 try await service.proveTwoFactor(code: code)
                 try await confirmOnFile()
                 step = .status
+                // Finishes a move that stopped here.
+                notice = await removeOld()
             case .turnOff:
                 try await service.turnOffTwoFactor(code: code)
                 phase = .off

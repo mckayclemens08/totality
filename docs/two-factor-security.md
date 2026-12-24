@@ -7,7 +7,8 @@ Nothing here has been deployed or run against the real server yet.
 
 - **On:** the iPhone asks for the recovery key, Supabase makes the authenticator's key, and nothing counts until the first code is right. That same code confirms the recovery key as the way back in. Supabase then ends every session that didn't give a code. The app also removes paired browsers and signs out other Messages sessions.
 - **Sign-in:** a password sign-in on the iPhone is held in memory, apart from the app's own session, until its code is right. The website does the same. Neither saves the half sign-in.
-- **Off, or moving to another app:** needs a code first.
+- **Off:** needs a code first.
+- **Moving to another app:** needs the recovery key and a code first. The old app's codes keep working until the server has the recovery key confirmed for the new one. If that's interrupted, both work until it's finished.
 - **Lost authenticator:** password plus recovery key, on the iPhone (below).
 
 Encryption keys play no part. The content key, its backup, the recovery key and Messages' keys are never changed, and a code never unlocks anything.
@@ -76,7 +77,11 @@ The app never sends the recovery key; it sends signatures. It's typed into a sec
 ## Turning this on, in order
 
 1. Supabase dashboard, Authentication, Multi-Factor: TOTP enrol and verify both enabled.
-2. The migration `20261223220000_two_factor.sql`. Then check that the `authenticator` role has `pgrst.db_pre_request` set.
+2. The database:
+   1. Sign in to the website with a test account and leave it open and unlocked for a minute.
+   2. Run `scripts/check-before-two-factor.sql`. It counts the live sessions and checks that the website's real token names one of them. **Go on only if every row says ok.** The migration makes this a rule for every signed-in request, so a token that names no session would be refused at once. Anyone holding such a token gets back in by signing in again.
+   3. Run the migration `20261223220000_two_factor.sql`.
+   4. Check that the `authenticator` role has `pgrst.db_pre_request` set, that the open website still loads after a refresh, that the iPhone still syncs, and that a published page opens signed out. If any of these fails, run `scripts/rollback-two-factor-1-stop.sql`.
 3. The edge functions `two-factor-reset`, `matrix-login` and `group-invites`.
 4. The servers: mail, blobs, social media, push, profile and gateway.
 5. The website.
@@ -89,3 +94,20 @@ Before turning two-factor on, the app asks `two-factor-reset` whether it's safe.
 - the running `matrix-login` and `group-invites` are versions that refuse a password alone
 
 A yes is remembered for five minutes. If codes are switched off in the dashboard (step 1), Supabase refuses to start or finish the setup. The check does not cover step 4 or 5. **The app has to go last:** without step 4 those servers accept a password alone, and without step 5 the website can't sign in to an account with two-factor on.
+
+## Taking it back
+
+If requests start failing, step 1 is enough to fix it and deletes nothing. **From step 1 on, a password alone reaches the data of accounts that have two-factor on.** Codes are still asked for at sign-in, and our own servers still check.
+
+1. Run `scripts/rollback-two-factor-1-stop.sql`. The checks let everyone through at once, then the setting is cleared and the Data API is told to reload.
+2. Check real requests: a published page signed out, the website signed in, and the iPhone. In the browser's network panel, answers from `/rest/v1/` must no longer carry the header `X-Second-Step-Check`. While they do, the Data API hasn't reloaded: run `notify pgrst, 'reload config';` and look again.
+
+To take it out completely, carry on:
+
+3. Everyone who has two-factor on turns it off in the app. The next script refuses to run until they have, because it deletes what lets a recovery key replace a code.
+4. Run `scripts/rollback-two-factor-2-remove.sql`. It's one transaction: if anything newer still uses these parts, nothing is removed.
+5. Repeat the checks in step 2.
+6. Run `supabase migration repair --status reverted 20261223220000`, so the migration can be applied again later. A later migration that calls `gate.guard_tables()` needs that line removed until then.
+7. The edge functions, servers, website and app can stay as they are. The app finds the server isn't ready and refuses to turn two-factor on.
+
+To turn it back on after step 1 alone, run the definitions of `gate.session_ok` and `gate.check_session` from the migration again (as `create or replace`), then its `alter role` and `notify` lines.

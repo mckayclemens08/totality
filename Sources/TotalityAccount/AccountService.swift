@@ -26,6 +26,7 @@ public enum AccountError: Error, Equatable {
     case signInEnded
     case twoFactorUnavailable
     case oldAuthenticatorStillWorks
+    case moveNotFinished
 }
 
 extension AccountError {
@@ -50,6 +51,7 @@ extension AccountError {
         case .signInEnded: "You were signed out. Sign in again."
         case .twoFactorUnavailable: "Two-factor can’t be turned on yet. Nothing changed."
         case .oldAuthenticatorStillWorks: "Your new codes work, but the old ones still do too. Move to another app again to stop them."
+        case .moveNotFinished: "Your new codes work, but your recovery key isn’t confirmed for them yet. Your old codes keep working until you confirm it."
         }
     }
 }
@@ -116,6 +118,7 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     let client: SupabaseClient
     private let deviceStore: any KeyStore
     let config: AccountConfig
+    let sessionStorage: SessionStorage
     /// A password sign-in waiting for its code.
     let pending = PendingSignIn()
     /// A pass that says a person is here, or nothing where the check is off or can't be shown.
@@ -130,12 +133,14 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     public init(config: AccountConfig, sessionStore: any KeyStore, deviceStore: any KeyStore) {
         self.deviceStore = deviceStore
         self.config = config
+        let sessionStorage = SessionStorage(store: sessionStore)
+        self.sessionStorage = sessionStorage
         client = SupabaseClient(
             supabaseURL: config.url,
             supabaseKey: config.publishableKey,
             options: SupabaseClientOptions(
                 auth: .init(
-                    storage: SessionStorage(store: sessionStore),
+                    storage: sessionStorage,
                     emitLocalSessionAsInitialSession: true
                 )
             )

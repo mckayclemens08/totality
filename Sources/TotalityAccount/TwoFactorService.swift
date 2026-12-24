@@ -57,9 +57,11 @@ public protocol TwoFactorService: Sendable {
     func startTwoFactor() async throws -> TwoFactorSetup
     /// Drops an authenticator that never gave its first code.
     func cancelTwoFactor(_ setup: TwoFactorSetup) async
-    /// The new authenticator's first code. Any older one stops working.
+    /// The new authenticator's first code. An older one keeps working until `removeOldAuthenticators`.
     func finishTwoFactor(_ setup: TwoFactorSetup, code: String) async throws
-    /// A code from the authenticator in use now.
+    /// Leaves only the newest. Called once the recovery key is confirmed for it, never before.
+    func removeOldAuthenticators() async throws
+    /// A code from the newest authenticator.
     func proveTwoFactor(code: String) async throws
     func turnOffTwoFactor(code: String) async throws
 }
@@ -130,20 +132,22 @@ extension SupabaseAccountService: TwoFactorService {
 
     public func finishTwoFactor(_ setup: TwoFactorSetup, code: String) async throws {
         try await mapErrors {
-            try await client.auth.mfa.challengeAndVerify(params: MFAChallengeAndVerifyParams(factorId: setup.id, code: code))
-            do {
-                for old in try await client.auth.user().confirmedFactors where old.id != setup.id {
-                    try await client.auth.mfa.unenroll(params: MFAUnenrollParams(factorId: old.id))
-                }
-            } catch {
-                throw AccountError.oldAuthenticatorStillWorks
+            _ = try await client.auth.mfa.challengeAndVerify(params: MFAChallengeAndVerifyParams(factorId: setup.id, code: code))
+        }
+    }
+
+    public func removeOldAuthenticators() async throws {
+        try await mapErrors {
+            for old in try await client.auth.user().confirmedFactors.dropFirst() {
+                try await client.auth.mfa.unenroll(params: MFAUnenrollParams(factorId: old.id))
             }
         }
     }
 
     public func proveTwoFactor(code: String) async throws {
         try await mapErrors {
-            _ = try await verify(code, on: client, factors: try await client.auth.user().confirmedFactors)
+            // Only the newest: an older one is removed next, and a session loses its code with its authenticator.
+            _ = try await verify(code, on: client, factors: Array(try await client.auth.user().confirmedFactors.prefix(1)))
         }
     }
 
@@ -151,8 +155,9 @@ extension SupabaseAccountService: TwoFactorService {
         try await mapErrors {
             let factors = try await client.auth.user().confirmedFactors
             guard !factors.isEmpty else { return }
-            _ = try await verify(code, on: client, factors: factors)
-            for factor in factors {
+            let used = try await verify(code, on: client, factors: factors).factor
+            // The one this session used goes last, because removing it takes away the right to remove the others.
+            for factor in factors.filter({ $0.id != used }) + factors.filter({ $0.id == used }) {
                 try await client.auth.mfa.unenroll(params: MFAUnenrollParams(factorId: factor.id))
             }
         }
@@ -166,7 +171,7 @@ extension SupabaseAccountService: TwoFactorService {
             // Moving into the app's own session can fail after the code was right, so a second try skips the code.
             var session = try await side.auth.session
             if JWTClaims.level(session.accessToken) != "aal2" {
-                session = try await verify(code, on: side, factors: session.user.confirmedFactors)
+                session = try await verify(code, on: side, factors: session.user.confirmedFactors).session
             }
             try await adopt(session)
             await pending.clear()
@@ -198,7 +203,8 @@ extension SupabaseAccountService: TwoFactorService {
     /// The account server ends a session when another device turns two-factor on or signs this one out. Asking
     /// who's signed in is what finds out, and the SDK then drops the session it kept.
     public func sessionEnded() async -> Bool {
-        guard client.auth.currentSession != nil else { return false }
+        // The SDK may have found out first and dropped the session. Not being able to read it isn't the same.
+        guard client.auth.currentSession != nil else { return sessionStorage.wasRemoved }
         do {
             let user = try await client.auth.user()
             guard let token = client.auth.currentSession?.accessToken else { return true }
@@ -206,19 +212,26 @@ extension SupabaseAccountService: TwoFactorService {
             // Every server refuses this session, so it isn't kept.
             try? await client.auth.signOut(scope: .local)
             return true
-        } catch AuthError.sessionMissing {
-            return true
         } catch {
-            return false
+            guard Self.saysSessionIsOver(error) else { return false }
+            try? await client.auth.signOut(scope: .local)
+            return true
         }
     }
 
+    /// Only the account server's own answer that the session or the account is gone. No connection, a busy server
+    /// or an answer that isn't the account server's says nothing about the session.
+    static func saysSessionIsOver(_ error: any Error) -> Bool {
+        guard let code = (error as? AuthError)?.errorCode else { return false }
+        return [.sessionNotFound, .sessionExpired, .refreshTokenNotFound, .refreshTokenAlreadyUsed, .userNotFound].contains(code)
+    }
+
     /// Tries the code on each authenticator, since there are two for a moment while moving to another app.
-    private func verify(_ code: String, on client: SupabaseClient, factors: [Factor]) async throws -> Session {
+    private func verify(_ code: String, on client: SupabaseClient, factors: [Factor]) async throws -> (session: Session, factor: String) {
         var refused: any Error = AccountError.failed
         for factor in factors {
             do {
-                return try await client.auth.mfa.challengeAndVerify(params: MFAChallengeAndVerifyParams(factorId: factor.id, code: code))
+                return (try await client.auth.mfa.challengeAndVerify(params: MFAChallengeAndVerifyParams(factorId: factor.id, code: code)), factor.id)
             } catch let error as AuthError where error.errorCode == .mfaVerificationFailed {
                 refused = error
             }
@@ -255,8 +268,10 @@ extension SupabaseAccountService: TwoFactorService {
 }
 
 extension User {
-    /// Authenticators that have given a first code. Only these count.
-    var confirmedFactors: [Factor] { (factors ?? []).filter { $0.status == .verified } }
+    /// Authenticators that have given a first code, newest first. Only these count.
+    var confirmedFactors: [Factor] {
+        (factors ?? []).filter { $0.status == .verified }.sorted { $0.createdAt > $1.createdAt }
+    }
 }
 
 /// What a session token says about itself. Read only to decide what to show; the servers check the real thing.
