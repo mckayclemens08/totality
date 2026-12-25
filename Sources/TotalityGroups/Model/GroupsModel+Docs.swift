@@ -290,7 +290,9 @@ extension GroupsModel {
         guard let group = readGroup(history, room: shown.room), !group.listingIncomplete,
               let own = await rooms.ownUsername, group.role(of: own) == .owner else { return nil }
         guard let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return [:] }
-        let state = try await readDoc(live, in: group)
+        let state: GroupDocRoomState
+        // Someone holds more in it than its list says. That may be this phone's doing: see `uncheckedRaises`.
+        do { state = try await readDoc(live, in: group) } catch SharedRoomError.failed(GroupDocReplay.voidMessage) { return nil }
         guard !group.docsChangedByAdmin.contains(live.room) else { return [:] }
         if live.restricted {
             guard state.grants != nil else { return nil }
