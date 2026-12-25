@@ -65,6 +65,12 @@ extension GroupsModel {
         return ModuleGlance(lines: rows.isEmpty ? [homeStatus] : rows.prefix(3).map(\.label), isQuiet: rows.isEmpty)
     }
 
+    /// Brings up the invitations waiting for an answer, once they've been read. Nothing shows if there are none left.
+    public func showInvites() async {
+        if invites.isEmpty { await load() }
+        answeringInvites = !invites.isEmpty
+    }
+
     public func openHomeTile() -> String? {
         if let first = homeRows.first { return first.id }
         if phase != .ready || isIncomplete {

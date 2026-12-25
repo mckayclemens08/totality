@@ -90,6 +90,28 @@ import TotalityCore
         #expect(note(.text("hi"), SharedRoomMarker.groupChannel.name).title == "Carter in a group")
     }
 
+    @Test func aGroupsMessageNamesTheGroupAndChannel() {
+        let note = MessagesPushWords.note(.text("hi"), sender: "@carter:usetotality.com", senderName: "Carter", roomID: room,
+                                          roomName: SharedRoomMarker.groupChannel.name, isDirect: false, ownUserID: "@sam:usetotality.com", date: date,
+                                          channel: ShareChannel(room: room, group: "Boulder crew", name: "routes", members: 4))
+        #expect(note.title == "Carter in Boulder crew" && note.subtitle == "routes")
+    }
+
+    /// One invitation rang a friend's phone four times (2026-12-25): the group, then each channel.
+    @Test func joiningAGroupRingsOnce() throws {
+        func plan(_ marker: RoomMarker) throws -> PlannedAlert {
+            let note = MessagesPushWords.note(.invite, sender: "@carter:usetotality.com", senderName: "Carter", roomID: room, roomName: marker.name,
+                                              isDirect: false, ownUserID: "@sam:usetotality.com", date: date)
+            return try #require(PlannedAlert.plan(note, preferences: NotificationPreferences(), now: date))
+        }
+        let group = try plan(SharedRoomMarker.group), channel = try plan(SharedRoomMarker.groupChannel), doc = try plan(SharedRoomMarker.groupDoc)
+        #expect(!group.isQuiet && channel.isQuiet && doc.isQuiet)
+        #expect(group.subtitle.isEmpty && group.thread == channel.thread && channel.thread == doc.thread)
+        // There's nothing to accept or decline on a channel: it comes with the group.
+        #expect(channel.body.isEmpty && !group.body.isEmpty)
+        #expect(try !plan(SharedRoomMarker.tasks).isQuiet)
+    }
+
     @Test func aGroupNamesTheChat() {
         #expect(words(.text("hi"), isDirect: false).title == "Carter in Boulder crew")
         #expect(words(.text("hi"), name: nil).title == "carter")

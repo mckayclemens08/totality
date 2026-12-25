@@ -77,7 +77,7 @@ public struct RemindMeSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .itemCard()
                     VStack(alignment: .leading, spacing: Space.s3) {
-                        FilterPills(choices, selection: $choice) { $0.title }
+                        FilterPills(choices, selection: $choice, wraps: true) { $0.title }
                         if choice == .custom {
                             DateTimeField("Date", selection: $custom, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
                             DateTimeField("Time", selection: $custom, displayedComponents: [.hourAndMinute])

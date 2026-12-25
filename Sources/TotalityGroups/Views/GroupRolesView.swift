@@ -305,7 +305,7 @@ struct RoleEditorView: View {
         let different = list.filter { role.access(toChannel: $0.room) != role.channels }.count
         return VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("All channels, new ones too")
-            FilterPills(RoleChannelAccess.allCases, selection: $role.channels, title: \.name)
+            FilterPills(RoleChannelAccess.allCases, selection: $role.channels, wraps: true, title: \.name)
             NavigationLink {
                 RoleExceptionsView(
                     title: "Channels", search: "Search channels", everything: "all channels",
@@ -325,7 +325,7 @@ struct RoleEditorView: View {
         let different = list.filter { role.access(toDoc: $0.doc.room) != role.docs }.count
         return VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("Docs that follow group access")
-            FilterPills(GroupDocAccess.allCases, selection: $role.docs, title: \.roleName)
+            FilterPills(GroupDocAccess.allCases, selection: $role.docs, wraps: true, title: \.roleName)
             NavigationLink {
                 RoleExceptionsView(
                     title: "Docs", search: "Search docs", everything: "all docs",
@@ -343,7 +343,7 @@ struct RoleEditorView: View {
     private var peopleCard: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("People")
-            FilterPills(RolePeopleAccess.allCases, selection: $role.people, title: \.name)
+            FilterPills(RolePeopleAccess.allCases, selection: $role.people, wraps: true, title: \.name)
             if role.people != .neither {
                 RoleMenuRow(title: "Invited people join as", image: nil, options: joinable.map(\.join), selection: $role.joinAs, isDifferent: false) { join in
                     joinable.first { $0.join == join }?.name ?? GroupRole.member.name
@@ -514,7 +514,7 @@ private struct DeleteRoleView: View {
                     .accessibilityAddTraits(.isHeader)
                 if !people.isEmpty {
                     Text("Move \(RoleEditorView.names(people)) to").font(Typeface.body)
-                    FilterPills(choices, selection: $choice, title: title).disabled(working)
+                    FilterPills(choices, selection: $choice, wraps: true, title: title).disabled(working)
                     Text(choice == .base(.guest) ? "They lose every channel and doc until someone adds them."
                         : model.difference(from: .custom(role.id), to: choice, in: live).sentence(for: RoleEditorView.names(people), several: people.count > 1))
                         .font(Typeface.callout)

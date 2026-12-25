@@ -163,13 +163,13 @@ struct NewInviteLinkSheet: View {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         SectionLabel("Expires")
-                        FilterPills(GroupInviteTTL.allCases, selection: $ttl, title: \.label)
+                        FilterPills(GroupInviteTTL.allCases, selection: $ttl, wraps: true, title: \.label)
                     }
                     .itemCard()
 
                     VStack(alignment: .leading, spacing: Space.s2) {
                         SectionLabel("Uses")
-                        FilterPills(GroupInviteMaxUses.allCases, selection: $maxUses, title: \.label)
+                        FilterPills(GroupInviteMaxUses.allCases, selection: $maxUses, wraps: true, title: \.label)
                     }
                     .itemCard()
 

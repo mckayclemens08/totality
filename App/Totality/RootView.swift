@@ -1742,6 +1742,13 @@ struct RootView: View {
             prepareContent()
         case .messages:
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
+        case .groups:
+            // Invitations are answered on Home, where the groups are.
+            hub.discardOpenRequest()
+            prepareContent()
+            open = nil
+            if target.kind == "invite" { Task { await groups?.showInvites() } }
+            return
         default:
             hub.discardOpenRequest()
             return

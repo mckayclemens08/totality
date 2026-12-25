@@ -129,11 +129,14 @@ public struct AppNotification: Hashable, Sendable, Identifiable {
     public let actions: [NotificationAction]
     /// From someone on the person's Close friends list, which can ring through quiet hours.
     public let fromCloseFriend: Bool
+    /// Never rings: it goes with another alert that did.
+    public let isQuiet: Bool
     public let date: Date
 
     public init(
         id: String, kind: NotificationKind, title: String, subtitle: String? = nil, body: String, isPrivate: Bool = false,
-        thread: String, target: NotificationTarget, actions: [NotificationAction] = [], fromCloseFriend: Bool = false, date: Date
+        thread: String, target: NotificationTarget, actions: [NotificationAction] = [], fromCloseFriend: Bool = false,
+        isQuiet: Bool = false, date: Date
     ) {
         self.id = id
         self.kind = kind
@@ -145,6 +148,7 @@ public struct AppNotification: Hashable, Sendable, Identifiable {
         self.target = target
         self.actions = actions
         self.fromCloseFriend = fromCloseFriend
+        self.isQuiet = isQuiet
         self.date = date
     }
 }

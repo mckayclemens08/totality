@@ -126,7 +126,7 @@ struct AddAlertSheet: View {
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textPrimary.color)
                             }
-                            FilterPills(AlertOffset.Unit.allCases, selection: $unit) { $0.rawValue }
+                            FilterPills(AlertOffset.Unit.allCases, selection: $unit, wraps: true) { $0.rawValue }
                             if let minutes = customMinutes {
                                 let when = AlertTime.ring(minutes, start: start, isAllDay: isAllDay, allDayMinute: allDayMinute, display: display)
                                 Text("Rings \(when.formatted(date: .abbreviated, time: .shortened))")
