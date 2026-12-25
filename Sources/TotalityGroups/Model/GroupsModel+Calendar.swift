@@ -146,6 +146,7 @@ extension GroupsModel: GroupEventSource {
         docsLoadState.removeAll()
         docUploadState.removeAll()
         folderUploads.removeAll()
+        docsArriving.removeAll()
         readerUploads.removeAll()
         readerAdds.removeAll()
         pendingIncompleteDocs.removeAll()

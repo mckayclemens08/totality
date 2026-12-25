@@ -262,7 +262,13 @@ public final class GroupsModel {
     public var docsLoadState: [String: GroupDocsListState] = [:]
     public var docUploadState: [String: GroupDocUploadState] = [:]
     /// A folder on its way into each group's Docs, by the group's room.
-    var folderUploads: [String: GroupFolderUpload] = [:]
+    var folderUploads: [String: GroupFolderUpload] = [:] {
+        didSet { Self.staysAwake(folderUploads.values.contains(where: \.isRunning)) }
+    }
+    /// Rows read so far while a group's docs load for the first time. Only for show: the rest may still come.
+    var docsArriving: [String: [GroupDocRowItem]] = [:]
+    /// What `docChanges` was when each doc was last read for its row.
+    @ObservationIgnored var docChangesRead: [String: Int] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]

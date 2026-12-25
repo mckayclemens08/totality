@@ -34,9 +34,10 @@ extension ReaderModule {
         return ReaderPlace(id: UUID(derivedFrom: "totality.reader.drive.folder.\(origin)"), title: title, detail: detail, origin: origin)
     }
 
-    static func page(of listing: DriveListing, anywhere: Bool = false) -> ReaderPage {
+    /// What others shared is reached from My Drive but isn't in it, so taking all of My Drive (`whole`) leaves it out.
+    static func page(of listing: DriveListing, anywhere: Bool = false, whole: Bool = false) -> ReaderPage {
         let byName = { (a: DriveEntry, b: DriveEntry) in a.name.localizedStandardCompare(b.name) == .orderedAscending }
-        let top = anywhere && listing.folderID == GoogleDrive.mine
+        let top = anywhere && !whole && listing.folderID == GoogleDrive.mine
             ? [place(anywhere: GoogleDrive.withMe, title: DrivePlace.sharedWithMe.title, account: listing.account)] : []
         return ReaderPage(
             folders: top + listing.entries.filter(\.isFolder).sorted(by: byName).map {
@@ -104,7 +105,7 @@ extension GoogleDrive {
     }
 
     /// What's in a folder inside a linked one: what's kept, or from Google when it was never read here.
-    func contents(of place: ReaderPlace) async throws -> DriveListing {
+    func contents(of place: ReaderPlace, asItIsNow: Bool = false) async throws -> DriveListing {
         // Drive's IDs never hold a "/", so the last one ends the account.
         guard let origin = place.origin, let slash = origin.lastIndex(of: "/") else { throw DriveProblem.notFound }
         let account = String(origin[..<slash]), folder = String(origin[origin.index(after: slash)...])
@@ -116,7 +117,7 @@ extension GoogleDrive {
             seeing(entries, account: account)
             return DriveListing(account: account, folderID: folder, entries: entries, readAt: now())
         }
-        if let kept = try kept(folder, account: account) { return kept }
+        if !asItIsNow, let kept = try kept(folder, account: account) { return kept }
         return try await refresh(folder, account: account)
     }
 

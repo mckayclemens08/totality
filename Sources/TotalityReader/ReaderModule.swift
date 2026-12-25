@@ -97,6 +97,13 @@ extension ReaderModule: ReaderAttachmentSource {
         return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
     }
 
+    public func wholePage(in folder: ReaderPlace) async throws -> ReaderPage {
+        guard folder.origin != nil else { return try await page(in: folder) }
+        guard let drive else { throw ReaderAttachmentError.missing }
+        let listing = try await drive.drive.contents(of: folder, asItIsNow: true)
+        return Self.page(of: listing, anywhere: folder.origin?.hasPrefix(GoogleDrive.anywhere) == true, whole: true)
+    }
+
     public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
         var files = try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) }
         if askingDrive, let drive {

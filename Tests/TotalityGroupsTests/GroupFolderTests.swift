@@ -158,11 +158,37 @@ struct GroupFolderTests {
         #expect(owner.folderUploads[room] == nil)
     }
 
-    @Test func anEmptyFolderAndOneThatsTooBigSaySo() async throws {
-        let empty = ReaderPlace(id: UUID(), title: "Empty"), big = ReaderPlace(id: UUID(), title: "Big")
-        let library = Shelf([empty.id: ReaderPage(), big.id: ReaderPage(files: (0...GroupFolder.most).map { Shelf.file("\($0).pdf") })])
-        await #expect(throws: GroupFolder.Problem.empty) { _ = try await GroupFolder.reading(empty, from: library) }
-        await #expect(throws: GroupFolder.Problem.tooMany) { _ = try await GroupFolder.reading(big, from: library) }
+    @Test func anEmptyFolderSaysSo() async throws {
+        let empty = ReaderPlace(id: UUID(), title: "Empty")
+        await #expect(throws: GroupFolder.Problem.empty) { _ = try await GroupFolder.reading(empty, from: Shelf([empty.id: ReaderPage()])) }
+    }
+
+    /// Any number of files and folders (owner, 2026-12-24: "I don't want a limit").
+    @Test func aBigFolderIsReadAndAddedWhole() async throws {
+        let big = ReaderPlace(id: UUID(), title: "Everything")
+        let inside = (0..<300).map { ReaderPlace(id: UUID(), title: "Folder \($0)") }
+        var pages = Dictionary(uniqueKeysWithValues: inside.map { ($0.id, ReaderPage(files: (0..<10).map { Shelf.file("\($0).pdf") })) })
+        pages[big.id] = ReaderPage(folders: inside)
+        #expect(try await GroupFolder.reading(big, from: Shelf(pages)).files.count == 3_000)
+
+        let many = ReaderPlace(id: UUID(), title: "Scans")
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let library = Shelf([many.id: ReaderPage(files: (1...120).map { Shelf.file("Scan \($0).pdf") })])
+        owner.addFolder(try await GroupFolder.reading(many, from: library), to: try #require(owner.group(room)))
+        for _ in 0..<12_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(owner.folderUploads[room] == nil)
+        guard case .ready(let listed) = owner.docsLoadState[room] else { Issue.record("Nothing's listed"); return }
+        #expect(listed.map(\.title) == (1...120).map { "Scan \($0).pdf" })
+        #expect(try await rows(owner, room) == listed)
+        #expect(owner.docsArriving.isEmpty)
+    }
+
+    /// A file that's in two of the folders is one document.
+    @Test func aFileInTwoFoldersIsAddedOnce() async throws {
+        let file = Shelf.file("Permit.pdf")
+        let library = Shelf([trip.id: ReaderPage(folders: [maps], files: [file]), maps.id: ReaderPage(files: [file])])
+        #expect(try await GroupFolder.reading(trip, from: library).files.count == 1)
     }
 
     /// From the Files app: hidden files and links to somewhere else are never read.
@@ -182,6 +208,13 @@ struct GroupFolderTests {
         #expect(read.files.map(\.folder) == [["Studio"], ["Studio", "Glazes"]])
         let copy = try await read.files[1].copy()
         #expect(try Data(contentsOf: copy) == Data("ash".utf8))
+        // Swapped for a link after it was listed.
+        try FileManager.default.removeItem(at: inner)
+        let elsewhere = home.appendingPathComponent("Elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try Data("private".utf8).write(to: elsewhere.appendingPathComponent("Ash.txt"))
+        try FileManager.default.createSymbolicLink(at: inner, withDestinationURL: elsewhere)
+        await #expect(throws: ReaderAttachmentError.changed) { _ = try await read.files[1].copy() }
         ReaderCopies.remove(copy)
         #expect(!FileManager.default.fileExists(atPath: copy.path))
     }

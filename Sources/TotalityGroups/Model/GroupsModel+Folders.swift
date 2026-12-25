@@ -1,5 +1,8 @@
 import Foundation
 import TotalityCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// A folder someone chose for a group's Docs, from the Reader, a linked Google Drive or this iPhone's files.
 struct GroupFolder: Identifiable, Sendable {
@@ -11,30 +14,27 @@ struct GroupFolder: Identifiable, Sendable {
         let copy: @MainActor @Sendable () async throws -> URL
     }
 
-    enum Problem: Error { case empty, tooMany }
-
-    /// Each file is a doc with an encrypted room of its own, so a folder has a limit.
-    static let most = 50
-    private static let mostFolders = 100
+    enum Problem: Error { case empty }
 
     let id = UUID()
     let name: String
     var files: [File]
-    /// Files left out because they're in the group's Docs already.
+    /// Files left out because one of the same name is in that folder of the group's Docs already.
     var known = 0
 
     /// Everything in a folder of the Reader or Google Drive, folders inside it included.
     static func reading(_ place: ReaderPlace, from source: any ReaderAttachmentSource) async throws -> GroupFolder {
-        var files: [File] = [], left = [(place, [place.title])], seen = Set<String>()
+        var files: [File] = [], left = [(place, [place.title])], seen = Set<String>(), taken = Set<UUID>()
         while !left.isEmpty {
             try Task.checkCancellation()
             let (place, path) = left.removeFirst()
             // A folder in Google Drive can hold itself.
             guard seen.insert(place.origin ?? place.id.uuidString).inserted else { continue }
-            guard seen.count <= mostFolders else { throw Problem.tooMany }
-            let page = try await source.page(in: place)
-            files += page.files.map { item in File(name: item.filename, folder: path) { try await source.copy(item) } }
-            guard files.count <= most else { throw Problem.tooMany }
+            let page = try await source.wholePage(in: place)
+            // One file in Google Drive can be in two places.
+            files += page.files.filter { taken.insert($0.id).inserted }.map { item in
+                File(name: item.filename, folder: path) { try await source.copy(item) }
+            }
             left += page.folders.map { ($0, path + [$0.title]) }
         }
         guard !files.isEmpty else { throw Problem.empty }
@@ -52,11 +52,10 @@ struct GroupFolder: Identifiable, Sendable {
     }
 
     private static func contents(of url: URL) throws -> [(URL, [String])] {
-        var files: [(URL, [String])] = [], left = [(url, [url.lastPathComponent])], folders = 0
+        var files: [(URL, [String])] = [], left = [(url, [url.lastPathComponent])]
         while !left.isEmpty {
             let (folder, path) = left.removeFirst()
-            folders += 1
-            guard folders <= mostFolders else { throw Problem.tooMany }
+            try Task.checkCancellation()
             let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isPackageKey]
             let inside = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
@@ -66,7 +65,6 @@ struct GroupFolder: Identifiable, Sendable {
                 if kind.isRegularFile == true { files.append((file, path)) }
                 if kind.isDirectory == true, kind.isPackage != true { left.append((file, path + [file.lastPathComponent])) }
             }
-            guard files.count <= most else { throw Problem.tooMany }
         }
         guard !files.isEmpty else { throw Problem.empty }
         return files
@@ -92,7 +90,14 @@ private final class FolderAccess: Sendable {
                 let place = try ReaderCopies.place(named: file.lastPathComponent)
                 var refused: NSError?, result: Result<Void, any Error> = .success(())
                 NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &refused) { found in
-                    result = Result { try FileManager.default.copyItem(at: found, to: place) }
+                    result = Result {
+                        // Read a while after it was listed: a link put in its place since then could lead anywhere.
+                        let home = url.resolvingSymlinksInPath().path
+                        guard found.resolvingSymlinksInPath().path == home + found.path.dropFirst(url.path.count),
+                              found.path.hasPrefix(url.path + "/"),
+                              try found.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw ReaderAttachmentError.changed }
+                        try FileManager.default.copyItem(at: found, to: place)
+                    }
                 }
                 do {
                     if let refused { throw refused }
@@ -153,13 +158,16 @@ extension GroupsModel {
     func withoutKnown(_ folder: GroupFolder, in group: Group) -> GroupFolder {
         guard case .ready(let rows) = docsLoadState[group.room] else { return folder }
         struct Place: Hashable { let name: String; let folder: [String] }
-        let here = Set(rows.map { Place(name: $0.title, folder: $0.preview.folder) })
+        var here = Dictionary(rows.map { (Place(name: $0.title, folder: $0.preview.folder), 1) }, uniquingKeysWith: +)
         var folder = folder
         let before = folder.files.count
         folder.files.removeAll {
             // As its copy is named.
             let name = $0.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-            return here.contains(Place(name: name, folder: GroupDocAttachment.shownFolder($0.folder)))
+            let place = Place(name: name, folder: GroupDocAttachment.shownFolder($0.folder))
+            guard let left = here[place], left > 0 else { return false }
+            here[place] = left - 1
+            return true
         }
         folder.known = before - folder.files.count
         return folder
@@ -179,6 +187,10 @@ extension GroupsModel {
 
     func retryFolder(in group: Group) {
         guard let now = folderUploads[group.room], now.problem != nil else { return }
+        guard docUploadState[group.room] == nil else {
+            notice = "Another file is still uploading. Try again when it’s done."
+            return
+        }
         folderUploads[group.room]?.problem = nil
         Task { await addFolderFiles(now.id, to: group) }
     }
@@ -208,7 +220,7 @@ extension GroupsModel {
                 continue
             }
             guard isAdding(id, to: group) else { return ReaderCopies.remove(copy) }
-            let earlier = Set(pendingIncompleteDocs.keys), said = notice
+            let earlier = unfinished(in: group), said = notice
             let task = Task { @MainActor [weak self] in await self?.uploadFile(copy, folder: file.folder, in: group) }
             docUploadTasks[group.room] = task
             let room = await task.value
@@ -220,17 +232,17 @@ extension GroupsModel {
             }
             guard isAdding(id, to: group) else { return }
             // One that reached the group but isn't finished has a row of its own, with Try again.
-            let isListed = room != nil || !Set(pendingIncompleteDocs.keys).subtracting(earlier).isEmpty
+            let isListed = room != nil || !unfinished(in: group).subtracting(earlier).isEmpty
             if !isListed {
-                // Another change in the group can get in the way once or twice. After that it's something to look at.
+                // Another change in the group, or a busy server, can get in the way. After that it's something to look at.
                 failures += 1
-                guard failures < 3 else {
+                guard failures < 5 else {
                     folderUploads[group.room]?.problem = problem ?? notice ?? "\(file.name) couldn’t be added."
                     notice = said
                     return
                 }
                 notice = said
-                try? await Task.sleep(for: folderPause)
+                try? await Task.sleep(for: folderPause * (1 << (failures - 1)))
                 continue
             }
             failures = 0
@@ -238,6 +250,18 @@ extension GroupsModel {
         }
         guard isAdding(id, to: group), let now = folderUploads[group.room], now.problem == nil else { return }
         if now.unread.isEmpty { folderUploads[group.room] = nil }
+    }
+
+    /// Docs that reached this group without all that's in them.
+    private func unfinished(in group: Group) -> Set<String> {
+        Set(pendingIncompleteDocs.filter { $0.value.groupRoom == group.room }.keys)
+    }
+
+    /// A phone that locks itself stops the folder, so it stays on until that's done.
+    static func staysAwake(_ on: Bool) {
+        #if os(iOS)
+        if UIApplication.shared.isIdleTimerDisabled != on { UIApplication.shared.isIdleTimerDisabled = on }
+        #endif
     }
 
     private func isAdding(_ id: UUID, to group: Group) -> Bool { !closed && folderUploads[group.room]?.id == id }

@@ -1047,11 +1047,17 @@ extension GroupsModel {
 
     /// Reads and validates a doc room using network-only `historyForAccessCheck(of:)`, failing closed offline.
     public func readDoc(_ doc: GroupDoc, in shown: Group) async throws -> GroupDocRoomState {
+        try await readDoc(doc, in: shown, checked: nil)
+    }
+
+    /// `checked` is the group as the server just had it, when several docs are read at once.
+    private func readDoc(_ doc: GroupDoc, in shown: Group, checked: Group?) async throws -> GroupDocRoomState {
         guard !closed else { throw SharedRoomError.notAllowed }
         do {
-            let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
-            guard let group = readGroup(groupHistory, room: shown.room),
-                  !group.listingIncomplete,
+            let group = if let checked { checked } else {
+                readGroup(try await rooms.historyForAccessCheck(of: shown.room), room: shown.room)
+            }
+            guard let group, !group.listingIncomplete,
                   let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool else {
                 throw SharedRoomError.notAllowed
             }
@@ -1312,6 +1318,112 @@ extension GroupsModel {
         !poolDocs(of: group).isEmpty
     }
 
+    /// One doc's row in the list, or nil when it isn't shown there.
+    private func docRow(
+        _ doc: GroupDoc, read: Result<GroupDocRoomState, any Error>? = nil, own: String?, in liveGroup: Group
+    ) async throws -> GroupDocRowItem? {
+        // Never listed, whatever state it's in.
+        if doc.docKind?.isCompanion == true {
+            await settleEditorViews(doc, in: liveGroup)
+            return nil
+        }
+        do {
+            var state = if let read { try read.get() } else { try await readDoc(doc, in: liveGroup) }
+            guard !state.isClosed else { return nil }
+            state = await settleDocCopy(doc, state: state, own: own, in: liveGroup)
+            let memberLevel: Int?
+            if let own {
+                memberLevel = state.replay.sanitizedHistory.members.first {
+                    $0.username.lowercased() == own.lowercased() && !$0.isInvited
+                }?.level
+            } else {
+                memberLevel = nil
+            }
+            guard let level = memberLevel, level >= 0 else { return nil }
+            if state.replay.isComplete {
+                pendingIncompleteDocs[doc.room] = nil
+            }
+            // A synced block's source isn't a document of its own; docs show it where it's used. Admins
+            // still see sources here, so they can change who has access or close one.
+            if let kind = doc.docKind, let host = docHosts[kind], host.syncedBlock(room: doc.room, replay: state.replay) != nil,
+               !(own.flatMap { liveGroup.role(of: $0)?.manages } ?? false) {
+                return nil
+            }
+            let preview: GroupDocPreview
+            if let kind = doc.docKind, let host = docHosts[kind] {
+                preview = host.preview(room: doc.room, replay: state.replay)
+            } else {
+                let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
+                preview = GroupDocPreview(
+                    docID: state.replay.docID ?? doc.docID,
+                    title: fallbackTitle,
+                    excerpt: nil,
+                    itemCount: nil,
+                    ref: nil,
+                    isComplete: state.replay.isComplete,
+                    isClosed: state.isClosed,
+                    hasUnreadable: state.replay.hasUnreadable
+                )
+            }
+            let canRetryIncomplete = !preview.isComplete
+                && pendingIncompleteDocs[doc.room]?.creator.lowercased() == own?.lowercased()
+            return GroupDocRowItem(
+                doc: doc,
+                preview: preview,
+                accessLevel: level,
+                canRetryIncomplete: canRetryIncomplete
+            )
+        } catch SharedRoomError.notAllowed {
+            // Restricted doc this user cannot open, or removed: never appear in list.
+            return nil
+        } catch SharedRoomError.unavailable(let reason) {
+            throw SharedRoomError.unavailable(reason)
+        } catch {
+            if case .notAllowed = error as? SharedRoomError { return nil }
+            if case .unavailable = error as? SharedRoomError { throw error }
+            let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
+            let preview = GroupDocPreview(
+                docID: doc.docID,
+                title: fallbackTitle,
+                isComplete: false,
+                isClosed: false,
+                hasUnreadable: true
+            )
+            return GroupDocRowItem(
+                doc: doc,
+                preview: preview,
+                accessLevel: 0,
+                problem: Self.describe(error)
+            )
+        }
+    }
+
+    /// Reads only the docs that others changed since their rows were read, or `added` here. The rest stay as they are.
+    public func loadChangedDocs(added: String? = nil, in shown: Group) async {
+        guard !closed else { return }
+        guard docsLoadState[shown.room]?.isRead == true, let live = group(shown.room) else { return await loadDocs(in: shown) }
+        if case .ready(let rows) = docsLoadState[shown.room] {
+            let listed = Set(live.docs.map(\.room)), left = rows.filter { listed.contains($0.doc.room) }
+            if left.count < rows.count { docsLoadState[shown.room] = left.isEmpty ? .empty : .ready(left) }
+        }
+        let own = await resolvedOwnUsername()
+        for doc in docs(of: live) where doc.room == added || docChanges[doc.room] != docChangesRead[doc.room] {
+            docChangesRead[doc.room] = docChanges[doc.room]
+            do {
+                let row = try await docRow(doc, own: own, in: live)
+                guard !closed, let state = docsLoadState[shown.room], state.isRead else { return }
+                var rows: [GroupDocRowItem] = if case .ready(let rows) = state { rows } else { [] }
+                rows.removeAll { $0.doc.room == doc.room }
+                if let row { rows.insert(row, at: rows.firstIndex { ($0.doc.order, $0.doc.room) > (doc.order, doc.room) } ?? rows.endIndex) }
+                docsLoadState[shown.room] = rows.isEmpty ? .empty : .ready(rows)
+            } catch {
+                docChangesRead[doc.room] = nil
+                docsLoadState[shown.room] = .error(Self.describe(error))
+                return
+            }
+        }
+    }
+
     /// Loads readable docs for `group`, hiding closed or restricted docs the signed-in user cannot open.
     /// Titles and excerpts are read strictly from each doc room's encrypted replay, never from group posts.
     public func loadDocs(in shown: Group) async {
@@ -1330,82 +1442,35 @@ extension GroupsModel {
                 if a.order != b.order { return a.order < b.order }
                 return a.room < b.room
             }
-            var items: [GroupDocRowItem] = []
-            for doc in ordered {
-                // Never listed, whatever state it's in.
-                if doc.docKind?.isCompanion == true {
-                    await settleEditorViews(doc, in: liveGroup)
-                    continue
+            defer { docsArriving[shown.room] = nil }
+            // Everyone's access to every doc is judged by one fresh look at the group. Opening a doc looks again.
+            let history = ordered.isEmpty ? nil : try? await rooms.historyForAccessCheck(of: shown.room)
+            let checked = history.flatMap { readGroup($0, room: shown.room) }
+            var items: [GroupDocRowItem] = [], left = ordered[...]
+            while !left.isEmpty {
+                let some = Array(left.prefix(8))
+                left = left.dropFirst(8)
+                // Several at once, since each takes the server a moment.
+                let read = await withTaskGroup(of: (Int, Result<GroupDocRoomState, any Error>).self) { tasks in
+                    for (index, doc) in some.enumerated() where doc.docKind?.isCompanion != true {
+                        docChangesRead[doc.room] = docChanges[doc.room]
+                        tasks.addTask { @MainActor in
+                            do { return (index, .success(try await self.readDoc(doc, in: liveGroup, checked: checked))) } catch { return (index, .failure(error)) }
+                        }
+                    }
+                    var read: [Int: Result<GroupDocRoomState, any Error>] = [:]
+                    for await (index, result) in tasks { read[index] = result }
+                    return read
                 }
-                do {
-                    var state = try await readDoc(doc, in: liveGroup)
-                    guard !state.isClosed else { continue }
-                    state = await settleDocCopy(doc, state: state, own: own, in: liveGroup)
-                    let memberLevel: Int?
-                    if let own {
-                        memberLevel = state.replay.sanitizedHistory.members.first {
-                            $0.username.lowercased() == own.lowercased() && !$0.isInvited
-                        }?.level
-                    } else {
-                        memberLevel = nil
-                    }
-                    guard let level = memberLevel, level >= 0 else { continue }
-                    if state.replay.isComplete {
-                        pendingIncompleteDocs[doc.room] = nil
-                    }
-                    // A synced block's source isn't a document of its own; docs show it where it's used. Admins
-                    // still see sources here, so they can change who has access or close one.
-                    if let kind = doc.docKind, let host = docHosts[kind], host.syncedBlock(room: doc.room, replay: state.replay) != nil,
-                       !(own.flatMap { liveGroup.role(of: $0)?.manages } ?? false) {
-                        continue
-                    }
-                    let preview: GroupDocPreview
-                    if let kind = doc.docKind, let host = docHosts[kind] {
-                        preview = host.preview(room: doc.room, replay: state.replay)
-                    } else {
-                        let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
-                        preview = GroupDocPreview(
-                            docID: state.replay.docID ?? doc.docID,
-                            title: fallbackTitle,
-                            excerpt: nil,
-                            itemCount: nil,
-                            ref: nil,
-                            isComplete: state.replay.isComplete,
-                            isClosed: state.isClosed,
-                            hasUnreadable: state.replay.hasUnreadable
-                        )
-                    }
-                    let canRetryIncomplete = !preview.isComplete
-                        && pendingIncompleteDocs[doc.room]?.creator.lowercased() == own?.lowercased()
-                    items.append(GroupDocRowItem(
-                        doc: doc,
-                        preview: preview,
-                        accessLevel: level,
-                        canRetryIncomplete: canRetryIncomplete
-                    ))
-                } catch SharedRoomError.notAllowed {
-                    // Restricted doc this user cannot open, or removed: never appear in list.
-                    continue
-                } catch SharedRoomError.unavailable(let reason) {
-                    throw SharedRoomError.unavailable(reason)
-                } catch {
-                    if case .notAllowed = error as? SharedRoomError { continue }
-                    if case .unavailable = error as? SharedRoomError { throw error }
-                    let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
-                    let preview = GroupDocPreview(
-                        docID: doc.docID,
-                        title: fallbackTitle,
-                        isComplete: false,
-                        isClosed: false,
-                        hasUnreadable: true
-                    )
-                    items.append(GroupDocRowItem(
-                        doc: doc,
-                        preview: preview,
-                        accessLevel: 0,
-                        problem: Self.describe(error)
-                    ))
+                for (index, doc) in some.enumerated() {
+                    if let row = try await docRow(doc, read: read[index], own: own, in: liveGroup) { items.append(row) }
                 }
+                if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items }
+            }
+            // Whatever was added while these were being read.
+            if case .ready(let now) = docsLoadState[shown.room], let live = self.group(shown.room) {
+                let known = Set(ordered.map(\.room)), listed = Set(live.docs.map(\.room))
+                items += now.filter { !known.contains($0.doc.room) && listed.contains($0.doc.room) }
             }
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
         } catch {
@@ -1688,7 +1753,7 @@ extension GroupsModel {
                 docUploadState[shown.room] = nil
             }
             docUploadTasks[shown.room] = nil
-            await loadDocs(in: shown)
+            if folder.isEmpty { await loadDocs(in: shown) } else { await loadChangedDocs(added: room, in: shown) }
             scheduleOwnedDocPoolTopUps()
             return room
         } catch is CancellationError {
@@ -1803,6 +1868,14 @@ struct PendingIncompleteDoc {
 
 /// Loading state for the Docs tab of one group.
 public enum GroupDocsListState: Equatable, Sendable {
+    /// Whether the whole list has been read, even if there's nothing in it.
+    var isRead: Bool {
+        switch self {
+        case .ready, .empty: true
+        case .loading, .error: false
+        }
+    }
+
     case loading
     case empty
     case ready([GroupDocRowItem])

@@ -73,6 +73,7 @@ struct GroupDocsView: View {
 
             switch listState {
             case .loading:
+                if let rows = model.docsArriving[group.room], !rows.isEmpty { rowList(rows) }
                 HStack(spacing: Space.s2) {
                     Spacer(minLength: 0)
                     ProgressView("Loading documents…")
@@ -97,32 +98,7 @@ struct GroupDocsView: View {
                 }
 
             case .ready(let rows):
-                let shown = GroupDocFolder.contents(of: path, in: rows)
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if let name = path.last {
-                        HStack(spacing: Space.s3) {
-                            HeaderButton("Back to \(path.dropLast().last ?? "all documents")", systemImage: "chevron.left") { path.removeLast() }
-                            Text(name)
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .accessibilityAddTraits(.isHeader)
-                        }
-                    }
-                    ForEach(shown.folders) { folder in
-                        Button { path = folder.path } label: {
-                            GroupPageRow(folder.name, systemImage: "folder", note: folder.count == 1 ? "1 file" : "\(folder.count) files")
-                        }
-                        .buttonStyle(SoftPress())
-                        .accessibilityElement(children: .combine)
-                    }
-                    ForEach(shown.docs) { row in
-                        docRow(row)
-                    }
-                }
-                .onChange(of: shown.folders.isEmpty && shown.docs.isEmpty) { _, isEmpty in
-                    // The last of it was taken away.
-                    if isEmpty { path = [] }
-                }
+                rowList(rows)
             }
         }
         .offersAdd("New document", isShown: canCreate && listState != .empty) { showingNew = true }
@@ -134,7 +110,7 @@ struct GroupDocsView: View {
         .task(id: listedDocChanges) {
             // Several posts at once, as when a long doc arrives, make one read.
             guard listedDocChanges > 0, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
-            await model.loadDocs(in: group)
+            await model.loadChangedDocs(in: group)
         }
         .task(id: model.privateMessageRevision) {
             requests = await model.reviewableRequests(in: group)
@@ -216,7 +192,7 @@ struct GroupDocsView: View {
         ) { folder in
             Button("Add \(folder.name)") { model.addFolder(folder, to: group) }
         } message: { folder in
-            Text((folder.known == 0 ? "" : folder.known == 1 ? "1 more is already here. " : "\(folder.known) more are already here. ")
+            Text((folder.known == 0 ? "" : folder.known == 1 ? "Leaves out 1 with a name that’s already here. " : "Leaves out \(folder.known) with names that are already here. ")
                  + "People get the access this group gives to new docs. Keep Totality open until it’s done.")
         }
         .picksFiles(isPresented: $pickingFile) { urls in
@@ -224,18 +200,50 @@ struct GroupDocsView: View {
         }
     }
 
+    private func rowList(_ rows: [GroupDocRowItem]) -> some View {
+        let theme = Theme.current
+        let shown = GroupDocFolder.contents(of: path, in: rows)
+        return LazyVStack(alignment: .leading, spacing: Space.s3) {
+            if let name = path.last {
+                HStack(spacing: Space.s3) {
+                    HeaderButton("Back to \(path.dropLast().last ?? "all documents")", systemImage: "chevron.left") { path.removeLast() }
+                    Text(name)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+            ForEach(shown.folders) { folder in
+                Button { path = folder.path } label: {
+                    GroupPageRow(folder.name, systemImage: "folder", note: folder.count == 1 ? "1 file" : "\(folder.count) files")
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityElement(children: .combine)
+            }
+            ForEach(shown.docs) { row in
+                docRow(row)
+            }
+        }
+        .onChange(of: shown.folders.isEmpty && shown.docs.isEmpty) { _, isEmpty in
+            // The last of it was taken away.
+            if isEmpty { path = [] }
+        }
+    }
+
     /// Reads a folder and asks before anything is added. What's wrong with it, or nil.
     private func choose(_ read: () async throws -> GroupFolder, then ask: (GroupFolder) -> Void) async -> String? {
         do {
-            let folder = model.withoutKnown(try await read(), in: group)
+            let whole = try await read()
+            // Only a full list says what's here already.
+            if model.docsLoadState[group.room]?.isRead != true { await model.loadDocs(in: group) }
+            guard model.docsLoadState[group.room]?.isRead == true else { return "This group’s documents couldn’t be checked. Try again." }
+            let folder = model.withoutKnown(whole, in: group)
             guard !Task.isCancelled else { return nil }
-            guard !folder.files.isEmpty else { return "Everything in \(folder.name) is already here." }
+            guard !folder.files.isEmpty else { return "Everything in \(folder.name) is already here, going by name." }
             ask(folder)
             return nil
         } catch GroupFolder.Problem.empty {
             return "There’s nothing in this folder to add."
-        } catch GroupFolder.Problem.tooMany {
-            return "This folder has too much in it. You can add up to \(GroupFolder.most) files at once."
         } catch {
             return "This folder couldn’t be read. Try again."
         }
