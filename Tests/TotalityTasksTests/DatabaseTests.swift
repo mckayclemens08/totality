@@ -708,3 +708,121 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
     #expect(DatabaseDocView.firstView(canEdit: false, shared: [shared], personal: [mine]) == mine)
     #expect(DatabaseDocView.firstView(canEdit: true, shared: [shared], personal: []) == shared)
 }
+
+/// The views only a database's editors use (decision A16).
+@Suite struct DatabaseEditorViewsTests {
+    private let status = DBProperty(name: "Status", kind: .select, options: ["Thirsty", "Planted"])
+    private let bed = DBProperty(name: "Bed", kind: .text)
+    private let sown = DBProperty(name: "Sown", kind: .date)
+    private let roomID = GroupDocKind.editorViewsID(for: UUID(), in: "!d:totality")
+
+    private func opening(_ views: [DBView]) -> DatabasePost {
+        DatabasePost(kind: .doc, docID: roomID, schema: DBSchema(title: "Views", properties: [], views: views))
+    }
+
+    private func replay(_ posts: [(DatabasePost, String)], ana level: Int = 50) throws -> GroupDocReplay {
+        let events = try posts.enumerated().map { index, item in
+            SharedRoomEvent.post(id: "e\(index)", sender: item.1, date: .now, body: try item.0.encoded())
+        }
+        let history = SharedRoomHistory.reading(
+            timeline: [.roles(["mckay": 100, "ana": level])] + events, creators: ["mckay"],
+            members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: level)],
+            reachedStart: true
+        )
+        return GroupDocReplay.replay(history, expectedDocID: roomID, owner: "mckay")
+    }
+
+    @Test func aSecondOpeningNeverWipesTheViews() throws {
+        let watering = DBView(name: "Needs watering"), sowing = DBView(name: "Spring sowing")
+        let read = try replay([(opening([watering]), "mckay"),
+                               (DatabasePost(kind: .dbView, docID: roomID, view: sowing), "ana"),
+                               (opening([]), "mckay")])
+        #expect(DatabaseState.build(history: read.sanitizedHistory).schema?.views == [watering, sowing])
+    }
+
+    @Test func onlyAnEditorsPostsChangeTheViews() throws {
+        let watering = DBView(name: "Needs watering")
+        let forged = [(opening([watering]), "mckay"),
+                      (DatabasePost(kind: .dbRemoveView, docID: roomID, viewID: watering.id), "ana"),
+                      (DatabasePost(kind: .dbView, docID: roomID, view: DBView(name: "Sneaked in")), "ana")]
+        for level in [0, 25] {
+            #expect(DatabaseState.build(history: try replay(forged, ana: level).sanitizedHistory).schema?.views == [watering])
+        }
+        #expect(DatabaseState.build(history: try replay(forged, ana: 50).sanitizedHistory).schema?.views.map(\.name) == ["Sneaked in"])
+    }
+
+    @Test func aNewEditorsCopyHoldsEveryView() async throws {
+        let host = DatabaseViewsDocHost()
+        #expect(host.docKind == .databaseViews)
+        var moved = DBView(name: "All plants")
+        moved.wasForEveryone = true
+        let mine = DBView(name: "Needs watering")
+        let read = try replay([(opening([moved]), "mckay"), (DatabasePost(kind: .dbView, docID: roomID, view: mine), "ana")])
+        let payload = try #require(try host.snapshotPayloads(room: "", replay: read).first)
+        let copy = try #require(DatabasePost.decode(payload))
+        #expect(copy.docID == roomID)
+        #expect(copy.schema?.views == [moved, mine])
+        // It's never made from the docs list, and never exported.
+        await #expect(throws: SharedRoomError.notAllowed) { _ = try await host.initialPayloads(title: "Views", from: nil) }
+        #expect(host.export(room: "", replay: read) == nil)
+    }
+
+    @Test @MainActor func aViewLostWhenTwoPhonesStartTheRoomIsSentAgainBeforeItsOriginalGoes() throws {
+        func older(_ name: String) -> DBView {
+            var view = DBView(name: name)
+            view.wasForEveryone = true
+            return view
+        }
+        let plants = older("All plants"), watering = older("Needs watering")
+        // Ana's phone started the room with one view. McKay's had two, and its opening came second.
+        let first = DatabaseDocView.openingPost([plants], docID: roomID)
+        let second = DatabaseDocView.openingPost([plants, watering], docID: roomID)
+        let read = DatabaseDocView.views(in: try replay([(first, "ana"), (second, "mckay")], ana: 75))
+        #expect(read == [plants])
+        #expect(DatabaseDocView.safelyMoved([plants, watering], in: read) == [plants])
+        #expect(DatabaseDocView.unmoved([plants, watering], in: read) == [watering])
+
+        let again = (DatabasePost(kind: .dbView, docID: roomID, view: watering), "mckay")
+        let after = DatabaseDocView.views(in: try replay([(first, "ana"), (second, "mckay"), again], ana: 75))
+        #expect(DatabaseDocView.safelyMoved([plants, watering], in: after) == [plants, watering])
+        #expect(DatabaseDocView.unmoved([plants, watering], in: after).isEmpty)
+        // One that reads back differently isn't the same view, so its original stays.
+        var changed = watering
+        changed.name = "Watering"
+        #expect(DatabaseDocView.safelyMoved([watering], in: [changed]).isEmpty)
+        // It moves beside the other as a second view, the same one from every phone, and only once.
+        let apart = DatabaseDocView.apart([(watering, watering), (plants, plants)], from: [plants, changed])
+        let second2 = try #require(apart.first?.moved)
+        #expect(second2.id != watering.id)
+        #expect(second2.name == "Needs watering 2")
+        #expect(apart.last?.moved == plants)
+        #expect(DatabaseDocView.unmoved(apart.map(\.moved), in: [plants, changed]) == [second2])
+        #expect(DatabaseDocView.apart([(watering, watering)], from: [plants, changed, second2]).first?.moved == second2)
+        #expect(DatabaseDocView.safelyMoved([second2], in: [plants, changed, second2]) == [second2])
+        #expect(DatabaseDocView.views(in: nil).isEmpty)
+    }
+
+    @Test @MainActor func savingOverAViewEveryoneHadNeverSaysTheyDidNotReceiveIt() {
+        let new = DatabaseSaveView.privacy(editors: 3, wasForEveryone: false)
+        #expect(new == "Encrypted for the 3 people who can edit. People who can only view or comment never receive it.")
+        let moved = DatabaseSaveView.privacy(editors: 1, wasForEveryone: true)
+        #expect(moved.hasPrefix("Earlier versions stay readable") && !moved.contains("never receive"))
+        #expect(moved.contains("the one person who can edit"))
+    }
+
+    @Test func viewsFromOlderVersionsStillOpen() throws {
+        let view = DBView(name: "Needs watering")
+        let data = try JSONEncoder().encode(view)
+        #expect(!String(decoding: data, as: UTF8.self).contains("wasForEveryone"))
+        #expect(try JSONDecoder().decode(DBView.self, from: data).wasForEveryone == nil)
+    }
+
+    @Test func saveViewSaysWhatItKeeps() {
+        let view = DBView(name: "Needs watering", filters: [DBFilter(property: status.id, op: .is, value: "Thirsty")],
+                          sort: DBSort(property: bed.id, ascending: true))
+        #expect(view.parts([status, bed]).map(\.text) == ["Status is Thirsty", "Bed, A to Z"])
+        let latest = DBView(name: "Sown", sort: DBSort(property: sown.id, ascending: false), groupBy: status.id)
+        #expect(latest.parts([status, sown]).map(\.text) == ["Sown, latest first", "Grouped by Status"])
+        #expect(DBView(name: "All rows").parts([status]).isEmpty)
+    }
+}

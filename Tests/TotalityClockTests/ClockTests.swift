@@ -480,7 +480,7 @@ extension ClockModelTests {
         await clock.startTimer(seconds: 60, label: "Tea")
         let timer = try #require(clock.timers.first)
         let target = NotificationAlarms.target(kind: "timer", id: timer.id, owner: "account-a")
-        let content = NotificationAlarms.content(title: "Tea", body: "Your timer is done.", sound: nil, target: target)
+        let content = NotificationAlarms.request("tea", title: "Tea", body: "Your timer is done.", sound: nil, target: target, trigger: nil).content
         #expect(NotificationTarget(userInfo: content.userInfo) == target)
         #expect(content.categoryIdentifier == PlannedAlert.category(for: []))
         clock.requestRow(target.kind + ":" + target.item)

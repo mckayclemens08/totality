@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import TotalityCore
 @testable import TotalityMessages
+import TotalityUI
 
 private let account = "8b3c1f0e-2d4a-4c6b-9e8f-0a1b2c3d4e5f"
 private let postID = UUID(uuidString: "6F1D2B3A-0C4E-4A5B-8D7F-1A2B3C4D5E6F")!
@@ -492,6 +493,6 @@ private actor Library: ReaderAttachmentSource, ContentReceiver {
 }
 
 @Test func onlyFilesTheReaderOpensOfferIt() {
-    #expect(ReceivedFile.isReadable("Atlas.PDF") && ReceivedFile.isReadable("Dune.epub") && ReceivedFile.isReadable("Plan.docx"))
-    #expect(!ReceivedFile.isReadable("song.flac") && !ReceivedFile.isReadable("Atlas"))
+    #expect(ReadableFile.opens("Atlas.PDF") && ReadableFile.opens("Dune.epub") && ReadableFile.opens("Plan.docx"))
+    #expect(!ReadableFile.opens("song.flac") && !ReadableFile.opens("Atlas"))
 }

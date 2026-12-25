@@ -24,6 +24,7 @@ struct AIDirectActionTests {
 
     @Test(arguments: [
         ("Add buy stove fuel to Winter Trip", "add_to_list"),
+        ("Add buy stove fuel to my tasks", "add_to_list"),
         ("Move my completed camp tasks to Archive", "move_tasks"),
         ("Share Winter Gear List with @claire as editor", "share_doc"),
         ("Send the 3 sunrise ridge photos from Nov 14 to Hannah", "send_photos"),
@@ -60,6 +61,29 @@ struct AIDirectActionTests {
         #expect(found.first?.text == question)
     }
 
+    @Test func onePartThatCannotBeDoneLeavesTheOther() throws {
+        let result = resolve("Add buy stove fuel to my tasks and move my completed tasks to Nowhere", [.tasks: Self.tasks])
+        #expect(result.notes == ["There’s no list called “Nowhere”."])
+        let add = try #require(result.proposals.first)
+        #expect(result.proposals.count == 1)
+        #expect(add.body == "Buy stove fuel" && add.subtitle == "Inbox" && add.metadata["listID"] == nil)
+    }
+
+    @Test func aFileIsSentNotShared() {
+        let file = AIContextItem(id: "f1", module: .reader, title: "Kiln schedule", metadata: ["file": "1"])
+        let result = resolve("Share Kiln schedule with @claire", [.reader: [file]])
+        #expect(result.proposals.isEmpty)
+        #expect(result.notes == ["“Kiln schedule” is a file. Send it from the Reader or a chat’s + menu."])
+    }
+
+    @Test func readOnlyAccessSaysHowToAllowTheChange() async throws {
+        for (question, module, name) in [("Log lunch oatmeal 420 kcal", ModuleID.health, "Health"), ("Add a task to buy rope", .tasks, "Tasks")] {
+            let reply = try await LocalOpenModelEngine().answerInScope(question: question, about: nil, grantedRead: [module], grantedPropose: [],
+                context: [module: [AIContextItem(id: "x", module: module, title: "Something")]], now: Self.now)
+            #expect(reply.answer.hasPrefix(AIStepResolver.needsAct(name)))
+        }
+    }
+
     @Test func movesCompletedTasksAndAddsToAnotherList() throws {
         let result = resolve("Move my completed camp tasks to Archive and add buy stove fuel to Winter Trip", [.tasks: Self.tasks])
         #expect(result.proposals.map(\.kind) == [.moveTasks, .createTask])
@@ -71,6 +95,8 @@ struct AIDirectActionTests {
         #expect(add.body == "Buy stove fuel")
         #expect(add.metadata["listID"] == "l2")
         #expect(resolve("Move my tasks to Nowhere", [.tasks: Self.tasks]).notes == ["There’s no list called “Nowhere”."])
+        let there = AIContextItem(id: "t9", module: .tasks, title: "Pack wool socks", metadata: ["completed": "1", "list": "Inbox"])
+        #expect(resolve("Move my completed tasks to inbox", [.tasks: [there]]).notes == ["Already in Inbox."])
     }
 
     @Test func sharingADocNamesThePersonAndTheirAccess() throws {

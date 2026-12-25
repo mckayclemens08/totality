@@ -88,7 +88,7 @@ struct ReaderItemView: View {
         .task(id: preparingShare) {
             guard preparingShare else { return }
             do {
-                let request = try await model.vault.messageShare(of: item.id)
+                let request = try await model.chatShare(of: item.id)
                 guard !Task.isCancelled else { return }
                 chatShare = request
             } catch ReaderAttachmentError.tooLarge {
@@ -142,15 +142,13 @@ struct ReaderItemView: View {
            model.items.contains(where: { $0.id == item.id }) {
             Button("Share…", systemImage: "person.badge.plus") { sharingWithPeople = true }
         }
-        if chatSharePresenter != nil, item.journal == nil, item.kind == .note || item.kind == .file,
-           model.items.contains(where: { $0.id == item.id }) {
+        if chatSharePresenter != nil, model.attachment(for: item.id) != nil {
             Button(preparingShare ? "Preparing…" : ShareWords.chat, systemImage: "bubble.left") {
                 preparingShare = true
             }
             .disabled(preparingShare)
         }
-        if groupFilePresenter != nil, let file = ReaderModule.mailAttachment(for: item),
-           model.items.contains(where: { $0.id == item.id }) {
+        if groupFilePresenter != nil, let file = model.attachment(for: item.id) {
             Button("Add to a group", systemImage: "person.3") { groupFile = file }
         }
         if let askTotality {

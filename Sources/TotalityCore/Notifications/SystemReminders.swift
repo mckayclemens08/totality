@@ -340,27 +340,13 @@ public struct SystemReminders: ReminderScheduler {
                 return hub.owner == owner && hub.accountRevision == session.revision && hub.allows(NotificationHub.reminderKinds[1])
             }
             guard preAddAllowed else { return }
-            let content = UNMutableNotificationContent()
-            content.title = reminder.title
-            content.subtitle = NotificationWording.subtitle(for: .calendar)
-            content.body = reminder.body
             // The hub gives snoozes independent IDs. Group alerts must stay revocable by membership.
-            content.categoryIdentifier = PlannedAlert.category(for: groups ? [.open] : [.snoozeTen, .open])
-            var userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner).userInfo
-            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = session.revision.uuidString
-            content.userInfo = userInfo
-            content.threadIdentifier = "calendar"
-            // Quiet hours still apply: it arrives in Notification Centre with no sound.
-            if preferences.isQuiet(at: reminder.fireDate) {
-                content.interruptionLevel = .passive
-            } else {
-                content.sound = .default
-                // An event's alert comes through Focus; quiet hours above still keep it silent.
-                content.interruptionLevel = .timeSensitive
-            }
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            let request = UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger)
+            let request = AlertRequest.make(
+                id: reminder.id, title: reminder.title, from: NotificationWording.subtitle(for: .calendar), body: reminder.body, thread: "calendar",
+                target: NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner),
+                category: PlannedAlert.category(for: groups ? [.open] : [.snoozeTen, .open]), at: reminder.fireDate,
+                quiet: preferences.isQuiet(at: reminder.fireDate), session: session.revision
+            )
             do {
                 try await backend.add(request)
             } catch {

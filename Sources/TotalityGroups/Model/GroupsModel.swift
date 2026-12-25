@@ -94,7 +94,11 @@ public final class GroupsModel {
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
     /// Busy making, inviting or removing; buttons wait.
-    public var isWorking = false
+    public var isWorking = false {
+        didSet { if isWorking { workCount += 1 } }
+    }
+    /// How many changes this phone has started, so slower work can tell that one happened meanwhile.
+    @ObservationIgnored private(set) var workCount = 0
 
     public var privateMessageRevision = UUID()
     public var eventDraft: (room: String, title: String)?
@@ -190,8 +194,13 @@ public final class GroupsModel {
     public var docUploadState: [String: GroupDocUploadState] = [:]
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
+    @ObservationIgnored var docLevelsTask: Task<Void, Never>?
+    /// Docs whose people all have the level they should, and who was in the group then.
+    @ObservationIgnored var levelledDocs: [String: Int] = [:]
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
+    /// Changes under way here that hold people out of a database's editors' views, by that room.
+    @ObservationIgnored var editorViewsHolds: [String: [UUID]] = [:]
 
     let rooms: any GroupRooms
     let inviteService: (any GroupInviteService)?
@@ -234,6 +243,15 @@ public final class GroupsModel {
     @ObservationIgnored var askedForDocCopy = Set<String>()
     /// Docs whose copy for someone else didn't all go out.
     @ObservationIgnored var unfinishedDocCopies = Set<String>()
+    /// Editors' views an access change has already waited for once, because no copy of them could be sent.
+    @ObservationIgnored var waitedForEditorViewsCopy = Set<String>()
+    /// What this phone gave people in each doc, until it has read the doc's access again. Saved, so closing the app in
+    /// between doesn't leave anyone with more than they should have.
+    @ObservationIgnored var uncheckedRaises: [String: [String: Int]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(uncheckedRaises, forKey: homeKey + ".raises") }
+        }
+    }
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
@@ -299,6 +317,7 @@ public final class GroupsModel {
             let store = defaults ?? .standard
             awaitingForget = Set(store.stringArray(forKey: key + ".forget") ?? [])
             tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
+            uncheckedRaises = store.dictionary(forKey: key + ".raises") as? [String: [String: Int]] ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
@@ -433,6 +452,7 @@ public final class GroupsModel {
     public func load() async {
         _ = await refresh(checking: nil)
         scheduleOwnedDocPoolTopUps()
+        scheduleDocLevels()
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
@@ -1162,6 +1182,23 @@ public final class GroupsModel {
         _ = await addChannel("calendar", kind: .calendar, to: group)
     }
 
+    /// Whether "/event" can open here: there's a calendar, or this person can set one up.
+    public func canAddEvent(in group: Group) -> Bool {
+        guard let role = ownRole(in: group), role >= .member else { return false }
+        return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
+    }
+
+    /// Opens the event editor, setting the group's calendar up first if it has none. Returns why it couldn't.
+    public func startEvent(titled title: String, in shown: Group) async -> String? {
+        if !shown.channels.contains(where: { $0.kind == .calendar }) { await setUpCalendar(in: shown) }
+        guard let group = group(shown.room), group.channels.contains(where: { $0.kind == .calendar }) else {
+            defer { notice = nil }
+            return notice ?? "The calendar couldn’t be set up. Try again."
+        }
+        eventDraft = (group.room, title)
+        return nil
+    }
+
     public func setUpWiki(in shown: Group) async {
         for kind in [ChannelKind.wiki, .adminWiki] {
             guard !isWorking, let group = await current(shown), !group.listingIncomplete,
@@ -1256,6 +1293,10 @@ public final class GroupsModel {
     /// since someone joining can't read posts from before they were invited.
     @discardableResult
     public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
+        await syncEditorViews(after: await add(typed, as: role, to: shown), in: shown)
+    }
+
+    private func add(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
         // The group as it is now, so someone another admin just removed isn't let back into its channels.
         guard let group = await current(shown) else { return false }
         guard !stale.contains(group.room) else {
@@ -1351,6 +1392,10 @@ public final class GroupsModel {
                           let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
                           !latestDoc.pool, !latestDoc.restricted else { continue }
                     guard level >= GroupRole.member.rawValue else { continue }
+                    guard !latestGroup.docsChangedByAdmin.contains(latestDoc.room) else {
+                        failure = failure ?? SharedRoomError.failed("Some docs weren’t shared with them. The group’s owner can check who reads those docs.")
+                        continue
+                    }
                     guard let docLevel = level >= GroupRole.manageLevel
                         ? GroupRole.admin.rawValue
                         : latestGroup.docDefault.powerLevel else { continue }
@@ -1485,6 +1530,10 @@ public final class GroupsModel {
     /// didn't take is listed in `unfinishedRoles`, and the group's own role waits, so trying again finishes it.
     @discardableResult
     public func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
+        await syncEditorViews(after: await changeRole(role, for: shown, in: shownGroup), in: shownGroup)
+    }
+
+    private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
         guard let group = await current(shownGroup) else { return false }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
@@ -1504,6 +1553,7 @@ public final class GroupsModel {
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
+        if role < member.role { missed += await closeEditorViews(to: handle, becoming: role, in: group) }
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
             missed += await revokePoolRooms(handle, in: group)
@@ -1673,9 +1723,12 @@ public final class GroupsModel {
         for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
+        // The next loop is what counts for being out; this keeps other admins' phones from letting them back in.
+        for doc in docs(of: group) { _ = await closeEditorViews(of: doc, to: { $0.username.lowercased() == handle }, in: group) }
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
             if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
+        await releaseEditorViews(in: group)
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
         unfinished[handle] = stillIn.isEmpty ? nil : stillIn

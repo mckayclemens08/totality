@@ -265,3 +265,129 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
         await #expect(throws: ReaderError.notFound) { try await vault.body(of: item.id) }
     }
 }
+
+/// Anything in the Library can go to a group, a chat or Mail, linked Drive folders included.
+@MainActor @Suite struct DriveSharingTests {
+    private func library() async throws -> (module: ReaderModule, fake: FakeDrive, drive: GoogleDrive, vault: ReaderVault) {
+        let fake = FakeDrive()
+        fake.children["1deeper"] = [driveFile("1lab", "Lab report.pdf", mime: "application/pdf", size: 14)]
+        fake.contents["1lab"] = Data("%PDF-1.7 beets".utf8)
+        let setup = try await openedFolder(fake)
+        fake.children["1notes"]?.append(["id": "1deeper", "name": "Biology", "mimeType": DriveEntry.folderMime])
+        try await setup.drive.refresh("1notes", account: driveOwner)
+        let vault = try newVault()
+        return (ReaderModule(vault: vault, drive: DriveModel(drive: setup.drive, vault: vault)), fake, setup.drive, vault)
+    }
+
+    @Test func theTopLevelMixesFoldersAndALinkedOneOpens() async throws {
+        let (module, _, _, vault) = try await library()
+        _ = try await vault.createFolder(title: "Trips", in: nil)
+        _ = try await vault.createNote(title: "Packing list", body: "Rope.")
+        let top = try await module.page(in: nil)
+        #expect(top.folders.map(\.title) == ["School notes", "Trips", "My Drive"])
+        #expect(top.files.map(\.ref.preview.title) == ["Packing list"])
+        let notes = try await module.page(in: top.folders[0])
+        // The form is left out: the Reader can't open one, and Google has no file of it.
+        #expect(notes.files.map(\.filename) == ["Essay.md", "Lecture notes.pdf", "Scans.pdf"])
+        #expect(notes.folders.map(\.title) == ["Biology"])
+        // A folder never opened before is read from Google.
+        #expect(try await module.page(in: notes.folders[0]).files.map(\.filename) == ["Lab report.pdf"])
+    }
+
+    @Test func aDriveFileGoesWholeAndAGoogleDocAsAPDF() async throws {
+        let (module, fake, _, _) = try await library()
+        let files = try await module.mailAttachments()
+        let written = try #require(files.first { $0.filename == "Essay.md" })
+        let copy = try await module.copy(written)
+        defer { ReaderCopies.remove(copy) }
+        #expect(copy.lastPathComponent == "Essay.md")
+        #expect(try Data(contentsOf: copy) == essay)
+        #expect(try await module.mailAttachment(written, maxBytes: 10_000) == essay)
+        await #expect(throws: ReaderAttachmentError.tooLarge) { try await module.mailAttachment(written, maxBytes: 5) }
+        let doc = try #require(files.first { $0.filename == "Lecture notes.pdf" })
+        #expect(doc.mimeType == "application/pdf")
+        _ = try await module.mailAttachment(doc, maxBytes: 10_000)
+        #expect(fake.downloads.last?.queryItems?.contains(URLQueryItem(name: "mimeType", value: "application/pdf")) == true)
+    }
+
+    @Test func searchReachesAFolderNeverOpenedAndAnUnlinkedFileStillGoes() async throws {
+        let (module, fake, drive, _) = try await library()
+        #expect(try await module.mailAttachments().contains { $0.filename == "Lab report.pdf" } == false)
+        // Google isn't sent the words until the person asks for that.
+        let here = try await module.find("beets", askingDrive: false)
+        #expect(here.files.isEmpty && here.canAskDrive)
+        let found = try #require(try await module.find("beets", askingDrive: true).files.first)
+        #expect(found.filename == "Lab report.pdf")
+        // It's still in their Drive, so it can be sent until it isn't.
+        try await drive.unlink(try #require(try await drive.links().first))
+        _ = try await module.mailAttachment(found, maxBytes: 10_000)
+        for folder in fake.children.keys { fake.children[folder]?.removeAll { $0["name"] as? String == "Lab report.pdf" } }
+        await #expect(throws: ReaderAttachmentError.missing) { try await module.mailAttachment(found, maxBytes: 10_000) }
+    }
+
+    /// Any file in their Drive, whether or not its folder is linked.
+    @Test func anythingInDriveCanBeChosen() async throws {
+        let (module, fake, drive, _) = try await library()
+        fake.children["root"] = [
+            driveFile("1permit", "Camp permit.pdf", mime: "application/pdf", size: 15),
+            ["id": "1photos", "name": "Photos", "mimeType": DriveEntry.folderMime],
+        ]
+        fake.children["shared"] = [driveFile("1plan", "Shared plan", mime: DriveEntry.googleDocMime)]
+        fake.contents["1permit"] = Data("%PDF-1.7 permit".utf8)
+        let mine = try #require(try await module.page(in: nil).folders.last)
+        let page = try await module.page(in: mine)
+        #expect(page.folders.map(\.title) == ["Shared with me", "Photos"])
+        #expect(try await module.page(in: page.folders[0]).files.map(\.filename) == ["Shared plan.pdf"])
+        let permit = try #require(page.files.first)
+        let copy = try await module.copy(permit)
+        defer { ReaderCopies.remove(copy) }
+        #expect(try Data(contentsOf: copy) == Data("%PDF-1.7 permit".utf8))
+        // It isn't added to the Library, and it's refused once it's gone from Drive.
+        #expect(try await module.mailAttachments().contains { $0.id == permit.id } == false)
+        fake.children["root"] = []
+        await #expect(throws: ReaderAttachmentError.missing) { try await module.copy(permit) }
+        await drive.close()
+        #expect(try await drive.seen.isEmpty)
+    }
+
+    @Test func aFileChangedWhileItWasComingIsNotSent() async throws {
+        let (module, fake, _, _) = try await library()
+        fake.children["root"] = [driveFile("1permit", "Camp permit.pdf", mime: "application/pdf", size: 15)]
+        fake.contents["1permit"] = Data("%PDF-1.7 permit".utf8)
+        let mine = try #require(try await module.page(in: nil).folders.last)
+        let permit = try #require(try await module.page(in: mine).files.first)
+        fake.duringDownload = { fake.children["root"]?[0]["modifiedTime"] = "2026-12-01T09:00:00Z" }
+        await #expect(throws: ReaderAttachmentError.changed) { _ = try await module.copy(permit) }
+        await #expect(throws: ReaderAttachmentError.changed) { _ = try await module.mailAttachment(permit, maxBytes: 10_000) }
+    }
+
+    /// Google counts its own formats' size its own way, and only the PDF it makes of one is ever sent.
+    @Test func aBigGoogleSheetGoesAsItsPDF() async throws {
+        let (module, fake, _, _) = try await library()
+        fake.children["root"] = [driveFile("1sheet", "Trip costs", mime: "application/vnd.google-apps.spreadsheet", size: 200_000_000)]
+        fake.exports["1sheet"] = Data("%PDF-1.7 costs".utf8)
+        let mine = try #require(try await module.page(in: nil).folders.last)
+        let sheet = try #require(try await module.page(in: mine).files.first)
+        #expect(sheet.byteCount == 0)
+        let copy = try await module.copy(sheet)
+        defer { ReaderCopies.remove(copy) }
+        #expect(copy.lastPathComponent == "Trip costs.pdf")
+        #expect(try Data(contentsOf: copy) == Data("%PDF-1.7 costs".utf8))
+    }
+
+    /// A copy opened earlier is kept here, but it only goes to anyone else while Drive still allows it.
+    @Test func aKeptCopyIsNotSentOnceItsOwnerStopsCopiesOrChangesIt() async throws {
+        let (module, fake, _, _) = try await library()
+        let chosen = try #require(try await module.mailAttachments().first { $0.filename == "Essay.md" })
+        _ = try await module.mailAttachment(chosen, maxBytes: 10_000)
+        let index = try #require(fake.children["1notes"]?.firstIndex { $0["name"] as? String == "Essay.md" })
+        fake.children["1notes"]?[index]["capabilities"] = ["canEdit": false, "canDownload": false]
+        await #expect(throws: ReaderAttachmentError.changed) { try await module.mailAttachment(chosen, maxBytes: 10_000) }
+        #expect(try await module.mailAttachments().contains { $0.filename == "Essay.md" } == false)
+        fake.children["1notes"]?[index]["capabilities"] = ["canEdit": true, "canDownload": true]
+        fake.children["1notes"]?[index]["modifiedTime"] = "2026-12-01T09:00:00Z"
+        await #expect(throws: ReaderAttachmentError.changed) { try await module.mailAttachment(chosen, maxBytes: 10_000) }
+        fake.children["1notes"]?.remove(at: index)
+        await #expect(throws: ReaderAttachmentError.missing) { try await module.mailAttachment(chosen, maxBytes: 10_000) }
+    }
+}

@@ -66,7 +66,7 @@ struct GroupAvailabilityView: View {
                 SectionLabel("What members see")
                 ForEach(people, id: \.member.username) { person in
                     HStack(spacing: Space.s3) {
-                        PersonFace(photo: nil, name: person.member.username, diameter: Metric.headerButton)
+                        MemberFace(person.member.username)
                         VStack(alignment: .leading, spacing: Space.s1) {
                             Text("@\(person.member.username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                             Text(person.status.label(at: now)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)

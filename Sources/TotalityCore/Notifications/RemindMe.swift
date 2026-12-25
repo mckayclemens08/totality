@@ -235,22 +235,10 @@ public struct SystemRemindMeAlerts: RemindMeAlerts {
         let preferences = await MainActor.run { NotificationHub.shared.preferences }
         let others = pending.filter { !$0.identifier.hasPrefix(RemindMe.prefix) }.count
         for item in items.prefix(max(0, min(RemindMe.limit, 64 - others))) {
-            let content = UNMutableNotificationContent()
-            content.title = item.title
-            content.subtitle = "Reminder"
-            content.body = item.source
-            content.categoryIdentifier = PlannedAlert.category(for: [.snoozeTen, .open])
-            content.userInfo = item.target.userInfo
-            content.threadIdentifier = RemindMe.thread
-            if preferences.isQuiet(at: item.fireDate) {
-                content.interruptionLevel = .passive
-            } else {
-                content.sound = .default
-                content.interruptionLevel = .timeSensitive
-            }
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: item.fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: item.alertID, content: content, trigger: trigger))
+            try? await center.add(AlertRequest.make(
+                id: item.alertID, title: item.title, from: "Reminder", body: item.source, thread: RemindMe.thread, target: item.target,
+                category: PlannedAlert.category(for: [.snoozeTen, .open]), at: item.fireDate, quiet: preferences.isQuiet(at: item.fireDate)
+            ))
         }
     }
 }

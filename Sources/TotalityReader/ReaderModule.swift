@@ -7,11 +7,13 @@ public struct ReaderModule: ContentProvider {
     public let module = ModuleID.reader
     public let kinds: Set<ContentKind> = [.note, .file]
     private let vault: ReaderVault?
+    private let drive: DriveModel?
     private let refresh: @Sendable () async -> Void
 
     /// `refresh` brings the library up to date, quietly.
-    public init(vault: ReaderVault? = nil, refresh: @escaping @Sendable () async -> Void = {}) {
+    public init(vault: ReaderVault? = nil, drive: DriveModel? = nil, refresh: @escaping @Sendable () async -> Void = {}) {
         self.vault = vault
+        self.drive = drive
         self.refresh = refresh
     }
 
@@ -54,6 +56,7 @@ extension ReaderModule: ContentReceiver {
 
     public func receive(file data: Data, named filename: String) async throws -> ContentRef {
         guard let vault else { throw ReaderError.notFound }
+        if let kept = try await vault.sameFile(as: data, named: filename) { return Self.ref(kept) }
         return Self.ref(try await vault.importFile(data, filename: filename))
     }
 }
@@ -61,14 +64,79 @@ extension ReaderModule: ContentReceiver {
 extension ReaderModule: ReaderAttachmentSource {
     public func mailAttachments() async throws -> [ReaderAttachment] {
         guard let vault else { throw ReaderError.closed }
-        return try await vault.mailAttachments()
+        return try await vault.mailAttachments() + driveFiles()
+    }
+
+    /// Newest first, as the library's own come. A sign-in that can't be read just means none.
+    private func driveFiles() async -> [ReaderAttachment] {
+        ((try? await drive?.drive.files()) ?? [])
+            .sorted { ($0.entry.modifiedAt ?? .distantPast) > ($1.entry.modifiedAt ?? .distantPast) }
+            .compactMap(Self.mailAttachment(for:))
+    }
+
+    public func page(in folder: ReaderPlace?) async throws -> ReaderPage {
+        guard let vault else { throw ReaderError.closed }
+        if let folder, folder.origin != nil {
+            guard let drive else { throw ReaderAttachmentError.missing }
+            return Self.page(of: try await drive.drive.contents(of: folder), anywhere: folder.origin?.hasPrefix(GoogleDrive.anywhere) == true)
+        }
+        let listing = try await vault.list()
+        let library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
+        let (folders, items) = library.contents(of: folder?.id)
+        var places = folders.map { ReaderPlace(id: $0.id, title: $0.displayTitle) }
+        if folder == nil {
+            places += ((try? await drive?.drive.links()) ?? []).map {
+                Self.place(of: DriveEntry(id: $0.folderID, name: $0.name, mime: DriveEntry.folderMime), account: $0.account)
+            }
+            places.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+            let accounts = (try? await drive?.drive.openAccounts()) ?? []
+            places += accounts.map {
+                Self.place(anywhere: GoogleDrive.mine, title: DrivePlace.myDrive.title, detail: accounts.count > 1 ? $0 : "Google Drive", account: $0)
+            }
+        }
+        return ReaderPage(folders: places, files: items.compactMap(Self.mailAttachment(for:)))
+    }
+
+    public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
+        var files = try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) }
+        if askingDrive, let drive {
+            // Google looks inside its files too, and everywhere in the person's Drive.
+            let here = Set(files.map(\.id))
+            files += try await drive.drive.findAnywhere(query).compactMap(Self.mailAttachment(for:)).filter { !here.contains($0.id) }
+        }
+        let canAsk = ((try? await drive?.drive.openAccounts()) ?? []).isEmpty == false
+        return ReaderPage(files: files, canAskDrive: canAsk && !askingDrive)
+    }
+
+    /// A Drive file as Google lists it now, or nil when it's the library's own. A copy kept here may be of one
+    /// that has since changed, or that its owner no longer lets anyone copy.
+    private func listed(_ item: ReaderAttachment) async throws -> DriveListedFile? {
+        guard let file = try await drive?.drive.current(item.id) else { return nil }
+        guard Self.mailAttachment(for: file) == item else { throw ReaderAttachmentError.changed }
+        return file
+    }
+
+    private func contents(of file: DriveListedFile) async throws -> ReaderFile {
+        guard let drive else { throw ReaderAttachmentError.missing }
+        let whole = try await drive.drive.shared(file, limit: drive.cacheLimit)
+        // Someone else may have changed it while it was coming, so it's asked about again.
+        if let item = Self.mailAttachment(for: file) { _ = try await listed(item) }
+        return whole
     }
 
     public func copy(_ item: ReaderAttachment) async throws -> URL {
         guard let vault else { throw ReaderError.closed }
         let place = try ReaderCopies.place(named: item.filename)
         do {
-            if item.makesPDF {
+            if let file = try await listed(item) {
+                if file.folderID == GoogleDrive.anywhere, item.byteCount > GoogleDrive.inMemoryBytes, let drive {
+                    try await drive.drive.write(file, to: place)
+                    _ = try await listed(item)
+                    return place
+                }
+                let whole = try await contents(of: file)
+                try await Task.detached { try whole.write(to: place) }.value
+            } else if item.makesPDF {
                 try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place, options: .completeFileProtectionUnlessOpen)
             } else {
                 let file = try await vault.attachmentFile(item)
@@ -83,6 +151,12 @@ extension ReaderModule: ReaderAttachmentSource {
 
     public func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data {
         guard let vault else { throw ReaderError.closed }
+        if let file = try await listed(item) {
+            guard item.fits(in: maxBytes) else { throw ReaderAttachmentError.tooLarge }
+            let whole = try await contents(of: file)
+            guard whole.count <= min(maxBytes, ReaderFile.wholeLimit) else { throw ReaderAttachmentError.tooLarge }
+            return try whole.whole(limit: maxBytes)
+        }
         do {
             let (original, data) = try await vault.mailAttachmentContents(item, maxBytes: maxBytes)
             guard item.makesPDF else { return data }

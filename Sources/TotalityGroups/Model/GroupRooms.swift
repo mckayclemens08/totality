@@ -22,7 +22,8 @@ public protocol GroupRooms: AnyObject {
     /// level in its first power levels.
     /// Once allocated, always return the ID, even if local sync times out or is cancelled.
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
-    /// Gives someone a level, then invites them. They never hold more than given.
+    /// Gives someone a level, then invites them. They never hold more than given. Only a doc room's maker can change
+    /// its levels, so an admin's invitation to one leaves theirs as it is, and is refused if that's more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
     func remove(_ username: String, from room: String) async throws

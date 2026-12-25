@@ -86,14 +86,8 @@ public struct MusicHomeView: View {
             }
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: Self.supportedAudioTypes,
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
-                    Task { await model.importFiles(urls) }
-                }
+            .picksFiles(isPresented: $showingImporter, types: Self.supportedAudioTypes, multiple: true) { urls in
+                Task { await model.importFiles(urls) }
             }
             .sheet(isPresented: $showingAddServer) {
                 AddOpenSubsonicSheet(model: model) { showingAddServer = false }
@@ -434,7 +428,7 @@ public struct MusicHomeView: View {
             }
             .task(id: query) {
                 // A short pause, so each letter typed doesn't send its own search.
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: Motion.askingPause)
                 guard !Task.isCancelled else { return }
                 submittedSpotifySearch = query
                 await loadSpotifySearch(query)
@@ -1308,7 +1302,7 @@ private struct PlaylistDetailSheet: View {
                 } else {
                     GlassGroup {
                         ForEach(tracks) { track in
-                            MusicSheetRow(title: track.title, detail: "\(track.subtitle) · \(track.source.displayName)") {
+                            MusicSheetRow(title: track.title, detail: track.subtitleAndSource) {
                                 Task { await model.play(track, in: tracks) }
                             }
                         }

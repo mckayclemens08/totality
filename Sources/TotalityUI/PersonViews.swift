@@ -102,15 +102,11 @@ public struct PersonProfileView: View {
                 ProgressView()
             case .found(let profile):
                 PersonFace(photo: profile.photo, name: profile.name, diameter: Space.s8 * 1.5)
-                VStack(spacing: Space.s1) {
+                // The header already says their username.
+                if profile.name != profile.username {
                     Text(profile.name)
                         .font(Typeface.title)
                         .foregroundStyle(theme.textPrimary.color)
-                    if profile.name != profile.username {
-                        Text("@\(profile.username)")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
                 }
                 if let bio = profile.bio, !bio.isEmpty {
                     Text(bio)
@@ -131,9 +127,9 @@ public struct PersonProfileView: View {
                     HeaderPill("Try again", action: onRetry)
                 }
             }
-            HStack(spacing: Space.s2) {
+            VStack(spacing: Space.s2) {
                 if let onMessage {
-                    HeaderPill("Message", systemImage: "bubble.left.fill", expands: true, action: onMessage)
+                    HeaderPill("Message", systemImage: "bubble.left.fill", isProminent: true, expands: true, action: onMessage)
                 }
                 HeaderPill(copied ? "Copied" : "Copy username", systemImage: copied ? "checkmark" : "at", expands: true) {
                     copied = Clipboard.copy("@\(username)")

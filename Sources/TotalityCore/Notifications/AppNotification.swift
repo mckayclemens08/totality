@@ -107,7 +107,7 @@ public enum NotificationWording {
         case .calls: "Call"
         case .money: "Money"
         case .player: "Player"
-        case .ai: "Assistant"
+        case .ai: "Ask Totality"
         }
     }
 }

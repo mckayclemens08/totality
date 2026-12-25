@@ -294,9 +294,9 @@ public struct MailHomeView: View {
                             }
                         }
                     }
-                    .padding(Space.s2)
+                    .padding(.vertical, Space.s2)
                 }
-                .padding(.horizontal, -Space.s2)
+                .scrollClipDisabled()
             }
         }
         .padding(.horizontal, Space.s4)

@@ -148,7 +148,7 @@ struct GroupSettingsView: View {
     @ViewBuilder
     private var docDefaultCard: some View {
         let theme = Theme.current
-        let docs = model.docs(of: live)
+        let docs = model.listedDocs(of: live)
         let inherited = docs.filter { !$0.restricted }.count
         let count = "\(inherited) \(inherited == 1 ? "doc" : "docs")"
         let own = docs.count - inherited

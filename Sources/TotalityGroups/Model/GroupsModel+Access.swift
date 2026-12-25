@@ -107,10 +107,11 @@ extension GroupDocAccess {
 }
 
 extension GroupsModel {
-    /// Whether the caller may open a doc's Access screen: the owner, or an admin who manages that doc room.
+    /// Whether the caller may open a doc's Access screen: whoever made it, if they still manage the group. The
+    /// server lets nobody else change a doc's levels, so an admin's change to another's doc could only fail.
     public func canManageAccess(of doc: GroupDoc, in group: Group, accessLevel: Int) -> Bool {
         guard !doc.pool, let role = ownRole(in: group) else { return false }
-        return role.manages && accessLevel >= GroupRole.manageLevel
+        return role.manages && accessLevel >= GroupRole.owner.rawValue
     }
 
     /// Reads a doc's access from fresh server state. Fails closed offline.
@@ -157,16 +158,28 @@ extension GroupsModel {
     /// Saves new grants. An inherited doc becomes restricted first; a restricted one is updated in place.
     @discardableResult
     public func saveDocAccess(_ grants: GroupDocGrants, for snapshot: GroupDocAccessSnapshot, in group: Group) async -> Bool {
-        if snapshot.restricted {
-            return await setDocAccess(snapshot.doc, grants: grants, in: group)
+        guard !isWorking, !closed else { return false }
+        guard await closeEditorViews(of: snapshot.doc, exceptEditorsUnder: grants, callerIsOwner: snapshot.callerIsOwner, in: group) else {
+            accessReport = nil
+            notice = Self.editorViewsStillOpen
+            return await syncEditorViews(after: false, of: snapshot.doc, in: group)
         }
-        return await restrict(snapshot.doc, grants: grants, in: group)
+        let saved = snapshot.restricted
+            ? await setDocAccess(snapshot.doc, grants: grants, in: group)
+            : await restrict(snapshot.doc, grants: grants, in: group)
+        return await syncEditorViews(after: saved, of: snapshot.doc, in: group)
     }
 
     /// Puts a restricted doc back on the group's defaults, then posts a fresh copy for anyone newly added.
     @discardableResult
     public func restoreGroupAccess(_ doc: GroupDoc, in group: Group) async -> Bool {
-        let restored = await restoreInheritance(doc, in: group)
+        guard !isWorking, !closed else { return false }
+        let inherited = GroupDocAccessSnapshot.inheritedGrants(docDefault: (self.group(group.room) ?? group).docDefault)
+        guard await closeEditorViews(of: doc, exceptEditorsUnder: inherited, in: group) else {
+            notice = Self.editorViewsStillOpen
+            return await syncEditorViews(after: false, of: doc, in: group)
+        }
+        let restored = await syncEditorViews(after: await restoreInheritance(doc, in: group), of: doc, in: group)
         if restored { await loadDocs(in: group) }
         return restored
     }

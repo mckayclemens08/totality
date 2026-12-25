@@ -134,6 +134,7 @@ struct StoryRowView: View {
             // The names sit under circles of one size.
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
+        .scrollClipDisabled()
     }
 }
 
@@ -633,7 +634,7 @@ struct VideoPickSection: View {
     let pick: VideoPick
     @State private var choosing = false
     @State private var showingPreview = false
-    @State private var previewPlayer: AVPlayer?
+    @State private var previewPlayer: MoviePlayer?
     @State private var start: Double = 0
     @State private var end: Double = 0
 
@@ -719,13 +720,16 @@ struct VideoPickSection: View {
         }
         .onAppear { start = pick.range.start; end = pick.range.end }
         .sheet(isPresented: $showingPreview, onDismiss: {
-            previewPlayer?.pause()
+            previewPlayer?.stop()
             previewPlayer = nil
         }) {
             VStack(spacing: Space.s3) {
                 ModuleHeader("Selected video", backTitle: "Close", onBack: { showingPreview = false })
                 .padding(.bottom, Space.s1)
-                VideoPlayer(player: previewPlayer)
+                if let previewPlayer {
+                    PlayerPicture(player: previewPlayer.player)
+                    PlayerBar("Selected video", player: previewPlayer.player)
+                }
             }
             .headerPageInsets()
             .background(Backdrop().ignoresSafeArea())
@@ -737,10 +741,10 @@ struct VideoPickSection: View {
         let range = selectedRange
         let item = AVPlayerItem(url: url)
         item.forwardPlaybackEndTime = CMTime(seconds: range.end, preferredTimescale: 600)
-        let player = AVPlayer(playerItem: item)
+        let player = MoviePlayer(item: item)
         previewPlayer = player
         showingPreview = true
-        player.seek(to: CMTime(seconds: range.start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.player.seek(to: CMTime(seconds: range.start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     private func trimMetric(_ title: String, seconds: Double) -> some View {

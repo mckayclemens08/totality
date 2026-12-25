@@ -3,6 +3,19 @@ import SwiftUI
 import TotalityCore
 
 extension AttributedString {
+    /// Each `@name` made a link to that person, for words that are saved as they were typed, such as a post.
+    public func linkingPeople() -> AttributedString {
+        let words = String(characters)
+        var text = self
+        for (mention, place) in MentionText.places(in: words) {
+            // Written out as `@name`, not a mention pasted from somewhere that saves them another way.
+            guard case .person = mention, words[place].dropFirst().first != "[",
+                  let range = Range(place, in: text) else { continue }
+            text[range].link = mention.url
+        }
+        return text
+    }
+
     /// Addresses written in plain words, made tappable and underlined. `webOnly` leaves out mail addresses, phone
     /// numbers and maps. A mention keeps its own link.
     public func linkingAddresses(webOnly: Bool = false) -> AttributedString {

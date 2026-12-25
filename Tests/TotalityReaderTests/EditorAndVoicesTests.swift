@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 import TotalityCore
+import TotalityUI
 import UniformTypeIdentifiers
 @testable import TotalityReader
 
@@ -103,7 +104,7 @@ import WebKit
         #expect(String(decoding: data, as: UTF8.self) == markdown)
         #expect(ExportFormat.markdown.fileExtension == "md")
         #expect(ExportFormat.markdown.contentType == ExportFile.markdown)
-        #expect(ExportFile.readableContentTypes.contains(ExportFile.markdown))
+        #expect(SavedFile.writableContentTypes.contains(ExportFile.markdown))
 
         #expect(ExportSheet.failureMessage(for: .pdf) == "The PDF couldn't be made. Try again.")
         #expect(ExportSheet.failureMessage(for: .word) == "The Word file couldn't be made. Try again.")

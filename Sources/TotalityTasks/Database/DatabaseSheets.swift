@@ -116,7 +116,11 @@ struct DBValueField: View {
                         value = DBDay.text($0)
                     }, displayedComponents: .date)
                     .hidingLabel()
-                    Spacer()
+                    .font(Typeface.body)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // The value is already as tall as a button, so the field adds only its sides.
+                    .padding(.vertical, -Space.s3)
+                    .raisedField()
                     HeaderButton("Clear \(property.name)", systemImage: "xmark") { value = "" }
                 } else {
                     HeaderPill("Add date", systemImage: "calendar") { value = DBDay.text(Date()) }
@@ -258,7 +262,7 @@ struct DatabaseViewSettings: View {
                             }
                         }
                     }
-                    section("Sort by") {
+                    section("Sort") {
                         picker("Sort by", selection: Binding { view.sort?.property } set: { id in
                             view.sort = id.map { DBSort(property: $0, ascending: view.sort?.ascending ?? true) }
                         }, none: "Order added")
@@ -268,7 +272,7 @@ struct DatabaseViewSettings: View {
                             }
                         }
                     }
-                    section("Group by") {
+                    section("Group") {
                         picker("Group by", selection: $view.groupBy, none: "No grouping",
                                only: [.select, .person, .checkbox, .text])
                         if view.groupBy != nil {
@@ -290,7 +294,7 @@ struct DatabaseViewSettings: View {
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title).font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color)
+            SectionLabel(title)
             VStack(alignment: .leading, spacing: Space.s3) { content() }
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -357,20 +361,28 @@ struct DatabaseViewSettings: View {
     }
 }
 
-/// Save a view (mockup screen 7): as a new view or over the one open, for everyone or only you.
+/// Save a view (mockup screen 7): as a new view or over the one open, for the editors or only you.
 struct DatabaseSaveView: View {
     let view: DBView
     let properties: [DBProperty]
     let canShare: Bool
     let updating: DBView?
-    /// Whether the view being updated is shared already; a view kept only for you stays that way unless you share it.
+    /// Whether the view being updated is the editors' already; a view kept only for you stays that way unless you share it.
     let updatingShared: Bool
+    /// Whether everyone in the database once received the view being updated.
+    let wasForEveryone: Bool
+    /// How many people can edit the database, you included.
+    let editors: Int
+    let problem: String?
     let onSave: (DBView, Bool) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var asNew = true
     @State private var shared = false
     @State private var isBusy = false
+    @State private var failed = false
+
+    private var cleanName: String { String(name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name)) }
 
     var body: some View {
         let theme = Theme.current
@@ -380,36 +392,51 @@ struct DatabaseSaveView: View {
                     if updating != nil {
                         FilterPills([true, false], selection: $asNew) { $0 ? "New view" : "Update current" }
                     }
-                    TextField("", text: $name, prompt: Text("View name").foregroundStyle(theme.textTertiary.color))
-                        .font(Typeface.body)
-                        .raisedField()
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(view.layout.name).font(Typeface.headline)
-                        Text(view.summary(properties)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        label("Name")
+                        TextField("", text: $name, prompt: Text("View name").foregroundStyle(theme.textTertiary.color))
+                            .font(Typeface.body)
+                            .raisedField()
                     }
-                    .itemCard()
                     if canShare {
-                        Toggle("Share with database editors", isOn: $shared).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            label("Who can use it")
+                            FilterPills([false, true], selection: $shared) { $0 ? "Editors" : "Only you" }
+                        }
+                        if shared {
+                            Text(Self.privacy(editors: editors, wasForEveryone: wasForEveryone && !asNew))
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    let parts = view.parts(properties)
+                    if !parts.isEmpty {
+                        VStack(alignment: .leading, spacing: Space.s4) {
+                            ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                                Label(part.text, systemImage: part.icon).labelStyle(RowLabel()).font(Typeface.callout)
+                            }
+                        }
+                        .itemCard()
                     }
                 }
                 .padding(Space.s4)
                 .foregroundStyle(theme.textPrimary.color)
                 .disabled(isBusy)
             }
-            .background(Backdrop())
-            .sheetHeader("Save view", close: "Cancel", onClose: { dismiss() }) {
-                HeaderPill("Save view", isProminent: true) {
-                    Task {
-                        isBusy = true
-                        defer { isBusy = false }
-                        var next = view
-                        next.id = asNew || updating == nil ? UUID() : updating!.id
-                        next.name = String(name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
-                        if await onSave(next, shared) { dismiss() }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    if failed, let problem {
+                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
+                    HeaderPill(isBusy ? "Saving…" : "Save view", isProminent: true, expands: true) { save() }
+                        .disabled(isBusy || cleanName.isEmpty)
                 }
-                .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                .padding(Space.s4)
+                .background(Backdrop().ignoresSafeArea())
             }
+            .background(Backdrop())
+            .sheetHeader("Save view", isCloseDisabled: isBusy, onClose: { dismiss() })
         }
         .halfSheet()
         .onAppear {
@@ -420,6 +447,63 @@ struct DatabaseSaveView: View {
         .onChange(of: asNew) { _, new in
             name = new ? "" : (updating?.name ?? view.name)
             shared = canShare && !new && updatingShared
+        }
+    }
+
+    /// Who gets the view. One that was once sent to everyone can't be called back.
+    static func privacy(editors: Int, wasForEveryone: Bool) -> String {
+        let people = "encrypted for the \(editors == 1 ? "one person" : "\(editors) people") who can edit"
+        return wasForEveryone
+            ? "Earlier versions stay readable to people who could open this database before. Changes from now on are \(people)."
+            : "\(people.prefix(1).uppercased() + people.dropFirst()). People who can only view or comment never receive it."
+    }
+
+    private func label(_ text: String) -> some View {
+        Text(text).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    private func save() {
+        guard !isBusy else { return }
+        isBusy = true
+        Task {
+            defer { isBusy = false }
+            var next = view
+            next.id = asNew ? UUID() : updating?.id ?? UUID()
+            next.name = cleanName
+            // A new view was never in the database's own room, whatever it was made from.
+            if asNew { next.wasForEveryone = nil }
+            failed = false
+            if await onSave(next, shared) { dismiss() } else { failed = true }
+        }
+    }
+}
+
+extension DBView {
+    /// What the view keeps, a line each: its filters, sorting and grouping.
+    func parts(_ properties: [DBProperty]) -> [(text: String, icon: String)] {
+        let name = { (id: UUID?) in properties.first { $0.id == id }?.name }
+        var parts: [(text: String, icon: String)] = []
+        for filter in filters {
+            guard let property = name(filter.property) else { continue }
+            parts.append(("\(property) \(filter.op.name.lowercased())" + (filter.op.needsValue ? " \(filter.value)" : ""), "line.3.horizontal.decrease"))
+        }
+        if let sort, let property = properties.first(where: { $0.id == sort.property }) {
+            parts.append(("\(property.name), \(property.kind.order(ascending: sort.ascending))", "arrow.up.arrow.down"))
+        }
+        if let group = name(groupBy) { parts.append(("Grouped by \(group)", "square.grid.3x1.below.line.grid.1x2")) }
+        return parts
+    }
+}
+
+extension DBProperty.Kind {
+    /// Which way a sort runs, in words that fit what's sorted.
+    func order(ascending: Bool) -> String {
+        switch self {
+        case .text, .person, .link: ascending ? "A to Z" : "Z to A"
+        case .number: ascending ? "low to high" : "high to low"
+        case .date: ascending ? "earliest first" : "latest first"
+        case .select: ascending ? "first to last" : "last to first"
+        case .checkbox: ascending ? "checked first" : "unchecked first"
         }
     }
 }

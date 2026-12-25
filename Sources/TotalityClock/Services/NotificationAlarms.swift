@@ -48,10 +48,9 @@ public struct NotificationAlarms: AlarmScheduling {
         let triggers = Self.triggers(for: alarm)
         await Self.makeRoom(for: triggers.count)
         for (suffix, trigger) in triggers {
-            let request = UNNotificationRequest(
-                identifier: Self.alarmID(alarm.id, suffix), content: Self.content(title: alarm.label.isEmpty ? "Alarm" : alarm.label, body: Self.time(of: alarm), sound: sound,
-                    target: Self.target(kind: "alarm", id: alarm.id, owner: owner)),
-                trigger: trigger
+            let request = Self.request(
+                Self.alarmID(alarm.id, suffix), title: alarm.label.isEmpty ? "Alarm" : alarm.label, body: Self.time(of: alarm), sound: sound,
+                target: Self.target(kind: "alarm", id: alarm.id, owner: owner), trigger: trigger
             )
             do { try await center.add(request) } catch { throw AlarmSchedulingError.failed }
         }
@@ -66,11 +65,10 @@ public struct NotificationAlarms: AlarmScheduling {
         guard await access() == .allowed else { throw AlarmSchedulingError.notAllowed }
         let left = timer.remaining(at: now)
         guard left > 0 else { return }
-        let request = UNNotificationRequest(
-            identifier: Self.timerID(timer.id), content: Self.content(title: timer.label.isEmpty ? "Timer" : timer.label, body: "Your timer is done.", sound: sound,
-                target: Self.target(kind: "timer", id: timer.id, owner: owner)),
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false)
-        )
+        let request = Self.request(
+                Self.timerID(timer.id), title: timer.label.isEmpty ? "Timer" : timer.label, body: "Your timer is done.", sound: sound,
+                target: Self.target(kind: "timer", id: timer.id, owner: owner), trigger: UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false)
+            )
         await Self.makeRoom(for: 1)
         do { try await UNUserNotificationCenter.current().add(request) } catch { throw AlarmSchedulingError.failed }
     }
@@ -122,10 +120,10 @@ public struct NotificationAlarms: AlarmScheduling {
         id: String, title: String, body: String, after seconds: TimeInterval, center: UNUserNotificationCenter
     ) async throws {
         guard seconds > 0 else { return }
-        let request = UNNotificationRequest(
-            identifier: id, content: Self.content(title: title, body: body, sound: nil, target: Self.screenTarget("focus", owner: owner)),
-            trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
-        )
+        let request = Self.request(
+                id, title: title, body: body, sound: nil,
+                target: Self.screenTarget("focus", owner: owner), trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+            )
         try await center.add(request)
     }
 
@@ -133,11 +131,9 @@ public struct NotificationAlarms: AlarmScheduling {
         await remove { $0.hasPrefix(Self.prefix + "bedtime.") }
         guard let sleep, sleep.isOn, await access() == .allowed else { return }
         for (weekday, parts) in Self.bedtimeParts(sleep) {
-            let request = UNNotificationRequest(
-                identifier: Self.prefix + "bedtime.\(weekday)",
-                content: Self.content(title: "Bedtime", body: sleep.remindMinutes > 0 ? "Bed in \(sleep.remindMinutes) minutes." : "It's time for bed.", sound: nil,
-                    target: Self.screenTarget("bedtime", owner: owner)),
-                trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)
+            let request = Self.request(
+                Self.prefix + "bedtime.\(weekday)", title: "Bedtime", body: sleep.remindMinutes > 0 ? "Bed in \(sleep.remindMinutes) minutes." : "It's time for bed.", sound: nil,
+                target: Self.screenTarget("bedtime", owner: owner), trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)
             )
             try? await UNUserNotificationCenter.current().add(request)
         }
@@ -199,18 +195,14 @@ public struct NotificationAlarms: AlarmScheduling {
         }
     }
 
-    static func content(title: String, body: String, sound: String?, target: NotificationTarget? = nil) -> UNNotificationContent {
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        if let target {
-            content.categoryIdentifier = PlannedAlert.category(for: [])
-            content.userInfo = target.userInfo
-        }
-        content.sound = sound.map { UNNotificationSound(named: UNNotificationSoundName($0)) } ?? .default
-        // Alarms and timers ring through Focus and Sleep, as the Clock app's do.
-        content.interruptionLevel = .timeSensitive
-        return content
+    /// Alarms and timers ring through Focus and Sleep, as the Clock app's do.
+    static func request(
+        _ id: String, title: String, body: String, sound: String?, target: NotificationTarget?, trigger: UNNotificationTrigger?
+    ) -> UNNotificationRequest {
+        AlertRequest.request(
+            id: id, title: title, from: NotificationWording.subtitle(for: .clock), body: body, thread: "clock", target: target,
+            trigger: trigger, sound: sound.map { UNNotificationSound(named: UNNotificationSoundName($0)) } ?? .default
+        )
     }
 
     private static func time(of alarm: ClockAlarm) -> String {

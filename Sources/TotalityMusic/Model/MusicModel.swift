@@ -842,7 +842,7 @@ public final class MusicModel {
         let apple = track.source == .appleMusic
         return MusicNowPlaying(
             title: track.title,
-            subtitle: track.subtitle,
+            subtitle: track.subtitle == track.source.displayName ? "" : track.subtitle,
             sourceName: track.source.displayName,
             systemImage: track.source.systemImage,
             isPlaying: apple ? appleMusicIsPlaying : player.isPlaying,
@@ -868,6 +868,9 @@ public final class MusicModel {
                     } catch { notice = error.localizedDescription }
                 }
             }
+        } else if let track = player.currentTrack, !player.canResume {
+            // It never started, so pressing play tries again from the beginning.
+            Task { await play(track, in: queue) }
         } else {
             player.togglePause()
         }
@@ -911,7 +914,7 @@ public struct MusicModule: ContentHandler, ModuleSearcher {
                 module: .player,
                 itemID: track.id.uuidString,
                 title: track.title,
-                detail: "\(track.subtitle) · \(track.source.displayName)",
+                detail: track.subtitleAndSource,
                 date: track.addedAt
             )
         }

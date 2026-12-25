@@ -41,6 +41,6 @@ import Testing
 
     @Test func everyExportSaysTheSameThing() {
         #expect(ExportWarning.words("PDF") == "This makes an unencrypted PDF outside Totality.")
-        #expect(AttachSource.allCases.map(\.title) == ["Camera", "Photos", "Files", "Reader docs", "Google Drive"])
+        #expect(AttachSource.allCases.map(\.title) == ["Camera", "Photos", "Files", "Reader", "Google Drive"])
     }
 }

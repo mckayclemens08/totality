@@ -429,8 +429,7 @@ struct OnceFullscreenViewer: View {
     let onClose: () -> Void
 
     @State private var media: OnceOpenedMedia?
-    @State private var videoPlayer: AVPlayer?
-    @State private var videoLoopObserver: NSObjectProtocol?
+    @State private var videoPlayer: MoviePlayer?
     @State private var failed = false
     @State private var savedHere = false
     @State private var startedAt: Date?
@@ -500,14 +499,9 @@ struct OnceFullscreenViewer: View {
             }
             media = loaded
             if case .video(let url) = loaded {
-                let player = AVPlayer(url: url)
-                player.actionAtItemEnd = .none
-                if let existing = videoLoopObserver {
-                    NotificationCenter.default.removeObserver(existing)
-                }
-                videoLoopObserver = addLoopObserver(for: player)
-                videoPlayer = player
-                player.play()
+                let movie = MoviePlayer(url: url, loops: true), player = movie.player
+                videoPlayer = movie
+                movie.play()
                 // The seconds count from the first frame, not from a black screen.
                 for _ in 0..<100 where player.currentItem?.status != .failed && player.currentTime() <= .zero {
                     try? await Task.sleep(for: .milliseconds(50))
@@ -536,7 +530,7 @@ struct OnceFullscreenViewer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .video:
             if let videoPlayer {
-                VideoPlayer(player: videoPlayer)
+                PlayerSurface(player: videoPlayer.player)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
             } else {
@@ -675,11 +669,7 @@ struct OnceFullscreenViewer: View {
     }
 
     private func cleanup() {
-        if let observer = videoLoopObserver {
-            NotificationCenter.default.removeObserver(observer)
-            videoLoopObserver = nil
-        }
-        videoPlayer?.pause()
+        videoPlayer?.stop()
         videoPlayer = nil
         let videoURL: URL? = if case .video(let url) = media { url } else { nil }
         model.finishOnceViewing(message, videoURL: videoURL)
@@ -733,8 +723,7 @@ struct OnceComposeSheet: View {
     @State private var canvasSize: CGSize = .zero
     @State private var pickingRecipients = false
     @State private var sending = false
-    @State private var previewPlayer: AVPlayer?
-    @State private var previewLoopObserver: NSObjectProtocol?
+    @State private var previewPlayer: MoviePlayer?
     @State private var showingEncryptionNote = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -804,23 +793,13 @@ struct OnceComposeSheet: View {
         }
         .task {
             if case .video(_, let url) = payload {
-                let player = AVPlayer(url: url)
-                player.isMuted = true
-                player.actionAtItemEnd = .none
-                if let existing = previewLoopObserver {
-                    NotificationCenter.default.removeObserver(existing)
-                }
-                previewLoopObserver = addLoopObserver(for: player)
+                let player = MoviePlayer(url: url, sound: false, loops: true)
                 previewPlayer = player
                 player.play()
             }
         }
         .onDisappear {
-            if let observer = previewLoopObserver {
-                NotificationCenter.default.removeObserver(observer)
-                previewLoopObserver = nil
-            }
-            previewPlayer?.pause()
+            previewPlayer?.stop()
             previewPlayer = nil
         }
     }
@@ -861,7 +840,7 @@ struct OnceComposeSheet: View {
             }
         case .video:
             if let previewPlayer {
-                VideoPlayer(player: previewPlayer)
+                PlayerSurface(player: previewPlayer.player)
                     .allowsHitTesting(false)
             } else {
                 ProgressView().tint(PhotoOverlay.ink.color)
@@ -1251,18 +1230,5 @@ struct OnceSendToSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(chosen ? .isSelected : [])
-    }
-}
-
-private func addLoopObserver(for player: AVPlayer) -> NSObjectProtocol {
-    NotificationCenter.default.addObserver(
-        forName: .AVPlayerItemDidPlayToEndTime,
-        object: player.currentItem,
-        queue: .main
-    ) { [weak player] _ in
-        MainActor.assumeIsolated {
-            player?.seek(to: .zero)
-            player?.play()
-        }
     }
 }

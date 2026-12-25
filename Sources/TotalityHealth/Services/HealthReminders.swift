@@ -93,21 +93,14 @@ public enum HealthReminders {
             guard owner == hub.owner, hub.accountRevision == revision, hub.preferences.isOn(.health),
                   let kind = NotificationHub.healthGoalKinds.first(where: { $0.key == item.key }),
                   hub.allows(kind) else { continue }
-            let content = UNMutableNotificationContent()
-            content.title = item.title
-            content.body = item.body
-            if hub.preferences.isQuiet(at: item.at) { content.interruptionLevel = .passive }
-            else { content.sound = .default }
-            content.threadIdentifier = "health.goals"
-            content.subtitle = NotificationWording.subtitle(for: .health)
-            content.categoryIdentifier = PlannedAlert.category(for: [])
-            var userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
-            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = revision.uuidString
-            content.userInfo = userInfo
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.at)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            // A nudge about a goal, not a time the person set, so it waits for Focus to end.
+            let request = AlertRequest.make(
+                id: id, title: item.title, from: NotificationWording.subtitle(for: .health), body: item.body, thread: "health.goals",
+                target: NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner), at: item.at,
+                quiet: hub.preferences.isQuiet(at: item.at), comesThroughFocus: false, session: revision
+            )
             do {
-                try await backend.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+                try await backend.add(request)
             } catch {
                 continue
             }

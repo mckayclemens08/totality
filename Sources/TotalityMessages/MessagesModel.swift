@@ -21,7 +21,9 @@ public final class MessagesModel {
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
-    @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) -> Bool)?
+    /// The commands that would open something in this group's channel. Nothing else is offered.
+    @ObservationIgnored public var groupCommands: ((String) -> [ComposerSlashCommand])?
+    @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) async -> String?)?
     var liveChats: [LiveChat] = []
     var localPosts: [LocalPost] = []
     /// The saved message on its way out now, which can't be cancelled any more.

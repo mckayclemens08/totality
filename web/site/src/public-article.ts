@@ -43,24 +43,34 @@ export function blocks(markdown: string): Node[] {
   return result;
 }
 
+/** The one page every public thing opens in: an article, a published page or a form. Each has the same loading, unavailable and error states. */
+export function publicShell(app: HTMLElement): { shell: HTMLElement; brand(): HTMLElement; state(words: string, action?: HTMLElement): void; loading(label: string): void } {
+  const shell = h("main", { class: "public-article" });
+  const brand = (): HTMLElement => h("a", { class: "brand", href: "/" }, "Totality");
+  app.replaceChildren(shell);
+  return {
+    shell, brand,
+    state: (words, action) => shell.replaceChildren(brand(), h("div", { class: "public-article-state", role: "status" }, h("p", {}, words), action ?? null)),
+    loading: (label) => shell.replaceChildren(brand(), h("div", { class: "public-article-skeleton", role: "status", "aria-label": label },
+      ...Array.from({ length: 6 }, () => h("i", {})))),
+  };
+}
+
+export const homeLink = (): HTMLElement => h("a", { class: "button-link", href: "/" }, "Back to Totality");
+
 export async function showPublicArticle(app: HTMLElement): Promise<boolean> {
   const match = route.exec(location.pathname);
   if (!match) return false;
   const handle = (match[1] ?? "").toLowerCase(), id = (match[2] ?? "").toLowerCase();
-  const shell = h("main", { class: "public-article" });
-  const brand = (): HTMLElement => h("a", { class: "brand", href: "/" }, "Totality");
-  const state = (words: string, action: HTMLElement): void =>
-    shell.replaceChildren(brand(), h("div", { class: "public-article-state", role: "status" }, h("p", {}, words), action));
-  app.replaceChildren(shell);
+  const { shell, brand, state, loading } = publicShell(app);
 
   const load = async (): Promise<void> => {
-    shell.replaceChildren(brand(), h("div", { class: "public-article-skeleton", role: "status", "aria-label": "Loading article" },
-      ...Array.from({ length: 6 }, () => h("i", {}))));
+    loading("Loading article");
     try {
       const article = await publicArticle(handle, id);
       if (!article) {
         document.title = "Totality";
-        state("This article is unavailable.", h("a", { class: "button-link", href: "/" }, "Back to Totality"));
+        state("This article is unavailable.", homeLink());
         return;
       }
       document.title = `${article.title} · Totality`;

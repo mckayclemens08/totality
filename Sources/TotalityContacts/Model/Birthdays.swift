@@ -33,6 +33,12 @@ public enum Birthdays {
         return calendar.date(from: DateComponents(year: year, month: birthday.month, day: day))
     }
 
+    /// The same day and month in a leap year, for a birthday whose year isn't known.
+    static func withoutYear(_ date: Date, calendar: Calendar) -> Date {
+        let day = calendar.dateComponents([.month, .day], from: date)
+        return calendar.date(from: DateComponents(year: 2000, month: day.month, day: day.day)) ?? date
+    }
+
     static func isLeap(_ year: Int) -> Bool {
         (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
     }
@@ -67,13 +73,14 @@ public enum Birthdays {
 
     /// "22 November".
     public static func dayMonth(_ date: Date, in calendar: Calendar) -> String {
-        let parts = calendar.dateComponents([.day, .month], from: date)
+        date.formatted(style(calendar).month(.wide).day())
+    }
+
+    /// In the person's own order: "December 27" or "27 December".
+    private static func style(_ calendar: Calendar) -> Date.FormatStyle {
         // A calendar made without a locale names months "M11", so it borrows the person's.
-        var named = calendar
-        if named.locale?.identifier.isEmpty ?? true { named.locale = .autoupdatingCurrent }
-        let symbols = named.monthSymbols
-        guard let day = parts.day, let month = parts.month, symbols.indices.contains(month - 1) else { return "" }
-        return "\(day) \(symbols[month - 1])"
+        let locale = calendar.locale.flatMap { $0.identifier.isEmpty ? nil : $0 } ?? .autoupdatingCurrent
+        return Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
     }
 
     /// "Priya Patel's birthday is Sunday".
@@ -91,8 +98,7 @@ public enum Birthdays {
     /// The birthday as the card shows it, such as "14 March" or "14 March 1999".
     public static func shown(_ birthday: ContactCard.Birthday, in calendar: Calendar) -> String {
         guard let date = date(of: birthday, in: birthday.year ?? 2000, calendar: calendar) else { return "" }
-        let day = dayMonth(date, in: calendar)
-        return birthday.year.map { "\(day) \($0)" } ?? day
+        return birthday.year == nil ? dayMonth(date, in: calendar) : date.formatted(style(calendar).month(.wide).day().year())
     }
 
     /// The birthdays that fall between `start` and `end`, as all-day items for the Calendar. Titles only:

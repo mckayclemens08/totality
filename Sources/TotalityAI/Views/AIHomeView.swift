@@ -235,9 +235,10 @@ public struct AIHomeView: View {
     }
 
     private var privacyBanner: some View {
-        let modules = model.orderedGrants.filter(\.read).map(\.name).joined(separator: ", ")
-        let access = modules.isEmpty ? "No read access" : "Can read: \(modules)"
+        let names = model.orderedGrants.filter(\.read).map(\.name)
+        let access = names.isEmpty ? "No read access" : names.count > 3 ? "Can read \(names.count) areas" : "Can read: \(names.joined(separator: ", "))"
         return GlassChip("\(access) · runs on this device", wraps: true)
+            .accessibilityLabel(names.isEmpty ? "No read access, runs on this device" : "Can read \(names.joined(separator: ", ")), runs on this device")
             .frame(maxWidth: .infinity)
             .padding(.horizontal, Space.s4)
     }
@@ -302,6 +303,7 @@ public struct AIHomeView: View {
             }
             .padding(.vertical, Space.s1)
         }
+        .scrollClipDisabled()
     }
 
     private static func quickPrompts(for module: ModuleID) -> [String] {
@@ -433,16 +435,10 @@ public struct AIHomeView: View {
                 }
             }
             if isEditing {
-                TextEditor(text: $editedBody)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: Space.s8 + Space.s6)
-                    .raisedField(.block)
-                    .accessibilityLabel("Edit proposal")
+                WritingBox("Edit proposal", text: $editedBody, height: Space.s8 + Space.s6)
                 PlainEditorBar(text: $editedBody, mentions: false)
             } else {
-                Text(proposal.body)
+                Text(proposal.kind == .callPerson ? "Call \(proposal.recipientOrTarget ?? "")" : proposal.body)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -463,7 +459,7 @@ public struct AIHomeView: View {
             }
             HStack(spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(proposal.title)
+                    if proposal.kind != .callPerson { Text(proposal.title) }
                     if proposal.kind == .replyPost { Text("Not a new post") }
                     if let mailbox = proposal.metadata["mailbox"] {
                         Text("From \(mailbox)")
@@ -474,7 +470,9 @@ public struct AIHomeView: View {
                     if proposal.kind == .replyEmail || proposal.kind == .newEmail {
                         let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
                         Text("To \(proposal.recipientEmail) · \(subject)")
-                    } else if let recipient = proposal.recipientOrTarget {
+                    } else if proposal.kind == .callPerson {
+                        Text([proposal.body, proposal.subtitle].compactMap { $0 }.joined(separator: " · "))
+                    } else if let recipient = proposal.recipientOrTarget, recipient != moduleName {
                         Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
                     } else if let subtitle = proposal.subtitle {
                         Text(subtitle)
@@ -698,13 +696,7 @@ public struct AIHomeView: View {
             Text("Query sent to the provider")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            TextEditor(text: $searchQuery)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: Space.s8 * 2)
-                .raisedField(.block)
-                .accessibilityLabel("Query sent to the provider")
+            WritingBox("Query sent to the provider", text: $searchQuery)
             Text("This text leaves your iPhone when you approve. Private module content is included only if you add it to the query.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
@@ -784,15 +776,20 @@ public struct AIHomeView: View {
                     Task { await model.choose(messageID: messageID, choiceID: choice.id) }
                 } label: {
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body) : choice.body)
+                        // The posts tell the choices apart. The reply is the same for each.
+                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body)
+                            : choice.kind == .replyPost ? (choice.metadata["quote"] ?? choice.body)
+                            : choice.kind == .callPerson ? (choice.recipientOrTarget ?? choice.body) : choice.body)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(choice.kind == .replyPost ? 2 : nil)
                         if choice.module == .mail, let recipient = choice.recipientOrTarget {
                             Text([choice.metadata["mailbox"], recipient, choice.metadata["subject"]].compactMap { $0 }.joined(separator: " · "))
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
-                        if let subtitle = choice.kind == .sendMessage ? choice.body : choice.subtitle {
+                        if let subtitle = choice.kind == .sendMessage ? choice.body
+                            : choice.kind == .callPerson ? [choice.body, choice.subtitle].compactMap({ $0 }).joined(separator: " · ") : choice.subtitle {
                             Text(subtitle)
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)

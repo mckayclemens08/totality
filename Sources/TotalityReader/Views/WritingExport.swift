@@ -37,25 +37,10 @@ enum MarkdownExporter {
     }
 }
 
-/// A finished export, handed to the system's save sheet. It's an ordinary file from here on.
-struct ExportFile: FileDocument {
+/// The kinds of file a doc is saved as that the system has no name for.
+enum ExportFile {
     static let docx = UTType(filenameExtension: "docx") ?? .data
     static let markdown = UTType(filenameExtension: "md") ?? .plainText
-    static var readableContentTypes: [UTType] { [.pdf, docx, markdown] }
-
-    let data: Data
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
-    }
 }
 
 /// Chooses how a doc exports, makes the file, and hands it to the save sheet.
@@ -84,7 +69,7 @@ struct ExportSheet: View {
     @State private var firstDay = Date()
     @State private var lastDay = Date()
     @State private var phase = Phase.choosing
-    @State private var file: ExportFile?
+    @State private var file: SavedFile?
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
 
@@ -185,12 +170,11 @@ struct ExportSheet: View {
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
-            .fileExporter(
-                isPresented: $saving, document: file, contentType: format.contentType,
-                defaultFilename: "\(Self.filename(journalDays.isEmpty ? item.displayTitle : "Journal")).\(format.fileExtension)"
-            ) { result in
-                if case .failure = result { phase = .failed("The file wasn't saved. Try again.") } else { dismiss() }
-            }
+            .savesFile(
+                isPresented: $saving, file,
+                named: "\(Self.filename(journalDays.isEmpty ? item.displayTitle : "Journal")).\(format.fileExtension)",
+                type: format.contentType, onSaved: { dismiss() }
+            )
         }
     }
 
@@ -224,7 +208,7 @@ struct ExportSheet: View {
             phase = .failed(Self.failureMessage(for: format))
             return
         }
-        file = ExportFile(data: data)
+        file = SavedFile(data)
         phase = .choosing
         saving = true
     }

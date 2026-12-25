@@ -32,6 +32,8 @@ final class FakeDrive: GoogleHTTP, @unchecked Sendable {
     var contents: [String: Data] = [:]
     var exports: [String: Data] = [:]
     private(set) var downloads: [URLComponents] = []
+    /// What someone else does in Drive while a file is on its way.
+    var duringDownload: (() -> Void)?
     /// What was saved over each file, and the new files made, in order.
     private(set) var saved: [String: Data] = [:]
     private(set) var created: [(name: String, parent: String, body: Data)] = []
@@ -115,6 +117,7 @@ final class FakeDrive: GoogleHTTP, @unchecked Sendable {
             lock.withLock { downloads.append(components) }
             let id = String(components.path.dropFirst("/drive/v3/files/".count))
             guard let data = contents[id] else { return answer(404, errorBody) }
+            duringDownload?()
             return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         #expect(components.path == "/drive/v3/files")

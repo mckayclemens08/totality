@@ -105,7 +105,7 @@ struct GroupMembersView: View {
         let theme = Theme.current
         let stillIn = model.unfinishedRemovals[current.room]?[member.username.lowercased()]
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: nil, name: member.username, diameter: Metric.headerButton)
+            MemberFace(member.username)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("@\(member.username)")
                     .font(Typeface.body)

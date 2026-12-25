@@ -171,15 +171,15 @@ private struct ChatVideoPage: View {
     let isCurrent: Bool
     @Environment(\.mediaBarHeight) private var barHeight
     @State private var file: URL?
-    @State private var player: AVPlayer?
+    @State private var player: MoviePlayer?
     @State private var failed = false
     @State private var attempt = 0
 
     var body: some View {
         VStack(spacing: Space.s3) {
             if let player {
-                PlayerPicture(player: player)
-                PlayerBar("Video", player: player).padding(.horizontal, Space.s4)
+                PlayerPicture(player: player.player)
+                PlayerBar("Video", player: player.player).padding(.horizontal, Space.s4)
             } else if failed {
                 EmptyCard("This video didn’t open", systemImage: "video") { HeaderPill("Try again") { attempt += 1 } }
                     .padding(.horizontal, Space.s4)
@@ -199,7 +199,7 @@ private struct ChatVideoPage: View {
             // Closed or swiped past while it was still opening: remove it straight away.
             guard !Task.isCancelled else { try? FileManager.default.removeItem(at: url); return }
             file = url
-            let player = AVPlayer(url: url)
+            let player = MoviePlayer(url: url)
             self.player = player
             player.play()
         }
@@ -207,7 +207,7 @@ private struct ChatVideoPage: View {
     }
 
     private func forget() {
-        player?.pause()
+        player?.stop()
         player = nil
         if let file { try? FileManager.default.removeItem(at: file) }
         file = nil

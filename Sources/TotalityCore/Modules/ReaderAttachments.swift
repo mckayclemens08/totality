@@ -7,6 +7,8 @@ public struct ReaderAttachment: Identifiable, Equatable, Sendable {
     public let mimeType: String
     public let detail: String
     public let byteCount: Int
+    /// Which version was chosen, for a file kept somewhere that can change under it.
+    public let revision: String?
     public var id: UUID { ref.id }
     public var makesPDF: Bool { ref.kind == .note }
     /// The most that's read whole into memory to go in a chat.
@@ -17,21 +19,66 @@ public struct ReaderAttachment: Identifiable, Equatable, Sendable {
         byteCount >= 0 && maxBytes >= byteCount && (!makesPDF || maxBytes > 0)
     }
 
-    public init(ref: ContentRef, filename: String, mimeType: String, detail: String, byteCount: Int) {
+    public init(ref: ContentRef, filename: String, mimeType: String, detail: String, byteCount: Int, revision: String? = nil) {
         self.ref = ref
         self.filename = filename
         self.mimeType = mimeType
         self.detail = detail
         self.byteCount = byteCount
+        self.revision = revision
+    }
+}
+
+/// A folder of the Reader's library, linked Google Drive ones included.
+public struct ReaderPlace: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let detail: String?
+    /// Where it is, when that isn't the library itself. Only the Reader reads it.
+    public let origin: String?
+
+    public init(id: UUID, title: String, detail: String? = nil, origin: String? = nil) {
+        self.id = id
+        self.title = title
+        self.detail = detail
+        self.origin = origin
+    }
+}
+
+/// One level of the library.
+public struct ReaderPage: Equatable, Sendable {
+    public let folders: [ReaderPlace]
+    public let files: [ReaderAttachment]
+    /// Whether a search can also look inside Google Drive files, which sends Google the words.
+    public let canAskDrive: Bool
+
+    public init(folders: [ReaderPlace] = [], files: [ReaderAttachment] = [], canAskDrive: Bool = false) {
+        self.folders = folders
+        self.files = files
+        self.canAskDrive = canAskDrive
     }
 }
 
 public protocol ReaderAttachmentSource: ContentHandler {
+    /// Everything that can go somewhere, whatever folder it's in.
     func mailAttachments() async throws -> [ReaderAttachment]
+    /// What's in a folder, or at the top of the library.
+    func page(in folder: ReaderPlace?) async throws -> ReaderPage
+    /// Everything a search finds, whatever folder it's in. Google is asked only when `askingDrive`, which is
+    /// the person's choice: it's sent their words.
+    func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage
     func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data
     /// Writes a plain copy into `ReaderCopies`, a piece at a time, so a big book never fills the memory.
     /// Whoever asked removes it.
     func copy(_ item: ReaderAttachment) async throws -> URL
+}
+
+extension ReaderAttachmentSource {
+    public func page(in folder: ReaderPlace?) async throws -> ReaderPage { ReaderPage(files: try await mailAttachments()) }
+
+    public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
+        ReaderPage(files: try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) })
+    }
 }
 
 /// Plain copies on their way somewhere, such as a group's Docs, which seals its own. Gone once they're there.

@@ -42,10 +42,11 @@ extension DatabaseDocView {
                 Text(String(format: "%02d", index + 1))
                     .font(Typeface.tileLabel)
                     .foregroundStyle(theme.textTertiary.color)
+                // Room for two lines on every card, so the ones side by side are the same height.
                 Text(title(row))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                     .multilineTextAlignment(.leading)
                 if let status = statusProperty.flatMap({ row.value($0) }) {
                     Text(status)
@@ -109,14 +110,16 @@ extension DatabaseDocView {
                 let symbols = cal.veryShortStandaloneWeekdaySymbols
                 let ordered = Array(symbols[(cal.firstWeekday - 1)...] + symbols[..<(cal.firstWeekday - 1)])
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 7), spacing: Space.s1) {
-                    ForEach(Array(ordered.enumerated()), id: \.offset) { _, symbol in
-                        Text(symbol).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
-                    }
-                    ForEach(0..<lead, id: \.self) { _ in Color.clear.frame(height: Space.s6) }
-                    ForEach(1...days, id: \.self) { day in
-                        let date = cal.date(byAdding: .day, value: day - 1, to: start) ?? start
-                        let key = DBDay.text(date)
-                        dayCell(day: day, key: key, count: byDay[key]?.count ?? 0)
+                    ForEach(MonthCell.cells(headings: ordered.count, blanks: lead, days: days), id: \.self) { cell in
+                        switch cell {
+                        case .heading(let index):
+                            Text(ordered[index]).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
+                        case .blank:
+                            Color.clear.frame(height: Space.s6)
+                        case .day(let day):
+                            let key = DBDay.text(cal.date(byAdding: .day, value: day - 1, to: start) ?? start)
+                            dayCell(day: day, key: key, count: byDay[key]?.count ?? 0)
+                        }
                     }
                 }
                 .padding(Space.s2)
@@ -233,5 +236,15 @@ extension DatabaseDocView {
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
             }
         }
+    }
+}
+
+/// A month's grid as one list. Weekday letters, blanks and days numbered separately shared ids, and the grid
+/// dropped the first days of the month (2026-12-23).
+enum MonthCell: Hashable {
+    case heading(Int), blank(Int), day(Int)
+
+    static func cells(headings: Int, blanks: Int, days: Int) -> [MonthCell] {
+        (0..<headings).map(MonthCell.heading) + (0..<blanks).map(MonthCell.blank) + (1...max(1, days)).map(MonthCell.day)
     }
 }

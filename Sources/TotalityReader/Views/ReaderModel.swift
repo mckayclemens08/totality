@@ -21,6 +21,8 @@ public final class ReaderModel {
     public private(set) var libraryRefreshFailed = false
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
+    /// Goes back to where an item was opened from, such as a chat, once the item closes.
+    @ObservationIgnored public var goBack: (() -> Void)?
     /// An item another module asked to open. The home screen takes it from here.
     public var requestedItem: UUID? {
         didSet {

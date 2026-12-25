@@ -101,8 +101,8 @@ public struct HikingHomeView: View {
 
     public var body: some View {
         page
-        .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.gpx, .xml]) { result in
-            if !model.importsClosed, case .success(let url) = result { importing = ImportChoice(url: url) }
+        .picksFiles(isPresented: $showsImporter, types: [.gpx, .xml]) { urls in
+            if !model.importsClosed, let url = urls.first { importing = ImportChoice(url: url) }
         }
         .sheet(item: $importing) { choice in
             GPXImportView(model: model, url: choice.url) { importing = nil }

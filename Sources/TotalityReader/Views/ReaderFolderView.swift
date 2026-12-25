@@ -86,13 +86,7 @@ struct ReaderFolderView: View {
                 pendingAdd = nil
                 action?()
             }) { addSheet }
-            .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    startImport(urls)
-                } else if case .failure = result {
-                    model.notice = "Those files couldn't be opened."
-                }
-            }
+            .picksFiles(isPresented: $importing, multiple: true) { startImport($0) }
             .alert("New folder", isPresented: $namingFolder) {
                 TextField("Name", text: $name)
                 // Not disabled while empty: a button that opens disabled keeps doing nothing once it's enabled.
@@ -424,21 +418,27 @@ struct ReaderFolderView: View {
         let crumbs = model.library.path(to: folder)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s1) {
-                Button("Reader") { path = [] }
+                crumbButton("Library") { path = [] }
                 ForEach(Array(crumbs.dropLast().enumerated()), id: \.element.id) { index, crumb in
                     Image(systemName: "chevron.right")
                         .font(Typeface.micro)
                         .foregroundStyle(theme.textTertiary.color)
                         .accessibilityHidden(true)
-                    Button(crumb.displayTitle) {
+                    crumbButton(crumb.displayTitle) {
                         path = crumbs.prefix(index + 1).map { .folder($0.id) }
                     }
                 }
             }
             .font(Typeface.caption)
             .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s2)
         }
+    }
+
+    private func crumbButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).frame(minHeight: Metric.headerButton).contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
     }
 
     private var searchResults: some View {
@@ -605,7 +605,10 @@ struct ReaderFolderView: View {
             NavigationLink(value: model.route(for: entry)) {
                 ReaderRow(item: entry.rowItem, snippet: model.driveDetail(of: entry), model: model)
             }
-            .contextMenu { driveActions }
+            .contextMenu {
+                sendActions(for: entry.id)
+                driveActions
+            }
         }
     }
 
@@ -680,6 +683,7 @@ struct ReaderFolderView: View {
             actions(for: item)
         } else {
             Button("Open", systemImage: "book") { openFromShelf(entry) }
+            sendActions(for: entry.id)
             driveActions
         }
     }
@@ -703,21 +707,26 @@ struct ReaderFolderView: View {
         if entry.kind == .note, model.shared?.isAvailable == true {
             Button("Share…", systemImage: "person.badge.plus") { sharing = entry }
         }
-        if entry.kind == .file || entry.kind == .note {
-            if chatSharePresenter != nil {
-                Button(ShareWords.chat, systemImage: "bubble.left") { prepareChatShare(entry) }
-            }
-            if groupFilePresenter != nil, let file = ReaderModule.mailAttachment(for: entry) {
-                Button("Add to a group", systemImage: "person.3") { groupFile = file }
-            }
-        }
+        sendActions(for: entry.id)
         Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(entry) }
     }
 
-    private func prepareChatShare(_ entry: ReaderItem) {
+    /// The same two for anything in the Library, a Drive file included. A folder has neither.
+    @ViewBuilder private func sendActions(for id: UUID) -> some View {
+        if let file = model.attachment(for: id) {
+            if chatSharePresenter != nil {
+                Button(ShareWords.chat, systemImage: "bubble.left") { prepareChatShare(id) }
+            }
+            if groupFilePresenter != nil {
+                Button("Add to a group", systemImage: "person.3") { groupFile = file }
+            }
+        }
+    }
+
+    private func prepareChatShare(_ id: UUID) {
         Task {
             do {
-                chatShare = try await model.vault.messageShare(of: entry.id)
+                chatShare = try await model.chatShare(of: id)
             } catch ReaderAttachmentError.tooLarge {
                 model.notice = "Chats take files up to 64 MB. Add it to a group instead."
             } catch {

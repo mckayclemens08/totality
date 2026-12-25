@@ -79,6 +79,9 @@ public final class MessagesPeople {
         await fetch(stale)
     }
 
+    @ObservationIgnored private var wanted: Set<String> = []
+    @ObservationIgnored private var gathering: Task<Void, Never>?
+
     /// Fetches everyone again in one query, for Messages' refresher.
     public func refresh() async {
         await fetch(Set(entries.keys).union(failed))
@@ -153,5 +156,27 @@ public final class MessagesPeople {
     private func save() {
         guard let file, let data = try? JSONEncoder().encode(entries) else { return }
         try? data.write(to: file, options: [.atomic, .completeFileProtection])
+    }
+}
+
+extension MessagesPeople: PeopleFaces {
+    nonisolated static func matrixID(of username: String) -> String { "@\(username.lowercased()):\(MailDomain.name)" }
+
+    public func photo(of username: String) -> Data? { entries[username.lowercased()]?.profile?.photo }
+
+    public func shownName(of username: String) -> String { name(ofMatrixID: Self.matrixID(of: username)) }
+
+    /// A page of members asks one by one as they appear, so what's asked for together goes in one request.
+    public func want(_ username: String) {
+        wanted.insert(Self.matrixID(of: username))
+        guard gathering == nil else { return }
+        gathering = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self else { return }
+            let all = Array(wanted)
+            wanted = []
+            gathering = nil
+            await want(matrixIDs: all)
+        }
     }
 }

@@ -248,7 +248,7 @@ struct AgentRequestCard: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
-                PersonFace(photo: nil, name: job.author, diameter: Metric.headerButton)
+                MemberFace(job.author)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("@\(job.author)").font(Typeface.callout.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
                     Text(job.title).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -372,7 +372,7 @@ struct NewAgentJobSheet: View {
                         if on { people.insert(member.username) } else { people.remove(member.username) }
                     })) {
                         HStack(spacing: Space.s3) {
-                            PersonFace(photo: nil, name: member.username, diameter: Metric.headerButton)
+                            MemberFace(member.username, opens: false)
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Text("@\(member.username)").font(Typeface.callout)
                                 Text("Free/busy only").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -573,7 +573,7 @@ struct AgentJobSheet: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             ForEach(job.to, id: \.self) { name in
                 HStack(spacing: Space.s3) {
-                    PersonFace(photo: nil, name: name, diameter: Metric.headerButton)
+                    MemberFace(name)
                     Text("@\(name)").font(Typeface.callout)
                     Spacer(minLength: 0)
                     if model.deliveryFailed(job.id, to: name, in: group) {

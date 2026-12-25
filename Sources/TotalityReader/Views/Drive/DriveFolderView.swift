@@ -55,6 +55,10 @@ extension DriveEntry {
 struct DriveFolderView: View {
     let location: DriveLocation
     let drive: DriveModel
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @Environment(\.groupFilePresenter) private var groupFilePresenter
+    @State private var chatShare: ShareRequest?
+    @State private var groupFile: ReaderAttachment?
 
     private var theme: Theme { .current }
     private var listing: DriveListing? { drive.listing(location.folderID, account: location.account) }
@@ -66,6 +70,8 @@ struct DriveFolderView: View {
         content
             .background(Backdrop())
             .pushedHeader(location.name)
+            .chatShareSheet(item: $chatShare)
+            .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
             .refreshable { await drive.refresh(location.folderID, account: location.account) }
             .task(id: needsConnecting || drive.signInUnreadable) {
                 guard !needsConnecting, !drive.signInUnreadable else { return }
@@ -138,6 +144,21 @@ struct DriveFolderView: View {
         } else {
             NavigationLink(value: ReaderRoute.driveFile(DriveFileRoute(location: location, entry: entry))) {
                 DriveEntryRow(entry: entry)
+            }
+            .contextMenu { sendActions(for: entry) }
+        }
+    }
+}
+
+private extension DriveFolderView {
+    @ViewBuilder func sendActions(for entry: DriveEntry) -> some View {
+        let listed = DriveListedFile(account: location.account.lowercased(), folderID: location.folderID, entry: entry)
+        if let file = ReaderModule.mailAttachment(for: listed) {
+            if chatSharePresenter != nil, file.fits(in: ReaderAttachment.largest) {
+                Button(ShareWords.chat, systemImage: "bubble.left") { chatShare = ShareRequest(file: file) }
+            }
+            if groupFilePresenter != nil {
+                Button("Add to a group", systemImage: "person.3") { groupFile = file }
             }
         }
     }

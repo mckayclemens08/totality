@@ -230,8 +230,8 @@ struct SoundPicker: View {
         }
         .background(Backdrop())
         .pushedHeader("Sound")
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
-            guard case .success(let url) = result else { return }
+        .picksFiles(isPresented: $importing, types: [.audio]) { urls in
+            guard let url = urls.first else { return }
             Task { await model.addSound(from: url, named: url.deletingPathExtension().lastPathComponent) }
         }
     }

@@ -104,12 +104,10 @@ struct GPXImportView: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             HikingCard("Save in") {
-                Picker("Group", selection: $groupID) {
+                PickerRow("Group", selection: $groupID) {
                     Text("No group").tag(UUID?.none)
                     ForEach(model.groups) { group in Text(group.name).tag(UUID?.some(group.id)) }
                 }
-                .pickerStyle(.menu)
-                .tint(theme.accent.color)
             }
             Label("Read on this iPhone and sealed with your key. The file isn't uploaded. Waypoints and photos in the file are left out.", systemImage: "lock.fill")
                 .font(Typeface.caption)

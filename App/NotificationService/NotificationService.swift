@@ -78,8 +78,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               // Signed out or switched account while this was being fetched: show nothing of theirs.
               SharedContainer.account == account else { return nil }
         if item.replacement {
-            // Never fall through to the audible fallback for an edit.
+            // Never fall through to the audible fallback. iOS shows the push's own "New message" when it's handed
+            // nothing to say, so this says what happened, without a sound.
             let quiet = UNMutableNotificationContent()
+            quiet.title = "Totality"
+            quiet.body = item.isGroupUpdate ? "A group was updated" : "A chat was updated"
+            quiet.threadIdentifier = room
             quiet.interruptionLevel = .passive
             return quiet
         }
@@ -130,6 +134,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let ownUserID: String?
         let date: Date
         var replacement = false
+        /// A post that keeps a group in step, not a change to a chat.
+        var isGroupUpdate = false
     }
 
     /// Opens the store the app made, without creating, moving or wiping anything, and fetches one event.
@@ -177,7 +183,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 if case .messageLike(.roomMessage(.other(let type, let body), _)) = content,
                    ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) {
                     return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
-                                 ownUserID: nil, date: date, replacement: true)
+                                 ownUserID: nil, date: date, replacement: true, isGroupUpdate: !ChannelPins.isControl(type))
                 }
                 return Found(message: message(content), sender: timeline.senderId(),
                              senderName: item.senderInfo.displayName, roomName: roomName, isDirect: isDirect,

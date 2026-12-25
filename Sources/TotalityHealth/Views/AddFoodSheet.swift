@@ -81,7 +81,7 @@ struct AddFoodSheet: View {
                     problem = nil
                     return
                 }
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: Motion.askingPause)
                 guard !Task.isCancelled else { return }
                 await search()
             }

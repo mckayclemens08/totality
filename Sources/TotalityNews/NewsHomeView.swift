@@ -205,7 +205,7 @@ public struct NewsHomeView: View {
                 .onChange(of: query) { _, _ in model.clearPublisherSearch() }
                 .task(id: query) {
                     guard query.count >= 3 else { return }
-                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    do { try await Task.sleep(for: Motion.askingPause) } catch { return }
                     guard !Task.isCancelled else { return }
                     await model.searchPublishers(query)
                 }

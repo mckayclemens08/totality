@@ -207,9 +207,10 @@ private struct DatabaseTable: View {
                     ForEach(rows) { row in
                         HStack(spacing: 0) {
                             ForEach(columns) { property in
-                                cell(row, property)
-                                    .padding(.horizontal, Space.s3)
-                                    .frame(width: width(property), height: height, alignment: .leading)
+                                // An empty cell still holds its place, or the next value slides under its heading.
+                                Color.clear
+                                    .frame(width: width(property), height: height)
+                                    .overlay(alignment: .leading) { cell(row, property).padding(.horizontal, Space.s3) }
                             }
                         }
                         .contentShape(Rectangle())

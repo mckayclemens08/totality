@@ -16,7 +16,12 @@ public struct Backdrop: View {
         let theme = Theme.current
         GeometryReader { proxy in
             let frame = proxy.frame(in: .global)
-            let screen = Self.screenSize(fallback: frame.size)
+            // A half-height sheet is drawn slightly shrunk and set in from the edges, so its own points are more
+            // than it covers on screen. Without the difference its right and bottom edges stayed bare
+            // (owner, 2026-12-23).
+            let shrunk = CGSize(width: max(0, proxy.size.width - frame.width), height: max(0, proxy.size.height - frame.height))
+            let whole = Self.screenSize(fallback: frame.size)
+            let screen = CGSize(width: whole.width + shrunk.width, height: whole.height + shrunk.height)
             ZStack(alignment: .topLeading) {
                 // Parts of a long page that are off screen never show; this only fills them.
                 theme.bg.color

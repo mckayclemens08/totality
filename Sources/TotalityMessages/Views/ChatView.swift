@@ -110,6 +110,7 @@ struct ChatView: View {
     @Environment(\.openMention) private var openMention
     /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
     @State private var picked: [PickedMention] = []
+    @State private var openingCommand = false
     /// Freeze the selected mentions through sharing and delivery.
     @State private var sendingPicks: [PickedMention]?
     /// Your docs or lists mentioned in the message being sent, while the "can't open" sheet asks about them.
@@ -190,6 +191,7 @@ struct ChatView: View {
                             // A thread always has the message it's about, so an empty one is still opening.
                             if model.loaded, model.threadRoot == nil {
                                 EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
+                                    .padding(.top, Space.s3)
                             } else {
                                 ProgressView(model.threadRoot == nil ? "Opening channel…" : "Opening thread…")
                                     .font(Typeface.caption)
@@ -979,7 +981,8 @@ struct ChatView: View {
 
     @ViewBuilder private var composerControls: some View {
         if writing {
-            let commands = model.isManaged ? ComposerSlashCommand.suggestions(for: model.draft) : []
+            let offered = messages.groupCommands?(model.chatID) ?? []
+            let commands = model.isManaged ? ComposerSlashCommand.suggestions(for: model.draft).filter(offered.contains) : []
             if !commands.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {
@@ -987,7 +990,10 @@ struct ChatView: View {
                             HeaderPill(command.rawValue) { openCommand(command, words: "") }
                         }
                     }
+                    .padding(.horizontal, Space.s4)
                 }
+                .scrollClipDisabled()
+                .padding(.top, Space.s2)
             }
         }
         ComposerStrip(model: model, busy: composerBusy)
@@ -999,11 +1005,19 @@ struct ChatView: View {
     }
 
     private func openCommand(_ command: ComposerSlashCommand, words: String) {
-        guard model.isManaged, messages.openGroupCommand?(model.chatID, command, words) == true else {
+        guard !openingCommand else { return }
+        guard model.isManaged, let open = messages.openGroupCommand else {
             model.notice = "That command isn’t available here."
             return
         }
-        model.draft = ""
+        let typed = model.draft
+        openingCommand = true
+        Task {
+            let problem = await open(model.chatID, command, words)
+            openingCommand = false
+            // What was typed stays when it couldn't be used.
+            if let problem { model.notice = problem } else if model.draft == typed { model.draft = "" }
+        }
     }
 
     private func requestSend() {
@@ -1081,15 +1095,11 @@ struct ChatView: View {
             }
         )
         .disabled(composerBusy)
-        .fileImporter(isPresented: $showingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                importing = true
-                Task {
-                    defer { importing = false }
-                    for url in urls { await model.attachFile(url) }
-                }
-            case .failure: model.notice = "Couldn’t open the selected files."
+        .picksFiles(isPresented: $showingFiles, types: [.data], multiple: true) { urls in
+            importing = true
+            Task {
+                defer { importing = false }
+                for url in urls { await model.attachFile(url) }
             }
         }
         .sheet(isPresented: $showingReader) {
@@ -1904,7 +1914,7 @@ struct ShownPerson: Identifiable, Equatable {
 }
 
 /// Someone's public profile over a chat, fetched if it isn't saved or is more than a day old.
-struct PersonSheet: View {
+public struct PersonSheet: View {
     let matrixID: String
     let people: MessagesPeople
     /// Nil in the chat with this person, where there's nowhere further to go.
@@ -1913,7 +1923,18 @@ struct PersonSheet: View {
     @State private var addingContact: ContactSeed?
     @Environment(\.contactEditor) private var contactEditor
 
-    var body: some View {
+    init(matrixID: String, people: MessagesPeople, onMessage: (() -> Void)?) {
+        self.matrixID = matrixID
+        self.people = people
+        self.onMessage = onMessage
+    }
+
+    /// The same card for someone met anywhere else in the app.
+    public init(username: String, people: MessagesPeople, onMessage: (() -> Void)?) {
+        self.init(matrixID: MessagesPeople.matrixID(of: username), people: people, onMessage: onMessage)
+    }
+
+    public var body: some View {
         let username = MessagesPeople.handle(of: matrixID) ?? MessagesUsername.display(matrixID)
         let phase = people.phase(of: username)
         return ScrollView {
