@@ -939,7 +939,8 @@ struct GroupRolesTests {
         #expect(crew.rooms.sentInvites.contains { $0.who == "jo" && $0.room == crew.room })
         #expect(try crew.member("jo", on: "mckay").customRole?.id == editor.id)
         #expect(crew.rooms.rooms[crew.room]?.levels["jo"] == editor.groupLevel)
-        #expect(crew.isIn("jo", try crew.channel("gear")) && !crew.isIn("jo", try crew.channel("budget")))
+        let gear = try crew.channel("gear"), budget = try crew.channel("budget")
+        #expect(crew.isIn("jo", gear) && !crew.isIn("jo", budget))
     }
 
     @Test func aRoleChangedToInvitePeopleIsNotGivenByAnOlderInvitation() async throws {

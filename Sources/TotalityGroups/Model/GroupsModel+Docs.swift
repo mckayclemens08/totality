@@ -1460,19 +1460,15 @@ extension GroupsModel {
                 left = left.dropFirst(8)
                 for doc in some { changes[doc.room] = .some(docRowChanges[doc.room]) }
                 // Several at once, since each takes the server a moment.
-                let read = await withTaskGroup(of: (Int, Result<GroupDocRoomState, any Error>).self) { tasks in
-                    for (index, doc) in some.enumerated() where doc.docKind?.isCompanion != true {
-                        docChangesRead[doc.room] = docChanges[doc.room]
-                        tasks.addTask { @MainActor in
-                            do { return (index, .success(try await self.readDoc(doc, in: liveGroup, checked: checked))) } catch { return (index, .failure(error)) }
-                        }
+                let reads = some.map { doc -> Task<Result<GroupDocRoomState, any Error>, Never>? in
+                    guard doc.docKind?.isCompanion != true else { return nil }
+                    docChangesRead[doc.room] = docChanges[doc.room]
+                    return Task {
+                        do { return .success(try await readDoc(doc, in: liveGroup, checked: checked)) } catch { return .failure(error) }
                     }
-                    var read: [Int: Result<GroupDocRoomState, any Error>] = [:]
-                    for await (index, result) in tasks { read[index] = result }
-                    return read
                 }
                 for (index, doc) in some.enumerated() {
-                    if let row = try await docRow(doc, read: read[index], own: own, in: liveGroup) { items.append(row) }
+                    if let row = try await docRow(doc, read: await reads[index]?.value, own: own, in: liveGroup) { items.append(row) }
                 }
                 if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items }
             }
