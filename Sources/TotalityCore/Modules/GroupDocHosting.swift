@@ -459,6 +459,18 @@ public struct GroupDocReplay: Equatable, Sendable {
             levels[sender] ?? levels.first(where: { $0.key.lowercased() == sender.lowercased() })?.value
         }
 
+        // Written while this phone was missing some of the doc. They're shown once a copy makes up for that, since only
+        // then is it sure the doc wasn't closed before them.
+        var held: [(comment: GroupDocComment, event: SharedRoomEvent)] = []
+        func showHeldComments() {
+            for (comment, event) in held {
+                comments.append(comment)
+                accepted.insert(comment.id)
+                sanitizedEvents.append(event)
+            }
+            held = []
+        }
+
         for (index, event) in history.events.enumerated() {
             switch event {
             case .roles(let now):
@@ -489,16 +501,15 @@ public struct GroupDocReplay: Equatable, Sendable {
                 }
                 let msgtype = history.messageTypes[eventID]
                 if msgtype == SharedRoomMarker.groupDocComment {
-                    guard !hasUncoveredGap, let comment = GroupDocCommentPost.decode(body) else {
+                    guard let comment = GroupDocCommentPost.decode(body) else {
                         refused += 1
                         continue
                     }
-                    comments.append(GroupDocComment(
+                    held.append((GroupDocComment(
                         id: eventID, targetID: comment.targetID ?? comment.taskID,
                         author: sender, date: date, text: comment.text
-                    ))
-                    accepted.insert(eventID)
-                    sanitizedEvents.append(event)
+                    ), event))
+                    if !hasUncoveredGap { showHeldComments() }
                     continue
                 }
 
@@ -562,6 +573,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                     switch copies.take(envelope.copy) {
                     case .whole:
                         hasUncoveredGap = false
+                        showHeldComments()
                         isCopying = false
                         isComplete = true
                     case .wholeWithGap:
@@ -590,6 +602,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                         switch copies.take(envelope.copy) {
                         case .whole:
                             hasUncoveredGap = false
+                            showHeldComments()
                             isCopying = false
                             isComplete = true
                         case .wholeWithGap:
@@ -628,16 +641,15 @@ public struct GroupDocReplay: Equatable, Sendable {
                     sanitizedEvents.append(event)
 
                 case "comment":
-                    guard !hasUncoveredGap, let comment = GroupDocCommentPost.decode(body) else {
+                    guard let comment = GroupDocCommentPost.decode(body) else {
                         refused += 1
                         continue
                     }
-                    comments.append(GroupDocComment(
+                    held.append((GroupDocComment(
                         id: eventID, targetID: comment.targetID ?? comment.taskID,
                         author: sender, date: date, text: comment.text
-                    ))
-                    accepted.insert(eventID)
-                    sanitizedEvents.append(event)
+                    ), event))
+                    if !hasUncoveredGap { showHeldComments() }
 
                 default:
                     refused += 1
@@ -645,6 +657,7 @@ public struct GroupDocReplay: Equatable, Sendable {
             }
         }
 
+        refused += held.count
         var sanitized = SharedRoomHistory(events: sanitizedEvents, members: history.members, isEncrypted: true)
         sanitized.reachedStart = history.reachedStart
         sanitized.messageTypes = history.messageTypes

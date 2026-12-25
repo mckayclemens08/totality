@@ -46,7 +46,7 @@ struct GroupFolder: Identifiable, Sendable {
         let access = FolderAccess(url)
         let found = try await Task.detached(priority: .userInitiated) { try Self.contents(of: url) }.value
         let files = found.map { file, folder in
-            File(name: file.lastPathComponent, folder: folder) { try await access.copy(file) }
+            File(name: file.lastPathComponent, folder: folder) { try await access.copy(file, inside: folder.dropFirst()) }
         }
         return GroupFolder(name: url.lastPathComponent, files: files)
     }
@@ -84,7 +84,7 @@ private final class FolderAccess: Sendable {
     deinit { if isOpen { url.stopAccessingSecurityScopedResource() } }
 
     /// Waits for a file that's only in iCloud to come down.
-    func copy(_ file: URL) async throws -> URL {
+    func copy(_ file: URL, inside folders: ArraySlice<String>) async throws -> URL {
         try await Task.detached(priority: .userInitiated) { [self] in
             try withExtendedLifetime(self) {
                 let place = try ReaderCopies.place(named: file.lastPathComponent)
@@ -92,9 +92,8 @@ private final class FolderAccess: Sendable {
                 NSFileCoordinator().coordinate(readingItemAt: file, options: .withoutChanges, error: &refused) { found in
                     result = Result {
                         // Read a while after it was listed: a link put in its place since then could lead anywhere.
-                        let home = url.resolvingSymlinksInPath().path
-                        guard found.resolvingSymlinksInPath().path == home + found.path.dropFirst(url.path.count),
-                              found.path.hasPrefix(url.path + "/"),
+                        let expected = (folders + [file.lastPathComponent]).reduce(url.resolvingSymlinksInPath()) { $0.appendingPathComponent($1) }
+                        guard found.resolvingSymlinksInPath().path == expected.path,
                               try found.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { throw ReaderAttachmentError.changed }
                         try FileManager.default.copyItem(at: found, to: place)
                     }
@@ -221,7 +220,9 @@ extension GroupsModel {
             }
             guard isAdding(id, to: group) else { return ReaderCopies.remove(copy) }
             let earlier = unfinished(in: group), said = notice
-            let task = Task { @MainActor [weak self] in await self?.uploadFile(copy, folder: file.folder, in: group) }
+            // As it is now: the rooms it had when this began have been used.
+            let live = self.group(group.room) ?? group
+            let task = Task { @MainActor [weak self] in await self?.uploadFile(copy, folder: file.folder, in: live) }
             docUploadTasks[group.room] = task
             let room = await task.value
             ReaderCopies.remove(copy)

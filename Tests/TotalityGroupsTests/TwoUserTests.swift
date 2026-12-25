@@ -642,7 +642,8 @@ private struct ExportTwoUserMissing: Error {}
         #expect(await owner.handOver(group, to: try #require(group.members.first { $0.username == "ana" })))
         await turn(member, "ana")
         #expect(await member.answerHandover(true, in: try #require(member.group(room))))
-        for (model, name) in [(owner, "mckay"), (member, "ana"), (owner, "mckay")] { await turn(model, name) }
+        // The new owner's phone sees that the old one has joined the next time it looks.
+        for (model, name) in [(owner, "mckay"), (member, "ana"), (owner, "mckay"), (member, "ana")] { await turn(model, name) }
 
         let new = try #require(member.group(room))
         #expect(new.room != room && new.owner == "ana" && new.role(of: "mckay") == .admin)

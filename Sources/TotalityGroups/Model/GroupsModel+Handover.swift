@@ -374,7 +374,13 @@ extension GroupsModel {
     private func endAllowance(of room: String) async -> Bool {
         var isDone = true
         for old in follows[room]?.verified ?? [] where rooms.membership(in: old) == .joined && follows[room]?.ended?.contains(old) != true {
-            if (try? await rooms.endMove(in: old)) == nil { isDone = false } else { follows[room]?.ended = (follows[room]?.ended ?? []).union([old]) }
+            guard (try? await rooms.endMove(in: old)) != nil else {
+                isDone = false
+                continue
+            }
+            // Read first: changing it in place while it's still being read stops the app.
+            let ended = (follows[room]?.ended ?? []).union([old])
+            follows[room]?.ended = ended
         }
         // One that can't be checked yet may have it too, so this isn't over until they've all said whose they are.
         return isDone && follows[room]?.unverified.contains { rooms.membership(in: $0.room) == .joined } != true
