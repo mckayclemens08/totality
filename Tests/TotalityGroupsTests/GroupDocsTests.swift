@@ -347,6 +347,42 @@ struct GroupDocsTests {
         #expect(rooms.rooms[doc]?.levels["sam"] == GroupRole.member.rawValue)
     }
 
+    /// Someone who can't be given access doesn't stop access being taken back from someone else.
+    @Test func aRaiseThatKeepsFailingDoesntHoldUpTakingBack() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        rooms.me = "mckay"
+        let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] == GroupRole.member.rawValue)
+
+        // Restricted to the admin alone, who has been given nothing yet and can't be.
+        let view = GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.admin: .edit, .member: .view]))
+        rooms.post(try view.encoded(), to: doc, as: "mckay")
+        let post = GroupPost.doc(doc, docKind: .reader, restricted: true, order: listed.order, docID: listed.docID)
+        rooms.post(try post.encoded(), to: room, as: "mckay")
+        rooms.rooms[doc]?.levels["ana"] = 0
+        rooms.failLevelFor = ["ana"]
+        owner.uncheckedRaises = [doc: ["sam": GroupRole.member.rawValue]]
+        for _ in 0..<2 {
+            await owner.load()
+            await owner.docLevelsTask?.value
+        }
+        #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
+        #expect(owner.uncheckedRaises.isEmpty)
+    }
+
     /// One still to be checked is looked at on the next load, even when nobody joined or left since.
     @Test func aRaiseIsCheckedThoughTheGroupIsUnchanged() async throws {
         let rooms = FakeRooms()
