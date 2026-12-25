@@ -1803,6 +1803,15 @@ struct RootView: View {
                 guard let social else { throw SocialError.signedOut }
                 try await social.unpublishArticle(id, audience: audience)
             }
+            // Publishing as a group (docs/group-articles-design.md). The Reader and Groups meet only here.
+            content.reader.articleUsername = { await AccountSetup.username?() }
+            if let groupModel, let pages = groupModel.groupPages {
+                content.reader.articleGroups = { [weak groupModel] in try await groupModel?.articleGroups() ?? [] }
+                content.reader.articleGroupOfDoc = { [weak groupModel] room in await groupModel?.articleGroup(ofDoc: room) }
+                content.reader.articleStanding = { id in
+                    try await pages.standing(of: id) ?? ArticleStanding(isUp: false, group: nil)
+                }
+            }
             calendar = content.calendar
             web = content.web
             tasks = content.tasks
@@ -2536,6 +2545,15 @@ struct RootView: View {
         )
         model.settlesRoles = true
         model.movesGroups = true
+        if let config = AccountSetup.config, let token = AccountSetup.searchToken {
+            model.groupPages = RestGroupPages(base: config.url, publishableKey: config.publishableKey, token: token)
+            model.settlesPages = true
+        }
+        model.shownFirstName = { [messages] username in
+            let name = messages.people.shownName(of: username)
+            guard !name.isEmpty, name.lowercased() != username.lowercased() else { return nil }
+            return name.split(separator: " ").first.map(String.init)
+        }
         model.groupMoved = { old, new in
             if homeGroup == old { homeGroup = new }
         }
