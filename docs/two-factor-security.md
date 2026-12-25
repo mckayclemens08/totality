@@ -5,7 +5,7 @@ Nothing here has been deployed or run against the real server yet.
 
 ## How it works
 
-- **On:** the iPhone asks for the recovery key, Supabase makes the authenticator's key, and nothing counts until the first code is right. That same code confirms the recovery key as the way back in. Supabase then ends every session that didn't give a code. The app also removes paired browsers and signs out other Messages sessions.
+- **On:** the iPhone uses the recovery key it holds, already checked against the account's backup, or asks for it. Supabase makes the authenticator's key, and nothing counts until the first code is right. That same code confirms the recovery key as the way back in. Supabase then ends every session that didn't give a code. The app also removes paired browsers and signs out other Messages sessions.
 - **Sign-in:** a password sign-in on the iPhone is held in memory, apart from the app's own session, until its code is right. The website does the same. Neither saves the half sign-in.
 - **Off:** needs a code first.
 - **Moving to another app:** needs the recovery key and a code first. The old app's codes keep working until the server has the recovery key confirmed for the new one. If that's interrupted, both work until it's finished.
@@ -60,6 +60,17 @@ The app never sends the recovery key; it sends signatures. It's typed into a sec
 | Replayed or shared reset challenge | Used up by any answer, right or wrong. |
 | Setup key leaking | It isn't logged, saved or printed. It's hidden in the app switcher and in recordings. A screenshot of the setup screen throws that key away. Copying it stays on this iPhone for two minutes. |
 | Being locked out | It can't be turned on without a recovery key that opens the backup, or before the server passes the check below. |
+
+## With the recovery key kept on the iPhone
+
+Since 2026-12-25 the recovery key is made and kept for the person (`docs/simpler-setup.md`), so most people never
+type it here. The app checks the kept key against the backup before it counts. Two things follow:
+
+- **A forgotten password can be replaced with the recovery key, but that never gets past two-factor.** The reset
+  takes the two-factor key off file, so the recovery key can't stand in for a code until a code confirms it again.
+  Whoever reset the password still needs a code to sign in.
+- **Losing both the password and the authenticator at once locks the account.** The recovery key can replace one of
+  them, not both.
 
 ## What's left
 

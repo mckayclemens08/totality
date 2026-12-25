@@ -39,7 +39,8 @@ These fail review, full stop. There is no "just for now" version of any of them.
    password on 2026-10-30 ("I don't want to send them an external email ... change the sign up/sign in
    to username/password only"). The password goes only to the account server over HTTPS, which keeps a
    hash. The app never stores or logs it. A password must never unlock or derive a content key,
-   because the server receives it. Totality sends no sign-in email.
+   because the server receives it. Totality sends no sign-in email. The recovery key can replace a
+   forgotten password (owner, 2026-12-25); that goes one way, so a password still opens nothing.
 4. **No secrets in the repo.** Not in code, not in tests, not in history, not in a commented-out line.
    Environment and GitHub Secrets only. Assume anything committed is permanent and public.
 5. **Encryption labels must be literally true.** "End-to-end encrypted" in the UI only where the
@@ -121,7 +122,8 @@ interpersonal thing — DMs, communities/channels, call signalling, device keys,
 docs — all E2E. **Public social posts** are Supabase rows, readable so For You can rank them: Social is native,
 not Bluesky or atproto (owner, 2026-11-17: "Native now, maybe later", issue 149). A record's transport is chosen
 by its **visibility**, not by its module. Keys live on devices, backed up in Matrix SSSS under one
-recovery key. Large binaries go to Supabase Storage as ciphertext; Matrix holds the key and the
+recovery key, which the iPhone makes and keeps in its Keychain, with iCloud Keychain when that's on
+(owner, 2026-12-25; `docs/simpler-setup.md`). Large binaries go to Supabase Storage as ciphertext; Matrix holds the key and the
 membership. Mail is the exception, and stands apart from all three (owner, 2026-11-02): mailboxes live
 on the Oracle server as sealed files, and mail between accounts doesn't use Matrix.
 
