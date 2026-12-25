@@ -497,11 +497,10 @@ public struct GroupRoles: Codable, Hashable, Sendable {
                   invited.count < 100, invited.count(where: { $0.by == by }) < Self.requestsEach else { return false }
             invited.append(GroupRoleInvite(username: target, by: by, joinAs: own.joinAs))
         case .memberAdded:
-            guard manages, let target, let joinAs = post.joinAs, adding[target] == nil,
+            guard manages, let target, var joinAs = post.joinAs, adding[target] == nil,
                   invited.contains(where: { $0.username == target }), Self.level(target, in: levels) < senderLevel else { return false }
             // Never a role that can invite in turn, and never one from an earlier time in the group. It's theirs only
             // once the server has taken the invitation, which an admin's phone then says with `roleAssigned`.
-            var joinAs = joinAs
             if case .role(let id) = joinAs, role(id)?.people != .neither { joinAs = .guest }
             adding[target] = GroupRoleAdding(joinAs: joinAs, isInvitation: true, before: post.before)
             assigned[target] = nil

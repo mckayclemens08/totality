@@ -53,7 +53,7 @@ struct GroupHandoverBanner: View {
             }
             .disabled(model.isWorking)
         case .takingBack(let heir):
-            StateBanner("Giving \(name(heir)) back their earlier access", systemImage: icon, detail: "Keep Totality open", isProblem: false)
+            StateBanner("Giving \(name(heir)) back their earlier access", systemImage: icon, detail: "Keep Totality open")
         case .failed(let place, let moved, let total):
             StateBanner("Couldn’t move \(place)", systemImage: "exclamationmark.triangle",
                         detail: "\(moved) of \(total) chats moved. Everyone can still use the group.", isProblem: true) {
