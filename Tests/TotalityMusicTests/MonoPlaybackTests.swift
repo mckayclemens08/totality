@@ -16,7 +16,7 @@ import Testing
     @Test func aMonoSongPlaysBeforeAndAfterAStereoOne() throws {
         let stereo = try silence(channels: 2), mono = try silence(channels: 1)
         defer { for url in [stereo, mono] { try? FileManager.default.removeItem(at: url) } }
-        func track(_ title: String) -> MusicTrack { MusicTrack(title: title, source: .upload, sourceID: title) }
+        func track(_ title: String) -> TotalityMusic.MusicTrack { TotalityMusic.MusicTrack(title: title, source: .upload, sourceID: title) }
 
         let first = MusicAudioPlayer()
         first.playLocalFile(url: stereo, track: track("Stereo"), artwork: nil)
@@ -39,7 +39,7 @@ import Testing
         try Data("not audio".utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let player = MusicAudioPlayer()
-        player.playLocalFile(url: url, track: MusicTrack(title: "Harbor lights", source: .upload, sourceID: "x"), artwork: nil)
+        player.playLocalFile(url: url, track: TotalityMusic.MusicTrack(title: "Harbor lights", source: .upload, sourceID: "x"), artwork: nil)
         #expect(player.errorMessage == "Couldn't play Harbor lights.")
         #expect(!player.canResume)
         player.togglePause()
@@ -47,7 +47,7 @@ import Testing
     }
 
     @Test func aFileWithNoArtistNamesItsSourceOnce() {
-        #expect(MusicTrack(title: "A", source: .upload, sourceID: "a").subtitleAndSource == MusicSourceKind.upload.displayName)
-        #expect(MusicTrack(title: "A", artist: "Ada", source: .upload, sourceID: "a").subtitleAndSource == "Ada · \(MusicSourceKind.upload.displayName)")
+        #expect(TotalityMusic.MusicTrack(title: "A", source: .upload, sourceID: "a").subtitleAndSource == MusicSourceKind.upload.displayName)
+        #expect(TotalityMusic.MusicTrack(title: "A", artist: "Ada", source: .upload, sourceID: "a").subtitleAndSource == "Ada · \(MusicSourceKind.upload.displayName)")
     }
 }

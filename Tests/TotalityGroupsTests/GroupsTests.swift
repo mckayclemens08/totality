@@ -48,6 +48,7 @@ final class FakeRooms: GroupRooms {
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
+    var afterSetLevel: ((String) -> Void)?
     var failRotate: Set<String> = []
     var rotatedRooms: [String] = []
     var beforeFreshMembers: (@MainActor (String) async -> Void)?
@@ -318,6 +319,7 @@ final class FakeRooms: GroupRooms {
             r.powerSettingsHistory.append(next)
         }
         rooms[room] = r
+        afterSetLevel?(room)
     }
 
     func remove(_ username: String, from room: String) async throws {
