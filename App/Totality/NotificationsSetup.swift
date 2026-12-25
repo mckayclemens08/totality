@@ -17,8 +17,8 @@ import UIKit
 /// import every module, so the modules never import each other.
 @MainActor
 enum NotificationsSetup {
-    /// Once content opens: Messages joins, the hub collects on the refresh beat, and iOS is asked
-    /// for permission the first time.
+    /// Once content opens: Messages joins and the hub collects on the refresh beat. iOS asks for permission
+    /// later, with the first group, chat or reminder, and not at launch (owner, 2026-12-25).
     static func connect(messages: MessagesModel) {
         let hub = NotificationHub.shared
         hub.isInFront = { UIApplication.shared.applicationState == .active }
@@ -29,7 +29,6 @@ enum NotificationsSetup {
         // turning them off stops the pushes instead.
         hub.preferencesChanged["matrix.pusher"] = { Task { await syncMessagesPusher() } }
         if let owner = SignedInAccount.shared.id { RemindMe.shared.open(owner: owner) }
-        Task { await hub.askPermission() }
     }
 
     /// Register after the account's mailbox has been installed, so a cold tap reaches that model.

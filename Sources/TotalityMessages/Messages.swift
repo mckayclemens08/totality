@@ -632,7 +632,7 @@ public enum MessageKeys: Equatable, Sendable {
         switch self {
         case .checking: nil
         case .backedUp: "Your message history is backed up with your recovery key, and this device is verified."
-        case .needsRecoveryKey: "Set up your recovery key to back up your message history and verify this device. Messages works without it, but a new phone won't get your history."
+        case .needsRecoveryKey: "Messages works without your recovery key, but a new phone won't get your history until it's on this one."
         case .canRestore: "Your message history is backed up. Enter your recovery key to restore it on this device."
         case .doesntOpen: "Backup is paused. New messages aren’t being saved for a new phone."
         case .failed(let reason): reason

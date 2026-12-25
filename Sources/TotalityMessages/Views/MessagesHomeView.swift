@@ -251,7 +251,7 @@ public struct MessagesHomeView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         if model.keys == .needsRecoveryKey, let onOpenAccount {
                             // A raised pill, so it reads as something to tap rather than a heading.
-                            HeaderPill("Set up your recovery key", systemImage: "key", action: onOpenAccount)
+                            HeaderPill("Recovery key", systemImage: "key", action: onOpenAccount)
                         } else if model.keys == .canRestore, let onOpenAccount {
                             HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }

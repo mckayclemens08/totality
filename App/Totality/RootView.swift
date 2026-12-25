@@ -187,6 +187,10 @@ struct RootView: View {
     @State private var account: AccountModel?
     @State private var activity = AccountActivity()
     @State private var showingAccount = false
+    /// Account opens on its recovery key page, from Home's reminder.
+    @State private var showingRecoveryKey = false
+    /// The recovery key page, over Home, on a phone that iCloud Keychain hasn't brought the key to.
+    @State private var askingForKey = false
     @State private var showingActivity = false
     @State private var activityTarget: NotificationTarget?
     @State private var moduleAfterAccount: ModuleID?
@@ -250,7 +254,7 @@ struct RootView: View {
     private var launchAndSignIn: some View {
         ZStack {
             if account?.showsSignInPage == true {
-                if let account { SignInPage(model: account).transition(.opacity) }
+                if let account { SignInPage(model: account, hasInvite: launchInviteURL != nil).transition(.opacity) }
             } else {
                 screens
             }
@@ -283,6 +287,8 @@ struct RootView: View {
             // Beside the launch, so a slow connection doesn't hold Home up.
             Task { await account?.checkSession() }
             await launch()
+            // Beside the refresh, which mostly doesn't need it.
+            Task { await settleAccount() }
             await refreshAhead()
             await account?.sync?.syncNow()
         }
@@ -303,6 +309,7 @@ struct RootView: View {
         .onChange(of: account?.showsSignInPage) {
             guard account?.showsSignInPage == true else { return }
             showingAccount = false
+            askingForKey = false
             showingSearch = false
             quickAddingTask = false
             showingOutbox = false
@@ -613,9 +620,11 @@ struct RootView: View {
         }
         .onChange(of: showingAccount) {
             if !showingAccount {
+                showingRecoveryKey = false
                 Task {
                     await followAccount()
                     if needsHomeAgain { await warmUp() }
+                    askingForKey = false
                     await messages.checkAccount()
                     // The recovery key may have just been set up or entered.
                     await messages.settleKeys()
@@ -636,6 +645,7 @@ struct RootView: View {
                     await account?.restoreIfNeeded()
                     // Home is never left empty: content that couldn't open before opens now.
                     if needsHomeAgain { await warmUp() }
+                    Task { await settleAccount() }
                     await takeSharedLinks()
                     await refreshAhead()
                     // Due Ask reviews and passed follow-up deadlines show up as cards.
@@ -810,9 +820,21 @@ struct RootView: View {
         if turn == launchTurn { endLaunch() }
     }
 
-    /// After signing in on the sign-in page: the launch screen while the account's space opens, then
-    /// Home. A new account, or a device whose key isn't this account's yet, still needs the recovery key
-    /// step, which lives on the Account page, so that opens over Home, as it did when signing in there.
+    /// Finishes whatever a slow connection left undone: the recovery key, and signing out everywhere else after a
+    /// password reset. Nothing here asks for anything.
+    private func settleAccount() async {
+        guard isSignedIn, let account else { return }
+        await account.finishPasswordReset()
+        guard let backup = account.backup else { return }
+        let before = backup.phase
+        await backup.settle()
+        guard backup.phase != before, case .ready = backup.phase else { return }
+        await messages.settleKeys()
+    }
+
+    /// After signing in on the sign-in page: the launch screen while the account's space opens, then Home. The
+    /// recovery key is made or found by itself, so only two cases ask: a phone iCloud Keychain hasn't brought the
+    /// key to, and one that already holds content that may be someone else's, which Account settles.
     private func openAfterSignIn() async {
         // The device is claimed for the account before it's settled, never the other way round.
         await launch(after: { await account?.waitForSignIn() })
@@ -821,14 +843,27 @@ struct RootView: View {
         if let backup = account?.backup {
             await backup.load()
             switch backup.phase {
-            case .notSetUp, .needsKey, .confirmingOwnership, .otherAccount:
+            case .needsKey:
+                if isSignedIn { askingForKey = true }
+            case .confirmingOwnership, .otherAccount:
                 if isSignedIn { showingAccount = true }
             default:
                 break
             }
         }
+        await account?.finishPasswordReset()
         await refreshAhead()
         await account?.sync?.syncNow()
+    }
+
+    /// The page went, with a key or without one.
+    private func finishAskingForKey() {
+        askingForKey = false
+        Task {
+            await messages.settleKeys()
+            await refreshAhead()
+            await account?.sync?.syncNow()
+        }
     }
 
     /// Launch and Home timings for Instruments (Points of Interest), to compare on a phone before and after.
@@ -993,7 +1028,7 @@ struct RootView: View {
         return AccountActivity.Context(
             username: username,
             reading: scenePhase == .active && !launching && open == .reader && reader != nil
-                && !showingAccount && linkedProfile == nil && shareRequest == nil && askTarget == nil,
+                && !showingAccount && !askingForKey && linkedProfile == nil && shareRequest == nil && askTarget == nil,
             listening: music?.isListening == true
         )
     }
@@ -1071,6 +1106,25 @@ struct RootView: View {
     }
     #endif
 
+    private var isBringingOver: Bool { account.map { AccountHomeNotices.isBringingOver($0) } ?? false }
+
+    /// Invitations first, then what Account has to say.
+    private var homeNotices: AnyView? {
+        let inviting = groups.flatMap { GroupInviteCards.shows($0) ? $0 : nil }
+        let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
+        let telling = isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
+        guard inviting != nil || telling != nil else { return nil }
+        return AnyView(VStack(spacing: Space.s3) {
+            if let inviting { GroupInviteCards(model: inviting) }
+            if let telling {
+                AccountHomeNotices(model: telling, hasSomethingToLose: hasThings) {
+                    showingRecoveryKey = true
+                    showingAccount = true
+                }
+            }
+        })
+    }
+
     private var home: some View {
         HomeView(
             glances: glances, bigTile: bigTile, lineLink: lineLink,
@@ -1104,6 +1158,8 @@ struct RootView: View {
             groupScreen: groups.flatMap { model in
                 homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
             },
+            notices: homeNotices,
+            greeting: isBringingOver ? "Welcome back" : nil,
             onRefresh: {
                 if let groups, let homeGroup {
                     await groups.refreshOpenGroup(homeGroup)
@@ -1133,6 +1189,13 @@ struct RootView: View {
             showingActivity = true
         }
         .placesOfferedAdd(above: Metric.tabBar)
+        #if os(iOS)
+        // The first chat is when alerts start to matter. iOS asks only once.
+        .onChange(of: messages.chats.isEmpty, initial: true) { _, none in
+            guard !none, isSignedIn else { return }
+            Task { await NotificationHub.shared.askPermission() }
+        }
+        #endif
         .onChange(of: messages.chats.map(\.lastActivity)) {
             groups?.privateMessageRevision = UUID()
         }
@@ -1356,6 +1419,7 @@ struct RootView: View {
             .alert(reminderProblem ?? "", isPresented: gate(Binding(get: { reminderProblem != nil }, set: { if !$0 { reminderProblem = nil } }))) {
                 Button("OK", role: .cancel) {}
             }
+            .modifier(KeyRequest(isPresented: gate($askingForKey), backup: account?.backup, onDone: finishAskingForKey))
             .sheet(isPresented: gate($showingAccount), onDismiss: {
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
@@ -1365,7 +1429,7 @@ struct RootView: View {
                     AccountView(model: account, activity: activity, onOpenActivity: { module in
                         moduleAfterAccount = module
                         showingAccount = false
-                    }) { showingAccount = false }
+                    }, opensRecoveryKey: showingRecoveryKey) { showingAccount = false }
                     .environment(\.openURL, socialLinkAction)
                 } else {
                     ModuleMessage(
@@ -2161,7 +2225,7 @@ struct RootView: View {
     }
 
     private func refreshVisibleHomeFeeds() async {
-        guard scenePhase == .active, open == nil, !launching, !showingAccount, !showingSearch,
+        guard scenePhase == .active, open == nil, !launching, !showingAccount, !askingForKey, !showingSearch,
               !quickAddingTask, newTaskRequest == nil, linkedProfile == nil, profileEditor == nil, askTarget == nil,
               contentSession != nil else { return }
         #if os(iOS)
@@ -2442,6 +2506,7 @@ struct RootView: View {
         homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
         accountDefaults = ContentSetup.defaults()
         guard now != nil else { return }
+        await startNewHome()
         #if os(iOS)
         if let owner = SignedInAccount.shared.id {
             NotificationHub.shared.activate(owner: owner)
@@ -2451,6 +2516,16 @@ struct RootView: View {
         await account?.backup?.settleDevice()
         if reader == nil { prepareContent(tellOwner: false) }
         if loadContent { await openContentForHome(loadPhotos: loadPhotos) }
+    }
+
+    /// An account made just now starts with a few small tiles. One that already exists keeps the Home it has.
+    private func startNewHome() async {
+        guard let account, account.isNewAccount else { return }
+        account.startedNewAccount()
+        guard accountDefaults.data(forKey: "home.layout") == nil, homeChoices.removed.isEmpty else { return }
+        let layout = HomeLayout.forNewAccount(modules: ModuleEntry.onHome.map(\.id))
+        accountDefaults.set(layout.saved, forKey: "home.layout")
+        await homeChoices.remove(layout.hidden)
     }
 
     private func clearGroupSearch(for previous: String) {
@@ -2695,7 +2770,9 @@ struct RootView: View {
             if let vault = mailWiring.vault, vault.account == owner { areas.append(vault) }
             let bound = try await remote.forCurrentAccount()
             let engine = SyncEngine(areas: areas, remote: bound, state: FileSyncState(file: try ContentSetup.syncStateFile()))
-            let report = try await engine.sync(allowLargeRemoval: allowLargeRemoval)
+            let report = try await engine.sync(allowLargeRemoval: allowLargeRemoval) { [weak sync] share in
+                await sync?.made(progress: share)
+            }
             // Older files move from Supabase Storage to the sealed store a few at a time (issue 54). It
             // stops safely wherever it fails, so it never fails the sync.
             if let movable = bound as? any MovesBodies { _ = try? await movable.moveBodies() }
@@ -3640,3 +3717,22 @@ private struct PeopleCallsKey: Equatable {
     let canCall: Bool
 }
 #endif
+
+/// The recovery key page over Home, full screen as it was drawn.
+private struct KeyRequest: ViewModifier {
+    @Binding var isPresented: Bool
+    let backup: BackupModel?
+    let onDone: () -> Void
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.fullScreenCover(isPresented: $isPresented) { page }
+        #else
+        content.sheet(isPresented: $isPresented) { page }
+        #endif
+    }
+
+    @ViewBuilder private var page: some View {
+        if let backup { NeedsKeyPage(model: backup, onDone: onDone) }
+    }
+}

@@ -166,8 +166,8 @@ public final class PhotosModel {
 
     /// Signed in, but this device hasn't joined the recovery key, so nothing sealed here could be got back.
     public static let needsRecoveryKey = (
-        title: "Set up your recovery key first",
-        detail: "Photos are encrypted on this device before they upload, and your recovery key is what gets them back on a new one. Set it up in your account, then come back."
+        title: "Photos needs your recovery key",
+        detail: "Your photos are encrypted, and your recovery key opens them on this device."
     )
 
     /// This device's key belongs to someone else, so their photos stay theirs.

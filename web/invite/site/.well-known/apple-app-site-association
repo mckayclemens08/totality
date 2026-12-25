@@ -12,5 +12,8 @@
         ]
       }
     ]
+  },
+  "webcredentials": {
+    "apps": ["27QNV2A3Z7.app.totality.ios"]
   }
 }

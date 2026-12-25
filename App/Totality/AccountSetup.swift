@@ -60,7 +60,10 @@ enum AccountSetup {
                   let key = try? await content.rootKey() else { return nil }
             return key.matrixRecoverySecret()
         }
-        let backup = BackupModel(service: service, content: content)
+        let backup = BackupModel(
+            service: service, content: content,
+            saved: SavedRecoveryKeys(store: KeychainKeyStore(syncedService: "app.totality.recovery-key"))
+        )
         let model = AccountModel(service: service, backup: backup, sync: SyncModel(), syncRemote: service.syncRemote)
         // A browser is only ever given a key the recovery key can also restore.
         model.pairing = PairBrowserModel(

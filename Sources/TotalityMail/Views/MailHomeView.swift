@@ -159,8 +159,9 @@ public struct MailHomeView: View {
         switch model.phase {
         case .noKey:
             MailStateView(
-                systemImage: "lock.slash", title: "Your key isn't on this device",
-                detail: "Mail is sealed with a key made from your content key, so it can't open here yet. Add your recovery key in Account, then come back."
+                systemImage: "lock.slash", title: "Mail needs your recovery key",
+                detail: "Your mail is sealed, and your recovery key opens it on this device.",
+                action: accountAction
             )
             .safeAreaInset(edge: .top, spacing: 0) { MailSampleNote(model: model) }
         case .failed:
@@ -180,8 +181,8 @@ public struct MailHomeView: View {
             )
         case .waitingForBackup:
             MailStateView(
-                systemImage: "key", title: "Mail starts once your recovery key is set up",
-                detail: "Your address can only ever have one key, so Totality waits until this device's key is backed up before giving it out. Set up your recovery key in Account, and mail starts arriving here.",
+                systemImage: "key", title: "Mail starts once your recovery key is backed up",
+                detail: "Your address can only ever have one key, so Totality waits until it's safe before giving the address out.",
                 action: accountAction,
                 address: model.mailbox.address
             )

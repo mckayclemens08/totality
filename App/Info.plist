@@ -50,6 +50,8 @@
 	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Totality asks for Face ID before it shows your recovery key or replaces your password with it.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Takes a photo or short video to send in Messages, scans food barcodes in Health, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
 	<key>NSContactsUsageDescription</key>
