@@ -454,7 +454,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                       SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) else { continue }
                 if info.membership == .joined {
                     sharedRooms.insert(info.id)
-                    if SharedRoomMarker.hasNoMessages(name: info.rawName, topic: info.topic) { withoutMessages.insert(info.id) }
+                    // By topic alone: anyone can name a chat "Totality group", and its alerts must stay.
+                    if SharedRoomMarker.hasNoMessages(name: nil, topic: info.topic) { withoutMessages.insert(info.id) }
                     people[info.id] = RoomPeople(joined: info.joinedMembersCount, invited: info.invitedMembersCount,
                                                  levels: info.powerLevels?.userPowerLevels() ?? [:])
                 } else if info.membership == .invited {
@@ -613,9 +614,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
-    /// How many of the unread messages are only hidden notes, or posts that keep a group in step. The server counts
-    /// them like any message, and a chat with nothing new to read shouldn't have a number on it.
-    func quietUnread(in room: Room, unread: Int, latest: Date?) async -> Int {
+    /// How many of the unread messages are only hidden notes. The server counts "Opened" like any message, and
+    /// a chat with nothing new to read shouldn't have a number on it.
+    private func quietUnread(in room: Room, unread: Int, latest: Date?) async -> Int {
         guard unread > 0 else { return 0 }
         let id = room.id()
         if let known = lock.withLock({ quietCounts[id] }), known.unread == unread, known.latest == latest { return known.quiet }
@@ -631,8 +632,6 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let notes: [Bool] = items.compactMap { item in
             guard let event = item.asEvent(), !event.isOwn, case .msgLike(let like) = event.content else { return nil }
             guard case .message(let message) = like.kind else { return false }
-            if case .other(let type, let body) = message.msgType,
-               ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) { return true }
             return message.msgType.quietNote != nil
         }
         let quiet = QuietNote.quietUnread(notes, unread: unread)
