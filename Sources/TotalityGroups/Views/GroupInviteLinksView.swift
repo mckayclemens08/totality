@@ -59,6 +59,9 @@ struct GroupInviteLinksView: View {
         .onAppear {
             model.loadInviteLinks(for: group)
         }
+        // Again when someone's added, which is when a link has been used.
+        .task(id: model.group(group.room)?.members.count) { await model.refreshInviteLinks(for: group) }
+        .refreshable { await model.refreshInviteLinks(for: group) }
         .sheet(isPresented: $creating) {
             NewInviteLinkSheet(
                 model: model,
@@ -85,7 +88,7 @@ struct GroupInviteLinksView: View {
 
     @ViewBuilder
     private func linkRow(_ link: StoredCreatedInviteLink, theme: Theme) -> some View {
-        let originalString = model.originalInviteURL(for: link.id)
+        let originalString = link.hasEnded == true ? nil : model.originalInviteURL(for: link.id)
         let originalURL = originalString.flatMap(URL.init(string:))
 
         VStack(alignment: .leading, spacing: Space.s3) {
@@ -94,7 +97,7 @@ struct GroupInviteLinksView: View {
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: 0)
-                Text("\(link.usesCount) of \(link.maxUses) used")
+                Text(link.hasEnded == true ? "No longer works" : "\(link.usesCount) of \(link.maxUses) used")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
@@ -122,7 +125,7 @@ struct GroupInviteLinksView: View {
                 }
             }
 
-            if originalURL == nil {
+            if originalURL == nil, link.hasEnded != true {
                 Text("Only on the phone that made this link")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)

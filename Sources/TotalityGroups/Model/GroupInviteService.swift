@@ -651,7 +651,9 @@ public struct StoredCreatedInviteLink: Codable, Sendable, Equatable, Identifiabl
     public let groupRoomId: String
     public let role: String
     public let maxUses: Int
-    public let usesCount: Int
+    public var usesCount: Int
+    /// The server no longer takes it: every use is taken, or another admin revoked it.
+    public var hasEnded: Bool?
     public let authorityGeneration: Int64
     public let expiresAt: Date
     public let createdAt: Date
@@ -685,6 +687,21 @@ public struct StoredCreatedInviteLink: Codable, Sendable, Equatable, Identifiabl
     public var isActive: Bool {
         revokedAt == nil && expiresAt > Date()
     }
+}
+
+/// Someone this phone invited because they asked with a link. Links make Members, but the invitation itself gives
+/// nothing, so this phone raises them once they join. The server only lists requests while their link still works, and
+/// an invitation can be accepted after that, so the phone remembers it.
+public struct LinkInvitee: Codable, Sendable, Hashable {
+    public let requestId: String
+    public let room: String
+    /// Lowercased.
+    public let handle: String
+    public let mxid: String
+    public let inviteEventId: String?
+    public let invitedAt: Date
+    /// They've been made a Member once. A role given since is on purpose.
+    public var isMember = false
 }
 
 /// Applicant-side staged or sent join request persisted before sending `redeem` so retries reuse `requestId`.
@@ -749,6 +766,7 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
 public final class GroupInviteKeychainStore: Sendable {
     private static let linksKeyPrefix = "invite-links-v1"
     private static let requestsKeyPrefix = "join-requests-v1"
+    private static let inviteesKeyPrefix = "link-invitees-v1"
 
     private let store: any KeyStore
 
@@ -822,6 +840,21 @@ public final class GroupInviteKeychainStore: Sendable {
         let scoped = scopedStore(for: account)
         try? scoped.delete(Self.linksKeyPrefix)
         try? scoped.delete(Self.requestsKeyPrefix)
+        try? scoped.delete(Self.inviteesKeyPrefix)
+    }
+
+    public func linkInvitees(account: UUID) -> [LinkInvitee] {
+        guard let data = try? scopedStore(for: account).load(Self.inviteesKeyPrefix) else { return [] }
+        return (try? JSONDecoder().decode([LinkInvitee].self, from: data)) ?? []
+    }
+
+    public func saveLinkInvitees(_ invitees: [LinkInvitee], account: UUID) {
+        let scoped = scopedStore(for: account)
+        guard !invitees.isEmpty, let data = try? JSONEncoder().encode(invitees) else {
+            try? scoped.delete(Self.inviteesKeyPrefix)
+            return
+        }
+        try? scoped.save(data, as: Self.inviteesKeyPrefix)
     }
 
     private func loadLinks(account: UUID) -> [StoredCreatedInviteLink] {

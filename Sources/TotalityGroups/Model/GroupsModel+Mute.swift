@@ -20,6 +20,7 @@ extension GroupsModel {
             inviteKeychain?.clearAll(account: account)
             activeInviteLinks = [:]
             pendingJoinRequests = []
+            linkInvitees = []
             verifiedLinkInvites = [:]
             incomingInviteURL = nil
         }

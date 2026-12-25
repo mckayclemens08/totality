@@ -28,6 +28,8 @@ public final class GroupsModel {
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
     public internal(set) var processingInviteLinks = false
+    /// People this phone invited by link who aren't Members yet.
+    public internal(set) var linkInvitees: [LinkInvitee] = []
     public private(set) var joining: SharedRoomInvite?
     private(set) var failedDecline: SharedRoomInvite?
     public private(set) var failedJoins: Set<SharedRoomInvite> = []
@@ -401,6 +403,7 @@ public final class GroupsModel {
         self.inviteSigner = inviteSigner
         self.inviteAccountID = accountID
         self.inviteKeychain = inviteKeyStore.map { GroupInviteKeychainStore(store: $0) }
+        if let accountID, let inviteKeychain { linkInvitees = inviteKeychain.linkInvitees(account: accountID) }
         let key = accountID.map { "groups.home.\($0.uuidString)" }
         homeKey = key
         if let key {
@@ -1434,7 +1437,9 @@ public final class GroupsModel {
     /// since someone joining can't read posts from before they were invited.
     @discardableResult
     public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
-        await syncEditorViews(after: await add(typed, as: role, to: shown), in: shown)
+        let added = await add(typed, as: role, to: shown)
+        if added { forgetLinkInvitee(typed, in: shown.room) }
+        return await syncEditorViews(after: added, in: shown)
     }
 
     private func add(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
@@ -1697,6 +1702,7 @@ public final class GroupsModel {
         // Ending a custom role goes through `settle`, where docs and the editors' views wait for the owner's phone.
         let waits = !keepingCustomRole && !role.manages && ownRole(in: now) != .owner && now.roles.assigned[shown.username.lowercased()] != nil
         let changed = await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole)
+        if changed { forgetLinkInvitee(shown.username, in: shownGroup.room) }
         return waits ? changed : await syncEditorViews(after: changed, in: shownGroup)
     }
 
@@ -1901,6 +1907,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         let handle = member.username.lowercased()
+        forgetLinkInvitee(handle, in: group.room)
         var stillIn = (unchecked(in: group) + uncheckedRetired(in: group)).map(\.name)
             + uncheckedDocsForRemoval(in: group).map { $0.pool ? "doc pool" : "doc" }
         if group.hasUnreadable { stillIn.append("channels this phone can't read yet") }
