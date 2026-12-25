@@ -182,6 +182,24 @@ struct GroupFolderTests {
         #expect(try await rows(owner, room).count == 5)
     }
 
+    /// Leaving Totality closes the message store, which can stop a file that has its row but isn't in it yet.
+    @Test func aFileStoppedPartwayIsFinishedWithoutBeingAsked() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        var posts = 0
+        rooms.failDocPost = { _ in
+            posts += 1
+            return posts == 1
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(owner.pendingIncompleteDocs.isEmpty)
+        #expect(owner.notice == nil)
+        let rows = try await rows(owner, room)
+        #expect(rows.count == 5)
+        #expect(rows.allSatisfy { $0.problem == nil && $0.preview.title.hasSuffix(".pdf") })
+    }
+
     /// The chat server refuses anything over about 24 MB.
     @Test func aBigFileGoesUpInPiecesAndComesBackWhole() async throws {
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")

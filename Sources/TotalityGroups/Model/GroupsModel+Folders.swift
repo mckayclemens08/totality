@@ -218,7 +218,14 @@ extension GroupsModel {
         while !isInFront, !closed, isBusy(), ContinuousClock.now < end { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
-    public func cameBack() { isInFront = true }
+    public func cameBack() {
+        isInFront = true
+        // A doc that was being read when Totality was left says it couldn't be, though nothing is wrong with it.
+        for (room, state) in docsLoadState {
+            guard case .ready(let rows) = state, rows.contains(where: { $0.problem != nil }), let group = group(room) else { continue }
+            Task { await loadDocs(in: group) }
+        }
+    }
 
     func waitToBeInFront() async {
         while !isInFront, !closed, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
@@ -282,7 +289,10 @@ extension GroupsModel {
             }
             guard isAdding(id, to: group) else { return }
             // One that reached the group but isn't finished has a row of its own, with Try again.
-            let isListed = room != nil || !unfinished(in: group).subtracting(earlier).isEmpty
+            let partway = room == nil ? unfinished(in: group).subtracting(earlier) : []
+            let isListed = room != nil || !partway.isEmpty
+            if !partway.isEmpty, await finish(partway, id, in: group) { notice = said }
+            guard isAdding(id, to: group) else { return }
             let why = problem ?? notice ?? "\(file.name) couldn’t be added."
             if !isListed {
                 notice = said
@@ -323,6 +333,23 @@ extension GroupsModel {
         folderUploads[group.room]?.refused = []
         folderUploads[group.room]?.problem = now.refusal ?? "Some files couldn’t be added."
         return true
+    }
+
+    /// Being left or losing the connection can stop a file once it has its row. It's all on the server by then, so the
+    /// rest is a few short steps. False leaves the row with its Try again.
+    private func finish(_ docs: Set<String>, _ id: UUID, in group: Group) async -> Bool {
+        for attempt in 0..<Self.triesPerFile {
+            try? await Task.sleep(for: folderPause * (1 << attempt))
+            await waitToBeInFront()
+            for room in docs where pendingIncompleteDocs[room] != nil {
+                guard isAdding(id, to: group), let live = self.group(group.room),
+                      let doc = live.docs.first(where: { $0.room == room }) else { continue }
+                await retryIncompleteDoc(doc, in: live)
+            }
+            if docs.isDisjoint(with: unfinished(in: group)) { return true }
+            guard isAdding(id, to: group) else { return false }
+        }
+        return false
     }
 
     /// Docs that reached this group without all that's in them.

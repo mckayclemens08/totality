@@ -4,6 +4,9 @@ import Foundation
 import TotalityCore
 import TotalityMessages
 import TotalityGroups
+#if os(iOS)
+import UIKit
+#endif
 
 /// Messages over Totality's Matrix server, through matrix-rust-sdk. Nothing here logs, and the Matrix
 /// access token only ever sits in the Keychain and inside the SDK. It lives in the app rather than the
@@ -428,6 +431,23 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             await sync.start()
         }
         return lock.withLock { !needsResume }
+    }
+
+    /// Waits for a closed store, so what was partway through when Totality was left carries on after it.
+    /// The turns are counted and not timed: none pass while iOS has the app suspended.
+    func waitUntilOpen() async throws {
+        for _ in 0..<100 {
+            guard lock.withLock({ needsResume }) else { return }
+            try Task.checkCancellation()
+            #if os(iOS)
+            let isInFront = await MainActor.run { UIApplication.shared.applicationState == .active }
+            #else
+            let isInFront = true
+            #endif
+            if isInFront, await startSync() { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        throw SharedRoomError.unavailable("Messages is still opening. Try again.")
     }
 
     func wakeSync() async {
