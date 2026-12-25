@@ -539,7 +539,10 @@ public struct GroupDocReplay: Equatable, Sendable {
 
                 case "doc", "list":
                     let payloadID = envelope.docID ?? envelope.list?.id
-                    guard senderLevel >= 75, !hasUncoveredGap, let payloadID else {
+                    // A doc's room is set up before anyone else is in it, so all a person can't open from before the doc's
+                    // own first post is that. From there on they have the whole doc.
+                    let isStart = history.reachedStart && !isComplete
+                    guard senderLevel >= 75, !hasUncoveredGap || isStart, let payloadID else {
                         refused += 1
                         continue
                     }
@@ -547,6 +550,12 @@ public struct GroupDocReplay: Equatable, Sendable {
                         guard payloadID == existing else { refused += 1; continue }
                     } else {
                         docID = payloadID
+                    }
+                    if hasUncoveredGap {
+                        hasUncoveredGap = false
+                        hasUnreadable = false
+                        sanitizedEvents.removeAll { if case .unreadable = $0 { true } else { false } }
+                        showHeldComments()
                     }
                     isComplete = true
                     accepted.insert(eventID)
