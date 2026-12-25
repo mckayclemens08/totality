@@ -1534,6 +1534,7 @@ extension GroupsModel {
 
     /// Starts an asynchronous file upload so the UI can show progress and cancel immediately.
     public func startFileUpload(_ sourceURL: URL, caption: String? = nil, in shown: Group) {
+        guard !isAddingFolder(to: shown) else { return }
         // Try again is for the newest one, whatever came from the Reader before it.
         readerUploads[shown.room] = nil
         docUploadTasks[shown.room]?.cancel()
@@ -1545,6 +1546,7 @@ extension GroupsModel {
 
     /// Adds something from the Reader: a plain copy is made for the upload to seal, then removed.
     public func startReaderUpload(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) {
+        guard !isAddingFolder(to: shown) else { return }
         docUploadTasks[shown.room]?.cancel()
         let id = UUID()
         readerAdds[shown.room] = ReaderAdd(id: id, item: item.id, isDone: false)
@@ -1559,6 +1561,7 @@ extension GroupsModel {
 
     /// The same, waiting for it. The new doc's room, or nil when it didn't get there.
     public func addFromReader(_ item: ReaderAttachment, source: any ReaderAttachmentSource, in shown: Group) async -> String? {
+        guard !isAddingFolder(to: shown) else { return nil }
         startReaderUpload(item, source: source, in: shown)
         return await docUploadTasks[shown.room]?.value
     }
@@ -1595,7 +1598,7 @@ extension GroupsModel {
     /// Encrypts `sourceURL` on-device with a fresh per-file key, uploads only ciphertext, then claims a pool room
     /// and creates the Reader doc referencing it. Cancellation claims no pool room; failure keeps the local original.
     @discardableResult
-    public func uploadFile(_ sourceURL: URL, caption: String? = nil, in shown: Group) async -> String? {
+    public func uploadFile(_ sourceURL: URL, caption: String? = nil, folder: [String] = [], in shown: Group) async -> String? {
         guard !closed else { return nil }
         guard canCreateDocs(in: shown) else {
             notice = "Only admins and the owner can upload files."
@@ -1648,7 +1651,7 @@ extension GroupsModel {
 
             try Task.checkCancellation()
 
-            let attachment = draft.attachment(location: location)
+            let attachment = draft.attachment(location: location, folder: folder)
             let initial = try await host.initialPayloads(for: attachment)
 
             try Task.checkCancellation()

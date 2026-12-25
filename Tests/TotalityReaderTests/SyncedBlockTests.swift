@@ -40,6 +40,23 @@ import Testing
         #expect(host.syncedBlock(room: "!s:x", replay: gone) == SyncedBlockContent(name: "Release window", text: "", deleted: true))
     }
 
+    /// A file keeps its folder when the doc is copied for someone new or a new owner.
+    @Test func aFilesFolderComesWithIt() async throws {
+        let file = GroupDocAttachment(
+            id: UUID(), filename: "Highline.pdf", byteCount: 9, location: "mxc://totality/1", keyData: Data(count: 32), chunked: true,
+            folder: ["Uintas trip", "Maps"]
+        )
+        let made = try await host.initialPayloads(for: file)
+        let first = replay(made.payloads, docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: first).folder == ["Uintas trip", "Maps"])
+        let copied = replay(try host.snapshotPayloads(room: "!s:x", replay: first), docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: copied).folder == ["Uintas trip", "Maps"])
+        let handed = replay(try host.handoverPayloads(room: "!s:x", replay: first), docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: handed).folder == ["Uintas trip", "Maps"])
+        let note = try await host.initialPayloads(title: "Launch notes", from: nil)
+        #expect(host.preview(room: "!s:x", replay: replay(note.payloads, docID: note.docID)).folder.isEmpty)
+    }
+
     @Test func ordinaryDocsAreNotSourcesAndListTheirReferences() async throws {
         let made = try await host.initialPayloads(title: "Launch notes", from: nil)
         let docID = made.docID
