@@ -256,24 +256,24 @@ extension GroupsModel {
                 guard let now = try await raisableDocLevels(doc, in: shown) else { return false }
                 guard let level = now[handle], person.level < level else { continue }
                 guard !isWorking, workCount == started, !closed else { return false }
-                uncheckedRaises[doc.room, default: [:]][handle] = (uncheckedRaises[doc.room]?[handle]?.before ?? person.level, level)
+                uncheckedRaises[doc.room, default: [:]][handle] = level
                 try await rooms.setLevel(level, for: person.username, in: doc.room)
             }
-            // Kept until this has gone through, so one that couldn't be read back is looked at next time. A doc where
-            // someone holds more than its list says can't be read at all, so then what was given here is taken back.
+            // Kept until the doc's access could be read after giving it, however long that takes and across a restart.
+            // Only what was given here is taken back, and only down to what the access says now.
             if let raised = uncheckedRaises[doc.room] {
-                let after = try await raisableDocLevels(doc, in: shown)
+                guard let allowed = try await allowedDocLevels(doc, in: shown) else { return false }
                 inside = try await rooms.freshMembers(of: doc.room)
+                var tookBack = false
                 for person in inside {
-                    let handle = person.username.lowercased()
-                    guard let (before, given) = raised[handle], person.level == given else { continue }
-                    let level = max(after?[handle] ?? 0, before)
-                    guard person.level > level else { continue }
+                    let handle = person.username.lowercased(), level = allowed[handle] ?? 0
+                    guard let given = raised[handle], person.level == given, given > level else { continue }
                     guard !isWorking, workCount == started, !closed else { return false }
                     try await rooms.setLevel(level, for: person.username, in: doc.room)
+                    tookBack = true
                 }
                 uncheckedRaises[doc.room] = nil
-                guard after != nil else { return false }
+                guard !tookBack else { return false }
             }
             guard let first else { return false }
             // Someone still on their way in is looked at again.
@@ -281,6 +281,22 @@ extension GroupsModel {
         } catch {
             return false
         }
+    }
+
+    /// What a doc's access allows each person now, whoever set it and even when someone holds more than that. Nil when
+    /// it can't be told, which is never a reason to take anything away.
+    private func allowedDocLevels(_ doc: GroupDoc, in shown: Group) async throws -> [String: Int]? {
+        let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
+        guard let group = readGroup(groupHistory, room: shown.room), !group.listingIncomplete,
+              let own = await rooms.ownUsername, group.role(of: own) == .owner,
+              let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return nil }
+        let history = try await rooms.historyForAccessCheck(of: live.room)
+        let state = GroupDocRoomState.reading(room: live.room, history: history, in: group, doc: live)
+        guard state.binding == .bound, !live.restricted || state.grants != nil else { return nil }
+        let roster = try await rooms.freshMembers(of: group.room).map {
+            GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
+        }
+        return expectedDocLevels(for: roster, restricted: live.restricted, grants: state.grants, docDefault: group.docDefault)
     }
 
     /// What everyone but the owner may be raised to in a doc, from access the owner set or the doc started with. Empty when
