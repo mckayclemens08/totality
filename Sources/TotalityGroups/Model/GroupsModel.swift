@@ -284,6 +284,8 @@ public final class GroupsModel {
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.
     @ObservationIgnored var isInFront = true
     @ObservationIgnored var timesLeft = 0
+    /// Groups whose docs couldn't be read because Totality was left.
+    @ObservationIgnored var docsToReadAgain: Set<String> = []
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     @ObservationIgnored var docLevelsTask: Task<Void, Never>?

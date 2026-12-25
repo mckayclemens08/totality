@@ -220,16 +220,26 @@ extension GroupsModel {
 
     public func cameBack() {
         isInFront = true
+        putBack(notice)
         // What was being read when Totality was left says it couldn't be, though nothing is wrong with it.
         for (room, state) in docsLoadState {
             switch state {
-            case .error: break
-            case .ready(let rows) where rows.contains { $0.problem != nil }: break
-            default: continue
+            case .error: docsToReadAgain.insert(room)
+            case .ready(let rows) where rows.contains { $0.problem != nil }: docsToReadAgain.insert(room)
+            default: break
             }
-            if let group = group(room) { Task { await loadDocs(in: group) } }
         }
+        readDocsAgain()
     }
+
+    func readDocsAgain() {
+        let rooms = docsToReadAgain
+        docsToReadAgain = []
+        for group in rooms.compactMap(group) { Task { await loadDocs(in: group) } }
+    }
+
+    /// Shows what was said before something went on. That Messages was closed is no news once it's open.
+    func putBack(_ said: String?) { notice = said == SharedRoomError.stillOpening.message ? nil : said }
 
     func waitToBeInFront() async {
         while !isInFront, !closed, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
@@ -296,7 +306,7 @@ extension GroupsModel {
             let isListed = room != nil || !unfinished(in: group).subtracting(earlier).isEmpty
             let why = problem ?? notice ?? "\(file.name) couldn’t be added."
             if !isListed {
-                notice = said
+                putBack(said)
                 // Totality was left partway, which says nothing about the file.
                 if left != timesLeft { continue }
                 if uploadLostConnection {

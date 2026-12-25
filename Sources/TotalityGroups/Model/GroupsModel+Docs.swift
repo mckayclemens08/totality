@@ -1108,7 +1108,7 @@ extension GroupsModel {
             }
             let isDoc = await rooms.isDocRoom(liveDoc.room)
             // Not knowing because Totality was left isn't a no.
-            if isDoc == nil, left != timesLeft || !isInFront { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
+            if isDoc == nil, left != timesLeft || !isInFront { throw SharedRoomError.stillOpening }
             guard isDoc == true else { throw SharedRoomError.notAllowed }
             let history = try await rooms.historyForAccessCheck(of: liveDoc.room)
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: history, in: group, doc: liveDoc)
@@ -1499,7 +1499,7 @@ extension GroupsModel {
     /// Titles and excerpts are read strictly from each doc room's encrypted replay, never from group posts.
     public func loadDocs(in shown: Group) async {
         guard !closed else { return }
-        let hadRows = docsLoadState[shown.room]
+        let hadRows = docsLoadState[shown.room], left = timesLeft
         let number = (docLoads[shown.room]?.started ?? 0) + 1
         docLoads[shown.room, default: (0, 0)].started = number
         if hadRows == nil {
@@ -1519,13 +1519,13 @@ extension GroupsModel {
             // Everyone's access to every doc is judged by one fresh look at the group. Opening a doc looks again.
             let history = ordered.isEmpty ? nil : try? await rooms.historyForAccessCheck(of: shown.room)
             let checked = history.flatMap { readGroup($0, room: shown.room) }
-            var items: [GroupDocRowItem] = [], left = ordered[...], changes: [String: Int?] = [:], read: [String: Int] = [:]
+            var items: [GroupDocRowItem] = [], rest = ordered[...], changes: [String: Int?] = [:], read: [String: Int] = [:]
             func listed() -> Set<String> { Set(docs(of: self.group(shown.room) ?? liveGroup).map(\.room)) }
             // Rows changed, added or taken away by themselves since these were read are the newer ones.
             func isCurrent(_ room: String) -> Bool { changes[room].map { $0 == docRowChanges[room] } ?? false }
-            while !left.isEmpty {
-                let some = Array(left.prefix(8))
-                left = left.dropFirst(8)
+            while !rest.isEmpty {
+                let some = Array(rest.prefix(8))
+                rest = rest.dropFirst(8)
                 for doc in some {
                     changes[doc.room] = .some(docRowChanges[doc.room])
                     read[doc.room] = docChanges[doc.room, default: 0]
@@ -1540,7 +1540,7 @@ extension GroupsModel {
                 for (index, doc) in some.enumerated() {
                     if let row = try await docRow(doc, read: await reads[index]?.value, own: own, in: liveGroup) { items.append(row) }
                 }
-                if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
+                if hadRows == nil, !rest.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
             }
             guard !closed, number > (docLoads[shown.room]?.shown ?? 0) else { return }
             docLoads[shown.room]?.shown = number
@@ -1554,6 +1554,12 @@ extension GroupsModel {
             if here.contains(where: { docChangesRead[$0] != docChanges[$0, default: 0] }) { await loadChangedDocs(in: shown) }
         } catch {
             guard number > (docLoads[shown.room]?.shown ?? 0) else { return }
+            // Totality was left during it. What's shown stays, and is read again once it's back.
+            if !isInFront || left != timesLeft, hadRows?.isRead == true {
+                docsToReadAgain.insert(shown.room)
+                if isInFront { readDocsAgain() }
+                return
+            }
             docsLoadState[shown.room] = .error(Self.describe(error))
         }
     }
@@ -1836,10 +1842,10 @@ extension GroupsModel {
                     in: group(shown.room) ?? shown
                 )
                 if room == nil { room = await finishPartway(initial.docID, in: shown) }
-                if room != nil { notice = said }
+                if room != nil { putBack(said) }
                 guard room == nil, left != timesLeft, !closed, !isClaimed(initial.docID, in: shown) else { break }
                 await waitToBeInFront()
-                notice = said
+                putBack(said)
             }
             guard let room else {
                 docUploadTasks[shown.room] = nil

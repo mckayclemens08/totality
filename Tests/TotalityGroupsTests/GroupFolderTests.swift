@@ -211,6 +211,21 @@ struct GroupFolderTests {
         }
     }
 
+    @Test func whatWasShownStaysWhileTotalityIsAway() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let before = try await rows(owner, room)
+        rooms.isShut = true
+        await owner.leave(within: .zero)
+        owner.notice = SharedRoomError.stillOpening.message
+        await owner.loadDocs(in: try #require(owner.group(room)))
+        #expect(owner.docsLoadState[room] == .ready(before))
+        rooms.isShut = false
+        owner.cameBack()
+        #expect(owner.notice == nil && owner.docsToReadAgain.isEmpty)
+    }
+
     /// Its pieces are on the server by then, so they aren't sent again and there's no second row.
     @Test func beingLeftBeforeTheRowIsMadeDoesntSendTheFileAgain() async throws {
         let rooms = FakeRooms(me: "mckay")
@@ -243,6 +258,7 @@ struct GroupFolderTests {
         try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
         #expect(owner.folderUploads[room] == nil)
         #expect(await uploads.next() == 6)
+        #expect(owner.notice == nil)
         let rows = try await rows(owner, room)
         #expect(rows.count == 5 && rows.allSatisfy { $0.problem == nil && !$0.canRetryIncomplete })
         #expect(owner.group(room)?.docs.count == 5)

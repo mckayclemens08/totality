@@ -499,7 +499,7 @@ final class FakeRooms: GroupRooms {
     /// The message store closes while Totality is in the background.
     var isShut = false
     private func checkOpen() throws {
-        if isShut { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
+        if isShut { throw SharedRoomError.stillOpening }
     }
 
     func post(_ body: String, to room: String) async throws {

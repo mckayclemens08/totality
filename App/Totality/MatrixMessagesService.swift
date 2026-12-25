@@ -447,7 +447,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     func openForUse() async throws {
         guard !isOpen else { return }
         guard await startSync(onlyOnScreen: true) else {
-            throw SharedRoomError.unavailable("Messages is still opening. Try again.")
+            throw SharedRoomError.stillOpening
         }
     }
 

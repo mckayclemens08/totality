@@ -40,7 +40,7 @@ final class MatrixTaskRooms: SharedRooms {
         }
         try await service.openForUse()
         // Another account may have signed in meanwhile.
-        guard messages.connectedService === service else { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
+        guard messages.connectedService === service else { throw SharedRoomError.stillOpening }
         return service
     }
 
