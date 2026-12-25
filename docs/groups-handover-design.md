@@ -40,7 +40,7 @@ Other phones hide the new rooms until `finished`. Then a phone accepts the new g
 Someone who can't be invited is named to the new owner, who can try again, and holds nobody up. They keep the old rooms. After a cancel, the new owner's phone empties and leaves the rooms it made: only those it created, that carry that offer's ID, and that follow a room it has checked is this group's. Leaving or being removed from the new group leaves the old rooms too, but only the old group's own room and those this phone has seen bound to it. An admin could have listed any room, so one that can't be checked is never left.
 
 ## What comes along
-Name, settings, channels, custom roles and their exceptions, doc access, the forum, calendar and wiki with who wrote what, docs, lists, databases and editors' views. Doc IDs stay the same, so published pages and forms keep working.
+Name, settings, channels, custom roles and their exceptions, doc access, the forum, calendar and wiki with who wrote what, docs, lists, databases and editors' views. Doc IDs stay the same, so published pages and forms keep working. The page the group's articles go out under moves too: see `group-articles-design.md`.
 
 - **Doc comments** are copies (`copiedComment`) that name the comment they came from. A phone that finds that very comment in the old room shows its writer and date, with "Copied by @dana". Any other phone, such as that of someone who joined later, shows it as Dana's. They count only from the room's owner. Older apps leave them out.
 - **Calendar answers** come as reported. Each person's own phone then says theirs again.
