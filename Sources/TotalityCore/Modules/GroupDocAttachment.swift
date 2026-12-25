@@ -9,6 +9,8 @@ extension ObjectKey {
 extension EnvironmentValues {
     /// Downloads raw encrypted attachment ciphertext for a group doc attachment `location`.
     @Entry public var groupDocBlobDownloader: (@Sendable (String) async throws -> Data)? = nil
+    /// The group's own menu items for the open doc, such as Access, for a doc whose page has its own header.
+    @Entry public var groupDocMenu: AnyView? = nil
 }
 
 /// Encrypted file attachment referenced inside an end-to-end encrypted group Reader doc.
@@ -176,6 +178,12 @@ public enum GroupDocAttachmentCrypto {
             sent += data.count
         }
         return locations
+    }
+
+    /// Where a file that was opened is kept, still sealed, until `sweepDecryptedStaging`.
+    public static func fetchedPlace(of attachment: GroupDocAttachment) -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("totality-fetched-\(attachment.id.uuidString.lowercased()).bin")
     }
 
     /// Brings the sealed file back together in the temporary folder. Whoever asked removes it. Nothing here is

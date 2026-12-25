@@ -28,6 +28,8 @@ struct ReaderItemView: View {
     var extraActions: AnyView?
     /// A line that stays under the header, such as where a Drive file is kept.
     var banner: AnyView?
+    /// Somewhere else's file, such as a group's, which a reminder, a task or the queue couldn't find again.
+    var isBorrowed = false
 
     @AppStorage(Self.readAlongKey) private var readAlong = false
     @AppStorage(BookPage.plainTextKey) private var plainText = false
@@ -130,7 +132,7 @@ struct ReaderItemView: View {
             extraActions
             Divider()
         }
-        if item.journal == nil {
+        if item.journal == nil, !isBorrowed {
             Button("Remind me", systemImage: "bell") {
                 remindDraft = RemindMeDraft(
                     target: NotificationTarget(module: .reader, kind: "item", item: item.id.uuidString),
@@ -158,10 +160,12 @@ struct ReaderItemView: View {
                 ))
             }
         }
-        Button("Add to Listen queue", systemImage: "text.badge.plus") {
-            Task { await model.addToQueue(item.id) }
+        if !isBorrowed {
+            Button("Add to Listen queue", systemImage: "text.badge.plus") {
+                Task { await model.addToQueue(item.id) }
+            }
         }
-        if model.taskMaker != nil {
+        if model.taskMaker != nil, !isBorrowed {
             Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
         }
         if isBook {

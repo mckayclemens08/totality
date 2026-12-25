@@ -301,6 +301,10 @@ public protocol GroupDocHosting: Sendable {
     /// Source rooms the doc's reference blocks name.
     func referencedSyncedBlocks(room: String, replay: GroupDocReplay) -> [String]
 
+    /// Whether the doc's page brings its own header, as a file open on the Reader's pages does.
+    @MainActor
+    func fillsPage(room: String, replay: GroupDocReplay) -> Bool
+
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
     func view(
@@ -313,6 +317,9 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    @MainActor
+    func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }
+
     func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
         try snapshotPayloads(room: room, replay: replay)
     }

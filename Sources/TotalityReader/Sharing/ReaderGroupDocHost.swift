@@ -28,6 +28,19 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         }
     }
 
+    /// The file a doc is, when it's nothing but one the Reader can show. A caption isn't something written about it.
+    static func soleFile(_ state: SharedDocState) -> GroupDocAttachment? {
+        guard state.isComplete, let first = state.visibleBlocks.first, let file = GroupDocAttachmentCrypto.parseBlock(first.text) else { return nil }
+        let words = state.visibleBlocks.dropFirst().map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty || words == file.caption?.trimmingCharacters(in: .whitespacesAndNewlines) ? file : nil
+    }
+
+    @MainActor
+    public func fillsPage(room: String, replay: GroupDocReplay) -> Bool {
+        guard articles?() != nil, !replay.isVoided else { return false }
+        return Self.soleFile(SharedDocState.build(room: room, history: replay.sanitizedHistory)) != nil
+    }
+
     /// Whether the doc was made as a synced-block source: its owner's opening post starts with the marker.
     /// An editor adding a marker later can't turn an ordinary doc into one.
     static func isSource(_ replay: GroupDocReplay) -> Bool {
@@ -259,6 +272,8 @@ private struct ReaderGroupDocView: View {
     /// The doc's text on its way to being an article.
     @State private var article: DocArticle?
     @State private var isCopying = false
+    @State private var renaming = false
+    @Environment(\.groupDocMenu) private var groupMenu
 
     init(
         room: String,
@@ -401,10 +416,32 @@ private struct ReaderGroupDocView: View {
         return await editor.replaceSynced(info.room, index: tappedIndex, with: info.state == .ready ? info.text : "")
     }
 
+    /// The file this doc is, open on the Reader's pages.
+    private var file: GroupDocAttachment? {
+        accessLost || isVoided || articles == nil ? nil : ReaderGroupDocHost.soleFile(docState)
+    }
+
+    /// Its name as the Reader shows one: without the ending.
+    private func fileTitle(_ file: GroupDocAttachment) -> String {
+        let ending = (file.filename as NSString).pathExtension.lowercased(), name = docState.displayTitle as NSString
+        return !ending.isEmpty && name.pathExtension.lowercased() == ending ? name.deletingPathExtension : docState.displayTitle
+    }
+
+    @ViewBuilder private var fileActions: some View {
+        Button(comments.isEmpty ? "Comments" : "Comments (\(comments.count))", systemImage: "bubble.left") { showingComments = true }
+        if canEdit {
+            Button("Rename…", systemImage: "pencil") { renaming = true }
+        }
+        if let groupMenu { groupMenu }
+    }
+
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: 0) {
-            if accessLost {
+            if let file, let articles {
+                GroupFileView(attachment: file, title: fileTitle(file), model: articles) { fileActions }
+                    .id(file.id)
+            } else if accessLost {
                 ProblemCard(
                     "No access",
                     systemImage: "lock.slash",
@@ -487,6 +524,11 @@ private struct ReaderGroupDocView: View {
         .background(Backdrop())
         .sheet(isPresented: $showingComments) {
             commentsSheet
+        }
+        .alert("Rename", isPresented: $renaming) {
+            TextField("Name", text: $title)
+            Button("Save") { Task { await saveTitle() } }
+            Button("Cancel", role: .cancel) { title = postedTitle }
         }
         .sheet(isPresented: $showingBlockPicker) {
             SyncedBlockPicker(docRoom: room, lookup: blocks, onInsert: { source in await insertSynced(source) },
@@ -583,7 +625,7 @@ private struct ReaderGroupDocView: View {
     private var attachmentStrip: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             ForEach(visibleAttachments) { attachment in
-                GroupDocAttachmentCard(attachment: attachment)
+                GroupDocAttachmentCard(attachment: attachment, reader: articles)
             }
         }
     }
@@ -631,7 +673,7 @@ private struct ReaderGroupDocView: View {
     }
 
     private func openEditorIfNeeded() async {
-        guard canEdit, docState.isComplete, baseProse == nil else { return }
+        guard canEdit, docState.isComplete, baseProse == nil, file == nil else { return }
         await editor.start()
         guard canEdit, !accessLost else { return }
         let prose = visibleProseBlocks
@@ -814,8 +856,11 @@ private struct ReaderGroupDocView: View {
     }
 }
 
-private struct GroupDocAttachmentCard: View {
+struct GroupDocAttachmentCard: View {
     let attachment: GroupDocAttachment
+    /// Opens it on the Reader's pages. Without it, or for a file the Reader can't show, it's fetched to save.
+    var reader: ReaderModel?
+    @State private var isReading = false
     @Environment(\.groupDocBlobDownloader) private var downloadBlob
     @State private var busy = false
     @State private var exportedURL: URL?
@@ -843,8 +888,10 @@ private struct GroupDocAttachmentCard: View {
                     ProgressView()
                 } else if let exportedURL {
                     SharePill("Save", item: exportedURL, isProminent: true)
+                } else if reader != nil, GroupFileView<EmptyView>.shows(attachment.filename) {
+                    HeaderPill("Open", isProminent: true) { isReading = true }
                 } else if downloadBlob != nil {
-                    HeaderPill("Open", isProminent: true) {
+                    HeaderPill("Download", isProminent: true) {
                         startPrepareDecryptedFile()
                     }
                 }
@@ -861,6 +908,13 @@ private struct GroupDocAttachmentCard: View {
             }
         }
         .itemCard()
+        .sheet(isPresented: $isReading) {
+            if let reader {
+                NavigationStack {
+                    GroupFileView(attachment: attachment, title: (attachment.filename as NSString).deletingPathExtension, model: reader) { EmptyView() }
+                }
+            }
+        }
         .onDisappear {
             decryptTask?.cancel()
             decryptTask = nil
