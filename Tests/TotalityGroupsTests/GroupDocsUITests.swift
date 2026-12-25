@@ -672,6 +672,7 @@ struct GroupDocsUITests {
     @Test func aFileRestrictedBeforeItsFinishedStaysRestricted() async throws {
         let rooms = FakeRooms(me: "mckay")
         let owner = GroupsModel(rooms: rooms)
+        owner.folderPause = .milliseconds(1)
         owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
         let room = try #require(await owner.create(name: "Contracts", template: .empty, showStatus: false))
         try await rooms.invite("sam", level: GroupRole.member.rawValue, to: room)

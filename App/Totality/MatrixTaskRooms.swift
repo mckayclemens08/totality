@@ -38,8 +38,8 @@ final class MatrixTaskRooms: SharedRooms {
         guard let service = messages.connectedService as? MatrixMessagesService else {
             throw SharedRoomError.unavailable(unavailableReason ?? "Shared lists need Messages to connect. Open Messages to check, then try again.")
         }
-        try await service.waitUntilOpen()
-        // Another account may have signed in during the wait.
+        try await service.openForUse()
+        // Another account may have signed in meanwhile.
         guard messages.connectedService === service else { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
         return service
     }

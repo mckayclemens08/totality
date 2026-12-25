@@ -277,6 +277,8 @@ public final class GroupsModel {
     @ObservationIgnored var docLoads: [String: (started: Int, shown: Int)] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
+    /// How long who can open a doc still counts once Totality has been left.
+    @ObservationIgnored var accessLasts = Duration.seconds(30)
     /// Whether the last file that didn't make it failed for want of a connection.
     @ObservationIgnored var uploadLostConnection = false
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.

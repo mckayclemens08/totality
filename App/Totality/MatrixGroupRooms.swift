@@ -606,7 +606,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         do {
             _ = try await room.sendRaw(eventType: "m.room.message", content: json)
         } catch {
-            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline {
+            // With the store closed under it, it may have been sent and only not written down.
+            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline || !service.isOpen {
                 throw SharedRoomError.deliveryUnknown
             }
             throw MatrixTaskRooms.translate(error)

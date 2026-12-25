@@ -413,10 +413,12 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     /// Opens the store if it was closed, and starts the sync unless it's running.
     @discardableResult
-    func startSync() async -> Bool {
+    func startSync(onlyOnScreen: Bool = false) async -> Bool {
         await inTurn { [self] in
             guard !lock.withLock({ isStopped }) else { return }
             if lock.withLock({ needsResume }) {
+                // Looked at in its turn, so a pause that came first isn't undone.
+                if onlyOnScreen, await !Self.isOnScreen() { return }
                 // Left as paused if it can't be opened, so the next time tries again.
                 do {
                     do { try await client.resume() } catch {
@@ -438,22 +440,23 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         return lock.withLock { !needsResume && !isStopped }
     }
 
-    /// Waits for a closed store, so what was partway through when Totality was left carries on after it.
-    /// The turns are counted and not timed: none pass while iOS has the app suspended.
-    func waitUntilOpen() async throws {
-        for _ in 0..<100 {
-            guard !lock.withLock({ isStopped }) else { break }
-            guard lock.withLock({ needsResume }) else { return }
-            try Task.checkCancellation()
-            #if os(iOS)
-            let isInFront = await MainActor.run { UIApplication.shared.applicationState == .active }
-            #else
-            let isInFront = true
-            #endif
-            if isInFront, await startSync() { return }
-            try await Task.sleep(for: .milliseconds(200))
+    var isOpen: Bool { lock.withLock { !needsResume && !isStopped } }
+
+    /// Opens the store for something that needs it, if Totality is on screen. In the background only its own work opens
+    /// it, so anything else stops here and starts again with everything read afresh.
+    func openForUse() async throws {
+        guard !isOpen else { return }
+        guard await startSync(onlyOnScreen: true) else {
+            throw SharedRoomError.unavailable("Messages is still opening. Try again.")
         }
-        throw SharedRoomError.unavailable("Messages is still opening. Try again.")
+    }
+
+    private static func isOnScreen() async -> Bool {
+        #if os(iOS)
+        await MainActor.run { UIApplication.shared.applicationState != .background }
+        #else
+        true
+        #endif
     }
 
     func wakeSync() async {

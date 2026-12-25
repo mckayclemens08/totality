@@ -200,6 +200,33 @@ struct GroupFolderTests {
         #expect(rows.allSatisfy { $0.problem == nil && $0.preview.title.hasSuffix(".pdf") })
     }
 
+    /// Its pieces are on the server by then, so they aren't sent again and there's no second row.
+    @Test func beingLeftBeforeTheRowIsMadeDoesntSendTheFileAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        var uploads = 0
+        rooms.uploadBlobHandler = { _, _ in
+            await MainActor.run {
+                uploads += 1
+                guard uploads == 1 else { return }
+                rooms.failListing = [room]
+                Task {
+                    await owner.leave(within: .milliseconds(1))
+                    try? await Task.sleep(for: .milliseconds(200))
+                    rooms.failListing = []
+                    owner.cameBack()
+                }
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(uploads == 5)
+        #expect(try await rows(owner, room).count == 5)
+        #expect(owner.group(room)?.docs.count == 5)
+    }
+
     /// The chat server refuses anything over about 24 MB.
     @Test func aBigFileGoesUpInPiecesAndComesBackWhole() async throws {
         let place = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
