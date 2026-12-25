@@ -249,32 +249,35 @@ extension GroupsModel {
         let started = workCount
         guard !isWorking, !settlingRoles else { return false }
         do {
-            guard let first = try await raisableDocLevels(doc, in: shown) else { return false }
-            guard !first.isEmpty || uncheckedRaises[doc.room] != nil else { return true }
+            let first = try await raisableDocLevels(doc, in: shown)
+            guard first?.isEmpty == false || uncheckedRaises[doc.room] != nil else { return first != nil }
             var inside = try await rooms.freshMembers(of: doc.room)
             for person in inside {
                 let handle = person.username.lowercased()
-                guard let level = first[handle], person.level < level else { continue }
+                guard let level = first?[handle], person.level < level else { continue }
                 guard let now = try await raisableDocLevels(doc, in: shown) else { return false }
                 guard let level = now[handle], person.level < level else { continue }
                 guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
-                if uncheckedRaises[doc.room]?[handle] == nil { uncheckedRaises[doc.room, default: [:]][handle] = person.level }
+                uncheckedRaises[doc.room, default: [:]][handle] = (uncheckedRaises[doc.room]?[handle]?.before ?? person.level, level)
                 try await rooms.setLevel(level, for: person.username, in: doc.room)
             }
-            // Kept until this has gone through, so one that couldn't be read back is looked at next time.
+            // Kept until this has gone through, so one that couldn't be read back is looked at next time. A doc where
+            // someone holds more than its list says can't be read at all, so then what was given here is taken back.
             if let raised = uncheckedRaises[doc.room] {
-                guard let after = try await raisableDocLevels(doc, in: shown) else { return false }
+                let after = try await raisableDocLevels(doc, in: shown)
                 inside = try await rooms.freshMembers(of: doc.room)
                 for person in inside {
                     let handle = person.username.lowercased()
-                    guard let before = raised[handle] else { continue }
-                    let level = max(after[handle] ?? 0, before)
+                    guard let (before, given) = raised[handle], person.level == given else { continue }
+                    let level = max(after?[handle] ?? 0, before)
                     guard person.level > level else { continue }
                     guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
                     try await rooms.setLevel(level, for: person.username, in: doc.room)
                 }
                 uncheckedRaises[doc.room] = nil
+                guard after != nil else { return false }
             }
+            guard let first else { return false }
             // Someone still on their way in is looked at again.
             return Set(first.keys).isSubset(of: inside.map { $0.username.lowercased() })
         } catch {

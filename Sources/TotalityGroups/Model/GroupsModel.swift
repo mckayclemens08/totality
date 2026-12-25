@@ -303,8 +303,8 @@ public final class GroupsModel {
     @ObservationIgnored var waitedForEditorViewsCopy = Set<String>()
     /// Requests from an invite link whose person this phone has made a Member.
     @ObservationIgnored var linkMembersMade = Set<String>()
-    /// Who this phone gave more in a doc, and what they had before, until it has read the doc's access again.
-    @ObservationIgnored var uncheckedRaises: [String: [String: Int]] = [:]
+    /// Who this phone gave more in a doc, from what to what, until it has read the doc's access again.
+    @ObservationIgnored var uncheckedRaises: [String: [String: (before: Int, given: Int)]] = [:]
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
