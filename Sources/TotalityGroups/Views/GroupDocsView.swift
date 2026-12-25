@@ -395,7 +395,8 @@ struct GroupDocsView: View {
             .background(Backdrop())
             .sheetHeader("New in \(group.name)", close: "Cancel", onClose: { showingNew = false })
         }
-        .halfSheet()
+        // Six choices don't fit in half a screen.
+        .halfSheet(false, selection: .constant(.large))
     }
 
     private func newOptionRow(
