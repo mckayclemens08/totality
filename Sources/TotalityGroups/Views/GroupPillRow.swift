@@ -8,7 +8,6 @@ public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
     @State private var joiningWithLink = false
-    @State private var incomingLinkInput: String?
     @State private var explaining: String?
 
     public init(model: GroupsModel, selected: Binding<String?>) {
@@ -48,16 +47,24 @@ public struct GroupPillRow: View {
             }
         }
         .sheet(isPresented: $joiningWithLink) {
-            JoinGroupLinkSheet(model: model, initialInput: incomingLinkInput) {
-                joiningWithLink = false
-                incomingLinkInput = nil
-            }
+            JoinGroupLinkSheet(model: model) { joiningWithLink = false }
         }
         .onChange(of: model.incomingInviteURL, initial: true) { _, url in
             guard let url else { return }
-            incomingLinkInput = url.absoluteString
             model.incomingInviteURL = nil
-            joiningWithLink = true
+            let opened = model.openedLink ?? OpenedInviteLink(model: model)
+            model.openedLink = opened
+            Task { await opened.open(url.absoluteString) }
+        }
+        // An invitation that a link asked for is one they already said yes to.
+        .task(id: model.invites) { await model.joinAskedFor() }
+        .onChange(of: model.groupToOpen, initial: true) { _, room in
+            guard let room else { return }
+            model.groupToOpen = nil
+            if model.openedLink?.groupRoom == room { model.openedLink?.close() }
+            choose(room)
+            // The first group is when alerts start to matter, so iOS asks here and not at launch.
+            Task { await NotificationHub.shared.askPermission() }
         }
     }
 
@@ -84,7 +91,8 @@ public struct GroupPillRow: View {
                 if visible.count < model.groups.count {
                     FilterPill("Hidden", isSelected: false) { model.showingHidden = true }
                 }
-                if !model.invites.isEmpty {
+                // On Home the invitations are cards under the greeting.
+                if selected != nil, !model.invites.isEmpty {
                     FilterPill(model.invites.count == 1 ? "1 invite" : "\(model.invites.count) invites", isSelected: false) {
                         model.answeringInvites = true
                     }
@@ -105,7 +113,6 @@ public struct GroupPillRow: View {
                 Menu {
                     Button("New group", systemImage: "person.3") { model.makingGroup = true }
                     Button("Join with a link", systemImage: "link") {
-                        incomingLinkInput = nil
                         joiningWithLink = true
                     }
                 } label: {
@@ -168,7 +175,7 @@ public struct GroupPillRow: View {
     }
 }
 
-/// Groups you've been invited to. Their names are encrypted, so until you join, only who asked shows.
+/// Groups you've been invited to, over whatever is open. On Home the same cards are on the page.
 struct GroupInvitesView: View {
     let model: GroupsModel
     let onDone: () -> Void
@@ -178,65 +185,10 @@ struct GroupInvitesView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if let joining = model.joining {
-                        ProgressView(model.verifiedLinkInvites[joining] == nil ? "Joining the group and its channels…" : "Joining…")
-                            .font(Typeface.body)
-                            .itemCard()
-                    } else if model.invites.isEmpty {
+                    if model.invites.isEmpty {
                         EmptyCard("No invites", systemImage: "person.3")
                     } else {
-                        ForEach(model.invites) { invite in
-                            let linkInvite = model.verifiedLinkInvites[invite]
-                            let verifiedRole = model.inviteRoles[invite]
-                            let partial = model.pendingChannels.contains(invite)
-                            let verified = model.confirmedInvites.contains(invite)
-                            // An admin's phone adds a link joiner's channels after they join, so waiting isn't a failure.
-                            let waiting = model.waitsForAdmin(invite)
-                            let failed = partial || model.failedJoins.contains(invite) || !verified
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                if let linkInvite {
-                                    Text(partial ? "You joined \(linkInvite.groupName)." : "You're invited to \(linkInvite.groupName).")
-                                        .font(Typeface.headline)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                    if let sender = invite.inviter {
-                                        Text("@\(sender)").font(Typeface.callout)
-                                    }
-                                } else if let handle = invite.inviter {
-                                    Text("@\(handle) invited you" + (verifiedRole.map { " · \($0.name)" } ?? ""))
-                                        .font(Typeface.headline)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                }
-                                if model.failedDecline == invite {
-                                    StateBanner("Couldn’t decline this invitation.", systemImage: "exclamationmark.circle")
-                                } else if waiting {
-                                    StateBanner("Its channels appear once an admin's phone adds you.", systemImage: "clock")
-                                } else if partial {
-                                    StateBanner("Couldn’t finish joining the group and its channels.", systemImage: "exclamationmark.circle")
-                                } else if model.failedJoins.contains(invite), verified {
-                                    StateBanner("Couldn’t join this group.", systemImage: "exclamationmark.circle")
-                                } else if failed {
-                                    StateBanner("Couldn’t verify this invitation.", systemImage: "exclamationmark.circle")
-                                }
-                                HStack(spacing: Space.s3) {
-                                    if !partial {
-                                        HeaderPill("Decline") { Task { await model.decline(invite) } }
-                                    }
-                                    let acceptLabel = waiting ? "Check again" : failed ? "Try again" : (linkInvite != nil ? "Join" : "Accept")
-                                    HeaderPill(acceptLabel, isProminent: true) {
-                                        Task {
-                                            if !verified && !partial {
-                                                await model.load()
-                                            } else {
-                                                await model.accept(invite)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            .multilineTextAlignment(.leading)
-                            .disabled(model.isWorking || model.refreshing)
-                            .itemCard()
-                        }
+                        ForEach(model.invites) { GroupInviteCard(model: model, invite: $0) }
                     }
                 }
                 .padding(Space.s4)

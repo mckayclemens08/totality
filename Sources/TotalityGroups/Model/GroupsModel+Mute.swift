@@ -23,6 +23,8 @@ extension GroupsModel {
             linkInvitees = []
             verifiedLinkInvites = [:]
             incomingInviteURL = nil
+            openedLink?.close()
+            openedLink = nil
         }
         guard muteAccountID == account else { return }
         clearSearch(account: account.uuidString)

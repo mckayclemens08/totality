@@ -99,7 +99,7 @@ struct JoinGroupLinkSheet: View {
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
 
-            HeaderPill(asking ? "Sending…" : "Ask to join", isProminent: true) {
+            HeaderPill(asking ? "Joining…" : "Join", isProminent: true) {
                 Task { await sendRequest(preview) }
             }
             .disabled(asking || lookingUp)

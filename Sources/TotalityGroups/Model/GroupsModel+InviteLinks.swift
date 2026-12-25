@@ -333,7 +333,7 @@ extension GroupsModel {
 
         // Persist the request ID, challenge, and deadline locally BEFORE calling redeem so an
         // uncertain network outcome retries with the exact same idempotency payload and receipt.
-        let staged: PersistedJoinRequest
+        var staged: PersistedJoinRequest
         if let account = inviteAccountID,
            let keychain = inviteKeychain,
            let existing = keychain.joinRequest(account: account, linkId: lookedUp.serverLink.id),
@@ -370,6 +370,7 @@ extension GroupsModel {
             }
             staged = newRequest
         }
+        staged.joinsByItself = true
 
         let proofFields = RedeemProofFields(
             authHash: staged.authHash,
@@ -433,6 +434,24 @@ extension GroupsModel {
             }
         }
         pendingJoinRequests = keychain.joinRequests(account: account, now: now)
+    }
+
+    /// Declined, or in: the answer they gave is used up, so a later invitation to the same group asks again.
+    func forgetAsking(in room: String) {
+        for request in pendingJoinRequests where request.groupRoomId == room && request.joinsByItself == true {
+            var answered = request
+            answered.joinsByItself = nil
+            if let account = inviteAccountID, let keychain = inviteKeychain { keychain.saveJoinRequest(answered, account: account) }
+            if let index = pendingJoinRequests.firstIndex(where: { $0.id == request.id }) { pendingJoinRequests[index] = answered }
+        }
+        for (invite, link) in verifiedLinkInvites where invite.room == room { verifiedLinkInvites[invite] = { var link = link; link.joinsByItself = nil; return link }() }
+    }
+
+    /// Whether pressing Join on a link already answered this invitation: their own request, which the server says it came from.
+    func hasAnswered(_ invite: SharedRoomInvite) -> Bool {
+        guard let link = verifiedLinkInvites[invite], link.joinsByItself == true, link.status == "invited",
+              let sender = link.senderMxid.flatMap(Self.mxidLocalpart) else { return false }
+        return sender.lowercased() == invite.inviter?.lowercased()
     }
 
     func matchTrackedLinkInvite(for invite: SharedRoomInvite) async -> PersistedJoinRequest? {

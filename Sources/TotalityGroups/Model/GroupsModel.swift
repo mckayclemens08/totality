@@ -18,6 +18,12 @@ public final class GroupsModel {
     public private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
     public internal(set) var verifiedLinkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
     public var incomingInviteURL: URL?
+    /// The invitation from a link opened just now, shown on Home.
+    public internal(set) var openedLink: OpenedInviteLink?
+    /// A group this person just joined, for Home to open once it's listed.
+    var groupToOpen: String?
+    @ObservationIgnored private var joinedHere: Set<String> = []
+    @ObservationIgnored private var triedToJoin: Set<SharedRoomInvite> = []
     /// The Reader, for adding what's in it to a group's Docs.
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
     /// What's on its way from the Reader, by group, so a failed one can be made again.
@@ -2073,6 +2079,32 @@ public final class GroupsModel {
         await load()
     }
 
+    /// Accepts, and opens the group as soon as it's listed with its channels.
+    func join(_ invite: SharedRoomInvite) async {
+        joinedHere.insert(invite.room)
+        await accept(invite)
+        openJoined()
+    }
+
+    /// Someone who pressed Join on a link has already answered, so the invitation it brings is accepted for them.
+    /// `accept` checks again that it's the one the link promised. Each is tried once; after that it's theirs to press.
+    func joinAskedFor() async {
+        openJoined()
+        for invite in invites where hasAnswered(invite) && confirmedInvites.contains(invite)
+            && !pendingChannels.contains(invite) && !failedJoins.contains(invite) && !isWorking && triedToJoin.insert(invite).inserted {
+            await join(invite)
+        }
+    }
+
+    private func openJoined() {
+        guard let room = joinedHere.first(where: { room in
+            groups.contains { $0.room == room } && !invites.contains { $0.room == room }
+        }) else { return }
+        joinedHere.remove(room)
+        forgetAsking(in: room)
+        groupToOpen = room
+    }
+
     public func decline(_ invite: SharedRoomInvite) async {
         guard !isWorking, invites.contains(invite), !pendingChannels.contains(invite) else { return }
         isWorking = true
@@ -2088,6 +2120,7 @@ public final class GroupsModel {
             failedDecline = invite
             return
         }
+        forgetAsking(in: invite.room)
         // Only when no other group from the same person is waiting, since then the channels could be either's.
         let others = invites.filter { $0.room != invite.room && $0.inviter?.lowercased() == invite.inviter?.lowercased() }
         if others.isEmpty, !isIncomplete, stale.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {

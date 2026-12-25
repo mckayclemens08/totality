@@ -721,6 +721,9 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
     public var creatorHandle: String
     public let createdAt: Date
     public let expiresAt: Date
+    /// Join was pressed knowing it's the whole answer, so the invitation it brings is accepted for them. Nil for a request
+    /// from before Join meant that, and gone once they decline or are in.
+    public var joinsByItself: Bool?
 
     public init(
         id: String,
@@ -737,8 +740,10 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
         groupName: String,
         creatorHandle: String,
         createdAt: Date,
-        expiresAt: Date
+        expiresAt: Date,
+        joinsByItself: Bool? = nil
     ) {
+        self.joinsByItself = joinsByItself
         self.id = id
         self.linkId = linkId
         self.groupRoomId = groupRoomId

@@ -240,6 +240,99 @@ struct InviteLinkTests {
         #expect(rooms.membership(in: channel.room) == .joined)
     }
 
+    @Test("Someone who pressed Join on a link isn't asked again: the group opens once an admin's phone has added them")
+    func pressingJoinOnceIsEnough() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .family, showStatus: false))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        model.pendingJoinRequests = [PersistedJoinRequest(
+            id: "request", linkId: "link", groupRoomId: room, code: Data(), authHash: Data(), challenge: "",
+            proofDeadlineSec: 0, status: "invited", receipt: nil, senderMxid: "@mckay:usetotality.com", groupInviteEventId: nil,
+            groupName: "Studio North", creatorHandle: "mckay", createdAt: .now, expiresAt: .distantFuture, joinsByItself: true
+        )]
+        await model.load()
+        await model.joinAskedFor()
+        #expect(model.groupToOpen == nil)
+
+        rooms.me = "mckay"
+        try await rooms.invite("ana", level: 0, to: room)
+        rooms.me = "ana"
+        await model.load()
+        #expect(rooms.membership(in: room) == .invited)
+        await model.joinAskedFor()
+        #expect(rooms.membership(in: room) == .joined)
+        #expect(model.groupToOpen == nil, "its channels aren't here yet")
+
+        rooms.me = "mckay"
+        for listed in owner.group(room)?.channels ?? [] where listed.kind != .adminWiki {
+            try await rooms.invite("ana", level: GroupRole.member.rawValue, to: listed.room)
+        }
+        rooms.me = "ana"
+        await model.load()
+        await model.joinAskedFor()
+        #expect(model.groupToOpen == room)
+        #expect(model.invites.isEmpty)
+    }
+
+    @Test("Only the answer they gave counts: not an older request, one someone else sent, or one already declined", arguments: ["older", "stranger", "declined"])
+    func anAnswerIsUsedOnlyForWhatWasAsked(_ why: String) async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .family, showStatus: false))
+        try await rooms.invite("ana", level: 0, to: room)
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        model.pendingJoinRequests = [PersistedJoinRequest(
+            id: "request", linkId: "link", groupRoomId: room, code: Data(), authHash: Data(), challenge: "",
+            proofDeadlineSec: 0, status: "invited", receipt: nil, senderMxid: why == "stranger" ? "@priya:usetotality.com" : "@mckay:usetotality.com",
+            groupInviteEventId: nil, groupName: "Studio North", creatorHandle: "mckay", createdAt: .now, expiresAt: .distantFuture,
+            joinsByItself: why == "older" ? nil : true
+        )]
+        await model.load()
+        if why == "declined" {
+            await model.decline(try #require(model.invites.first))
+            rooms.me = "mckay"
+            try await rooms.invite("ana", level: 0, to: room)
+            rooms.me = "ana"
+            await model.load()
+        }
+        await model.joinAskedFor()
+        #expect(rooms.membership(in: room) == .invited)
+        #expect(model.invites.count == 1, "it still waits for an answer")
+    }
+
+    @Test("An invitation nobody asked for waits for an answer, and Join opens the group")
+    func anInvitationByUsernameWaits() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .workplace, showStatus: false))
+        #expect(await owner.invite("ana", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        await model.joinAskedFor()
+        #expect(rooms.membership(in: room) == .invited)
+        #expect(GroupInviteCards.shows(model))
+        await model.join(try #require(model.invites.first))
+        #expect(model.groupToOpen == room)
+        #expect(!GroupInviteCards.shows(model))
+    }
+
+    @Test("A link that doesn't open says so on Home until it's put away")
+    func aLinkThatDoesNotOpenSaysSo() async {
+        let model = GroupsModel(rooms: FakeRooms())
+        let opened = OpenedInviteLink(model: model)
+        model.openedLink = opened
+        #expect(!GroupInviteCards.shows(model))
+        await opened.open("https://invite.usetotality.com/not-a-link")
+        #expect(opened.step == .failed(GroupInviteServiceError.unusableCodeMessage))
+        #expect(GroupInviteCards.shows(model))
+        opened.close()
+        #expect(!GroupInviteCards.shows(model))
+    }
+
     // MARK: Admin processing
 
     @Test func anExpiredOrForgedRequestIsCancelledAndNobodyIsInvited() async throws {
