@@ -30,7 +30,7 @@ struct TwoFactorScreen: View {
         }
         .background(Backdrop())
         .sheetHeader("Two-factor", close: "Back", isCloseDisabled: model.isWorking, onClose: back)
-        .edgeSwipeBack(model.isWorking ? nil : back)
+        .edgeSwipeBack(swipeBack)
         .navigationDestination(isPresented: $makingKey) { BackupView(model: model.backup) }
         .task { await model.load() }
         .onChange(of: makingKey) {
@@ -43,6 +43,10 @@ struct TwoFactorScreen: View {
             Task { await model.setupKeyWasCaptured() }
         }
         #endif
+    }
+
+    private var swipeBack: (() -> Void)? {
+        if model.isWorking { nil } else { { back() } }
     }
 
     private func back() {
