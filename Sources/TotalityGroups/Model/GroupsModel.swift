@@ -303,8 +303,13 @@ public final class GroupsModel {
     @ObservationIgnored var waitedForEditorViewsCopy = Set<String>()
     /// Requests from an invite link whose person this phone has made a Member.
     @ObservationIgnored var linkMembersMade = Set<String>()
-    /// Who this phone gave more in a doc, from what to what, until it has read the doc's access again.
-    @ObservationIgnored var uncheckedRaises: [String: [String: (before: Int, given: Int)]] = [:]
+    /// What this phone gave people in each doc, until it has read the doc's access again. Saved, so closing the app in
+    /// between doesn't leave anyone with more than they should have.
+    @ObservationIgnored var uncheckedRaises: [String: [String: Int]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(uncheckedRaises, forKey: homeKey + ".raises") }
+        }
+    }
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
@@ -375,6 +380,7 @@ public final class GroupsModel {
             lending = store.data(forKey: key + ".lending")
                 .flatMap { try? JSONDecoder().decode([String: [UUID: GroupHandover.Lent]].self, from: $0) } ?? [:]
             follows = store.data(forKey: key + ".follows").flatMap { try? JSONDecoder().decode([String: GroupFollow].self, from: $0) } ?? [:]
+            uncheckedRaises = store.dictionary(forKey: key + ".raises") as? [String: [String: Int]] ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
@@ -1502,6 +1508,10 @@ public final class GroupsModel {
                           let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
                           !latestDoc.pool, !latestDoc.restricted else { continue }
                     guard level >= GroupRole.member.rawValue else { continue }
+                    guard !latestGroup.docsChangedByAdmin.contains(latestDoc.room) else {
+                        failure = failure ?? SharedRoomError.failed("Some docs weren’t shared with them. The group’s owner can check who reads those docs.")
+                        continue
+                    }
                     guard let docLevel = level >= GroupRole.manageLevel
                         ? GroupRole.admin.rawValue
                         : latestGroup.docDefault.powerLevel else { continue }
