@@ -828,6 +828,9 @@ but the app.
 - **Home and other modules.** The tile shows the newest posts once Social has loaded. Account's profile screen opens
   your Social profile through a closure the app sets. A post can become a task or a Reader note, and a profile's
   Message opens Messages; a task's link opens the post.
+- **Articles from a group** (`docs/group-articles-design.md`): Core's `GroupPageService` is the server's list of who may
+  publish as a group. Groups keeps it in step and offers `ArticleGroupChoice`s, the Reader's article screen picks one,
+  and Social publishes with its page and shows the group's name over "by @username". The app joins the three.
 - **Not built yet:** photos, video, audio and stories (need public media in the blob store), notifications (need
   push), saving Friends and Close-friends posts, attaching other modules' items to a post, and the Matrix server
   enforcing "Who can message me".

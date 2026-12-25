@@ -57,7 +57,7 @@ extension SocialModel {
             return
         }
         onShare(ShareRequest(
-            ref: Self.ref(for: post), author: post.author, authorName: post.displayName, snippet: String(post.headline.prefix(120)),
+            ref: Self.ref(for: post), author: post.author, authorName: post.byline, snippet: String(post.headline.prefix(120)),
             link: SharePolicy.link(for: post), linkReason: SharePolicy.linkReason(for: post)
         ))
     }
@@ -109,7 +109,7 @@ extension SocialModel {
             if let cover = found.photos.first { thumbnail = try? await mediaData(cover) }
             guard !Task.isCancelled, revision == sharedAudienceRevision else { return .unavailable(author: author) }
             return .card(SharedCardContent(
-                authorName: found.displayName, author: found.author, audience: found.audience.name,
+                authorName: found.byline, author: found.author, audience: found.audience.name,
                 text: String(found.headline.prefix(300)), thumbnail: thumbnail,
                 likes: found.likesHidden ? nil : found.likes, comments: found.comments
             ))

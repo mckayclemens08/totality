@@ -40,6 +40,43 @@ import Testing
         #expect(host.syncedBlock(room: "!s:x", replay: gone) == SyncedBlockContent(name: "Release window", text: "", deleted: true))
     }
 
+    /// Someone new can't read a doc's first posts until they get a copy. What's said in between isn't lost.
+    @Test func aCommentMadeBeforeACopyArrivesIsShownWithIt() async throws {
+        let made = try await host.initialPayloads(title: "Launch notes", from: nil)
+        let whole = replay(made.payloads, docID: made.docID)
+        let copy = try host.snapshotPayloads(room: "!s:x", replay: whole)
+        func read(_ bodies: [String]) -> GroupDocReplay {
+            let events = bodies.enumerated().map { SharedRoomEvent.post(id: "p\($0.offset)", sender: $0.offset == 0 ? "ana" : "mckay", date: .now, body: $0.element) }
+            return GroupDocReplay.replay(SharedRoomHistory.reading(
+                timeline: [.roles(["mckay": 100, "ana": 50]), .unreadable(id: "u", sender: "mckay", date: .now)] + events, creators: ["mckay"],
+                members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: 50)], reachedStart: true
+            ), expectedDocID: made.docID, owner: "mckay")
+        }
+        let comment = #"{"kind":"comment","text":"Fuel is missing","v":1}"#
+        #expect(read([comment]).comments.isEmpty)
+        #expect(read([comment] + copy).comments.map(\.text) == ["Fuel is missing"])
+        #expect(read([comment] + copy).comments.map(\.author) == ["ana"])
+        // Nothing shows if the doc turns out to have been closed.
+        #expect(read([comment, #"{"kind":"close","v":1}"#]).comments.isEmpty)
+    }
+
+    /// A file keeps its folder when the doc is copied for someone new or a new owner.
+    @Test func aFilesFolderComesWithIt() async throws {
+        let file = GroupDocAttachment(
+            id: UUID(), filename: "Highline.pdf", byteCount: 9, location: "mxc://totality/1", keyData: Data(count: 32), chunked: true,
+            folder: ["Uintas trip", "Maps"]
+        )
+        let made = try await host.initialPayloads(for: file)
+        let first = replay(made.payloads, docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: first).folder == ["Uintas trip", "Maps"])
+        let copied = replay(try host.snapshotPayloads(room: "!s:x", replay: first), docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: copied).folder == ["Uintas trip", "Maps"])
+        let handed = replay(try host.handoverPayloads(room: "!s:x", replay: first), docID: made.docID)
+        #expect(host.preview(room: "!s:x", replay: handed).folder == ["Uintas trip", "Maps"])
+        let note = try await host.initialPayloads(title: "Launch notes", from: nil)
+        #expect(host.preview(room: "!s:x", replay: replay(note.payloads, docID: note.docID)).folder.isEmpty)
+    }
+
     @Test func ordinaryDocsAreNotSourcesAndListTheirReferences() async throws {
         let made = try await host.initialPayloads(title: "Launch notes", from: nil)
         let docID = made.docID

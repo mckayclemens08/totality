@@ -22,7 +22,8 @@ extension GroupsModel {
         let people = Set(access.roster.map { $0.username.lowercased() })
         return GroupDocGrants(
             roleGrants: Dictionary(uniqueKeysWithValues: GroupDocAccessSnapshot.roles.map { ($0, editorsOnly(access.access(for: $0))) }),
-            userGrants: access.grants.userGrants.filter { people.contains($0.key.lowercased()) }.mapValues(editorsOnly)
+            userGrants: access.grants.userGrants.filter { people.contains($0.key.lowercased()) }.mapValues(editorsOnly),
+            customRoles: Dictionary(uniqueKeysWithValues: access.customRoles.map { ($0.id, editorsOnly(access.access(for: $0))) })
         )
     }
 
@@ -128,7 +129,7 @@ extension GroupsModel {
 
     /// Everyone who can edit the database at this moment, by its own room: in the group, in the database, and at an
     /// editor's level there. What its access settings say doesn't count until the room agrees.
-    private func databaseEditors(of database: GroupDoc, in group: Group) async throws -> Set<String> {
+    func databaseEditors(of database: GroupDoc, in group: Group) async throws -> Set<String> {
         // Refuses a database that isn't listed, isn't this group's or was changed outside Totality.
         _ = try await readDoc(database, in: group)
         let people = Set(try await rooms.freshMembers(of: group.room).map { $0.username.lowercased() })
@@ -149,7 +150,7 @@ extension GroupsModel {
         return editors
     }
 
-    private struct EditorViewsAudience {
+    struct EditorViewsAudience {
         let grants: GroupDocGrants
         /// Everyone who should be in the room, and their level there.
         let levels: [String: Int]
@@ -161,7 +162,7 @@ extension GroupsModel {
 
     /// Who should be in the room right now: allowed by the database's access, really an editor in its room, and not
     /// being taken out by another admin's phone.
-    private func editorViewsAudience(_ room: GroupDoc, of database: GroupDoc, in group: Group) async throws -> EditorViewsAudience {
+    func editorViewsAudience(_ room: GroupDoc, of database: GroupDoc, in group: Group) async throws -> EditorViewsAudience {
         let access = try await docAccessSnapshot(database, in: group)
         let editors = try await databaseEditors(of: database, in: group)
         let hold = EditorViewsHold.reading(try await rooms.historyForAccessCheck(of: room.room))
@@ -293,9 +294,8 @@ extension GroupsModel {
               let inside = try? await rooms.freshMembers(of: room.room).map({ $0.username.lowercased() }) else { return false }
         let editors = (try? await databaseEditors(of: database, in: live)) ?? []
         let leaving = roster.filter { member in
-            let handle = member.username.lowercased(), role = GroupRole(level: member.level) ?? .guest
-            return role != .owner && (inside.contains(handle) || editors.contains(handle))
-                && isLeaving(GroupMember(username: member.username, role: role))
+            let handle = member.username.lowercased(), person = live.member(member)
+            return person.role != .owner && (inside.contains(handle) || editors.contains(handle)) && isLeaving(person)
         }.map { $0.username.lowercased() }
         guard !leaving.isEmpty else { return true }
         let hold = EditorViewsHold(id: UUID(), people: leaving.sorted())

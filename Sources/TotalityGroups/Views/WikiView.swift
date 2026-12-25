@@ -27,11 +27,11 @@ struct WikiView: View {
                 let isEmpty = model.wikis[shared.room]?.pages.isEmpty == true &&
                     (restricted.flatMap { model.wikis[$0.room] }?.pages.isEmpty ?? true)
                 listing(shared)
-                    .offersAdd("New page", isShown: !isEmpty && model.wikis[shared.room] != nil) { making = true }
+                    .offersAdd("New page", isShown: !isEmpty && model.canPost(in: shared, of: group) && model.wikis[shared.room] != nil) { making = true }
                 if let restricted { listing(restricted) }
                 if isEmpty {
                     EmptyCard("No pages yet", systemImage: "book") {
-                        HeaderPill("New page", isProminent: true) { making = true }
+                        if model.canPost(in: shared, of: group) { HeaderPill("New page", isProminent: true) { making = true } }
                     }
                 }
             } else if group.listingIncomplete {
@@ -94,9 +94,11 @@ struct WikiDetail: View {
         VStack(spacing: Space.s4) {
             if let wiki = model.wikis[channel.room], let page = wiki.pages[id] {
                 ModuleHeader("Page", backTitle: "Close", onBack: { dismiss() }) {
-                    HeaderPill("Edit") { editing = true }
-                    if model.ownRole(in: group)?.manages == true || page.author == model.ownUsername {
-                        menu
+                    if model.canPost(in: channel, of: group) {
+                        HeaderPill("Edit") { editing = true }
+                        if model.ownRole(in: group)?.manages == true || page.author == model.ownUsername {
+                            menu
+                        }
                     }
                 }
                 if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }

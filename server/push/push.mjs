@@ -14,6 +14,11 @@
 //   It names no kind and no content; the woken phone asks Supabase what's new itself, so a poke with
 //   nothing behind it shows nothing. Pokes are limited and held only in memory.
 //
+// A voice call is the one push that rings (docs/ringing-calls-design.md). The phone gives a second token for
+// it, kept in a list of its own. Only the Matrix guard can ask for one, inside this server, once it has
+// checked that the caller may message the person. It carries the room ID, the call's random ID and the time,
+// and nothing here keeps who called whom.
+//
 // Instant Gmail sync is the first user (non-negotiable 8). A phone links a Gmail address by showing a
 // Google ID token for it, which proves the address is that person's and opens nothing in Gmail. Only a
 // keyed hash of the address is kept. When the inbox changes, Google posts to `/push/gmail/notify` through
@@ -56,6 +61,8 @@ export const MATRIX_APP_IDS = ['app.totality.ios', 'app.totality.ios.dev']
 /// open). Then a note without the stamp is refused, so the homeserver drops that old pusher (S24).
 // Device tokens one Matrix note may name.
 export const MATRIX_DEVICES = 20
+// How long Apple may hold a call push for a phone out of signal. The caller gives up at 45 seconds.
+export const CALL_SECONDS = 45
 // Visible Messages alerts one phone may get a minute. Past this they fall back to the held-back silent wake.
 export const VISIBLE_PER_MINUTE = 30
 
@@ -66,14 +73,25 @@ const DEVICE = /^[0-9a-f]{64,200}$/
 const TOKEN = /^Bearer ([A-Za-z0-9._-]{1,4096})$/
 const NAME = /^[a-z0-9_]{3,24}$/
 
+/** Whether this sign-in got past the account's second step, if it has one (docs/two-factor-security.md).
+ *  Supabase has already checked the token's signature and that its session is live. It lists the account's
+ *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
+export function passedSecondStep(user, token) {
+  return !user?.factors?.some((factor) => factor?.status === 'verified') || gaveCode(token)
+}
+
+function gaveCode(token) {
+  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
+}
+
 /** The account behind a sign-in, or null if it doesn't look like a Totality account. */
-export function accountFrom(user) {
+export function accountFrom(user, token) {
   const name = /^([a-z0-9_]{3,24})@totality\.invalid$/.exec(user?.email ?? '')?.[1]
-  if (!name || !ID.test(user?.id ?? '')) return null
+  if (!name || !ID.test(user?.id ?? '') || !passedSecondStep(user, token)) return null
   return { name, id: user.id }
 }
 
-/** Remembers good sign-ins for a minute. Only a hash of the token is kept. */
+/** Remembers sign-ins that gave a code for a minute. Only a hash of the token is kept. */
 export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60, most = 1_000 } = {}) {
   const known = new Map()
   return async (token) => {
@@ -82,7 +100,8 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
     if (held && held.until > clock()) return held.account
     known.delete(key)
     const account = await checkSignIn(token)
-    if (account) {
+    // A password-only sign-in stops counting the moment two-factor is turned on, so it's asked about every time.
+    if (account && gaveCode(token)) {
       if (known.size >= most) known.delete(known.keys().next().value)
       known.set(key, { account, until: clock() + seconds * 1_000 })
     }
@@ -90,7 +109,8 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
   }
 }
 
-/** What push keeps, in one small file: each account's phones (`{ token, sandbox, seen }`). It's written
+/** What push keeps, in one small file: each account's phones (`{ token, sandbox, seen }`), and apart from
+ *  them, under `calls` and in the same form, the tokens that ring for a voice call. It's written
  *  whole to a new file and renamed into place, so a crash never leaves half of it. */
 export class PushStore {
   /** `nameKey` keys the hashes kept in place of usernames. Without one, a key is made for this run and
@@ -102,7 +122,7 @@ export class PushStore {
     this.nameKey = nameKey ?? randomBytes(32)
     // `names` maps a keyed hash of a username to its account ID, for pokes. It holds only accounts that
     // registered a phone, and never a username itself.
-    this.state = { devices: {}, gmail: {}, names: {} }
+    this.state = { devices: {}, calls: {}, gmail: {}, names: {} }
     this.loaded = false
     this.writing = Promise.resolve()
   }
@@ -131,39 +151,40 @@ export class PushStore {
     await this.writing
   }
 
-  async devices(account) {
+  /** `kind` is 'devices', or 'calls' for the tokens that ring. The same rules hold for both. */
+  async devices(account, kind = 'devices') {
     await this.load()
     const cutoff = this.clock() - DEVICE_DAYS * DAY
-    return (this.state.devices[account] ?? []).filter((device) => device.seen >= cutoff)
+    return (this.state[kind][account] ?? []).filter((device) => device.seen >= cutoff)
   }
 
   /** Adds or refreshes a phone. A token belongs to one account at a time, so a phone that signs in to
    *  another account moves with it. */
-  async addDevice(account, token, sandbox, name = null, visible = false) {
+  async addDevice(account, token, sandbox, name = null, visible = false, kind = 'devices', registration = null) {
     await this.load()
     if (name && NAME.test(name)) {
       const hash = this.nameHash(name)
       for (const [other, id] of Object.entries(this.state.names)) if (id === account && other !== hash) delete this.state.names[other]
       this.state.names[hash] = account
     }
-    for (const [other, list] of Object.entries(this.state.devices)) {
+    for (const [other, list] of Object.entries(this.state[kind])) {
       if (other === account) continue
       const kept = list.filter((device) => device.token !== token)
-      if (kept.length !== list.length) this.setDevices(other, kept)
+      if (kept.length !== list.length) this.setDevices(other, kept, kind)
     }
-    const mine = (await this.devices(account)).filter((device) => device.token !== token)
-    mine.push({ token, sandbox, seen: this.clock(), ...(visible ? { visible: true } : {}) })
+    const mine = (await this.devices(account, kind)).filter((device) => device.token !== token)
+    mine.push({ token, sandbox, seen: this.clock(), ...(visible ? { visible: true } : {}), ...(registration ? { registration } : {}) })
     mine.sort((a, b) => b.seen - a.seen)
-    this.setDevices(account, mine.slice(0, MAX_DEVICES))
+    this.setDevices(account, mine.slice(0, MAX_DEVICES), kind)
     await this.save()
   }
 
-  async removeDevice(account, token) {
+  async removeDevice(account, token, kind = 'devices') {
     await this.load()
-    const list = this.state.devices[account] ?? []
+    const list = this.state[kind][account] ?? []
     const kept = list.filter((device) => device.token !== token)
     if (kept.length === list.length) return false
-    this.setDevices(account, kept)
+    this.setDevices(account, kept, kind)
     await this.save()
     return true
   }
@@ -172,11 +193,13 @@ export class PushStore {
   async forget(token) {
     await this.load()
     let changed = false
-    for (const [account, list] of Object.entries(this.state.devices)) {
-      const kept = list.filter((device) => device.token !== token)
-      if (kept.length !== list.length) {
-        this.setDevices(account, kept)
-        changed = true
+    for (const kind of ['devices', 'calls']) {
+      for (const [account, list] of Object.entries(this.state[kind])) {
+        const kept = list.filter((device) => device.token !== token)
+        if (kept.length !== list.length) {
+          this.setDevices(account, kept, kind)
+          changed = true
+        }
       }
     }
     if (changed) await this.save()
@@ -190,7 +213,7 @@ export class PushStore {
   async accountNamed(name) {
     await this.load()
     const id = this.state.names[this.nameHash(name)]
-    return id && (this.state.devices[id] ?? []).length ? id : null
+    return id && (this.state.devices[id] || this.state.calls[id]) ? id : null
   }
 
   /** The registered phone with this token, whichever account it belongs to. */
@@ -228,12 +251,13 @@ export class PushStore {
     await this.save()
   }
 
-  setDevices(account, list) {
+  setDevices(account, list, kind = 'devices') {
     if (list.length) {
-      this.state.devices[account] = list
+      this.state[kind][account] = list
       return
     }
-    delete this.state.devices[account]
+    delete this.state[kind][account]
+    if (this.state.devices[account] || this.state.calls[account]) return
     for (const [name, id] of Object.entries(this.state.names)) if (id === account) delete this.state.names[name]
   }
 }
@@ -265,6 +289,13 @@ export function messageAlert(roomId, eventId) {
   }))
 }
 
+/** What makes a phone ring: where the call is, its random ID, when it was made, and the random ID the phone made
+ *  for this registration, so it can tell a push meant for whoever was signed in on it before. No name and no
+ *  words, so Apple learns only that this phone has a call, in a room it knows as an ID. */
+export function callPush(roomId, call, registration, now = Date.now()) {
+  return Buffer.from(JSON.stringify({ aps: {}, room_id: roomId, call_id: call, registration, sent: Math.floor(now / 1000) }))
+}
+
 /** Sends silent pushes over one HTTP/2 connection per Apple host. `request(host, headers, body)` returns
  *  `{ status, reason }`, and is swapped out in tests. */
 export class APNs {
@@ -285,28 +316,28 @@ export class APNs {
    * on one service is tried once on the other before it counts as gone, because a phone can't always tell
    * which service its build uses (a TestFlight build carries no profile to read). When the other service
    * takes it, the device's `sandbox` flag is corrected in place. */
-  async wake(device, alert = null) {
-    const first = await this.send(device.token, device.sandbox, alert)
+  async wake(device, alert = null, rings = false) {
+    const first = await this.send(device.token, device.sandbox, alert, rings)
     if (first !== 'bad') return first
-    const second = await this.send(device.token, !device.sandbox, alert)
+    const second = await this.send(device.token, !device.sandbox, alert, rings)
     if (second === 'sent') { device.sandbox = !device.sandbox; return 'sent' }
     return second === 'bad' ? 'gone' : second
   }
 
-  /** `alert` is a visible alert's body; without one the push is a silent wake. */
-  async send(token, sandbox, alert = null) {
+  /** `alert` is a visible alert's body; without one the push is a silent wake. With `rings` it's a call's. */
+  async send(token, sandbox, alert = null, rings = false) {
     const host = sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com'
     try {
       const { status, reason } = await this.request(host, {
         ':method': 'POST',
         ':path': `/3/device/${token}`,
         authorization: `bearer ${this.bearer()}`,
-        'apns-topic': this.topic,
-        'apns-push-type': alert ? 'alert' : 'background',
+        'apns-topic': rings ? `${this.topic}.voip` : this.topic,
+        'apns-push-type': rings ? 'voip' : alert ? 'alert' : 'background',
         'apns-priority': alert ? '10' : '5',
         // Kept by Apple for an hour, so a phone out of signal still wakes when it's back. Apple keeps only
-        // the newest wake per phone, so this never piles up.
-        'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
+        // the newest wake per phone, so this never piles up. A call is no use once the caller has given up.
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + (rings ? CALL_SECONDS : 3600)),
         'content-type': 'application/json',
       }, alert ?? WAKE)
       if (status === 200) return 'sent'
@@ -440,14 +471,14 @@ async function jsonBody(body, limit) {
 
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null and
  *  throws if it can't tell. `apns` is null while the Apple key isn't on the server. */
-const ROUTES = ['/push/device', '/push/device/remove', '/push/poke', '/push/gmail/link', '/push/gmail/unlink', '/push/gmail/notify']
+const ROUTES = ['/push/device', '/push/device/remove', '/push/voip', '/push/voip/remove', '/push/poke', '/push/gmail/link', '/push/gmail/unlink', '/push/gmail/notify']
 export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, mailSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, mailSecret, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, mailSecret = null, callSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
@@ -458,10 +489,11 @@ export class PushGate {
   }
 
   async respond({ method, path, headers = {}, body }) {
-    if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), matrix: { ...this.matrixStats } }) : empty(405)
+    if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), calls: Boolean(this.callSecret), matrix: { ...this.matrixStats } }) : empty(405)
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
     if (path === '/push/mail') return method === 'POST' ? this.mailArrived(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (path === '/push/alert') return method === 'POST' ? this.ownerAlert(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
+    if (path === '/push/call') return method === 'POST' ? this.ring(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (!ROUTES.includes(path)) return empty(404)
     if (method !== 'POST') return empty(405)
     const token = TOKEN.exec(headers.authorization ?? '')?.[1]
@@ -474,6 +506,16 @@ export class PushGate {
     const request = await jsonBody(body, 1_024)
     const device = request?.token
     if (typeof device !== 'string' || !DEVICE.test(device)) return empty(400)
+    if (path === '/push/voip') {
+      if (typeof request.sandbox !== 'boolean') return empty(400)
+      if (typeof request.registration !== 'string' || !ID.test(request.registration)) return empty(400)
+      await this.store.addDevice(account.id, device, request.sandbox, account.name, false, 'calls', request.registration)
+      return empty(204)
+    }
+    if (path === '/push/voip/remove') {
+      await this.store.removeDevice(account.id, device, 'calls')
+      return empty(204)
+    }
     if (path === '/push/device') {
       if (typeof request.sandbox !== 'boolean') return empty(400)
       if (request.visible !== undefined && typeof request.visible !== 'boolean') return empty(400)
@@ -672,6 +714,24 @@ export class PushGate {
     return empty(204)
   }
 
+  /** The Matrix guard's word that someone is calling this person, after it checked they may. It has a secret
+   *  of its own and the tunnel has no route here, so nobody outside can make a phone ring. The answer is the
+   *  same whether or not a phone was there to ring. */
+  async ring(secret, body) {
+    if (!this.callSecret || !secret || !sameSecret(secret, this.callSecret)) return empty(401)
+    const { username, room, call } = await jsonBody(body, 1_024) ?? {}
+    if (typeof username !== 'string' || !NAME.test(username) || typeof room !== 'string' || !ROOM_ID.test(room)
+      || typeof call !== 'string' || !ID.test(call)) return empty(400)
+    const account = await this.store.accountNamed(username)
+    if (account) {
+      const phones = await this.store.devices(account, 'calls')
+      // All at once: a phone Apple is slow to answer for mustn't hold up the others.
+      this.waking = Promise.all(phones.map((phone) =>
+        this.wakeDevices([phone], false, callPush(room, call, phone.registration, this.clock()), true))).catch(() => 0)
+    }
+    return empty(204)
+  }
+
   /** Wakes every phone of these accounts, and forgets any token Apple says is gone. */
   async wake(accounts) {
     if (!this.apns) return 0
@@ -680,13 +740,13 @@ export class PushGate {
     return this.wakeDevices(devices)
   }
 
-  async wakeDevices(devices, isMatrix = false, alert = null) {
+  async wakeDevices(devices, isMatrix = false, alert = null, rings = false) {
     if (!this.apns) return 0
     let sent = 0
     let sandboxChanged = false
     for (const device of devices) {
       const before = device.sandbox
-      const result = await this.apns.wake(device, alert)
+      const result = await this.apns.wake(device, alert, rings)
       if (device.sandbox !== before) sandboxChanged = true
       if (result === 'sent') {
         sent += 1
@@ -726,7 +786,7 @@ function liveGate() {
     })
     if (reply.status >= 400 && reply.status < 500) return null
     if (!reply.ok) throw new Error('sign-in check failed')
-    return accountFrom(await reply.json())
+    return accountFrom(await reply.json(), token)
   }
 
   let apns = null
@@ -752,7 +812,8 @@ function liveGate() {
   const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
   const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
   const mailSecret = process.env.MAIL_PUSH_SECRET && process.env.MAIL_PUSH_SECRET.length >= 32 ? process.env.MAIL_PUSH_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, mailSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  const callSecret = process.env.CALL_PUSH_SECRET && process.env.CALL_PUSH_SECRET.length >= 32 ? process.env.CALL_PUSH_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

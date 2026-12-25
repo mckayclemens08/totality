@@ -8,11 +8,9 @@ struct TwoFactorAndPQRolloutTests {
     @Test func twoFactorPolicyRequiresForPublicGroupManagersAndRecoversWithKey() {
         #expect(TwoFactorPolicy.isRequired(isPublicGroupManager: false) == false)
         #expect(TwoFactorPolicy.isRequired(isPublicGroupManager: true) == true)
-        #expect(TwoFactorPolicy.statusLabel(enabled: false, isPublicGroupManager: false) == "Recommended")
+        #expect(TwoFactorPolicy.statusLabel(enabled: false, isPublicGroupManager: false) == "Off")
         #expect(TwoFactorPolicy.statusLabel(enabled: false, isPublicGroupManager: true) == "Required")
         #expect(TwoFactorPolicy.statusLabel(enabled: true, isPublicGroupManager: true) == "On")
-        #expect(TwoFactorPolicy.recoveryUsesRecoveryKey == true)
-        #expect(TwoFactorPolicy.requirementMessage(isPublicGroupManager: true).contains("recovery key"))
     }
 
     @Test func hybridPQRolloutEnforces90DayLegacyWindowAndRejectsUnknown() {

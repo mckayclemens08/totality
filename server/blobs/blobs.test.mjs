@@ -75,16 +75,21 @@ describe('accounts', () => {
   test('a good sign-in is remembered for a minute, a bad one never', async () => {
     let now = 0
     let asked = 0
-    const check = rememberingSignIns(async (token) => { asked += 1; return token === 'good' ? MCKAY : null }, { clock: () => now })
-    assert.equal(await check('good'), MCKAY)
-    assert.equal(await check('good'), MCKAY)
+    const good = `h.${Buffer.from('{"aal":"aal2"}').toString('base64url')}.s`, passwordOnly = `h.${Buffer.from('{"aal":"aal1"}').toString('base64url')}.s`
+    let twoFactorOn = false
+    const check = rememberingSignIns(async (token) => { asked += 1; return token === good || (token === passwordOnly && !twoFactorOn) ? MCKAY : null }, { clock: () => now })
+    assert.equal(await check(good), MCKAY)
+    assert.equal(await check(good), MCKAY)
     assert.equal(asked, 1)
     assert.equal(await check('bad'), null)
     assert.equal(await check('bad'), null)
     assert.equal(asked, 3)
     now += 61_000
-    assert.equal(await check('good'), MCKAY)
+    assert.equal(await check(good), MCKAY)
     assert.equal(asked, 4)
+    assert.equal(await check(passwordOnly), MCKAY)
+    twoFactorOn = true
+    assert.equal(await check(passwordOnly), null, 'a password alone is never remembered')
   })
 
   test('the limits are the ones agreed in issue 54', () => {
@@ -413,4 +418,14 @@ describe('browser access (issue 150)', () => {
     const other = await fetch(`${base}/blobs/${randomUUID()}`, { headers: { Origin: 'https://evil.example' } })
     assert.equal(other.headers.get('access-control-allow-origin'), null)
   })
+})
+
+test('a password alone is refused once two-factor is on (docs/two-factor-security.md)', () => {
+  const token = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`
+  const user = { id: '0f0e0d0c-0b0a-4908-8706-050403020100', email: 'mckayclemens@totality.invalid' }
+  const on = { ...user, factors: [{ status: 'verified', factor_type: 'totp' }] }
+  assert.ok(accountFrom(user, token({ aal: 'aal1' })), 'off: a password is enough')
+  assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
+  assert.ok(accountFrom(on, token({ aal: 'aal2' })))
+  for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
 })

@@ -286,6 +286,25 @@ struct InviteLinkTests {
         #expect(rooms.rooms[room]?.levels["priya"] == 0)
     }
 
+    @Test func whateverALinkBringsBackEndsAsAMember() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let created = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(created), priya = "@priya:usetotality.com"
+        rooms.rooms[room]?.joined.formUnion(["ana", "priya"])
+        rooms.rooms[room]?.levels["ana"] = 75
+        for (held, changes) in [(0, true), (50, false), (60, true), (75, true)] {
+            rooms.rooms[room]?.levels["priya"] = held
+            #expect(await owner.makeLinkMember("priya", mxid: priya, in: room) == changes, "from \(held)")
+            #expect(rooms.rooms[room]?.levels["priya"] == 50, "from \(held)")
+        }
+        // Another admin can't lower them, so it isn't finished until the owner's phone has.
+        rooms.rooms[room]?.levels["priya"] = 75
+        rooms.me = "ana"
+        #expect(await GroupsModel(rooms: rooms).makeLinkMember("priya", mxid: priya, in: room) == nil)
+        #expect(rooms.rooms[room]?.levels["priya"] == 75)
+    }
+
     private static func claim(room: String, requestId: String, expiresAtSec: Int64) -> ClaimedJoinRequest {
         ClaimedJoinRequest(
             requestId: requestId, linkId: "6F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44", groupRoomId: room,

@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { build } from "esbuild";
+
+const { outputFiles } = await build({ entryPoints: ["src/public-article.ts"], bundle: true, write: false, format: "esm", platform: "browser",
+  define: { __SUPABASE_URL__: '""', __SUPABASE_KEY__: '""', __BLOB_URL__: '""', __MAIL_URL__: '""' } });
+const { byline } = await import("data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"));
 
 const page = readFileSync("src/public-article.ts", "utf8");
 const styles = readFileSync("src/styles.css", "utf8") + readFileSync("src/ui.css", "utf8");
@@ -18,4 +23,19 @@ test("surfaces use the one soft shadow, never the old pair", () => {
   assert.doesNotMatch(styles, /-\dpx -\dpx \d+px var\(--shadow-light\)/);
   assert.doesNotMatch(styles, /inset 0|inset \d+px/);
   assert.match(styles, /box-shadow: var\(--lift\)/);
+});
+
+test("a group's article shows the group's name with the writer's username under it", () => {
+  assert.deepEqual(byline({ author: "McKay Clemens", handle: "mckayclemens", group_name: "Trail Crew" }, "6 min read · Dec 24, 2026"),
+    { group: "Trail Crew", initials: "TC", under: "by @mckayclemens · 6 min read · Dec 24, 2026" });
+  // The username shows whatever the group calls itself.
+  assert.equal(byline({ author: "Dana", handle: "dana", group_name: "@mckayclemens" }, "1 min read").under, "by @dana · 1 min read");
+  assert.equal(byline({ author: null, handle: "dana", group_name: "Élan and friends" }, "x").initials, "ÉA");
+});
+
+test("a person's article reads as before, also from a server that knows nothing of groups", () => {
+  assert.deepEqual(byline({ author: "Dana Whitfield", handle: "dana" }, "2 min read"), { line: "Dana Whitfield · 2 min read" });
+  for (const none of [null, "", "  ", 7]) {
+    assert.deepEqual(byline({ author: null, handle: "dana", group_name: none }, "2 min read"), { line: "dana · 2 min read" });
+  }
 });

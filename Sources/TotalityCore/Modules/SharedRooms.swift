@@ -90,6 +90,20 @@ public enum SharedRoomEvent: Equatable, Sendable {
     case unreadable(id: String, sender: String, date: Date)
 }
 
+/// A post someone deleted from a room. What it said is gone, but not that there was one.
+public struct SharedRoomRemoval: Equatable, Sendable {
+    public let id: String
+    /// Who had sent it, and when.
+    public let sender: String
+    public let date: Date
+
+    public init(id: String, sender: String, date: Date) {
+        self.id = id
+        self.sender = sender
+        self.date = date
+    }
+}
+
 /// Full `m.room.power_levels` snapshot replayed in a room's history to detect out-of-band tampering.
 public struct RoomPowerSettings: Equatable, Sendable {
     public var usersDefault: Int
@@ -146,6 +160,8 @@ public struct SharedRoomHistory: Equatable, Sendable {
     /// True when `join_rules`, `history_visibility`, `m.room.name`, or `m.room.topic` changed after creation
     /// or violates expected pinned values.
     public var touchedPinnedState = false
+    /// Posts deleted since, for anything that mustn't be undone by deleting a post.
+    public var removals: [SharedRoomRemoval] = []
 
     public init(events: [SharedRoomEvent], members: [SharedRoomMember], isEncrypted: Bool) {
         self.events = events
@@ -164,7 +180,8 @@ extension SharedRoomHistory {
     /// it opens with everyone's roles as they are now instead, rather than drop every post.
     public static func reading(
         timeline: [SharedRoomEvent], creators: [String], members: [SharedRoomMember], reachedStart: Bool, isEncrypted: Bool = true,
-        messageTypes: [String: String] = [:], powerSettingsHistory: [RoomPowerSettings] = [], touchedPinnedState: Bool = false
+        messageTypes: [String: String] = [:], powerSettingsHistory: [RoomPowerSettings] = [], touchedPinnedState: Bool = false,
+        removals: [SharedRoomRemoval] = []
     ) -> SharedRoomHistory {
         let creatorLevels = Dictionary(creators.map { ($0, SharedRole.owner.rawValue) }, uniquingKeysWith: { first, _ in first })
         func withCreators(_ levels: [String: Int]) -> [String: Int] {
@@ -185,6 +202,19 @@ extension SharedRoomHistory {
         history.messageTypes = messageTypes
         history.powerSettingsHistory = powerSettingsHistory
         history.touchedPinnedState = touchedPinnedState
+        history.removals = removals
+        return history
+    }
+
+    /// The same history with levels this device counts for less than the room says.
+    public func judged(events: [SharedRoomEvent], members: [SharedRoomMember], powerSettingsHistory: [RoomPowerSettings]) -> SharedRoomHistory {
+        var history = SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
+        history.openingCreators = openingCreators
+        history.reachedStart = reachedStart
+        history.messageTypes = messageTypes
+        history.powerSettingsHistory = powerSettingsHistory
+        history.touchedPinnedState = touchedPinnedState
+        history.removals = removals
         return history
     }
 }
@@ -322,7 +352,8 @@ public enum SharedRoomMarker {
 
     private static let backgroundKinds: Set = [
         "availability", "group", "channel", "doc", "channelRemoved", "channelEmptied", "binding", "snapshot",
-        "contentSnapshot",
+        "contentSnapshot", "role", "roleRemoved", "roleException", "roleAssigned", "memberLowered", "rolesAsked", "supports",
+        "rolesSettled", "channelRequest", "channelRequestDone", "memberInvited", "memberRemoved", "memberAdded", "articles",
     ]
 
     /// A room that never holds a chat message, only what a module keeps in step: a group's own room, a doc, a list, or

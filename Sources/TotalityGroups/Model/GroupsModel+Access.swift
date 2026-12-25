@@ -15,6 +15,8 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
     public let docDefault: GroupDocAccess
     /// Only the owner may lower or remove an Admin.
     public let callerIsOwner: Bool
+    /// The group's custom roles.
+    public var customRoles: [GroupCustomRole] = []
 
     public static let roles: [GroupRole] = [.admin, .member, .guest]
 
@@ -41,13 +43,19 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
         return role >= .admin ? .edit : .noAccess
     }
 
+    public func access(for role: GroupCustomRole) -> GroupDocAccess {
+        restricted ? grants.customRoles[role.id] ?? .noAccess : role.access(toDoc: doc.room)
+    }
+
     /// Whether a role still has the level it would get from the group.
     public func isGroupDefault(_ role: GroupRole) -> Bool {
         access(for: role) == Self.inherited(role, docDefault: docDefault)
     }
 
     /// The level someone gets from their role alone, ignoring any personal override.
-    public func roleAccess(for member: GroupMember) -> GroupDocAccess { access(for: member.role) }
+    public func roleAccess(for member: GroupMember) -> GroupDocAccess {
+        member.customRole.map { access(for: $0) } ?? access(for: member.role)
+    }
 
     public func override(for member: GroupMember) -> GroupDocAccess? {
         grants.userGrants[member.username.lowercased()]
@@ -73,6 +81,13 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
         return next
     }
 
+    /// Only for a doc with its own list. In one that follows the group, the role itself says so.
+    public func setting(_ access: GroupDocAccess, for role: GroupCustomRole) -> GroupDocGrants {
+        var next = fullGrants
+        next.customRoles[role.id] = access
+        return next
+    }
+
     public func setting(_ access: GroupDocAccess, for member: GroupMember) -> GroupDocGrants {
         var next = fullGrants
         next.userGrants[member.username.lowercased()] = access
@@ -91,6 +106,7 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
         for role in Self.roles where next.roleGrants[role] == nil {
             next.roleGrants[role] = fallback(for: role)
         }
+        for role in customRoles { next.customRoles[role.id] = access(for: role) }
         return next
     }
 }
@@ -134,7 +150,8 @@ extension GroupsModel {
         let roster = try await rooms.freshMembers(of: group.room)
             .compactMap { member -> GroupMember? in
                 guard let role = GroupRole(level: member.level), role != .owner else { return nil }
-                return GroupMember(username: member.username, role: role, isInvited: member.isInvited)
+                return GroupMember(username: member.username, role: role, isInvited: member.isInvited,
+                                   customRole: group.roles.role(of: member.username, level: member.level))
             }
             .sorted { $0.role != $1.role ? $0.role > $1.role : $0.username.lowercased() < $1.username.lowercased() }
         let grants: GroupDocGrants
@@ -151,7 +168,8 @@ extension GroupsModel {
             roster: roster,
             grants: grants,
             docDefault: group.docDefault,
-            callerIsOwner: ownRole == .owner
+            callerIsOwner: ownRole == .owner,
+            customRoles: group.roles.list
         )
     }
 

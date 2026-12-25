@@ -367,7 +367,7 @@ enum ContentSetup {
             news,
             HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
-           groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks, publishing: publishing), TasksGroupDocHost(),
+           groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks, publishing: publishing, articles: { [weak reader] in reader }), TasksGroupDocHost(),
                            DatabaseGroupDocHost(publishing: publishing), DatabaseViewsDocHost()],
            syncedBlocks: syncedBlocks, publishing: publishing)
         #if canImport(HealthKit)

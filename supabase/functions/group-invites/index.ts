@@ -11,6 +11,7 @@ import {
   parseHmacKeyRing,
   postgrestRpcClient,
 } from "./lib.ts";
+import { type AuthUser, passedSecondStep, SECOND_STEP_HEADER } from "../_shared/second-step.ts";
 
 const supabaseURL = Deno.env.get("SUPABASE_URL");
 const publicKey = Deno.env.get("SUPABASE_ANON_KEY");
@@ -40,8 +41,8 @@ const handler = ready
           headers: { Authorization: authHeader, apikey: publicKey! },
         });
         if (!res.ok) return null;
-        const body = await res.json() as { id?: unknown };
-        return typeof body.id === "string" ? { id: body.id } : null;
+        const body = await res.json() as AuthUser;
+        return typeof body.id === "string" && passedSecondStep(body, authHeader) ? { id: body.id } : null;
       },
       async callerProfile(authHeader: string, userId: string) {
         // Read with the caller's own session token so profiles RLS applies here too.
@@ -62,4 +63,8 @@ const handler = ready
     })
   : (_req: Request) => Promise.resolve(jsonReply(500));
 
-Deno.serve(handler);
+Deno.serve(async (request) => {
+  const answer = await handler(request);
+  answer.headers.set(SECOND_STEP_HEADER, "1");
+  return answer;
+});

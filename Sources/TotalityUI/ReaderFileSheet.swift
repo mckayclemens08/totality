@@ -10,15 +10,18 @@ public struct ReaderFileSheet: View {
     private let tooLarge: String
     private let fits: @MainActor (ReaderAttachment) -> Bool
     private let onPick: @MainActor (ReaderAttachment) async throws -> Void
+    private let onPickFolder: (@MainActor (ReaderPlace) async -> String?)?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var picking = ReaderPicking()
     @State private var retry = 0
 
-    /// `onPick` does the work, and the sheet closes once it's done. What it throws is said here.
+    /// `onPick` does the work, and the sheet closes once it's done. What it throws is said here. `onPickFolder` is for
+    /// places that take a whole folder: it says what's wrong, or nothing once it has it.
     public init(
         _ title: String, action: String, source: (any ReaderAttachmentSource)?, tooLarge: String = "",
         fits: @escaping @MainActor (ReaderAttachment) -> Bool = { _ in true },
+        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil,
         onPick: @escaping @MainActor (ReaderAttachment) async throws -> Void
     ) {
         self.title = title
@@ -27,6 +30,7 @@ public struct ReaderFileSheet: View {
         self.tooLarge = tooLarge
         self.fits = fits
         self.onPick = onPick
+        self.onPickFolder = onPickFolder
     }
 
     public var body: some View {
@@ -41,16 +45,24 @@ public struct ReaderFileSheet: View {
             .background(Backdrop())
             .sheetHeader(title, close: "Cancel", onClose: {
                 picking.chosen = nil
+                picking.folder = nil
                 dismiss()
             })
             .navigationDestination(for: ReaderPlace.self) { place in
                 ScrollView { level(place, query: "").padding(Space.s4) }
                     .background(Backdrop())
-                    .pushedHeader(place.title)
+                    .pushedHeader(place.title, isBackDisabled: picking.folder != nil) { folderButton(place) }
             }
         }
         .tint(Theme.current.accent.color)
-        .interactiveDismissDisabled(picking.chosen != nil)
+        .interactiveDismissDisabled(picking.isBusy)
+        .task(id: picking.folder) {
+            guard let folder = picking.folder, let onPickFolder else { return }
+            let problem = await onPickFolder(folder)
+            guard !Task.isCancelled else { return }
+            picking.folder = nil
+            if let problem { picking.problem = problem } else { dismiss() }
+        }
         .task(id: picking.chosen) {
             guard let chosen = picking.chosen else { return }
             do {
@@ -74,6 +86,18 @@ public struct ReaderFileSheet: View {
         }
     }
 
+    @ViewBuilder private func folderButton(_ place: ReaderPlace) -> some View {
+        if picking.folder == place {
+            ProgressView().accessibilityLabel("Reading the folder")
+        } else if onPickFolder != nil {
+            HeaderPill("Add folder", isProminent: true) {
+                picking.problem = nil
+                picking.folder = place
+            }
+            .disabled(picking.isBusy)
+        }
+    }
+
     private func level(_ place: ReaderPlace?, query: String) -> some View {
         ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry)
     }
@@ -82,7 +106,9 @@ public struct ReaderFileSheet: View {
 /// What's been chosen, shared by every folder that's open.
 @MainActor @Observable private final class ReaderPicking {
     var chosen: ReaderAttachment?
+    var folder: ReaderPlace?
     var problem: String?
+    var isBusy: Bool { chosen != nil || folder != nil }
 }
 
 /// One folder of the Library, or what a search found.
@@ -143,7 +169,7 @@ private struct ReaderFileLevel: View {
                 if folder.id != page.folders.first?.id { Divider().padding(.horizontal, Space.s4) }
                 NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder") { chevron } }
                     .buttonStyle(SoftPress())
-                    .disabled(picking.chosen != nil)
+                    .disabled(picking.isBusy)
             }
             ForEach(page.files) { file in
                 if file.id != page.files.first?.id || !page.folders.isEmpty { Divider().padding(.horizontal, Space.s4) }
@@ -188,7 +214,7 @@ private struct ReaderFileLevel: View {
                 picking.problem = nil
                 picking.chosen = file
             }
-            .disabled(picking.chosen != nil)
+            .disabled(picking.isBusy)
             .accessibilityLabel("\(action) \(file.ref.preview.title)")
         }
     }

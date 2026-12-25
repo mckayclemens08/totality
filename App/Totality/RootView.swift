@@ -129,7 +129,7 @@ struct RootView: View {
     @State private var newTaskRequest: NewTaskRequest?
     @State private var messages: MessagesModel
     #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-    @State private var voiceCalls = VoiceCalls()
+    @State private var voiceCalls = VoiceCalls.shared
 
     private var voiceChats: [ChatSummary] {
         messages.chats.filter(\.canLinkCalendarCall)
@@ -139,6 +139,18 @@ struct RootView: View {
     private func dialVoiceChat(_ id: String) {
         guard let chat = voiceChats.first(where: { $0.id == id }) else { return }
         Task { await voiceCalls.dial(chat) }
+    }
+
+    private var voiceWatchKey: VoiceWatchKey {
+        VoiceWatchKey(
+            service: voiceService.map(ObjectIdentifier.init),
+            chats: Dictionary(voiceChats.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }),
+            blocked: messages.blockedPeople
+        )
+    }
+
+    private var chatCallRows: [String: [ChatCallRow]] {
+        Dictionary(grouping: contacts?.calls ?? [], by: \.room).mapValues { $0.compactMap(\.chatRow) }
     }
 
     private var voiceService: MatrixMessagesService? {
@@ -263,6 +275,8 @@ struct RootView: View {
             // Home empty, so launch waits for the unlock (owner, 2026-11-26).
             await ProtectedDataGate.system.waitUntilAvailable()
             await account?.restoreIfNeeded()
+            // Beside the launch, so a slow connection doesn't hold Home up.
+            Task { await account?.checkSession() }
             await launch()
             await refreshAhead()
             await account?.sync?.syncNow()
@@ -521,15 +535,24 @@ struct RootView: View {
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
         .environment(\.chatGroupInvites, chatGroupInvites)
-        .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
-            await voiceCalls.watch(voiceService, chats: voiceChats)
+        .task(id: voiceWatchKey) {
+            await voiceCalls.watch(voiceService, chats: voiceChats, blocked: messages.blockedPeople)
+        }
+        .environment(\.chatCalls, chatCallRows)
+        // A call tapped in the Phone app's Recents.
+        .onContinueUserActivity("INStartCallIntent") { activity in
+            guard let handle = CallRinger.handle(in: activity),
+                  let chat = voiceChats.first(where: { $0.otherPerson.map(MessagesUsername.display) == handle }) else { return }
+            dialVoiceChat(chat.id)
         }
         // People keeps each finished call and calls back through the same chat.
-        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
-            guard let contacts else { return }
+        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), owner: followedAccount, canCall: voiceService != nil)) {
+            guard let contacts, let owner = followedAccount, owner == SignedInAccount.shared.id else {
+                return voiceCalls.keepCalls(for: nil, save: nil)
+            }
             contacts.canCall = voiceService != nil
             contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
-            voiceCalls.onEnded = { [weak contacts] call in Task { await contacts?.record(call) } }
+            voiceCalls.keepCalls(for: owner) { [weak contacts] call in await contacts?.record(call) ?? false }
         }
         #endif
         .onChange(of: Outbox.shared.isOffline) { _, offline in
@@ -598,6 +621,7 @@ struct RootView: View {
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .active:
+                Task { await account?.checkSession() }
                 Task {
                     await account?.restoreIfNeeded()
                     // Home is never left empty: content that couldn't open before opens now.
@@ -1779,6 +1803,15 @@ struct RootView: View {
                 guard let social else { throw SocialError.signedOut }
                 try await social.unpublishArticle(id, audience: audience)
             }
+            // Publishing as a group (docs/group-articles-design.md). The Reader and Groups meet only here.
+            content.reader.articleUsername = { await AccountSetup.username?() }
+            if let groupModel, let pages = groupModel.groupPages {
+                content.reader.articleGroups = { [weak groupModel] in try await groupModel?.articleGroups() ?? [] }
+                content.reader.articleGroupOfDoc = { [weak groupModel] room in await groupModel?.articleGroup(ofDoc: room) }
+                content.reader.articleStanding = { id in
+                    try await pages.standing(of: id) ?? ArticleStanding(isUp: false, group: nil)
+                }
+            }
             calendar = content.calendar
             web = content.web
             tasks = content.tasks
@@ -2412,6 +2445,9 @@ struct RootView: View {
             return false
             #endif
         }
+        account?.twoFactor?.managedPublicGroup = {
+            groups?.groups.first { $0.isPublic && $0.role(of: groups?.ownUsername)?.manages == true }?.name
+        }
         account?.signOutFailed = {
             mail.signOutFailed()
             #if os(iOS)
@@ -2460,7 +2496,7 @@ struct RootView: View {
                 await stopClock()
                 await previousGroups?.closeCalendar()
                 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-                await voiceCalls.watch(nil, chats: [])
+                await voiceCalls.watch(nil, chats: [], leaving: true)
                 #endif
                 await messages.checkAccount()
                 // The last account's reminders stop ringing here. They come back when it signs in again.
@@ -2507,6 +2543,20 @@ struct RootView: View {
             inviteSigner: inviteSigner,
             inviteKeyStore: inviteKeyStore
         )
+        model.settlesRoles = true
+        model.movesGroups = true
+        if let config = AccountSetup.config, let token = AccountSetup.searchToken {
+            model.groupPages = RestGroupPages(base: config.url, publishableKey: config.publishableKey, token: token)
+            model.settlesPages = true
+        }
+        model.shownFirstName = { [messages] username in
+            let name = messages.people.shownName(of: username)
+            guard !name.isEmpty, name.lowercased() != username.lowercased() else { return nil }
+            return name.split(separator: " ").first.map(String.init)
+        }
+        model.groupMoved = { old, new in
+            if homeGroup == old { homeGroup = new }
+        }
         messages.onSharedRoomPost = { [weak model] room in
             model?.posted(in: room)
             sharedLists?.posted(in: room)
@@ -2538,7 +2588,9 @@ struct RootView: View {
         messages.backToGroup = { [weak model] channel in
             guard let model else { return }
             open = nil
-            homeGroup = model.groups.first { $0.channels.contains { $0.room == channel } }?.room ?? homeGroup
+            // An earlier chat goes back to the group that followed it.
+            let current = model.latestRoom(channel)
+            homeGroup = model.groups.first { $0.channels.contains { $0.room == current } }?.room ?? homeGroup
         }
         return model
         #else
@@ -2776,7 +2828,9 @@ struct RootView: View {
     }
 
     /// Goes to a group, one of its docs or channels, or its invitation. False while it isn't listed.
-    private func showRoom(_ room: String, in groups: GroupsModel) -> Bool {
+    private func showRoom(_ asked: String, in groups: GroupsModel) -> Bool {
+        // A link from before a handover opens what followed.
+        let room = groups.latestRoom(asked)
         if groups.invites.contains(where: { $0.room == room }) {
             homeGroup = nil
             groups.answeringInvites = true
@@ -3530,11 +3584,14 @@ private struct NewTaskRequest: Identifiable {
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
 private struct VoiceWatchKey: Equatable {
     let service: ObjectIdentifier?
-    let rooms: Set<String>
+    /// Names too, since a call says who it's from before Messages has opened.
+    let chats: [String: String]
+    let blocked: [String]
 }
 
 private struct PeopleCallsKey: Equatable {
     let contacts: ObjectIdentifier?
+    let owner: String?
     let canCall: Bool
 }
 #endif

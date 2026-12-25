@@ -5,6 +5,7 @@ is a count per account, in memory, and nothing it logs contains a search.
 It also looks up foods for Health (issue 304): names at USDA FoodData Central, whose key lives only here,
 and barcodes at Open Food Facts, so neither database sees the person's device. Same rules: signed in,
 counted, nothing kept."""
+import base64
 import hashlib
 import hmac
 import http.client
@@ -172,6 +173,22 @@ class Limiter:
             return True
 
 
+def account_from(user, token):
+    """The account behind a sign-in Supabase has accepted, or None if the account has two-factor on and this
+    sign-in is only a password (docs/two-factor-security.md). `aal2` in the token means a code was given."""
+    if any(factor.get("status") == "verified" for factor in user.get("factors") or []) and not gave_code(token):
+        return None
+    return user.get("id")
+
+
+def gave_code(token):
+    try:
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("aal") == "aal2"
+    except (IndexError, ValueError, AttributeError):
+        return False
+
+
 class Gateway:
     """No sockets in here, so every rule can be tested. `check_sign_in` returns an account ID or None,
     and raises if Supabase can't be reached. `search` and `fetch_image` talk to SearXNG."""
@@ -202,7 +219,8 @@ class Gateway:
         if known and known[1] > now:
             return known[0]
         account = self.check_sign_in(token)
-        if account:
+        # A password-only sign-in stops counting the moment two-factor is turned on, so it's asked about every time.
+        if account and gave_code(token):
             with self.lock:
                 if len(self.signed_in) > 2_000:
                     self.signed_in.clear()
@@ -293,7 +311,7 @@ def live_gateway():
         headers = {"Authorization": f"Bearer {token}", "apikey": public_key}
         try:
             with urllib.request.urlopen(urllib.request.Request(f"{supabase}/auth/v1/user", headers=headers), timeout=6) as reply:
-                return json.load(reply).get("id")
+                return account_from(json.load(reply), token)
         except urllib.error.HTTPError as error:
             if error.code in (401, 403):
                 return None

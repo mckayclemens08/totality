@@ -52,6 +52,10 @@ extension GroupsModel {
         }
         if !stuck.isEmpty { return stop(group, stuck) }
 
+        // The group's articles come down while there's still an owner to take them down. Nothing goes on until the server
+        // says so: afterwards nobody would have a group to do it from.
+        guard await takeArticlesDown(before: group) else { return false }
+
         var seen = Set<String>()
         var targets: [(room: String, name: String)] = []
         for channel in channels(of: group) + retiredChannels(of: group) + rechecked.bound where seen.insert(channel.room).inserted {
@@ -97,7 +101,7 @@ extension GroupsModel {
     }
 
     /// Removes everyone but `me` from a room, invites included, and checks the room afterwards.
-    private func empty(_ room: String, except me: String) async -> Bool {
+    func empty(_ room: String, except me: String) async -> Bool {
         guard let people = try? await rooms.freshMembers(of: room) else { return false }
         var done = true
         for person in people where person.username.lowercased() != me {

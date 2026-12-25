@@ -74,6 +74,10 @@
 	<string>Turns what you say to Ask Totality into text on this iPhone, for you to review before asking. Your voice never leaves the iPhone.</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INStartCallIntent</string>
+	</array>
 	<key>TotalityBackendKey</key>
 	<string>$(TOTALITY_BACKEND_KEY)</string>
 	<key>TotalityBackendURL</key>
@@ -95,6 +99,7 @@
 		<string>location</string>
 		<string>processing</string>
 		<string>remote-notification</string>
+		<string>voip</string>
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>

@@ -1,5 +1,6 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -13,6 +14,9 @@ import {
   localpart,
   MAX_BODY,
   INVITES_PER_HOUR,
+  RING,
+  RINGS_PER_CHAT,
+  RINGS_PER_HOUR,
 } from './guard.mjs'
 
 const SERVER = 'usetotality.com'
@@ -21,6 +25,8 @@ const TOKENS = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:use
 const allows = (sender, to) => !(sender === 'leo_m' && to === 'mia_r')
 
 let upstream, front, seen, gateCalls, gateDown
+// Rooms whose whole state a test needs, by ID.
+const states = {}
 before(async () => {
   upstream = createServer((req, res) => {
     if (req.url.startsWith('/_matrix/client/v3/account/whoami')) {
@@ -36,6 +42,12 @@ before(async () => {
         : { '@leo_m:usetotality.com': {}, '@bo_t:usetotality.com': {} }
       res.writeHead(200, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify({ joined }))
+    }
+    if (req.method === 'GET' && (/\/state(\/m\.room\.create)?$/).test(req.url)) {
+      const [room, , type] = decodeURIComponent(req.url.split('/rooms/')[1]).split('/')
+      const events = states[room]
+      res.writeHead(events ? 200 : 404, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify(!events ? {} : type ? events.find((e) => e.type === type)?.content ?? {} : events))
     }
     if (req.method === 'GET' && req.url.includes('/state/m.room.power_levels')) {
       const room = decodeURIComponent(req.url.split('/rooms/')[1].split('/')[0])
@@ -369,6 +381,95 @@ describe('invite limits', () => {
     } finally {
       up.close(); limited.close()
     }
+  })
+})
+
+describe('handing a group over', () => {
+  const id = (name) => `@${name}:usetotality.com`
+  const OLD = '!old:usetotality.com', NEW = '!new:usetotality.com'
+  const HANDOVER = '3f2c8a50-6d4e-4b7a-9c1d-2e5f60718293', OTHER = '9b1d7e42-0a3c-4f58-8e6d-7c2b1a504f3e'
+  const NOW = 1_700_000_000_000
+  // The old room's maker, zed_q, says leo_m accepted.
+  const old = ({ level = 75, joined = ['leo_m', 'ana_k', 'zed_q'], heir = 'leo_m', says = 'zed_q', which = HANDOVER, expires = NOW + 60_000 } = {}) => [
+    { type: 'm.room.create', state_key: '', sender: id('zed_q'), content: { room_version: '12' } },
+    { type: 'm.room.power_levels', state_key: '', content: { users: { [id('leo_m')]: level } } },
+    ...(heir ? [{ type: 'app.totality.handover', state_key: '', sender: id(says), content: { id: which, heir: id(heir), expires } }] : []),
+    ...joined.map((name) => ({ type: 'm.room.member', state_key: id(name), content: { membership: 'join' } })),
+  ]
+  const successor = (sender = 'leo_m', from = OLD) => [
+    { type: 'm.room.create', state_key: '', sender: id(sender), content: { room_version: '12', predecessor: { room_id: from }, 'app.totality.handover': HANDOVER } },
+  ]
+  let now, gateSays
+
+  /// A guard of its own with these rooms, and how many ordinary invites it still takes after `count` to `who`.
+  async function left(rooms, who, count = 1, limits = {}) {
+    now = NOW
+    for (const key of Object.keys(states)) delete states[key]
+    Object.assign(states, rooms)
+    const g = createServer(guard({ upstream: `http://127.0.0.1:${upstream.address().port}`, serverName: SERVER,
+      gate: async (_, names) => Object.fromEntries(names.map((n) => [n, gateSays])), clock: () => now, ...limits })).listen(0)
+    await new Promise((r) => g.once('listening', r))
+    const invite = (room, name) => new Promise((resolve, reject) => {
+      const req = request({ port: g.address().port, method: 'POST', path: `/_matrix/client/v3/rooms/${room}/invite`,
+        headers: { authorization: 'Bearer token-leo', 'content-type': 'application/json' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+      req.on('error', reject)
+      req.end(JSON.stringify({ user_id: id(name) }))
+    })
+    try {
+      const answers = []
+      for (const name of [who].flat()) for (let i = 0; i < count; i++) answers.push(await invite(NEW, name))
+      let free = 0
+      while (await invite('!a:usetotality.com', 'bo_t') !== 429) { free++; if (free > INVITES_PER_HOUR || !gateSays) break }
+      return { answers, free, invite }
+    } finally { g.close() }
+  }
+
+  test('someone in the old room now goes to its successor without counting, once a day', async () => {
+    gateSays = true
+    let r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k')
+    assert.deepEqual([r.answers, r.free], [[200], INVITES_PER_HOUR])
+    // The second one that day counts like any other.
+    r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k', 3)
+    assert.equal(r.free, INVITES_PER_HOUR - 2)
+  })
+
+  test('anything that does not check out counts', async () => {
+    gateSays = true
+    const cases = {
+      'no predecessor': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12', 'app.totality.handover': HANDOVER } }] },
+      'an old room this account cannot see': { [NEW]: successor() },
+      'a new room someone else made': { [OLD]: old(), [NEW]: successor('mia_r') },
+      'an admin nobody handed it to': { [OLD]: old({ heir: null }), [NEW]: successor() },
+      'an admin when someone else accepted': { [OLD]: old({ heir: 'ana_k' }), [NEW]: successor() },
+      'an admin who wrote that they accepted': { [OLD]: old({ says: 'leo_m' }), [NEW]: successor() },
+      'a handover whose time ran out': { [OLD]: old({ expires: NOW }), [NEW]: successor() },
+      'a handover with no end': { [OLD]: old({ expires: null }), [NEW]: successor() },
+      'a handover whose end is no number': { [OLD]: old({ expires: '9999999999999' }), [NEW]: successor() },
+      'a room made for another handover': { [OLD]: old({ which: OTHER }), [NEW]: successor() },
+      'a room that names no handover': { [OLD]: old(), [NEW]: [{ ...successor()[0], content: { room_version: '12', predecessor: { room_id: OLD } } }] },
+      'an inviter who left': { [OLD]: old({ joined: ['ana_k', 'zed_q'] }), [NEW]: successor() },
+      'someone who left the old room': { [OLD]: old({ joined: ['leo_m', 'zed_q'] }), [NEW]: successor() },
+      'a room that names itself': { [NEW]: [...old(), ...successor('leo_m', NEW)].filter((e, i) => i !== 0) },
+    }
+    for (const [name, rooms] of Object.entries(cases)) {
+      assert.equal((await left(rooms, 'ana_k')).free, INVITES_PER_HOUR - 1, name)
+    }
+  })
+
+  test('there is a daily ceiling for the sender, and only so much is remembered', async () => {
+    gateSays = true
+    const rooms = () => ({ [OLD]: old(), [NEW]: successor() }), three = ['ana_k', 'zed_q', 'mia_r']
+    const all = () => ({ [OLD]: old({ joined: ['leo_m', ...three] }), [NEW]: successor() })
+    assert.equal((await left(all(), three)).free, INVITES_PER_HOUR)
+    assert.equal((await left(all(), three, 1, { movesPerDay: 2 })).free, INVITES_PER_HOUR - 1)
+    assert.equal((await left(all(), three, 1, { movesRemembered: 1 })).free, INVITES_PER_HOUR - 2)
+    assert.equal((await left(rooms(), 'ana_k', 1, { movesPerDay: 0 })).free, INVITES_PER_HOUR - 1)
+  })
+
+  test('a block or a messages setting still refuses them', async () => {
+    gateSays = false
+    const r = await left({ [OLD]: old(), [NEW]: successor() }, 'ana_k')
+    assert.deepEqual(r.answers, [403])
   })
 })
 
@@ -957,7 +1058,8 @@ describe('group invite guard endpoints and invite enforcement', () => {
         membership: 'invite',
       })
       assert.equal(ordinary.status, 200)
-      assert.equal(env.upstreamSeen.length, 1)
+      // Besides the guard's own look at whether the room follows an older one.
+      assert.equal(env.upstreamSeen.filter((r) => r.method !== 'GET').length, 1)
       env.upstreamSeen.length = 0
 
       // 2. Link-claimed m.room.member invite without a receipt is refused.
@@ -1032,15 +1134,18 @@ describe('group invite guard endpoints and invite enforcement', () => {
       assert.equal(nonAdminInvite.status, 403)
       assert.equal(env.upstreamSeen.length, 0)
 
-      // Someone who left as an admin still has the level, so a link can't bring them back until it's lowered.
+      // Someone who left with more than a member's level still has it, so a link can't bring them back until it's lowered.
       const levels = env.rooms.get('!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz').find((e) => e.type === 'm.room.power_levels').content.users
-      levels[MXIDS[IDS.applicant]] = 75
-      assert.equal((await env.inviteMember('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', MXIDS[IDS.applicant], {
-        membership: 'invite',
-        'app.totality.group_invite': { receipt: r1.receipt },
-      })).status, 403)
-      assert.equal(env.upstreamSeen.length, 0)
-      levels[MXIDS[IDS.applicant]] = 0
+      for (const level of [75, 60, 51]) {
+        levels[MXIDS[IDS.applicant]] = level
+        assert.equal((await env.inviteMember('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', MXIDS[IDS.applicant], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: r1.receipt },
+        })).status, 403, `level ${level}`)
+        assert.equal(env.upstreamSeen.length, 0)
+      }
+      // Apps from before custom roles leave a former member at 50, and still have to be able to ask them back.
+      levels[MXIDS[IDS.applicant]] = 50
 
       // Admin sends invite via POST /invite with valid receipt -> 200, then replay fails -> 403.
       const accepted = await env.postInvite('tok-owner', '!Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-Ab3_-xyz', {
@@ -1209,5 +1314,147 @@ describe('group invite guard endpoints and invite enforcement', () => {
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('ringing', () => {
+  const NAMES = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:usetotality.com', 'token-odd': '@Odd!:usetotality.com' }
+  const ROOMS = {
+    '!two:usetotality.com': ['@leo_m:usetotality.com', '@mia_r:usetotality.com'],
+    '!three:usetotality.com': ['@leo_m:usetotality.com', '@mia_r:usetotality.com', '@ana_k:usetotality.com'],
+    '!alone:usetotality.com': ['@leo_m:usetotality.com'],
+  }
+  const CALL = '0b9c1f6e-5d6f-4a51-9a53-0d1f1b2c3d4e'
+  const fresh = () => ({ room_id: '!two:usetotality.com', call_id: randomUUID() })
+  let matrix, door, rings, reached, allowed, now
+
+  before(async () => {
+    // As the homeserver does, it shows a room's members only to someone in it.
+    matrix = createServer((req, res) => {
+      const user = NAMES[(req.headers.authorization ?? '').replace('Bearer ', '')]
+      const reply = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
+      if (!user) return reply(401, { errcode: 'M_UNKNOWN_TOKEN' })
+      if (req.url.startsWith('/_matrix/client/v3/account/whoami')) return reply(200, { user_id: user })
+      const room = /\/rooms\/([^/]+)\/joined_members/.exec(req.url)?.[1]
+      const members = room && ROOMS[decodeURIComponent(room)]
+      if (members) return members.includes(user) ? reply(200, { joined: Object.fromEntries(members.map((m) => [m, {}])) }) : reply(403, { errcode: 'M_FORBIDDEN' })
+      reached.push(req.url)
+      reply(404, { errcode: 'M_UNRECOGNIZED' })
+    }).listen(0)
+    await new Promise((r) => matrix.once('listening', r))
+  })
+  after(() => matrix.close())
+
+  async function open({ ringing = true } = {}) {
+    rings = []; reached = []; allowed = true; now = 1_800_000_000_000
+    door?.close()
+    door = createServer(guard({
+      upstream: `http://127.0.0.1:${matrix.address().port}`, serverName: SERVER, clock: () => now,
+      gate: async (sender, names) => {
+        if (allowed === 'down') throw new Error('down')
+        return Object.fromEntries(names.map((name) => [name, allowed]))
+      },
+      ringPhones: ringing ? async (ring) => { rings.push(ring) } : null,
+    })).listen(0)
+    await new Promise((r) => door.once('listening', r))
+  }
+  after(() => door?.close())
+  const ask = (body = { room_id: '!two:usetotality.com', call_id: CALL }, { token = 'token-leo', method = 'POST' } = {}) =>
+    fetch(`http://127.0.0.1:${door.address().port}${RING}`, {
+      method, headers: token ? { authorization: `Bearer ${token}` } : {},
+      ...(method === 'POST' ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
+    })
+
+  test('rings the other person in a chat of two, and never the caller', async () => {
+    await open()
+    assert.equal((await ask()).status, 200)
+    const back = fresh()
+    assert.equal((await ask(back, { token: 'token-mia' })).status, 200)
+    assert.deepEqual(rings, [
+      { username: 'mia_r', room: '!two:usetotality.com', call: CALL },
+      { username: 'leo_m', room: '!two:usetotality.com', call: back.call_id },
+    ])
+    assert.deepEqual(reached, [], 'the homeserver never sees it')
+  })
+
+  test('someone blocked, or not allowed to message them, rings nobody and is told nothing', async () => {
+    await open()
+    const rang = await ask()
+    allowed = false
+    const refused = await ask(fresh())
+    assert.equal(refused.status, rang.status)
+    assert.equal(await refused.text(), await rang.text())
+    assert.equal(rings.length, 1)
+  })
+
+  test('a group, an empty chat and a room the caller is not in ring nobody', async () => {
+    await open()
+    for (const room_id of ['!three:usetotality.com', '!alone:usetotality.com', '!unknown:usetotality.com']) {
+      assert.equal((await ask({ room_id, call_id: CALL })).status, 200)
+    }
+    ROOMS['!others:usetotality.com'] = ['@mia_r:usetotality.com', '@ana_k:usetotality.com']
+    assert.equal((await ask({ room_id: '!others:usetotality.com', call_id: CALL })).status, 200)
+    assert.deepEqual(rings, [])
+  })
+
+  test('needs a sign-in, a room here and a call ID', async () => {
+    await open()
+    assert.equal((await ask(undefined, { token: null })).status, 401)
+    assert.equal((await ask(undefined, { token: 'token-odd' })).status, 403)
+    assert.equal((await ask(undefined, { method: 'GET' })).status, 405)
+    for (const body of ['nope', {}, { room_id: '!two:elsewhere.org', call_id: CALL }, { room_id: '!two:usetotality.com', call_id: 'abc' }]) {
+      assert.equal((await ask(body)).status, 400)
+    }
+    assert.deepEqual(rings, [])
+  })
+
+  test('when the gate is down nobody rings', async () => {
+    await open()
+    allowed = 'down'
+    assert.equal((await ask()).status, 503)
+    assert.deepEqual(rings, [])
+  })
+
+  test('one call rings once in a chat, however often and by whoever it is asked for', async () => {
+    await open()
+    assert.equal((await ask()).status, 200)
+    const again = await ask({ room_id: '!two:usetotality.com', call_id: CALL.toUpperCase() })
+    assert.equal(again.status, 200)
+    assert.equal(await again.text(), '{}')
+    assert.equal((await ask(undefined, { token: 'token-mia' })).status, 200)
+    assert.equal(rings.length, 1)
+    // One the gate couldn't answer for never rang, so it may be asked for again.
+    const call = fresh()
+    allowed = 'down'
+    assert.equal((await ask(call)).status, 503)
+    allowed = true
+    assert.equal((await ask(call)).status, 200)
+    assert.equal(rings.length, 2)
+  })
+
+  test('one chat can be rung only so often, refused calls counted too', async () => {
+    await open()
+    allowed = false
+    for (let n = 0; n < RINGS_PER_CHAT; n++) assert.equal((await ask(fresh())).status, 200)
+    allowed = true
+    assert.equal((await ask(fresh())).status, 429)
+    assert.equal((await ask(fresh(), { token: 'token-mia' })).status, 200, 'the other person can still call back')
+    now += 10 * 60 * 1000
+    assert.equal((await ask(fresh())).status, 200)
+    assert.equal(rings.length, 2)
+  })
+
+  test('and one account only so often in an hour, whatever the chats', async () => {
+    await open()
+    for (let n = 0; n < RINGS_PER_HOUR; n++) assert.equal((await ask({ room_id: `!room${n}:usetotality.com`, call_id: CALL })).status, 200)
+    assert.equal((await ask(fresh())).status, 429)
+    now += 60 * 60 * 1000
+    assert.equal((await ask(fresh())).status, 200)
+  })
+
+  test('is off without the push secret', async () => {
+    await open({ ringing: false })
+    assert.equal((await ask()).status, 404)
+    assert.deepEqual(reached, [])
   })
 })

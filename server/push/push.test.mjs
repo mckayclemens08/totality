@@ -5,7 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, VISIBLE_PER_MINUTE, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
+import { APNs, CALL_SECONDS, DEVICE_DAYS, MATRIX_NOTIFY, VISIBLE_PER_MINUTE, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys, rememberingSignIns } from './push.mjs'
 
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
 const DANA = { name: 'dana_whitfield', id: randomUUID() }
@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock, pushGate, refuseUnstamped, alertSecret } = {}) {
+async function newGate({ answers, clock, pushGate, refuseUnstamped, alertSecret, callSecret } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -588,5 +588,131 @@ describe('alerts to the owner', () => {
     const { gate } = await newGate({ alertSecret })
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 503)
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: { title: 'x' } })).status, 400)
+  })
+})
+
+test('only a sign-in that gave a code is remembered', async () => {
+  const token = (aal) => `h.${Buffer.from(JSON.stringify({ aal })).toString('base64url')}.s`
+  let twoFactorOn = false, asked = 0
+  const check = rememberingSignIns(async (t) => { asked += 1; return t === token('aal1') && twoFactorOn ? null : { name: 'mckayclemens' } })
+  await check(token('aal2')); await check(token('aal2'))
+  assert.equal(asked, 1)
+  assert.ok(await check(token('aal1')))
+  twoFactorOn = true
+  assert.equal(await check(token('aal1')), null)
+})
+
+test('a password alone is refused once two-factor is on (docs/two-factor-security.md)', () => {
+  const token = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`
+  const user = { id: '0f0e0d0c-0b0a-4908-8706-050403020100', email: 'mckayclemens@totality.invalid' }
+  const on = { ...user, factors: [{ status: 'verified', factor_type: 'totp' }] }
+  assert.ok(accountFrom(user, token({ aal: 'aal1' })), 'off: a password is enough')
+  assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
+  assert.ok(accountFrom(on, token({ aal: 'aal2' })))
+  for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})
+
+describe('calls', () => {
+  const secret = 'call-secret-call-secret-call-secret'
+  const room = '!abc123:usetotality.com'
+  const id = randomUUID()
+  const registration = randomUUID()
+  const invite = { username: 'dana_whitfield', room, call: id }
+
+  test('a call token is kept apart from the ordinary one, and only it rings', async () => {
+    const { gate, store, sent } = await newGate({ callSecret: secret })
+    await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(1), sandbox: false } })
+    assert.equal((await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })).status, 204)
+    assert.deepEqual((await store.devices(DANA.id)).map((d) => d.token), [phone(1)])
+    assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(2)])
+    assert.equal(await store.device(phone(2)), null, 'a call token is no Matrix pushkey')
+    const before = Math.floor(Date.now() / 1000)
+    assert.equal((await call(gate, '/push/call', { token: secret, body: invite })).status, 204)
+    await gate.waking
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].token, phone(2))
+    assert.equal(sent[0].headers['apns-push-type'], 'voip')
+    assert.equal(sent[0].headers['apns-topic'], 'app.totality.ios.voip')
+    assert.equal(sent[0].headers['apns-priority'], '10')
+    const lasts = Number(sent[0].headers['apns-expiration']) - before
+    assert.ok(lasts >= CALL_SECONDS && lasts <= CALL_SECONDS + 5, 'Apple drops it once the caller has given up')
+    // An ordinary wake never reaches the call token, which would have to ring for it.
+    await gate.wake([DANA.id])
+    assert.deepEqual(sent.slice(1).map((s) => s.token), [phone(1)])
+  })
+
+  test('the push says which room, which call and when, and nothing else', async () => {
+    const { gate, sent } = await newGate({ callSecret: secret, clock: () => 1_800_000_000_500 })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
+    await call(gate, '/push/call', { token: secret, body: { ...invite, caller: 'mckayclemens', words: 'hello' } })
+    await gate.waking
+    assert.deepEqual(JSON.parse(sent[0].body), { aps: {}, room_id: room, call_id: id, registration, sent: 1_800_000_000 })
+  })
+
+  test('only the guard can ring anyone', async () => {
+    const { gate, sent } = await newGate({ callSecret: secret })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
+    for (const token of ['token-mckay', 'token-dana', 'wrong', null]) {
+      assert.equal((await call(gate, '/push/call', { token, body: invite })).status, 401)
+    }
+    assert.equal((await call(gate, '/push/call', { token: secret, method: 'GET' })).status, 405)
+    const off = await newGate()
+    assert.equal((await call(off.gate, '/push/call', { token: secret, body: invite })).status, 401)
+    assert.equal(sent.length, 0)
+  })
+
+  test('turns away a malformed call, and answers the same for someone with no phone', async () => {
+    const { gate, sent } = await newGate({ callSecret: secret })
+    for (const body of [{}, 'not json', { ...invite, room: 'abc' }, { ...invite, call: 'abc' }, { ...invite, username: 'Dana!' }, { ...invite, room: ['!a:b'] }]) {
+      assert.equal((await call(gate, '/push/call', { token: secret, body })).status, 400)
+    }
+    assert.equal((await call(gate, '/push/call', { token: secret, body: invite })).status, 204)
+    assert.equal(sent.length, 0)
+  })
+
+  test('a call token belongs to one account at a time, and only its owner removes it', async () => {
+    const { gate, store } = await newGate()
+    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true, registration } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true, registration } })
+    assert.deepEqual(await store.devices(MCKAY.id, 'calls'), [])
+    await call(gate, '/push/voip/remove', { body: { token: phone(2) } })
+    assert.equal((await store.devices(DANA.id, 'calls')).length, 1)
+    await call(gate, '/push/voip/remove', { token: 'token-dana', body: { token: phone(2) } })
+    assert.deepEqual(await store.devices(DANA.id, 'calls'), [])
+    assert.equal((await call(gate, '/push/voip', { token: null, body: { token: phone(2), sandbox: true, registration } })).status, 401)
+    for (const body of [{ registration }, { sandbox: true }, { sandbox: true, registration: 'abc' }]) {
+      assert.equal((await call(gate, '/push/voip', { body: { token: phone(2), ...body } })).status, 400)
+    }
+  })
+
+  test('each phone gets back its own registration, and the newest one', async () => {
+    const { gate, sent } = await newGate({ callSecret: secret })
+    const [first, second, other] = [randomUUID(), randomUUID(), randomUUID()]
+    for (const [n, made] of [[2, first], [2, second], [3, other]]) {
+      await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(n), sandbox: false, registration: made } })
+    }
+    await call(gate, '/push/call', { token: secret, body: invite })
+    await gate.waking
+    assert.deepEqual(Object.fromEntries(sent.map((s) => [s.token, JSON.parse(s.body).registration])), { [phone(2)]: second, [phone(3)]: other })
+  })
+
+  test('signing out of alerts leaves the call token, and the other way round', async () => {
+    const { gate, store } = await newGate()
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true } })
+    await call(gate, '/push/voip', { body: { token: phone(2), sandbox: true, registration } })
+    await call(gate, '/push/device/remove', { body: { token: phone(1) } })
+    assert.equal(await store.accountNamed('mckayclemens'), MCKAY.id)
+    await call(gate, '/push/voip/remove', { body: { token: phone(2) } })
+    assert.equal(await store.accountNamed('mckayclemens'), null, 'no phone left, so no name either')
+  })
+
+  test('forgets a call token Apple says is gone, and keeps the rest over a restart', async () => {
+    const { root, gate, store } = await newGate({ callSecret: secret, answers: { [phone(2)]: { status: 410 } } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: false, registration } })
+    await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(3), sandbox: false, registration } })
+    await call(gate, '/push/call', { token: secret, body: invite })
+    await gate.waking
+    assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
+    assert.deepEqual((await new PushStore(root).devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
   })
 })

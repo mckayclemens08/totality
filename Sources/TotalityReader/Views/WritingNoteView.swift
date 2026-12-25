@@ -221,12 +221,11 @@ struct NoteEditor<ReaderActions: View>: View {
         view
         .sheet(isPresented: $showsArticle) {
             ArticlePublishingView(
-                title: title, markdown: editor.text, draft: articleDraft ?? ArticleDraft(),
+                title: title, markdown: editor.text, draft: articleDraft ?? ArticleDraft(), model: model,
                 save: { draft in
                     try await model.saveArticleDraft(item.id, draft: draft)
                     articleDraft = draft
-                },
-                publish: model.publishArticle, unpublish: model.unpublishArticle
+                }
             )
         }
         .sheet(isPresented: $showsSettings) {

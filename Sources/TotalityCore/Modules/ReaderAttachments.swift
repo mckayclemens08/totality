@@ -64,6 +64,8 @@ public protocol ReaderAttachmentSource: ContentHandler {
     func mailAttachments() async throws -> [ReaderAttachment]
     /// What's in a folder, or at the top of the library.
     func page(in folder: ReaderPlace?) async throws -> ReaderPage
+    /// A folder as it is right now, to take all of it: never an older list, nor anything that's only reached from here.
+    func wholePage(in folder: ReaderPlace) async throws -> ReaderPage
     /// Everything a search finds, whatever folder it's in. Google is asked only when `askingDrive`, which is
     /// the person's choice: it's sent their words.
     func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage
@@ -75,6 +77,7 @@ public protocol ReaderAttachmentSource: ContentHandler {
 
 extension ReaderAttachmentSource {
     public func page(in folder: ReaderPlace?) async throws -> ReaderPage { ReaderPage(files: try await mailAttachments()) }
+    public func wholePage(in folder: ReaderPlace) async throws -> ReaderPage { try await page(in: folder) }
 
     public func find(_ query: String, askingDrive: Bool) async throws -> ReaderPage {
         ReaderPage(files: try await mailAttachments().filter { $0.ref.preview.title.localizedCaseInsensitiveContains(query) })

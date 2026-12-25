@@ -10,6 +10,11 @@ minimum_password_length = 12
 [auth.email]
 enable_confirmations = false
 
+# Two-factor sign-in with an authenticator app. gate.session_ok is what makes it count (docs/two-factor-security.md).
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
 # It checks the caller itself, so this works with the project's asymmetric signing keys.
 [functions.matrix-login]
 verify_jwt = false
@@ -24,4 +29,8 @@ verify_jwt = false
 
 # The bot check for public forms, asked by signed-out visitors. It hands out only single-use passes.
 [functions.form-check]
+verify_jwt = false
+
+# Gets someone back in without their authenticator. It checks the caller's session and signature itself.
+[functions.two-factor-reset]
 verify_jwt = false

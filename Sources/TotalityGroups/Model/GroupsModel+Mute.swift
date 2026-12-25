@@ -29,7 +29,7 @@ extension GroupsModel {
         if let defaults { Self.discardMutes(for: account, defaults: defaults) }
     }
 
-    private var canMute: Bool {
+    var canMute: Bool {
         guard !closed, let muting else { return false }
         guard let muteAccountID else { return true }
         return muting.muteAccount.flatMap(UUID.init(uuidString:)) == muteAccountID

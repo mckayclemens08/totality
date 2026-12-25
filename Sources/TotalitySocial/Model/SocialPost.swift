@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// Who can read a post (issue 149 §1). It decides where the post is kept: a public post is a readable row on
 /// Totality's server, so For You can rank it; the other two travel only in end-to-end encrypted Matrix rooms.
@@ -57,6 +58,8 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
     public var title: String?
     public var body: String
     public var articleSubtitle: String?
+    /// The group an article was published as. The writer's username always shows with it: a group can call itself anything.
+    public var groupName: String?
     public var tags: [String]
     public let date: Date
     public var edited: Bool
@@ -107,12 +110,13 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
     public var isArticle: Bool { articleSubtitle != nil }
 
     public var publicArticleURL: URL? {
-        guard isArticle, audience == .everyone,
-              author.wholeMatch(of: /[a-zA-Z0-9_]{1,40}/) != nil else { return nil }
-        let words = (title ?? "").lowercased().split { !$0.isASCII || (!$0.isLetter && !$0.isNumber) }
-        let slug = words.prefix(8).joined(separator: "-")
-        let suffix = id.uuidString.lowercased()
-        return URL(string: "https://app.usetotality.com/@\(author)/\(slug.isEmpty ? suffix : slug + "-" + suffix)")
+        guard isArticle, audience == .everyone else { return nil }
+        return ArticleLink.url(handle: author, title: title ?? "", id: id)
+    }
+
+    /// Who it's from, on one line, where there's no room for a byline of two.
+    public var byline: String {
+        groupName.map { "\($0), by \(Handle.display(author))" } ?? displayName
     }
 
     public var readingMinutes: Int {

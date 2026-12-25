@@ -2,6 +2,8 @@
 // internal ID and Matrix needs their handle, so this checks who's asking and signs a token saying so.
 // It has no other job: the private key stays in Supabase's secrets and the handle comes from the
 // caller's own profile row, so nobody can ask for someone else's.
+import { type AuthUser, passedSecondStep, SECOND_STEP_HEADER } from "../_shared/second-step.ts";
+
 const supabaseURL = Deno.env.get("SUPABASE_URL");
 const publicKey = Deno.env.get("SUPABASE_ANON_KEY");
 const signingKey = Deno.env.get("MATRIX_JWT_KEY");
@@ -52,7 +54,7 @@ function answer(origin: string | null) {
   return (status: number, body?: unknown): Response =>
     new Response(body === undefined ? null : JSON.stringify(body), {
       status,
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...cors(origin) },
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store", [SECOND_STEP_HEADER]: "1", ...cors(origin) },
     });
 }
 
@@ -69,7 +71,10 @@ Deno.serve(async (request) => {
   const headers = { Authorization: authorization, apikey: publicKey };
   const user = await fetch(`${supabaseURL}/auth/v1/user`, { headers });
   if (!user.ok) return reply(401);
-  const { id } = await user.json();
+  const account = await user.json() as AuthUser;
+  // A password alone isn't enough once the account has two-factor on.
+  if (!passedSecondStep(account, authorization)) return reply(401);
+  const { id } = account;
 
   // Read with the caller's own token, so the row-level rules apply here too.
   const rows = await fetch(`${supabaseURL}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}&select=handle`, { headers });

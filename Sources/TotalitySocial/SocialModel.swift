@@ -621,7 +621,8 @@ public final class SocialModel {
             let id: UUID
             if audience == .everyone {
                 id = try await server.publishArticle(title: article.title, subtitle: article.draft.subtitle, body: article.markdown,
-                                                     tags: tags, media: media, replacing: article.draft.publicationID)
+                                                     tags: tags, media: media, replacing: article.draft.publicationID,
+                                                     group: article.draft.group?.page)
             } else {
                 guard let privatePosts else { throw SocialError.refused("Encrypted publishing is unavailable.") }
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
@@ -632,6 +633,7 @@ public final class SocialModel {
             return id
         } catch {
             await removeMedia(media)
+            if case SocialError.offline = error { throw ArticleRefusal.offline }
             throw error
         }
     }
@@ -1328,7 +1330,7 @@ public final class SocialModel {
         }
         let title = String(post.headline.prefix(120))
         let tags = post.tags.isEmpty ? "" : "\n\n" + post.tags.map { "#" + $0 }.joined(separator: " ")
-        var body = post.body + tags + "\n\n— \(post.displayName) (\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
+        var body = post.body + tags + "\n\n— \(post.groupName ?? post.displayName) (\(post.groupName == nil ? "" : "by ")\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
         if !post.media.isEmpty {
             body += "\n\nThis note contains the post text. Media stays in Social."
         }

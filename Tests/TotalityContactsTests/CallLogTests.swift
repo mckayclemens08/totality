@@ -3,6 +3,20 @@ import Testing
 import TotalityCore
 @testable import TotalityContacts
 
+private final class WaitingKeys: KeyStore, @unchecked Sendable {
+    var items: [String: Data] = [:]
+    var isLocked = false
+    func load(_ name: String) throws -> Data? {
+        if isLocked { throw KeyStoreError.keyMissing }
+        return items[name]
+    }
+    func save(_ data: Data, as name: String) throws {
+        if isLocked { throw KeyStoreError.keyMissing }
+        items[name] = data
+    }
+    func delete(_ name: String) throws { items[name] = nil }
+}
+
 @Suite struct CallLogTests {
     private static let utc: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
@@ -39,6 +53,44 @@ import TotalityCore
         let kept = await log.calls()
         #expect(kept.count == CallHistory.limit)
         #expect(!kept.contains(older))
+    }
+
+    /// Only a missed call and one that was cut off show in the chat.
+    @Test func theChatShowsMissedAndDroppedCalls() throws {
+        let missed = try #require(call(.missed, hoursAgo: 1).chatRow)
+        #expect(missed.title == "Missed voice call" && missed.at == Self.now.addingTimeInterval(-3600))
+        let cut = CallRecord(id: UUID(), room: "!room:usetotality.com", name: "Carter Nielson", direction: .outgoing,
+                             startedAt: Self.now, duration: 190, dropped: true)
+        let row = try #require(cut.chatRow)
+        #expect(row.title == "Call dropped" && row.detail == "3 min · No connection" && row.at == Self.now.addingTimeInterval(190))
+        for direction in [CallRecord.Direction.outgoing, .unanswered, .incoming, .declined] {
+            #expect(call(direction, hoursAgo: 1, duration: 60).chatRow == nil)
+        }
+        #expect(CallRecord.minutes(42) == "42 sec" && CallRecord.minutes(3729) == "1 hr 2 min")
+    }
+
+    @Test func callsKeptBeforeDroppedWasNotedStillOpen() throws {
+        let kept = call(.incoming, hoursAgo: 1, duration: 60)
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(kept)) as? [String: Any])
+        json["dropped"] = nil
+        let opened = try JSONDecoder().decode(CallRecord.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(opened == kept && opened.dropped == nil)
+    }
+
+    /// A call leaves the waiting list only once the history has it, and each account has its own.
+    @Test func callsWaitUntilTheHistoryHasThem() {
+        let keys = WaitingKeys()
+        let first = call(.missed, hoursAgo: 2), second = call(.incoming, hoursAgo: 1, duration: 60)
+        #expect(WaitingCalls.add(first, account: "me", keys: keys) && WaitingCalls.add(second, account: "me", keys: keys))
+        WaitingCalls.add(second, account: "me", keys: keys)
+        #expect(WaitingCalls.all(account: "me", keys: keys) == [second, first])
+        #expect(WaitingCalls.all(account: "someone-else", keys: keys).isEmpty)
+        WaitingCalls.kept(second.id, account: "me", keys: keys)
+        #expect(WaitingCalls.all(account: "me", keys: keys) == [first])
+        WaitingCalls.kept(first.id, account: "me", keys: keys)
+        #expect(keys.items.isEmpty)
+        keys.isLocked = true
+        #expect(!WaitingCalls.add(first, account: "me", keys: keys))
     }
 
     @Test func mergingKeepsEveryCallOnce() {

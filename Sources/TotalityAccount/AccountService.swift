@@ -16,6 +16,17 @@ public enum AccountError: Error, Equatable {
     case offline
     case failed
     case passwordChangedSignOutFailed
+    /// The password was right, and the account has two-factor on.
+    case codeNeeded
+    case wrongCode
+    case codeExpired
+    case clockOff
+    case wrongRecoveryKey
+    case recoveryKeyNotOnFile
+    case signInEnded
+    case twoFactorUnavailable
+    case oldAuthenticatorStillWorks
+    case moveNotFinished
 }
 
 extension AccountError {
@@ -31,6 +42,16 @@ extension AccountError {
         case .offline: "You're offline. Connect and try again."
         case .failed: "That didn't work. Try again."
         case .passwordChangedSignOutFailed: "Your password was updated, but sign-out couldn’t be confirmed on every other device. Try again from Account → Devices."
+        case .codeNeeded: "Enter the code from your authenticator app."
+        case .wrongCode: "That code didn’t match. Try the newest one."
+        case .codeExpired: "That took too long. Enter the newest code."
+        case .clockOff: "This device’s clock is off, so codes won’t match. Set it automatically in Settings, then try the newest code."
+        case .wrongRecoveryKey: "That's not the recovery key for this account."
+        case .recoveryKeyNotOnFile: "No recovery key was confirmed for these codes. Enter a code instead."
+        case .signInEnded: "You were signed out. Sign in again."
+        case .twoFactorUnavailable: "Two-factor can’t be turned on yet. Nothing changed."
+        case .oldAuthenticatorStillWorks: "Your new codes work, but the old ones still do too. Move to another app again to stop them."
+        case .moveNotFinished: "Your new codes work, but your recovery key isn’t confirmed for them yet. Your old codes keep working until you confirm it."
         }
     }
 }
@@ -64,6 +85,12 @@ public protocol AccountService: Sendable {
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws
     /// Decision B9: signs out every other device/session without ending the current one.
     func signOutOtherDevices() async throws
+    /// The rest of a sign-in that threw `.codeNeeded`: a code, or the recovery key when the authenticator is lost.
+    func finishSignIn(code: String) async throws
+    func finishSignIn(recoveryKey: RecoveryKey) async throws
+    func cancelSignIn() async
+    /// Whether this device's session was ended somewhere else. False when it can't tell, as when offline.
+    func sessionEnded() async -> Bool
 }
 
 public extension AccountService {
@@ -75,6 +102,10 @@ public extension AccountService {
     func signOutOtherDevices() async throws {
         throw AccountError.failed
     }
+    func finishSignIn(code: String) async throws { throw AccountError.failed }
+    func finishSignIn(recoveryKey: RecoveryKey) async throws { throw AccountError.failed }
+    func cancelSignIn() async {}
+    func sessionEnded() async -> Bool { false }
 }
 
 public enum SignOutResult: Equatable, Sendable {
@@ -86,7 +117,10 @@ public enum SignOutResult: Equatable, Sendable {
 public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     let client: SupabaseClient
     private let deviceStore: any KeyStore
-    private let config: AccountConfig
+    let config: AccountConfig
+    let sessionStorage: SessionStorage
+    /// A password sign-in waiting for its code.
+    let pending = PendingSignIn()
     /// A pass that says a person is here, or nothing where the check is off or can't be shown.
     private let botCheck: @Sendable () async -> String? = {
         #if os(iOS)
@@ -99,12 +133,14 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     public init(config: AccountConfig, sessionStore: any KeyStore, deviceStore: any KeyStore) {
         self.deviceStore = deviceStore
         self.config = config
+        let sessionStorage = SessionStorage(store: sessionStore)
+        self.sessionStorage = sessionStorage
         client = SupabaseClient(
             supabaseURL: config.url,
             supabaseKey: config.publishableKey,
             options: SupabaseClientOptions(
                 auth: .init(
-                    storage: SessionStorage(store: sessionStore),
+                    storage: sessionStorage,
                     emitLocalSessionAsInitialSession: true
                 )
             )
@@ -152,8 +188,31 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         }
     }
 
+    /// The password is checked by a client of its own, and only a whole sign-in moves into the app's session.
     public func signIn(username: Username, password: String) async throws {
-        try await mapErrors { try await client.auth.signIn(email: username.address, password: password, captchaToken: await botCheck()) }
+        try await mapErrors {
+            let side = sideClient()
+            let session = try await side.auth.signIn(email: username.address, password: password, captchaToken: await botCheck())
+            guard session.user.confirmedFactors.isEmpty else {
+                await pending.hold(side)
+                throw AccountError.codeNeeded
+            }
+            try await adopt(session)
+        }
+    }
+
+    /// A client that keeps its session in memory and never refreshes it.
+    private func sideClient() -> SupabaseClient {
+        SupabaseClient(
+            supabaseURL: config.url, supabaseKey: config.publishableKey,
+            options: SupabaseClientOptions(auth: .init(
+                storage: MemorySessionStorage(), autoRefreshToken: false, emitLocalSessionAsInitialSession: true
+            ))
+        )
+    }
+
+    func adopt(_ session: Session) async throws {
+        try await client.auth.setSession(accessToken: session.accessToken, refreshToken: session.refreshToken)
     }
 
     public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
@@ -163,7 +222,15 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             }
             // Decision A9: require fresh re-authentication with the current password before changing it.
             // Passwords go only to the account server over HTTPS and are never stored or logged.
-            try await client.auth.signIn(email: name.address, password: currentPassword, captchaToken: await botCheck())
+            let side = sideClient()
+            let checked = try await side.auth.signIn(email: name.address, password: currentPassword, captchaToken: await botCheck())
+            if checked.user.confirmedFactors.isEmpty {
+                try await adopt(checked)
+            } else {
+                // With two-factor on, a password-only session can't change the password. This device's own,
+                // which gave a code, can.
+                try? await side.auth.signOut(scope: .local)
+            }
             _ = try await client.auth.update(user: UserAttributes(password: newPassword))
             if signOutOthers {
                 do {
@@ -610,10 +677,21 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             case .invalidCredentials: return .wrongPassword
             case .userAlreadyExists, .emailExists: return .usernameTaken
             case .weakPassword: return .weakPassword
-            case .overRequestRateLimit: return .rateLimited
+            case .overRequestRateLimit, .mfaVerificationRejected: return .rateLimited
             case .captchaFailed: return .notChecked
+            case .mfaVerificationFailed:
+                if case .api(_, _, _, let response) = error, ClockCheck.isOff(serverDate: response.value(forHTTPHeaderField: "Date")) {
+                    return .clockOff
+                }
+                return .wrongCode
+            case .mfaChallengeExpired, .mfaIPAddressMismatch: return .codeExpired
+            case .insufficientAAL, .sessionNotFound: return .signInEnded
+            case .mfaTOTPEnrollDisabled, .mfaTOTPVerifyDisabled: return .twoFactorUnavailable
             default: return .failed
             }
+        case let error as PostgrestError where error.code == "PT401":
+            // gate.check_session refused a session that never gave its code.
+            return .signInEnded
         default:
             return .failed
         }

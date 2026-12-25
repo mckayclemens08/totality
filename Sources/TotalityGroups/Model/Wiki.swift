@@ -205,5 +205,7 @@ struct Wiki: Sendable {
         return rows
     }
 
-    func snapshots() throws -> [String] { try ContentSnapshot.parts(Array(pages.values)) }
+    func snapshots(following links: HandoverLinks? = nil) throws -> [String] {
+        try ContentSnapshot.parts(Array(pages.values), following: links)
+    }
 }

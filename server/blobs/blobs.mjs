@@ -41,10 +41,21 @@ const DONE = /^([0-9a-f-]{36})\.sealed$/
 const PART = /^([0-9a-f-]{36})\.part$/
 const TOKEN = /^Bearer ([A-Za-z0-9._-]{1,4096})$/
 
+/** Whether this sign-in got past the account's second step, if it has one (docs/two-factor-security.md).
+ *  Supabase has already checked the token's signature and that its session is live. It lists the account's
+ *  confirmed authenticators in the same answer, and `aal2` in the token means a code was given. */
+export function passedSecondStep(user, token) {
+  return !user?.factors?.some((factor) => factor?.status === 'verified') || gaveCode(token)
+}
+
+function gaveCode(token) {
+  try { return JSON.parse(Buffer.from(String(token).split('.')[1], 'base64url')).aal === 'aal2' } catch { return false }
+}
+
 /** The account behind a sign-in, or null if it doesn't look like a Totality account. */
-export function accountFrom(user) {
+export function accountFrom(user, token) {
   const name = /^([a-z0-9_]{3,24})@totality\.invalid$/.exec(user?.email ?? '')?.[1]
-  if (!name || !ID.test(user?.id ?? '')) return null
+  if (!name || !ID.test(user?.id ?? '') || !passedSecondStep(user, token)) return null
   return { name, id: user.id }
 }
 
@@ -291,7 +302,7 @@ export class Blobs {
   }
 }
 
-/** Remembers good sign-ins for a minute, so a screen of thumbnails doesn't ask Supabase once for each.
+/** Remembers sign-ins that gave a code for a minute, so a screen of thumbnails doesn't ask Supabase once for each.
  *  Only a hash of the token is kept, and only for accounts. */
 export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60, most = 1_000 } = {}) {
   const known = new Map()
@@ -301,7 +312,8 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
     if (held && held.until > clock()) return held.account
     known.delete(key)
     const account = await checkSignIn(token)
-    if (account) {
+    // A password-only sign-in stops counting the moment two-factor is turned on, so it's asked about every time.
+    if (account && gaveCode(token)) {
       if (known.size >= most) known.delete(known.keys().next().value)
       known.set(key, { account, until: clock() + seconds * 1_000 })
     }
@@ -480,7 +492,7 @@ function liveGate() {
     })
     if (reply.status >= 400 && reply.status < 500) return null
     if (!reply.ok) throw new Error('sign-in check failed')
-    return accountFrom(await reply.json())
+    return accountFrom(await reply.json(), token)
   }
 
   const blobs = new Blobs(root)

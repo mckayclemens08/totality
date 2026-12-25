@@ -113,6 +113,45 @@ import TotalityCore
         #expect(jonah.post(id) == nil)
     }
 
+    @Test func anArticleFromAGroupShowsWhoWroteItAndStopsWithTheList() async throws {
+        let maya = device("maya"), jonah = device("jonah"), page = UUID()
+        world.groupPages[page] = (name: "Trail Crew", publishers: ["maya"])
+        await jonah.load()
+        #expect(await jonah.setFollowing(true, "maya"))
+        await maya.load()
+        var draft = ArticleDraft()
+        draft.subtitle = "What we packed and what we left"
+        draft.group = ArticleGroup(page: page, name: "Trail Crew")
+        func article(_ body: String, _ draft: ArticleDraft, _ audience: ArticleAudience = .everyone) -> ArticleSubmission {
+            ArticleSubmission(title: "Three days in the Uintas", markdown: body, draft: draft, audience: audience)
+        }
+        let id = try await maya.publishArticle(article("Four of us left the trailhead at first light.", draft))
+        await jonah.load()
+        let seen = try #require(jonah.post(id))
+        #expect(seen.groupName == "Trail Crew" && seen.author == "maya")
+        #expect(seen.byline == "Trail Crew, by @maya")
+
+        // Jonah isn't on the list, whatever their phone sends.
+        await #expect(throws: ArticleRefusal.notAPublisher) { try await jonah.publishArticle(article("Mine now.", draft)) }
+        // A group's article is never for friends.
+        await #expect(throws: SocialError.self) { try await maya.publishArticle(article("For friends.", draft, .friends)) }
+
+        // Taken off the list, Maya can't change the one that's up, and it stays up.
+        world.groupPages[page]?.publishers = []
+        draft.publicationID = id
+        await #expect(throws: ArticleRefusal.notAPublisher) { try await maya.publishArticle(article("Changed.", draft)) }
+        await jonah.load()
+        #expect(jonah.post(id)?.body == "Four of us left the trailhead at first light.")
+        // Their own is still theirs to take down.
+        try await maya.unpublishArticle(id, audience: .everyone)
+        await jonah.load()
+        #expect(jonah.post(id) == nil)
+
+        world.offline = true
+        draft.publicationID = nil
+        await #expect(throws: ArticleRefusal.offline) { try await maya.publishArticle(article("Offline.", draft)) }
+    }
+
     @Test func unfollowingStopsNewFriendsPosts() async throws {
         let maya = device("maya"), jonah = device("jonah")
         await jonah.load(); _ = await jonah.setFollowing(true, "maya")

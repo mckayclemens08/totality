@@ -52,6 +52,9 @@ import TotalityCore
         let data = Data(#"{"message":"too many posts in an hour"}"#.utf8)
         #expect(RestSocialServer.error(status: 400, data: data) == .refused("That's a lot of posts this hour. Try again later."))
         #expect(RestSocialServer.error(status: 401, data: Data()) == .signedOut)
+        #expect(RestSocialServer.articleRefusal(Data(#"{"message":"group page: not a publisher"}"#.utf8)) == .notAPublisher)
+        #expect(RestSocialServer.articleRefusal(Data(#"{"message":"group page: private account"}"#.utf8)) == .privateAccount)
+        #expect(RestSocialServer.articleRefusal(data) == nil)
         // The server's own words are never passed through.
         #expect(RestSocialServer.error(status: 500, data: Data(#"{"message":"<script>"}"#.utf8)) == .failed("Social couldn't do that just now. Try again."))
     }

@@ -1,6 +1,21 @@
 import SwiftUI
 import TotalityCore
 
+/// Says a comment is somebody's copy of another person's words. Every list of doc comments shows it.
+public struct CopiedCommentLabel: View {
+    private let comment: GroupDocComment
+
+    public init(_ comment: GroupDocComment) { self.comment = comment }
+
+    public var body: some View {
+        if let copier = comment.copiedBy {
+            Label("Copied by @\(copier)", systemImage: "doc.on.doc")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+        }
+    }
+}
+
 /// Comments under a group doc, list or database, and a box to add one: one implementation for every doc host.
 public struct GroupDocCommentsSection: View {
     let comments: [GroupDocComment]
@@ -35,6 +50,7 @@ public struct GroupDocCommentsSection: View {
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
                     }
+                    CopiedCommentLabel(comment)
                     Text(MentionText.attributed(comment.text).linkingAddresses(webOnly: true))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)

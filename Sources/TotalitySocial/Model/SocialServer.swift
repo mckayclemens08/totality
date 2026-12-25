@@ -42,7 +42,8 @@ public protocol SocialServer: Sendable {
     func post(_ id: UUID) async throws -> SocialPost?
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID
-    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID
+    /// `group` is the page it goes out under, for a new article. The server refuses one you may not publish for.
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?, group: UUID?) async throws -> UUID
     func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool
     func unpublishArticle(_ id: UUID) async throws
     /// Puts one file in your folder on Totality's media server and returns its path. A file for an
@@ -173,6 +174,7 @@ public struct RestSocialServer: SocialServer {
         let saved: Bool?
         let media: [PostMedia]?
         let article_subtitle: String?
+        let group_name: String?
 
         var post: SocialPost {
             var post = SocialPost(
@@ -181,6 +183,7 @@ public struct RestSocialServer: SocialServer {
                 comments: comments, liked: liked, reason: (reason?.isEmpty ?? true) ? nil : reason
             )
             post.articleSubtitle = article_subtitle
+            if article_subtitle != nil, let name = group_name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty { post.groupName = name }
             post.likesHidden = likes == nil
             post.saved = saved ?? false
             // A public row never carries keys; drop anything that claims to.
@@ -311,7 +314,10 @@ public struct RestSocialServer: SocialServer {
            payload["code"] as? String == "PGRST202" {
             throw SocialError.postSubmissionUnavailable
         }
-        guard (200..<300).contains(status) else { throw Self.error(status: status, data: data) }
+        guard (200..<300).contains(status) else {
+            if let refusal = Self.articleRefusal(data) { throw refusal }
+            throw Self.error(status: status, data: data)
+        }
         return data
     }
 
@@ -329,6 +335,13 @@ public struct RestSocialServer: SocialServer {
               let sub = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["sub"] as? String,
               let id = UUID(uuidString: sub) else { return nil }
         return id.uuidString.lowercased()
+    }
+
+    /// What the server says when an article can't go out under a group's page.
+    static func articleRefusal(_ data: Data) -> ArticleRefusal? {
+        let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String ?? ""
+        guard message.hasPrefix("group page:") else { return nil }
+        return message.contains("private account") ? .privateAccount : .notAPublisher
     }
 
     /// The server's refusal in plain words. Its own text is only matched, never shown, so nothing it says
@@ -424,14 +437,21 @@ public struct RestSocialServer: SocialServer {
         return id
     }
 
-    public func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+    public func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?, group: UUID?) async throws -> UUID {
         let items = try JSONSerialization.jsonObject(with: JSONEncoder().encode(media.map(\.forServer)))
-        let body: [String: Any] = ["title": title, "article_subtitle": subtitle, "body": body, "tags": tags, "media": items]
+        var body: [String: Any] = ["title": title, "article_subtitle": subtitle, "body": body, "tags": tags, "media": items]
+        // Only when there is one, so a server from before groups could publish still takes everything else.
+        if replacing == nil, let group { body["group_page_id"] = group.uuidString.lowercased() }
         var query = [URLQueryItem(name: "select", value: "id")]
-        if let replacing { query.append(URLQueryItem(name: "id", value: "eq.\(replacing.uuidString.lowercased())")) }
+        if let replacing {
+            query.append(URLQueryItem(name: "id", value: "eq.\(replacing.uuidString.lowercased())"))
+            // The group's owner may have taken it down since. Changing it then would change nothing anyone sees.
+            query.append(URLQueryItem(name: "article_unpublished_at", value: "is.null"))
+        }
         let data = try await request("social_posts", method: replacing == nil ? "POST" : "PATCH",
                                      query: query, body: body, prefer: "return=representation")
         guard let row = try JSONDecoder().decode([IDRow].self, from: data).first else {
+            if replacing != nil { throw ArticleRefusal.takenDown }
             throw SocialError.failed("The article couldn’t be saved.")
         }
         return row.id
@@ -846,7 +866,7 @@ public extension SocialServer {
         throw SocialError.refused("Article subscriptions aren’t available on this server.")
     }
 
-    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?, group: UUID?) async throws -> UUID {
         throw SocialError.refused("Articles aren’t available on this server.")
     }
 

@@ -57,6 +57,7 @@ struct ProfileQRCode: View {
     private static let widest = Space.s8 * 6
 
     let url: URL
+    var label = "QR code for your profile link"
 
     var body: some View {
         let theme = Theme.light
@@ -76,7 +77,7 @@ struct ProfileQRCode: View {
         .frame(maxWidth: Self.widest)
         .background(theme.accentOn.color, in: RoundedRectangle(cornerRadius: Radius.md))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-        .accessibilityLabel("QR code for your profile link")
+        .accessibilityLabel(label)
     }
 
     /// The code's dark squares as opaque pixels and the rest clear, so it can take any colour.

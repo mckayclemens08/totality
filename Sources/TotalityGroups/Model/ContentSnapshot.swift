@@ -54,8 +54,9 @@ struct ContentSnapshot: Sendable {
     }
 
     /// 17,700 bytes become 23,600 base64 characters, leaving room for the JSON envelope.
-    static func parts(_ entries: some Encodable) throws -> [String] {
-        let data = try JSONEncoder().encode(entries)
+    static func parts(_ entries: some Encodable, following links: HandoverLinks? = nil) throws -> [String] {
+        let encoded = try JSONEncoder().encode(entries)
+        let data = links?.apply(encoded) ?? encoded
         let id = UUID()
         let size = 17_700
         let parts = (data.count + size - 1) / size

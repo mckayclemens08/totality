@@ -172,8 +172,10 @@ extension GroupsModel {
     /// Opens a private doc link in a group this account already belongs to. Returns the group's room.
     /// Groups load first if they haven't yet, so a link tapped at launch still opens.
     public func openDocLink(_ url: URL) async -> String? {
-        guard let link = GroupDocLink(url) else { return nil }
+        guard var link = GroupDocLink(url) else { return nil }
         if group(link.group) == nil { await load() }
+        // A link from before the group was handed over opens the doc that follows.
+        link = GroupDocLink(group: latestRoom(link.group), doc: latestRoom(link.doc)) ?? link
         guard let group = group(link.group), ownRole(in: group) != nil,
               group.docs.contains(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else { return nil }
         linkedDoc = link

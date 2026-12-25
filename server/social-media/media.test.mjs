@@ -69,12 +69,17 @@ describe('sign-in', () => {
   test('good sign-ins are remembered for a minute, by hash', async () => {
     let asked = 0
     let now = 0
-    const check = rememberingSignIns(async () => { asked += 1; return MCKAY }, { clock: () => now })
-    await check('t'); await check('t')
+    const token = (aal) => `h.${Buffer.from(JSON.stringify({ aal })).toString('base64url')}.s`
+    let twoFactorOn = false
+    const check = rememberingSignIns(async (t) => { asked += 1; return t === token('aal1') && twoFactorOn ? null : MCKAY }, { clock: () => now })
+    await check(token('aal2')); await check(token('aal2'))
     assert.equal(asked, 1)
     now = 61_000
-    await check('t')
+    await check(token('aal2'))
     assert.equal(asked, 2)
+    assert.equal(await check(token('aal1')), MCKAY)
+    twoFactorOn = true
+    assert.equal(await check(token('aal1')), null, 'a password alone is never remembered')
   })
 })
 
@@ -440,4 +445,14 @@ test('the cover check asks as a signed-out reader and fails closed', async () =>
   assert.equal(await ask([{ cover_path: null }]), null)
   await assert.rejects(ask([], false))
   await assert.rejects(ask({ cover_path: 'a/b' }))
+})
+
+test('a password alone is refused once two-factor is on (docs/two-factor-security.md)', () => {
+  const token = (claims) => `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`
+  const user = { id: '0f0e0d0c-0b0a-4908-8706-050403020100', email: 'mckayclemens@totality.invalid' }
+  const on = { ...user, factors: [{ status: 'verified', factor_type: 'totp' }] }
+  assert.ok(accountFrom(user, token({ aal: 'aal1' })), 'off: a password is enough')
+  assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
+  assert.ok(accountFrom(on, token({ aal: 'aal2' })))
+  for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
 })

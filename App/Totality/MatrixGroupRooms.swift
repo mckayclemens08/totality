@@ -114,6 +114,137 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
+    /// Which handover a new room belongs to, and in an old room which one was accepted and by whom.
+    private static let handoverType = "app.totality.handover"
+
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation {
+        let service = try await groupRooms.service()
+        let marker: RoomMarker = switch kind {
+        case .group: SharedRoomMarker.group
+        case .channel: SharedRoomMarker.groupChannel
+        case .doc: SharedRoomMarker.groupDoc
+        }
+        do {
+            // The old room's own rules, with the people replaced. The maker isn't listed: see `allocate(_:inviting:)`.
+            guard var power = try JSONSerialization.jsonObject(with: await roomState("m.room.power_levels", in: old, service: service)) as? [String: Any],
+                  let url = MatrixMessagesService.clientURL(path: "/createRoom") else { throw SharedRoomError.notAllowed }
+            power["users"] = Dictionary(uniqueKeysWithValues: levels.compactMap { name, level -> (String, Int)? in
+                let id = MatrixTaskRooms.userID(name)
+                return id == service.userID ? nil : (id, min(level, GroupRole.admin.rawValue))
+            })
+            if let redact { power["redact"] = redact }
+            // The SDK can't say which room a new one follows, so this asks the server directly.
+            var request = try MatrixMessagesService.freshRead(url, client: service.client)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: [
+                "name": marker.name, "topic": marker.topic, "visibility": "private", "preset": "private_chat",
+                "creation_content": ["predecessor": ["room_id": old], Self.handoverType: handover.uuidString] as [String: Any],
+                "initial_state": [["type": "m.room.encryption", "state_key": "", "content": ["algorithm": "m.megolm.v1.aes-sha2"]]],
+                "power_level_content_override": power,
+            ] as [String: Any])
+            struct Made: Decodable { let room_id: String }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.failed("The new room couldn’t be made. Try again.") }
+            let id = try JSONDecoder().decode(Made.self, from: data).room_id
+            let arrived = try? await MatrixWait.until(attempts: 50) { (try? service.client.getRoom(roomId: id)) != nil }
+            return GroupRoomAllocation(id: id, arrived: arrived == true)
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func predecessor(of id: String) async throws -> String? {
+        let room = try await room(id)
+        guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+        // Read from the event that made the room itself: until that's here, "none" would only mean it hasn't arrived.
+        struct Create: Decodable {
+            struct Room: Decodable { let room_id: String }
+            let predecessor: Room?
+        }
+        guard let made = try await room.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+              let content = try? JSONDecoder().decode(Create.self, from: Data(made.contentJson.utf8)) else {
+            throw SharedRoomError.failed("That group isn't on this device yet. Pull down to try again.")
+        }
+        return content.predecessor?.room_id
+    }
+
+    func successor(_ id: String) async -> GroupSuccessor? {
+        struct Create: Decodable {
+            struct Room: Decodable { let room_id: String }
+            let predecessor: Room?
+            let additional_creators: [String]?
+            let handover: String?
+
+            enum CodingKeys: String, CodingKey {
+                case predecessor, additional_creators
+                case handover = "app.totality.handover"
+            }
+        }
+        struct Encryption: Decodable { let algorithm: String? }
+        // For an invitation this is only what the server showed with it.
+        guard let room = try? await room(id), let info = try? await room.roomInfo(),
+              let made = try? await room.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+              let maker = MatrixTaskRooms.handle(made.sender),
+              let content = try? JSONDecoder().decode(Create.self, from: Data(made.contentJson.utf8)),
+              content.additional_creators?.isEmpty ?? true,
+              let old = content.predecessor?.room_id, let handover = content.handover.flatMap(UUID.init(uuidString:)) else { return nil }
+        let locked = try? await room.stateEvents(eventType: .roomEncryption).first { $0.stateKey.isEmpty }
+        let algorithm = locked.flatMap { try? JSONDecoder().decode(Encryption.self, from: Data($0.contentJson.utf8)) }?.algorithm
+        return GroupSuccessor(maker: maker, old: old, handover: handover, isEncrypted: algorithm == "m.megolm.v1.aes-sha2",
+                              isGroup: SharedRoomMarker.group.matches(name: info.rawName, topic: info.topic))
+    }
+
+    func allowMove(by heir: String, handover: UUID, until: Date, in id: String) async throws {
+        try await sayMove(["id": handover.uuidString, "heir": MatrixTaskRooms.userID(heir), "expires": Int(until.timeIntervalSince1970 * 1000)], in: id)
+    }
+
+    func endMove(in id: String) async throws { try await sayMove([:], in: id) }
+
+    private func sayMove(_ content: [String: Any], in id: String) async throws {
+        let service = try await groupRooms.service()
+        do {
+            _ = try await roomState(Self.handoverType, in: id, service: service, writing: try JSONSerialization.data(withJSONObject: content))
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    var deviceID: String? { get async { try? await groupRooms.service().client.deviceId() } }
+
+    func successors(of old: Set<String>) async throws -> [String: [String]] {
+        let service = try await groupRooms.service()
+        var found: [String: [String]] = [:]
+        for room in service.client.rooms() where room.membership() == .joined {
+            guard let from = room.predecessorRoom()?.roomId, old.contains(from),
+                  try await room.roomInfo().creators == [service.userID] else { continue }
+            found[from, default: []].append(room.id())
+        }
+        return found.mapValues { $0.sorted() }
+    }
+
+    func bringAlong(_ username: String, to id: String) async throws -> GroupBringAlong {
+        let service = try await groupRooms.service()
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/invite") else { throw SharedRoomError.notAllowed }
+        do {
+            var request = try MatrixMessagesService.freshRead(url, client: service.client)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: ["user_id": MatrixTaskRooms.userID(username)])
+            let (_, response) = try await URLSession.shared.data(for: request)
+            switch (response as? HTTPURLResponse)?.statusCode {
+            case 200:
+                await MatrixTaskRooms.memberArrived(MatrixTaskRooms.userID(username), in: try await room(id))
+                return .invited
+            case 403: return .refused
+            case 429: return .later
+            default: throw SharedRoomError.failed("That didn't go through. Try again.")
+            }
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
     func invite(_ username: String, level: Int, to id: String) async throws {
         let service = try await groupRooms.service()
         let person = MatrixTaskRooms.userID(username)
@@ -151,6 +282,52 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
+    func power(of id: String) async throws -> GroupRoomPower {
+        let service = try await groupRooms.service()
+        do {
+            let state = try await fetchRoomState(id, service: service)
+            guard let event = state.first(where: { $0.type == "m.room.power_levels" && ($0.state_key ?? "") == "" }) else {
+                throw SharedRoomError.notAllowed
+            }
+            return GroupRoomPower(members: try await freshMembers(of: id, service: service, state: state).0,
+                                  rules: makePowerSettings(from: event.content, sender: MatrixTaskRooms.handle(event.sender) ?? ""))
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func change(_ change: RoomLevelChange, in id: String) async throws {
+        let service = try await groupRooms.service()
+        do {
+            let create = try await fetchRoomState(id, service: service).first { $0.type == "m.room.create" && ($0.state_key ?? "") == "" }
+            guard let create else { throw SharedRoomError.notAllowed }
+            let creators = Set([create.sender] + (create.content.additional_creators ?? []))
+            let current = try await roomState("m.room.power_levels", in: id, service: service)
+            let next = try change.applied(to: current, creators: creators, userID: MatrixTaskRooms.userID)
+            _ = try await roomState("m.room.power_levels", in: id, service: service, writing: next)
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func inviteOnly(_ username: String, to id: String) async throws {
+        let service = try await groupRooms.service()
+        let person = MatrixTaskRooms.userID(username)
+        guard person != service.userID else { return }
+        do {
+            try await groupRooms.requireAccount(username, service: service)
+            let room = try await room(id)
+            try await room.inviteUserById(userId: person)
+            await MatrixTaskRooms.memberArrived(person, in: room)
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
     func remove(_ username: String, from id: String) async throws {
         try await groupRooms.remove(username, from: id)
     }
@@ -168,20 +345,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         let info = try await room(id).roomInfo()
         guard info.creators == [service.userID] else { throw SharedRoomError.notAllowed }
 
-        // Preserve the server's full power-level content, including custom event overrides.
         func state(_ type: String, writing body: Data? = nil) async throws -> Data {
-            guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state/\(type)/") else {
-                throw SharedRoomError.notAllowed
-            }
-            var request = try MatrixMessagesService.freshRead(url, client: service.client)
-            if let body {
-                request.httpMethod = "PUT"
-                request.httpBody = body
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            }
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
-            return data
+            try await roomState(type, in: id, service: service, writing: body)
         }
 
         let inviteOnly = Data(#"{"join_rule":"invite"}"#.utf8)
@@ -190,6 +355,22 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         _ = try await state("m.room.power_levels", writing: ChannelLock.powerLevels(current))
         // Close any join-rule change made while the power update was in flight.
         _ = try await state("m.room.join_rules", writing: inviteOnly)
+    }
+
+    /// Reads or writes one state event whole, keeping everything in it this app doesn't know about.
+    private func roomState(_ type: String, in id: String, service: MatrixMessagesService, writing body: Data? = nil) async throws -> Data {
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state/\(type)/") else {
+            throw SharedRoomError.notAllowed
+        }
+        var request = try MatrixMessagesService.freshRead(url, client: service.client)
+        if let body {
+            request.httpMethod = "PUT"
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
+        return data
     }
 
     func forget(_ id: String) async throws {
@@ -394,7 +575,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 isEncrypted: base.isEncrypted,
                 messageTypes: base.messageTypes,
                 powerSettingsHistory: base.powerSettingsHistory,
-                touchedPinnedState: base.touchedPinnedState
+                touchedPinnedState: base.touchedPinnedState,
+                removals: base.removals
             )
         } catch let error as SharedRoomError {
             throw error
@@ -806,6 +988,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         throw SharedRoomError.failed("Invite sent without a server event ID.")
     }
 
+    func lastMembershipEvent(of username: String, in id: String) async throws -> String? {
+        try await roomMemberState(for: MatrixTaskRooms.userID(username), in: id)?.eventId
+    }
+
     func roomMemberState(for mxid: String, in id: String) async throws -> GroupRoomMemberState? {
         let service = try await groupRooms.service()
         guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state") else {
@@ -940,7 +1126,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                           }) else { continue }
                 }
                 let previous = privateCache[chat.id]
-                guard let (events, _) = try? await groupRooms.encryptedHistory(
+                guard let (events, _, _) = try? await groupRooms.encryptedHistory(
                     of: room, service: service, privateMessages: true, since: previous?.0
                 ) else { continue }
                 let older = previous?.1.filter { event in

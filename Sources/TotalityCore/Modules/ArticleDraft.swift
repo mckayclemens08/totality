@@ -6,6 +6,8 @@ public struct ArticleDraft: Codable, Sendable, Equatable, Hashable {
     public var cover: Data?
     public var publicationID: UUID?
     public var audience: ArticleAudience?
+    /// The group it's published as, or nil for yourself. Drafts from before groups could publish have none.
+    public var group: ArticleGroup?
 
     public init() {}
 
@@ -38,9 +40,9 @@ public enum ArticleAudience: String, Codable, Sendable, CaseIterable, Identifiab
 
     public var disclosure: String {
         switch self {
-        case .everyone: "Anyone on Totality and on the web can read this. The published copy is unencrypted."
-        case .friends: "People you follow who follow you back. End-to-end encrypted."
-        case .closeFriends: "People on your Close friends list. End-to-end encrypted."
+        case .everyone: "Anyone can read it. Not encrypted."
+        case .friends: "Only friends. End-to-end encrypted."
+        case .closeFriends: "Only close friends. End-to-end encrypted."
         }
     }
 }
@@ -69,6 +71,8 @@ public struct ArticleSubmission: Sendable {
         if markdown.utf8.count > 160_000 || markdown.split(whereSeparator: \.isWhitespace).count > 20_000 {
             return "Articles can contain up to 20,000 words and 160 KB of Markdown."
         }
+        // Friends and close friends belong to a person, so a group's article is always public.
+        if draft.group != nil, audience != .everyone { return "A group’s article is public." }
         if draft.normalizedTags == nil { return "Use up to 10 tags with letters, digits or underscores." }
         return nil
     }
@@ -81,4 +85,6 @@ public struct ArticleInboxItem: Decodable, Identifiable, Sendable {
     public let subtitle: String
     public let excerpt: String
     public let publishedAt: String
+    /// The group it was published as. The writer's username still shows.
+    public let groupName: String?
 }

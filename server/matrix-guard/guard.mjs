@@ -17,6 +17,9 @@
 // follow the person inviting them, as well as pass "who can message me", so a channel can't be used to reach
 // people who never chose to hear from the inviter. The gate is asked with channel: true.
 //
+// A voice call's ring comes through here too (RING below): the phone asks for it once its encrypted invitation
+// is in the chat, and the push server rings the other person only when the guard says so.
+//
 // Message content never passes the guard's checks: an invite carries none, and messages themselves are
 // end-to-end encrypted and streamed straight through. Nothing here logs a request, a token or a name.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
@@ -30,6 +33,20 @@ export const MAX_BODY = 256 * 1024
 /// person's use; it stops one account from flooding everyone with invites. Counted in memory.
 export const INVITES_PER_HOUR = 30
 const HOUR = 60 * 60 * 1000
+/// Where a phone asks for the other person's phones to ring: `{ room_id, call_id }`. It's under the client API
+/// so the caller proves who they are with their Matrix sign-in, but Tuwunel never sees it.
+export const RING = '/_matrix/client/unstable/app.totality.ring'
+/// Rings one account may ask for in one chat in ten minutes, and in every chat together in an hour, so a call
+/// can't be used to pester. Counted in memory. The phone keeps the same count per chat (CallRules).
+export const RINGS_PER_CHAT = 5
+export const RINGS_PER_HOUR = 30
+const RING_WINDOW = 10 * 60 * 1000
+const DAY = 24 * HOUR
+/// Handing a group over: the invitations into its new rooms that one person can send in a day without them counting
+/// against the hour, and how many the guard remembers in all. A group has at most 200 people.
+export const MOVES_PER_DAY = 5000
+export const MOVES_REMEMBERED = 50_000
+const HANDOVER = 'app.totality.handover'
 /// To-device types that carry encryption keys and may go to anyone the sender shares a room with.
 /// Tuwunel itself only delivers them; they are encrypted or carry nothing a person sees.
 export const TO_ANYONE = new Set([
@@ -44,6 +61,7 @@ const MEMBERSHIPS_WITHOUT_INVITE = new Set(['join', 'leave', 'ban', 'knock'])
 
 export const DEFAULT_RECEIPT_TTL_MS = 15 * 60 * 1000
 export const DEFAULT_MARKER_TTL_MS = 31 * 24 * 60 * 60 * 1000
+export const MEMBER_POWER_LEVEL = 50
 export const ADMIN_POWER_LEVEL = 75
 export const OWNER_POWER_LEVEL = 100
 const MAX_PROOF_DEADLINE_SKEW_SECONDS = 300
@@ -711,6 +729,9 @@ export function guard({
   receiptTtlMs = DEFAULT_RECEIPT_TTL_MS,
   markerTtlMs = DEFAULT_MARKER_TTL_MS,
   groupInviteStore = null,
+  ringPhones = null,
+  movesPerDay = MOVES_PER_DAY,
+  movesRemembered = MOVES_REMEMBERED,
 }) {
   const target = new URL(upstream)
   const store = groupInviteStore ?? new GroupInviteStore(dataDir, { clock, receiptTtlMs, markerTtlMs })
@@ -729,6 +750,125 @@ export function guard({
     invited.set(sender, recent)
     // Senders with nothing in the last hour go, so the map stays small.
     if (invited.size > 1000) for (const [name, times] of invited) if (!times.some((at) => now - at < HOUR)) invited.delete(name)
+  }
+
+  // Per sender, when they asked for each ring in the last hour, and in which chat.
+  const rung = new Map()
+  // Each call that rang, by chat, and when. Asked for again, it rings nobody.
+  const calledIn = new Map()
+
+  /// Whether this call hasn't rung in this chat yet.
+  function isNewCall(room, call) {
+    const now = clock()
+    for (const [key, at] of calledIn) if (now - at >= HOUR) calledIn.delete(key)
+    const key = `${room} ${call}`
+    if (calledIn.has(key)) return false
+    calledIn.set(key, now)
+    return true
+  }
+
+  /// Counts this ring against the caller's limits, or refuses it.
+  function spendRing(sender, room) {
+    const now = clock()
+    const recent = (rung.get(sender) ?? []).filter((ring) => now - ring.at < HOUR)
+    if (recent.length >= RINGS_PER_HOUR || recent.filter((ring) => ring.room === room && now - ring.at < RING_WINDOW).length >= RINGS_PER_CHAT) {
+      rung.set(sender, recent)
+      throw new Refusal(429, 'M_LIMIT_EXCEEDED', 'Too many calls. Try again later.')
+    }
+    recent.push({ at: now, room })
+    rung.set(sender, recent)
+    if (rung.size > 1000) for (const [name, rings] of rung) if (!rings.some((ring) => now - ring.at < HOUR)) rung.delete(name)
+  }
+
+  /// Rings the other person in a chat of two. They ring only if the caller is in the chat with exactly them and
+  /// may message them now, which a block on either side ends. Anything short of that gets the same quiet
+  /// answer as a ring that went out, so a call can't be used to find out who blocked you.
+  async function ring(req, res) {
+    if (!ringPhones) throw new Refusal(404, 'M_UNRECOGNIZED', 'Calls are off.')
+    if (req.method !== 'POST') throw new Refusal(405, 'M_UNRECOGNIZED', 'Method not allowed.')
+    const body = await readJsonObject(req)
+    const room = body.room_id
+    const call = typeof body.call_id === 'string' ? body.call_id.toLowerCase() : ''
+    if (!isServerRoomId(room, serverName) || !UUID.test(call)) throw new Refusal(400, 'M_BAD_JSON', 'Expected a room and a call.')
+    const who = await whoami(req)
+    if (who.status) {
+      res.writeHead(who.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      return res.end(who.text)
+    }
+    const caller = localpart(who.user, serverName)
+    if (!caller) throw new Refusal(403, 'M_FORBIDDEN', 'Only Totality accounts can call.')
+    spendRing(caller, room)
+    // A room the caller isn't in can't be read, and rings nobody.
+    const members = await joinedMembers(req, room).catch(() => [])
+    const other = members.length === 2 && members.includes(who.user) ? localpart(members.find((id) => id !== who.user), serverName) : null
+    if (other) {
+      let allowed
+      try { allowed = await gate(caller, [other]) } catch { throw new Refusal(503, 'M_UNKNOWN', 'Try again in a moment.') }
+      if (allowed[other] === true && isNewCall(room, call)) ringPhones({ username: other, room, call }).catch(() => {})
+    }
+    jsonReply(res, 200, {})
+  }
+
+  // Handing a group over moves everyone to rooms its new owner made. By sender: when each old room's person was let
+  // into its successor without counting, oldest first. Kept in memory, so a restart starts the day again.
+  const movedOn = new Map()
+  let movesKept = 0
+
+  /// Whether one more move goes uncounted: once a day for each old room and person, with a daily ceiling for the
+  /// sender and a hard limit on what's remembered. At either it counts as an ordinary invite.
+  function spendMove(sender, key) {
+    const now = clock()
+    const forget = (name) => {
+      const moves = movedOn.get(name)
+      if (!moves) return
+      for (const [k, at] of moves) {
+        if (now - at < DAY) break
+        moves.delete(k)
+        movesKept--
+      }
+      if (moves.size === 0) movedOn.delete(name)
+    }
+    forget(sender)
+    if (movesKept >= movesRemembered) for (const name of [...movedOn.keys()]) forget(name)
+    const moves = movedOn.get(sender) ?? new Map()
+    if (moves.has(key) || moves.size >= movesPerDay || movesKept >= movesRemembered) return false
+    moves.set(key, now)
+    movesKept++
+    movedOn.set(sender, moves)
+    return true
+  }
+
+  async function clientState(roomId, token, rest = '') {
+    const answer = await fetch(new URL(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state${rest}`, target), {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8_000),
+    })
+    return answer.ok ? await answer.json() : null
+  }
+
+  /// Whether this invites someone from an old room to the one replacing it: the inviter made the new room, it names
+  /// the old one, both are in the old one now, and the old one's own maker has said, in its state, that the inviter
+  /// accepted this very handover, until a date. An admin can write that state too, so who wrote it is what counts.
+  /// Anything that can't be checked counts as an ordinary invite.
+  async function followsRoom(token, roomId, inviter, invitee) {
+    try {
+      const old = (await clientState(roomId, token, '/m.room.create'))?.predecessor?.room_id
+      if (!isServerRoomId(old, serverName) || old === roomId) return false
+      const [now, before] = await Promise.all([clientState(roomId, token), clientState(old, token)])
+      if (!Array.isArray(now) || !Array.isArray(before)) return false
+      const made = findState(now, 'm.room.create')
+      if (made?.sender !== inviter || made.content?.predecessor?.room_id !== old) return false
+      const isIn = (mxid) => findState(before, 'm.room.member', mxid)?.content?.membership === 'join'
+      const createEv = findState(before, 'm.room.create')
+      if (!createEv || !isIn(inviter) || !isIn(invitee)) return false
+      const id = made.content[HANDOVER], agreed = findState(before, HANDOVER)
+      if (typeof id !== 'string' || !UUID.test(id) || typeof createEv.sender !== 'string') return false
+      if (typeof agreed?.content?.expires !== 'number' || agreed.content.expires <= clock()) return false
+      if (agreed.sender !== createEv.sender || agreed.content?.heir !== inviter || agreed.content?.id !== id) return false
+      return spendMove(inviter, `${old} ${invitee}`)
+    } catch {
+      return false
+    }
   }
 
   function pass(req, res, body, stripHeaders = null) {
@@ -1271,9 +1411,10 @@ export function guard({
       if (!applicantEligibility(roomInfo, targetMxid)) {
         throw new Refusal(403, 'M_FORBIDDEN', 'This person cannot be invited to the group.')
       }
-      // A former admin keeps their level after leaving. A link only ever makes members, so it must be lowered first.
-      if (effectivePower(roomInfo.createEv, roomInfo.powerEv, targetMxid) >= ADMIN_POWER_LEVEL) {
-        throw new Refusal(403, 'M_FORBIDDEN', 'This person still has an admin level. Lower it before inviting them.')
+      // People keep their level after leaving. A link only ever makes members, so more than a Member's must be lowered
+      // first. A former Member's own level is let through: apps from before custom roles never clear it.
+      if (effectivePower(roomInfo.createEv, roomInfo.powerEv, targetMxid) > MEMBER_POWER_LEVEL) {
+        throw new Refusal(403, 'M_FORBIDDEN', "This person still has more than a member's level. Lower it before inviting them.")
       }
       const inspected = await store.inspectReceipt(linkClaim.receipt)
       if (!inspected.valid) {
@@ -1298,7 +1439,8 @@ export function guard({
         }
       }
     }
-    spendInvites(sender, names.length)
+    const token = !kind.createRoom && names.length === 1 && !linkClaim.claimed && isServerRoomId(kind.room, serverName) ? extractRequestToken(req) : null
+    if (!token || !await followsRoom(token, kind.room, who.user, `@${names[0]}:${serverName}`)) spendInvites(sender, names.length)
     let channel
     try {
       channel = kind.createRoom ? createsChannel(body) : await roomIsChannel(req, kind.room)
@@ -1336,6 +1478,7 @@ export function guard({
         return await handleGroupInviteEndpoint(req, res, rawPath)
       }
       if (pushGate && req.method === 'POST' && PUSHERS_SET.test(rawPath)) return await stampPusher(req, res)
+      if (rawPath === RING) return await ring(req, res)
       if (pushGate && PUSHERS.test(decodedPath)) throw new Refusal(403, 'M_FORBIDDEN', 'Not available.')
       const kind = classify(req.method, req.url)
       if (!kind.gated) return pass(req, res)
@@ -1354,6 +1497,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     SUPABASE_SERVICE_ROLE_KEY = '',
     MESSAGE_GATE_SECRET,
     PUSH_GATE_SECRET,
+    CALL_PUSH_SECRET = '',
+    PUSH_URL = 'http://push:8080',
     GROUP_INVITE_GUARD_SECRET = '',
     GROUP_INVITE_GUARD_DATA_DIR = '',
     UPSTREAM = 'http://tuwunel:8008',
@@ -1367,6 +1512,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (GROUP_INVITE_GUARD_SECRET && GROUP_INVITE_GUARD_SECRET.length < 32) {
     throw new Error('GROUP_INVITE_GUARD_SECRET needs 32+ characters')
   }
+  if (CALL_PUSH_SECRET && CALL_PUSH_SECRET.length < 32) throw new Error('CALL_PUSH_SECRET needs 32+ characters')
+  const ringPhones = CALL_PUSH_SECRET
+    ? (call) => fetch(`${PUSH_URL}/push/call`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${CALL_PUSH_SECRET}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(call),
+        signal: AbortSignal.timeout(5_000),
+      })
+    : null
   const resolveMxid = SUPABASE_SERVICE_ROLE_KEY
     ? liveResolveMxid({ supabaseUrl: SUPABASE_URL, serviceKey: SUPABASE_SERVICE_ROLE_KEY, serverName: SERVER_NAME })
     : null
@@ -1378,6 +1532,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     groupInviteSecret: GROUP_INVITE_GUARD_SECRET || null,
     resolveMxid,
     dataDir: GROUP_INVITE_GUARD_DATA_DIR || null,
+    ringPhones,
   })
   // How many requests were refused since it started, for the alerts service. Counts only: never who or what.
   const refusals = { refused: 0, limited: 0 }

@@ -34,9 +34,10 @@ extension ReaderModule {
         return ReaderPlace(id: UUID(derivedFrom: "totality.reader.drive.folder.\(origin)"), title: title, detail: detail, origin: origin)
     }
 
-    static func page(of listing: DriveListing, anywhere: Bool = false) -> ReaderPage {
+    /// What others shared is reached from My Drive but isn't in it, so taking all of My Drive (`whole`) leaves it out.
+    static func page(of listing: DriveListing, anywhere: Bool = false, whole: Bool = false) -> ReaderPage {
         let byName = { (a: DriveEntry, b: DriveEntry) in a.name.localizedStandardCompare(b.name) == .orderedAscending }
-        let top = anywhere && listing.folderID == GoogleDrive.mine
+        let top = anywhere && !whole && listing.folderID == GoogleDrive.mine
             ? [place(anywhere: GoogleDrive.withMe, title: DrivePlace.sharedWithMe.title, account: listing.account)] : []
         return ReaderPage(
             folders: top + listing.entries.filter(\.isFolder).sorted(by: byName).map {
@@ -85,8 +86,7 @@ extension GoogleDrive {
     /// The same file, asked of Google again. Nil when Drive never listed it, and an error when it's gone or
     /// can't be checked.
     func current(_ id: UUID) async throws -> DriveListedFile? {
-        guard let file = try listedFile(id) else {
-            guard let file = seen[id] else { return nil }
+        if let file = seen[id] {
             do {
                 let (api, token) = try await reader(file.account)
                 return DriveListedFile(account: file.account, folderID: Self.anywhere, entry: try await api.entry(file.entry.id, accessToken: token))
@@ -94,6 +94,7 @@ extension GoogleDrive {
                 throw ReaderAttachmentError.missing
             }
         }
+        guard let file = try listedFile(id) else { return nil }
         do {
             let listing = try await refresh(file.folderID, account: file.account)
             guard let entry = listing.entries.first(where: { $0.id == file.entry.id }) else { throw ReaderAttachmentError.missing }
@@ -104,7 +105,7 @@ extension GoogleDrive {
     }
 
     /// What's in a folder inside a linked one: what's kept, or from Google when it was never read here.
-    func contents(of place: ReaderPlace) async throws -> DriveListing {
+    func contents(of place: ReaderPlace, asItIsNow: Bool = false) async throws -> DriveListing {
         // Drive's IDs never hold a "/", so the last one ends the account.
         guard let origin = place.origin, let slash = origin.lastIndex(of: "/") else { throw DriveProblem.notFound }
         let account = String(origin[..<slash]), folder = String(origin[origin.index(after: slash)...])
@@ -116,8 +117,11 @@ extension GoogleDrive {
             seeing(entries, account: account)
             return DriveListing(account: account, folderID: folder, entries: entries, readAt: now())
         }
-        if let kept = try kept(folder, account: account) { return kept }
-        return try await refresh(folder, account: account)
+        if !asItIsNow, let kept = try kept(folder, account: account) { return kept }
+        let listing = try await refresh(folder, account: account)
+        // Each file is then checked by itself as it's taken, rather than by reading its whole folder again.
+        if asItIsNow { seeing(listing.entries, account: account) }
+        return listing
     }
 
     /// The whole file, as it leaves the Reader.

@@ -47,4 +47,18 @@ where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE')
   -- The only signed-out access: published pages, public form links (owner, 2026-12-17;
   -- docs/publishing-spec.md) and public articles (2026-12-22). Each returns published fields alone.
   and p.oid::regprocedure::text not in ('public_article(text,uuid)', 'public_page(text)', 'public_form(text)', 'public_form_submit(text,jsonb,text,text)')
+union all
+-- Two-factor (docs/two-factor-security.md): a password alone must get nothing from an account that has it on.
+select t.relname, 'missing the second-step policy: end the migration with select gate.guard_tables()'
+from (select oid, relname from tables union all select 'storage.objects'::regclass, 'storage.objects') t
+where not exists (
+  select 1 from pg_policy p where p.polrelid = t.oid and p.polname = 'second_step' and not p.polpermissive
+    and p.polcmd = '*' and p.polroles = array['authenticated'::regrole::oid]
+)
+union all
+select 'authenticator', 'the Data API does not run gate.check_session before each request'
+where not exists (
+  select 1 from pg_db_role_setting s where s.setrole = 'authenticator'::regrole
+    and 'pgrst.db_pre_request=gate.check_session' = any (s.setconfig)
+)
 order by 1, 2;

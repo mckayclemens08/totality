@@ -636,6 +636,11 @@ extension GroupsModel {
                 return
             }
 
+            // A role from an earlier time in the group doesn't come back with them, and neither does a level.
+            if liveGroup.roles.everExisted {
+                guard liveGroup.roles.removed[applicantHandle.lowercased()] == nil,
+                      (try? await endEarlierRole(of: applicantHandle.lowercased(), in: liveGroup)) != nil else { return }
+            }
             guard await hasNoOldLevel(applicantHandle, mxid: req.applicantMxid, state: state, in: liveGroup.room) else { return }
 
             let eventId: String
@@ -697,6 +702,21 @@ extension GroupsModel {
         return now.powerLevel == 0 && now.membership != "join" && now.membership != "invite"
     }
 
+    /// A link only ever makes a Member, or what a custom role given since allows. Any more is from before, or from an app
+    /// that didn't lower it, so it's taken back. Says whether this phone changed it, or nil while it isn't right: an admin
+    /// can't lower another, so that waits for the owner's phone.
+    func makeLinkMember(_ username: String, mxid: String, in room: String) async -> Bool? {
+        let member = GroupRole.member.rawValue
+        guard let history = try? await rooms.historyForAccessCheck(of: room), let group = readGroup(history, room: room),
+              !group.listingIncomplete, !group.roles.isIncomplete,
+              let state = try? await rooms.roomMemberState(for: mxid, in: room) else { return nil }
+        let most = max(member, group.roles.role(group.roles.assigned[username.lowercased()])?.groupLevel ?? member)
+        if (member...most).contains(state.powerLevel) { return false }
+        guard (try? await rooms.setLevel(member, for: username, in: room)) != nil,
+              let now = try? await rooms.roomMemberState(for: mxid, in: room), now.powerLevel == member else { return nil }
+        return true
+    }
+
     private func finalizeJoinedMember(
         req: ClaimedJoinRequest,
         state: GroupRoomMemberState?,
@@ -704,33 +724,19 @@ extension GroupsModel {
         group: Group,
         service: any GroupInviteService
     ) async {
-        guard unchecked(in: group).isEmpty, !group.listingIncomplete else { return }
+        guard unchecked(in: group).isEmpty, !group.listingIncomplete, !group.roles.isIncomplete else { return }
         guard await rooms.isRoomEncrypted(group.room) else { return }
 
-        let targetLevel = GroupRole.member.rawValue
+        // Once only: more than that later is something the owner or an admin gave them on purpose.
         var promotedHere = false
-        if (state?.powerLevel ?? 0) < targetLevel {
-            do {
-                try await rooms.setLevel(targetLevel, for: applicantHandle, in: group.room)
-                promotedHere = true
-            } catch {
-                return
-            }
+        if !linkMembersMade.contains(req.requestId) {
+            guard let changed = await makeLinkMember(applicantHandle, mxid: req.applicantMxid, in: group.room) else { return }
+            promotedHere = changed
+            linkMembersMade.insert(req.requestId)
         }
 
-        for channel in channels(of: group) where channel.kind != .adminWiki {
-            guard await rooms.isRoomEncrypted(channel.room) else { continue }
-            do {
-                let members = try await rooms.members(of: channel.room)
-                if !members.contains(where: { $0.username.lowercased() == applicantHandle.lowercased() }) {
-                    try await rooms.invite(applicantHandle, level: targetLevel, to: channel.room)
-                }
-                try await rooms.post(GroupPost.binding(to: group.room, kind: channel.kind).encoded(), to: channel.room)
-            } catch {
-                // Leave lease at `.invited` so next cycle retries missing channels.
-                return
-            }
-        }
+        // Leave lease at `.invited` so next cycle retries missing channels.
+        guard await openChannels(to: applicantHandle.lowercased(), in: group) else { return }
 
         // Confirm applicant remained joined during channel invites; otherwise roll back channel invites.
         let confirmed: GroupRoomMemberState?
@@ -762,7 +768,6 @@ extension GroupsModel {
         } catch {
             return
         }
-
         _ = try? await service.complete(
             requestId: req.requestId,
             groupRoomId: group.room,
@@ -771,5 +776,30 @@ extension GroupsModel {
             groupInviteEventId: state?.eventId ?? req.groupInviteEventId,
             historyCheckpoint: "channels-delivered"
         )
+    }
+
+    /// Invites someone who joined by link into the channels their role opens, at its level: the same plan settling
+    /// roles uses. False if it has to be tried again.
+    func openChannels(to handle: String, in group: Group) async -> Bool {
+        for channel in channels(of: group) where channel.kind != .adminWiki {
+            guard await rooms.isRoomEncrypted(channel.room) else { continue }
+            do {
+                let members = try await rooms.members(of: channel.room)
+                if !members.contains(where: { $0.username.lowercased() == handle }) {
+                    // An admin may have given them a role, or taken them out, since the last channel.
+                    guard let now = readGroup(try await rooms.historyForAccessCheck(of: group.room), room: group.room), !now.listingIncomplete,
+                          !now.roles.isIncomplete,
+                          let person = now.members.first(where: { $0.username.lowercased() == handle }),
+                          person.role >= .member else { return false }
+                    guard !now.roles.isLeaving(handle),
+                          let level = GroupRolePlan.channelLevel(person.customRole, in: channel.room) else { continue }
+                    try await rooms.invite(handle, level: level, to: channel.room)
+                }
+                try await rooms.post(GroupPost.binding(to: group.room, kind: channel.kind).encoded(), to: channel.room)
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 }

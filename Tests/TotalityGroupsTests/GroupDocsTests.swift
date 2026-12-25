@@ -403,6 +403,45 @@ struct GroupDocsTests {
         #expect(owner.uncheckedRaises == [doc: [stuck: GroupRole.member.rawValue]])
     }
 
+    /// Access someone else gives a person while another's is being taken back stays theirs.
+    @Test func takingBackNeverOverwritesANewerChange() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.invite("priya", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        rooms.me = "mckay"
+        let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+        await owner.load()
+        await owner.docLevelsTask?.value
+
+        let view = GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .view]))
+        rooms.post(try view.encoded(), to: doc, as: "mckay")
+        let post = GroupPost.doc(doc, docKind: .reader, restricted: true, order: listed.order, docID: listed.docID)
+        rooms.post(try post.encoded(), to: room, as: "mckay")
+        owner.uncheckedRaises = [doc: ["sam": GroupRole.member.rawValue, "priya": GroupRole.member.rawValue]]
+        var changed: String?
+        rooms.beforeLevel = { _, who in
+            rooms.beforeLevel = nil
+            let other = who == "sam" ? "priya" : "sam"
+            rooms.rooms[doc]?.levels[other] = GroupRole.admin.rawValue
+            changed = other
+        }
+        await owner.load()
+        await owner.docLevelsTask?.value
+        let other = try #require(changed)
+        #expect(rooms.rooms[doc]?.levels[other] == GroupRole.admin.rawValue)
+        #expect(rooms.rooms[doc]?.levels[other == "sam" ? "priya" : "sam"] ?? 0 == 0)
+    }
+
     /// Someone who can't be given access doesn't stop access being taken back from someone else.
     @Test func aRaiseThatKeepsFailingDoesntHoldUpTakingBack() async throws {
         let rooms = FakeRooms()

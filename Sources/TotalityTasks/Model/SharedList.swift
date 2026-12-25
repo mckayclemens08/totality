@@ -313,7 +313,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
 
     /// The whole list as one post or more, for someone who can't open what came before they were asked in.
     /// Tasks go before the comments on them, since a comment only counts on a task already there.
-    public func snapshotPosts() throws -> [String] {
+    public func snapshotPosts(withComments: Bool = true) throws -> [String] {
         guard let list else { return [] }
         var parts: [SharedPost] = []
         var current = SharedPost(kind: .snapshot, list: list, snapshotTasks: [], snapshotComments: [])
@@ -331,7 +331,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
             let alone = SharedPost(kind: .snapshot, snapshotTasks: [task])
             take(try alone.encoded().utf8.count) { $0.snapshotTasks?.append(task) }
         }
-        for comment in comments {
+        for comment in withComments ? comments : [] {
             let alone = SharedPost(kind: .snapshot, snapshotComments: [comment])
             take(try alone.encoded().utf8.count) { $0.snapshotComments?.append(comment) }
         }

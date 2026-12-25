@@ -6,13 +6,17 @@ public struct GroupMember: Hashable, Sendable, Identifiable {
     public let username: String
     public let role: GroupRole
     public let isInvited: Bool
+    /// The custom role they have, on top of `role`, which is then Member.
+    public var customRole: GroupCustomRole?
 
     public var id: String { username }
+    public var roleName: String { customRole?.name ?? role.name }
 
-    public init(username: String, role: GroupRole, isInvited: Bool = false) {
+    public init(username: String, role: GroupRole, isInvited: Bool = false, customRole: GroupCustomRole? = nil) {
         self.username = username
         self.role = role
         self.isInvited = isInvited
+        self.customRole = customRole
     }
 }
 
@@ -62,7 +66,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     public let showStatus: Bool
     /// Every channel the group lists, in order. Whether you're in each is separate.
     public let channels: [GroupChannel]
-    public let members: [GroupMember]
+    public internal(set) var members: [GroupMember]
     /// Channels the group took away. Their rooms still exist, so removing someone still cleans them up.
     public var retired: [GroupChannel] = []
     /// Default access for Members on inherited docs.
@@ -81,6 +85,18 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// Decision A2 (X11): Public exposes only name, picture, description and member count.
     public var isPublic = false
     public var summary = ""
+    /// Custom roles, who has them, and what's waiting because of them.
+    public var roles = GroupRoles()
+    /// Where handing the group to a new owner stands. Nil when nobody has offered it.
+    public var handover: GroupHandover?
+    /// People whose app said it understands handovers.
+    var knowsHandover: Set<String> = []
+    /// The page the group's articles go out under, as its owner last said, never an admin. Nothing is done with it until
+    /// the server's binding shows it was made for this group (`GroupsModel.place`).
+    public var articles: GroupPageRef?
+    public var articlesPage: UUID? { articles?.page }
+    /// Everyone who was in the group when the owner said so.
+    var articlesHeard: Set<String> = []
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -155,6 +171,12 @@ public struct Group: Hashable, Sendable, Identifiable {
         return members.first { $0.username.lowercased() == username.lowercased() && !$0.isInvited }?.role
     }
 
+    /// Someone in the group's room, as this group's roles have them.
+    func member(_ person: SharedRoomMember) -> GroupMember {
+        GroupMember(username: person.username, role: GroupRole(level: person.level) ?? .guest, isInvited: person.isInvited,
+                    customRole: roles.role(of: person.username, level: person.level))
+    }
+
     // Identify the accepted edit even when two editors sent identical names.
     var removedRooms: Set<String> = []
     var emptiedRooms: Set<String> = []
@@ -185,6 +207,24 @@ public struct Group: Hashable, Sendable, Identifiable {
         var unreadable = false
         // Sticky: a group with any gap is never trusted for deleting or removing.
         var sawGap = false
+        var roles = GroupRoles()
+        // A long history is cut off at the start. What was there may be about roles, so nothing is assumed.
+        if !history.reachedStart { roles.sawGap() }
+        var handover: GroupHandover?
+        var knowsHandover = Set<String>()
+        var articles: GroupPageRef?
+        var ownerSaidPage = false
+        var articlesHeard: Set<String> = []
+        // Deleted posts, put back in their place by date.
+        var removals = history.removals[...]
+        func missed(until date: Date) {
+            while let next = removals.first, next.date <= date {
+                handover?.missed(from: next.sender, at: next.date)
+                removals.removeFirst()
+            }
+        }
+        let here = Set(history.members.map { $0.username.lowercased() })
+        var lastDate = Date.distantPast
         // A database has one room for its editors' views: the first one listed. A second phone's claim is ignored, so
         // its room stays in the pool. One listed as open to the group is never right.
         func isExtra(_ kind: GroupDocKind?, _ docID: UUID?, restricted: Bool, room: String) -> Bool {
@@ -202,15 +242,35 @@ public struct Group: Hashable, Sendable, Identifiable {
         for (index, event) in history.events.enumerated() {
             switch event {
             case .roles(let now):
+                let before = levels
                 levels = index == 0 ? history.groupOpening(now) : now
+                if index > 0 { roles.levelsChanged(from: before, to: levels, docDefault: header?.docDefault ?? .edit, at: lastDate) }
                 for (user, level) in levels {
                     let key = user.lowercased()
                     maxHistorical[key] = max(maxHistorical[key] ?? 0, level)
                 }
-            case .post(_, let sender, _, let body):
-                guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
+            case .post(_, let sender, let date, let body):
+                lastDate = max(lastDate, date)
+                missed(until: date)
+                if let step = HandoverStep.decode(body) {
+                    guard let owner = levels.first(where: { $0.value >= GroupRole.owner.rawValue })?.key else { continue }
+                    var next = handover ?? GroupHandover(owner: owner, room: room)
+                    // Who was in the room then isn't kept, only who had a level and who is here now.
+                    if next.take(step, from: sender, at: date, people: here.union(levels.keys.map { $0.lowercased() }),
+                                 rooms: Set([room] + channels.keys + docsByRoom.filter { !$0.value.pool }.keys)) { handover = next }
+                    continue
+                }
+                let decoded = GroupPost.decode(body)
+                if decoded?.kind == .supports, decoded?.features?.contains(GroupHandover.feature) == true { knowsHandover.insert(sender.lowercased()) }
+                guard let post = decoded,
+                      !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
+                // Someone whose custom role lets them may rename a channel the group already lists, and no more.
+                let renames = post.kind == .channel && post.channelKind == .text && roles.renames(sender, levels: levels)
+                    && post.room.flatMap { channels[$0] }.map { $0.kind == .text && $0.order == post.order } == true
+                guard (levels[sender] ?? 0) >= GroupRole.manageLevel || renames else { continue }
                 switch post.kind {
                 case .group:
+                    roles.docDefaultChanged(from: header?.docDefault ?? .edit, to: post.docDefault ?? .edit, levels: levels, at: date)
                     header = post
                     if (levels[sender] ?? 0) >= GroupRole.owner.rawValue { ownerDocDefault = post.docDefault ?? .edit }
                 case .channel:
@@ -220,6 +280,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                             $0.room != channelRoom && $0.kind == post.channelKind && $0.name == name
                         }) else { continue }
                         renameIDs[channelRoom] = post.renameID
+                        roles.finished(request: post.requestID)
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
                 case .doc:
@@ -266,13 +327,28 @@ public struct Group: Hashable, Sendable, Identifiable {
                     if let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                         emptied.insert(id)
                     }
-                case .binding:
+                case .articles:
+                    guard (levels[sender] ?? 0) >= GroupRole.owner.rawValue else { continue }
+                    if articles != post.articles { articlesHeard = [] }
+                    articles = post.articles
+                    articlesHeard.formUnion((post.heard ?? []).map { $0.lowercased() })
+                    ownerSaidPage = true
+                case .binding, .role, .roleRemoved, .roleException, .roleAssigned, .memberLowered, .rolesAsked, .supports, .rolesSettled,
+                     .channelRequest, .channelRequestDone, .memberInvited, .memberRemoved, .memberAdded:
                     continue
                 case .snapshot:
                     if header == nil { header = post }
+                    roles.take(snapshot: post.roles, isUnknown: post.rolesUnknown == true)
                     // Snapshots come from an admin who could read the whole history, so after a gap
                     // this device couldn't read, the latest one stands in for everything before it.
                     let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
+                    // An admin's snapshot says nothing about the page: only the owner can. One without it, such as an
+                    // older app's, doesn't mean there is none.
+                    if fromOwner, !ownerSaidPage || unreadable, let ref = post.articles, ref.isValid {
+                        if articles != ref { articlesHeard = [] }
+                        articles = ref
+                        ownerSaidPage = true
+                    }
                     if unreadable {
                         channels.removeAll()
                         docsByRoom.removeAll()
@@ -313,18 +389,22 @@ public struct Group: Hashable, Sendable, Identifiable {
                         }
                     }
                 }
-            case .unreadable(_, let sender, _):
+            case .unreadable(_, let sender, let date):
+                missed(until: date)
+                handover?.missed(from: sender, at: date)
                 // A missing management post could have removed any listed room.
                 // A snapshot carries no proof that it includes that change.
                 if levels[sender] == nil || (levels[sender] ?? 0) >= GroupRole.manageLevel {
                     unreadable = true
                     sawGap = true
+                    roles.sawGap()
                     channels.removeAll()
                     docsByRoom.removeAll()
                     renameIDs.removeAll()
                 }
             }
         }
+        missed(until: .distantFuture)
         removed.formUnion(knownRemoved)
         for id in knownRemoved {
             if let old = channels.removeValue(forKey: id) { retired[id] = old }
@@ -335,7 +415,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         let members = history.members.compactMap { member -> GroupMember? in
             let level = levels[member.username] ?? member.level
             maxHistorical[member.username.lowercased()] = max(maxHistorical[member.username.lowercased()] ?? 0, level)
-            return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
+            return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited,
+                               customRole: roles.role(of: member.username, level: level))
         }
         .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
         var group = Group(
@@ -343,6 +424,11 @@ public struct Group: Hashable, Sendable, Identifiable {
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
         group.docDefault = header.docDefault ?? .edit
+        group.roles = roles
+        group.handover = handover
+        group.knowsHandover = knowsHandover
+        group.articles = articles
+        group.articlesHeard = articlesHeard
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

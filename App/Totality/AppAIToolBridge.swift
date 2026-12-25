@@ -345,7 +345,7 @@ final class AppAIToolBridge: AISourceBridge {
         let thread = replies.prefix(30).map { "@\($0.author): \($0.body.prefix(400))" }
         let text = post.body.isEmpty ? post.headline : post.body
         return selection(post.id.uuidString, .social, String(post.headline.prefix(120)),
-                         detail: [post.displayName, social()?.feedsForAsk(post) ?? ""].joined(separator: " · "),
+                         detail: [post.byline, social()?.feedsForAsk(post) ?? ""].joined(separator: " · "),
                          body: ([text] + thread).joined(separator: "\n"), date: post.date, metadata: postFacts(post))
     }
 
@@ -997,7 +997,7 @@ extension AppAIToolBridge {
             guard let model = social() else { throw AISourceBridgeError.unreadable }
             return model.headlinesForAsk(limit: 60).map { post in
                 selection(post.id.uuidString, .social, String((post.body.isEmpty ? post.headline : post.body).prefix(200)),
-                                 detail: post.displayName, body: "", date: post.date,
+                                 detail: post.byline, body: "", date: post.date,
                                  metadata: postFacts(post))
             }
         case .player where tools.contains("play_now"):

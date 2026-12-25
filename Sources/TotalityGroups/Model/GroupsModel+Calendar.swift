@@ -54,9 +54,10 @@ extension GroupsModel: GroupEventSource {
 
     func send(_ post: CalendarPost, in shown: Group) async throws {
         guard !closed, let group = group(shown.room), let role = ownRole(in: group), role >= .member,
-              let channel = channels(of: group).first(where: { $0.kind == .calendar }),
+              let channel = channels(of: group).first(where: { $0.kind == .calendar }), canPost(in: channel, of: group),
               rooms.membership(in: group.room) == .joined, rooms.membership(in: channel.room) == .joined,
               let current = calendars[group.room] else { throw SharedRoomError.notAllowed }
+        try checkNotCopying(group)
         if let id = post.id, post.kind == .cancel || current.items[id] != nil {
             guard let item = current.items[id], role.manages || item.author == ownUsername else {
                 throw SharedRoomError.notAllowed
@@ -136,6 +137,7 @@ extension GroupsModel: GroupEventSource {
         closed = true
         poolTopUpTask?.cancel()
         poolTopUpTask = nil
+        handoverRetry?.cancel()
         docLevelsTask?.cancel()
         docLevelsTask = nil
         levelledDocs = [:]
@@ -143,6 +145,8 @@ extension GroupsModel: GroupEventSource {
         docUploadTasks.removeAll()
         docsLoadState.removeAll()
         docUploadState.removeAll()
+        folderUploads.removeAll()
+        docsArriving.removeAll()
         readerUploads.removeAll()
         readerAdds.removeAll()
         pendingIncompleteDocs.removeAll()
