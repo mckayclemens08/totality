@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 @testable import TotalitySocial
 
 /// A stand-in for Totality's server, shared by several people. It does what the real `social_*`
@@ -10,6 +11,9 @@ final class FakeSocialWorld: @unchecked Sendable {
     var follows: Set<[String]> = []
     var people: Set<String> = []
     var seen: [String: Set<UUID>] = [:]
+    /// The groups' pages: the name and who may publish. A phone is never told the list.
+    var groupPages: [UUID: (name: String, publishers: Set<String>)] = [:]
+    var articleGroups: [UUID: UUID] = [:]
     var offline = false
     var feedRequests = 0
     var settings: [String: SocialSettings] = [:]
@@ -140,6 +144,41 @@ struct FakeSocial: SocialServer {
                                                      date: world.tick(), media: media))
             if world.omitPublicPostReceipt { throw SocialError.missingPostReceipt }
             return id
+        }
+    }
+
+    /// As `private.group_article_guard` does: the page's list counts at that moment, for a new article and for a change.
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia],
+                        replacing: UUID?, group: UUID?) async throws -> UUID {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            if let replacing {
+                guard let row = world.posts[replacing], row.post.author == me else { throw ArticleRefusal.takenDown }
+                if let page = world.articleGroups[replacing], world.groupPages[page]?.publishers.contains(me) != true {
+                    throw ArticleRefusal.notAPublisher
+                }
+                world.posts[replacing]?.post.title = title
+                world.posts[replacing]?.post.body = body
+                world.posts[replacing]?.post.articleSubtitle = subtitle
+                world.posts[replacing]?.post.edited = true
+                return replacing
+            }
+            if let group, world.groupPages[group]?.publishers.contains(me) != true { throw ArticleRefusal.notAPublisher }
+            let id = UUID()
+            var post = SocialPost(id: id, author: me, audience: .everyone, title: title, body: body, tags: tags, date: world.tick(), media: media)
+            post.articleSubtitle = subtitle
+            post.groupName = group.flatMap { world.groupPages[$0]?.name }
+            world.posts[id] = .init(post: post)
+            world.articleGroups[id] = group
+            return id
+        }
+    }
+
+    func unpublishArticle(_ id: UUID) async throws {
+        world.lock.withLock {
+            guard world.posts[id]?.post.author == me else { return }
+            world.posts[id] = nil
+            world.articleGroups[id] = nil
         }
     }
 
