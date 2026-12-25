@@ -17,18 +17,31 @@ public struct FetchedBackup: Sendable, Equatable {
 
 /// Where the locked key is kept. Everything here is ciphertext to the servers, because only the
 /// recovery key opens it, and that never leaves the person's hands.
+/// Each call names the account it's for, and does nothing once someone else is signed in.
 public protocol KeyBackupService: Sendable {
     /// The signed-in account, which a device's key gets tied to. Read locally, so it works offline.
     func signedInAccountID() async -> String?
     /// Nil only when both servers answered that there's nothing. Any failure throws, because treating
     /// an outage as "no backup" could lead to a second recovery key over the first.
-    func fetchBackup() async throws -> FetchedBackup?
+    func fetchBackup(for account: String) async throws -> FetchedBackup?
+    /// Whether the account has ever put anything encrypted on the server. If it has, and its backup is gone, only a
+    /// device that already has the content key may make a new one.
+    func hasUploadedContent(for account: String) async throws -> Bool
     /// Throws `.backupExists` when another device got there first.
-    func saveBackup(_ backup: KeyBackup) async throws
+    func saveBackup(_ backup: KeyBackup, for account: String) async throws
     /// Returns whether Supabase now holds its copy.
-    func restoreSupabaseCopy(_ backup: KeyBackup) async -> Bool
+    func restoreSupabaseCopy(_ backup: KeyBackup, for account: String) async -> Bool
     /// Returns whether the Matrix server now holds its copy.
-    func copyBackupToMatrix(_ backup: KeyBackup) async -> Bool
+    func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool
+    /// Puts the public half of the password-reset key on file, where there's none. False when a different one
+    /// is there, and nil when the server couldn't be asked.
+    func setPasswordResetKey(_ key: String, for account: String) async -> Bool?
+    func signedInUsername() async -> String?
+}
+
+public extension KeyBackupService {
+    func setPasswordResetKey(_ key: String, for account: String) async -> Bool? { nil }
+    func signedInUsername() async -> String? { nil }
 }
 
 /// The device's content key, as the app exposes it.
@@ -59,6 +72,8 @@ extension SupabaseAccountService: KeyBackupService {
         let backup: KeyBackup
     }
 
+    private struct AnyRow: Decodable { let id: UUID }
+
     private struct Pass: Decodable {
         let token: String
     }
@@ -67,24 +82,39 @@ extension SupabaseAccountService: KeyBackupService {
         client.auth.currentSession?.user.id.uuidString.lowercased()
     }
 
+    public func signedInUsername() async -> String? { await currentUsername() }
+
     /// Supabase first, because it answers even when the Oracle server is down. A backup with a bad ID
     /// isn't one this app wrote, so it counts as a failure, not as nothing.
-    public func fetchBackup() async throws -> FetchedBackup? {
+    public func fetchBackup(for account: String) async throws -> FetchedBackup? {
         try await mapErrors {
-            let rows: [BackupRow] = try await client.from("key_backups").select("key_id, backup, created_at").execute().value
+            let rows: [BackupRow] = try await client.from("key_backups").select("key_id, backup, created_at")
+                .eq("owner_id", value: account).execute().value
+            // Under someone else's sign-in, no rows says nothing about this account.
+            guard await signedInAccountID() == account else { throw AccountError.failed }
             if let row = rows.first {
                 guard row.backup.hasValidID, row.key_id == row.backup.keyID else { throw AccountError.failed }
                 return FetchedBackup(backup: row.backup, inSupabase: true, savedAt: row.created_at.flatMap(Self.timestamp))
             }
-            guard let backup = try await withMatrix({ try await $0.readBackup() }) else { return nil }
+            guard let backup = try await withMatrix(for: account, { try await $0.readBackup() }) else { return nil }
             guard backup.hasValidID else { throw AccountError.failed }
             return FetchedBackup(backup: backup, inSupabase: false)
         }
     }
 
-    public func saveBackup(_ backup: KeyBackup) async throws {
+    public func hasUploadedContent(for account: String) async throws -> Bool {
+        try await mapErrors {
+            let rows: [AnyRow] = try await client.from("content_objects").select("id").eq("owner_id", value: account).limit(1).execute().value
+            guard await signedInAccountID() == account else { throw AccountError.failed }
+            return !rows.isEmpty
+        }
+    }
+
+    public func saveBackup(_ backup: KeyBackup, for account: String) async throws {
         try await mapErrors {
             let owner = try await client.auth.session.user.id
+            // The database refuses a row for anyone but whoever is signed in, too.
+            guard owner.uuidString.lowercased() == account else { throw AccountError.failed }
             do {
                 try await client.from("key_backups")
                     .insert(NewBackupRow(owner_id: owner, key_id: backup.keyID, backup: backup))
@@ -95,22 +125,26 @@ extension SupabaseAccountService: KeyBackupService {
         }
     }
 
-    public func restoreSupabaseCopy(_ backup: KeyBackup) async -> Bool {
+    public func restoreSupabaseCopy(_ backup: KeyBackup, for account: String) async -> Bool {
         do {
-            try await saveBackup(backup)
+            try await saveBackup(backup, for: account)
             return true
         } catch {
             return false
         }
     }
 
-    public func copyBackupToMatrix(_ backup: KeyBackup) async -> Bool {
+    public func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool {
         do {
-            try await withMatrix { try await $0.writeBackup(backup) }
+            try await withMatrix(for: account) { try await $0.writeBackup(backup) }
             return true
         } catch {
             return false
         }
+    }
+
+    public func setPasswordResetKey(_ key: String, for account: String) async -> Bool? {
+        try? await client.rpc("set_password_reset_key", params: ["p_owner": account, "p_key": key]).execute().value
     }
 
     /// A one-minute pass that signs this account in to the Matrix server. The password never leaves the
@@ -138,8 +172,10 @@ extension SupabaseAccountService: KeyBackupService {
 
     /// A key-backup Matrix session lasts for one job and is then thrown away, so its token is never stored.
     /// (Messages keeps its own long-lived session, in the Keychain, under App/Totality.)
-    private func withMatrix<Result: Sendable>(_ work: @Sendable (MatrixSession) async throws -> Result) async throws -> Result {
-        let session = try await MatrixSession.signIn(with: try await matrixPass())
+    private func withMatrix<Result: Sendable>(for account: String, _ work: @Sendable (MatrixSession) async throws -> Result) async throws -> Result {
+        let pass = try await matrixPass()
+        guard await signedInAccountID() == account else { throw AccountError.failed }
+        let session = try await MatrixSession.signIn(with: pass)
         do {
             let result = try await work(session)
             await session.signOut()

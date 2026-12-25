@@ -28,6 +28,10 @@ public final class SyncModel {
     /// True once this device can sync at all, which is when its status is worth showing.
     public private(set) var isAvailable = false
 
+    /// How far the run in progress has got, from 0 to 1.
+    public private(set) var progress = 0.0
+    public func made(progress: Double) { self.progress = progress }
+
     /// The app supplies this once content is open. It's told whether a large removal has been agreed,
     /// and it returns nil when this device can't sync yet.
     public var run: (@MainActor (_ allowLargeRemoval: Bool) async throws -> SyncReport?)?
@@ -136,6 +140,7 @@ public final class SyncModel {
         }
         guard !isPaused, let run else { return }
         status = .syncing
+        progress = 0
         let task = Task { @MainActor in
             do {
                 guard let report = try await run(allowLargeRemoval) else {

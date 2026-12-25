@@ -47,6 +47,19 @@ struct HomeLayoutTests {
         #expect(!overlaps(layout))
     }
 
+    @Test("A new account starts with five small tiles, and one more place for another")
+    func newAccount() throws {
+        let layout = HomeLayout.forNewAccount(modules: Self.modules)
+        let first = HomeLayout.starter.filter(Self.modules.contains)
+        #expect(layout.placements.map(\.id) == first)
+        #expect(layout.placements.allSatisfy { $0.columns == 1 })
+        #expect(layout.hidden == Set(Self.modules).subtracting(first))
+        #expect(Set(layout.tiles.map(\.id)) == Set(Self.modules), "nothing is lost, only off Home")
+        let next = try #require(layout.nextSmallPlace)
+        #expect(!layout.placements.contains { $0.column == next.column && $0.row == next.row })
+        #expect(HomeLayout(saved: layout.saved, modules: Self.modules).tiles == layout.tiles)
+    }
+
     @Test("S is one column and square, M is full width and as short as S, L is full width and square")
     func shapes() throws {
         let layout = self.layout([(.reader, .small), (.mail, .medium), (.player, .large), (.money, .small)])

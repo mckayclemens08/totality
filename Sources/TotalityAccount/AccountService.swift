@@ -27,6 +27,10 @@ public enum AccountError: Error, Equatable {
     case twoFactorUnavailable
     case oldAuthenticatorStillWorks
     case moveNotFinished
+    /// No such account, no key on file, or the wrong key. The server never says which.
+    case resetRefused
+    /// The new password is set, but signing in with it didn't finish.
+    case passwordReset
 }
 
 extension AccountError {
@@ -34,7 +38,7 @@ extension AccountError {
     public var message: String {
         switch self {
         case .wrongPassword: "That username and password don't match."
-        case .usernameTaken: "That username is taken. Try another."
+        case .usernameTaken: "That username is taken."
         case .weakPassword: "Choose a harder password."
         case .backupExists: "Your account already has a recovery key."
         case .rateLimited: "Too many tries. Wait a while, then try again."
@@ -52,6 +56,8 @@ extension AccountError {
         case .twoFactorUnavailable: "Two-factor can’t be turned on yet. Nothing changed."
         case .oldAuthenticatorStillWorks: "Your new codes work, but the old ones still do too. Move to another app again to stop them."
         case .moveNotFinished: "Your new codes work, but your recovery key isn’t confirmed for them yet. Your old codes keep working until you confirm it."
+        case .resetRefused: "That username and recovery key don’t match. If they’re right, open the newest Totality on a device that’s still signed in, then try again."
+        case .passwordReset: "Your new password is saved. Sign in with it."
         }
     }
 }
@@ -61,6 +67,8 @@ public protocol AccountService: Sendable {
     func currentUsername() async -> String?
     func signUp(username: Username, password: String) async throws
     func signIn(username: Username, password: String) async throws
+    /// Replaces a forgotten password. Nobody is signed in, and this signs nobody in.
+    func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws
     func registerDevice() async throws
     func signOut() async throws -> SignOutResult
     func loadProfile() async throws -> Profile
@@ -102,6 +110,7 @@ public extension AccountService {
     func signOutOtherDevices() async throws {
         throw AccountError.failed
     }
+    func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws { throw AccountError.failed }
     func finishSignIn(code: String) async throws { throw AccountError.failed }
     func finishSignIn(recoveryKey: RecoveryKey) async throws { throw AccountError.failed }
     func cancelSignIn() async {}

@@ -1,152 +1,188 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
-import UniformTypeIdentifiers
 
-/// Setting up the recovery key, and joining a device to it. The words here are deliberately blunt:
-/// this is the one thing in the app that can't be undone by anyone.
+/// The recovery key: where it's kept, seeing and copying it, and typing it on a device that doesn't have it. The
+/// warning is deliberately blunt: losing it is the one thing in the app that can't be undone by anyone.
 struct BackupView: View {
     let model: BackupModel
     @State private var typed = ""
-    @State private var verifying = false
-    @State private var verified: Bool?
-    @State private var copyFailed = false
+    @State private var shown: RecoveryKey?
+    @State private var problem: String?
+    @State private var copied = false
+    @State private var isSaving = false
+    @State private var sharing: Shared?
     @Environment(\.scenePhase) private var scenePhase
 
+    private struct Shared: Identifiable {
+        let id = UUID()
+        let key: String
+    }
+
+    /// How long a key stays on screen.
+    private static let shownFor = Duration.seconds(120)
+    static let warning = "If you lose your recovery key and all your devices, your content is gone. Nobody can get it back, including you."
+
     var body: some View {
-        let theme = Theme.current
         ScrollView {
-            GlassGroup {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    content
-                    if let notice = model.notice {
-                        Text(notice)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.danger.color)
-                    }
-                }
-                .padding(.vertical, Space.s2)
+            VStack(alignment: .leading, spacing: Space.s4) {
+                content
+                if let notice = problem ?? model.notice { ProblemText(notice) }
             }
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            if canShow {
+                actions
+                    .padding(Space.s4)
+            }
+        }
         .background(Backdrop())
         .pushedHeader("Recovery key", isBackDisabled: model.phase == .working)
-        .interactiveDismissDisabled(isMidCeremony)
+        .interactiveDismissDisabled(model.phase == .working)
         .task { await model.load() }
-        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil; copyFailed = false }
-        .onDisappear { model.leave() }
+        .onChange(of: model.phase) { typed = ""; problem = nil; hide() }
+        .onDisappear(perform: hide)
+        // Seeing it again takes Face ID again.
+        .onChange(of: scenePhase) { if scenePhase == .background { hide() } }
+        .task(id: shown?.encoded) {
+            guard shown != nil, (try? await Task.sleep(for: Self.shownFor)) != nil else { return }
+            hide()
+        }
+        #if os(iOS)
+        .sheet(item: $sharing) { shared in
+            SystemShareSheet(items: [shared.key], onDone: { sharing = nil }, onShared: { model.settleCopy() })
+        }
+        #endif
     }
 
-    private var isMidCeremony: Bool {
+    private func show() async {
+        let answer = await OwnerCheck.ask("Show your recovery key")
+        problem = answer.problem
+        if answer == .passed { shown = await model.savedKey() }
+    }
+
+    private func keep() async {
+        isSaving = true
+        defer { isSaving = false }
+        switch await model.keepTyped(typed) {
+        case nil: problem = AccountError.wrongRecoveryKey.message
+        case false?: problem = "That’s your key, but it couldn’t be saved on this iPhone."
+        case true?:
+            problem = nil
+            typed = ""
+        }
+    }
+
+    private func hide() {
+        shown = nil
+        copied = false
+    }
+
+    /// Kept here, whether or not a server has its copy of what it opens yet.
+    private var canShow: Bool {
         switch model.phase {
-        case .working, .showingKey, .confirmingKey: true
+        case .ready, .notSetUp: model.isKeyHere
         default: false
         }
     }
 
-    /// Key text fades when the app isn't active, so the iOS app switcher's snapshot doesn't capture it.
-    /// The Mac takes no such snapshot, and the key has to stay readable beside a password manager.
-    private var keyOpacity: Double {
-        #if os(iOS)
-        scenePhase == .active ? 1 : 0
-        #else
-        1
-        #endif
+    @ViewBuilder private var actions: some View {
+        VStack(spacing: Space.s3) {
+            if let shown {
+                HeaderPill("Save a copy", systemImage: "square.and.arrow.up", isProminent: true, expands: true) {
+                    sharing = Shared(key: shown.encoded)
+                }
+                HeaderPill(copied ? "Copied for 2 minutes" : "Copy for 2 minutes", systemImage: copied ? "checkmark" : "doc.on.doc", expands: true) {
+                    copied = RecoveryKeyClipboard.copy(shown.encoded)
+                    problem = copied ? nil : "Couldn’t copy your recovery key securely."
+                    if copied { model.settleCopy() }
+                }
+            } else {
+                HeaderPill("Show key", systemImage: "eye", isProminent: true, expands: true) {
+                    Task { await show() }
+                }
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .checking:
-            ProgressView("Checking your recovery key")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .frame(maxWidth: .infinity)
+        case .checking, .working:
+            LoadingCard("Recovery key", status: model.phase == .working ? "Working. Keep Totality open." : "Loading")
         case .unavailable:
-            AccountDetail(text: "Your backup couldn't be checked. You may be offline.")
-            AccountButton(title: "Try again", isWorking: false) { Task { await model.load() } }
+            StepCard("Couldn’t reach Totality", detail: "Your recovery key is unchanged", systemImage: "exclamationmark.triangle") {
+                HeaderPill("Try again", isProminent: true, expands: true) { Task { await model.load() } }
+            }
         case .notSetUp:
-            AccountDetail(text: "Your recovery key is what opens your encrypted content on a new or restored device. Totality doesn't keep it, so once you finish here it can't be shown again.")
+            if model.isKeyHere {
+                StepCard("Your key isn’t backed up yet", detail: "Totality keeps trying. Save a copy now.", systemImage: "exclamationmark.triangle", tint: Theme.current.danger.color)
+                keyCard
+            } else {
+                StepCard("No recovery key", detail: "Your things stay on this device until you have one", systemImage: "key") {
+                    HeaderPill("Make recovery key", isProminent: true, expands: true) { Task { await model.makeKey() } }
+                }
+            }
             warning
-            AccountDetail(text: "Once it's set up, your notes, files, and events sync between your devices, sealed so only your key opens them, and a new device can get them all back.")
-            AccountButton(title: "Create recovery key", isWorking: false) { model.begin() }
             releaseButton
-        case .showingKey(let key):
-            AccountDetail(text: "Save this now, in a password manager and on paper. Don't rely on a screenshot or your Notes.")
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel("Recovery key")
-                Text(key)
-                    .font(Typeface.code)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .opacity(keyOpacity)
-            }
-            .itemCard()
-            HeaderPill("Copy for 2 minutes", expands: true) { copyFailed = !RecoveryKeyClipboard.copy(key) }
-            if copyFailed {
-                Text("Couldn't copy your recovery key securely.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(Theme.current.danger.color)
-            }
-            warning
-            AccountButton(title: "I've saved it", isWorking: false) { model.continueToConfirm() }
-            HeaderPill("Cancel", expands: true) { model.cancel() }
-        case .confirmingKey:
-            AccountDetail(text: "Enter your recovery key to prove you saved it. Nothing is stored until this matches.")
-            keyField
-            AccountButton(title: "Finish", isWorking: false) { Task { await model.confirm(typed) } }
-            HeaderPill("Show the key again", expands: true) { model.showKeyAgain() }
-        case .working:
-            ProgressView("Working. Keep Totality open.")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .frame(maxWidth: .infinity)
         case .needsKey:
-            AccountDetail(text: "Your account already has a recovery key. Enter it to add this device. Anything already on this device stays, and moves over to the shared key.")
-            keyField
-            AccountButton(title: "Add this device", isWorking: false) { Task { await model.enter(typed) } }
+            AccountDetail(text: NeedsKeyPage.what)
+            RecoveryKeyField(typed: $typed, isBad: model.notice != nil)
+            AccountButton(title: "Continue", isWorking: false) { Task { await model.enter(typed) } }
             warning
             releaseButton
         case .confirmingOwnership:
             AccountDetail(text: "This device already has encrypted content on it. Is it yours?")
-            AccountDetail(text: "If it's someone else's, say no and sign in with their account instead. It's tied to this account only when you finish setting up.")
-            AccountButton(title: "Yes, it's mine", isWorking: false) { Task { await model.confirmOwnership() } }
+            AccountDetail(text: "Yes moves it into your account. If it's someone else's, say no and sign in with their account instead.")
+            AccountButton(title: "Yes, it's mine", isWorking: false) {
+                Task {
+                    let answer = await OwnerCheck.ask("Move what’s on this device into your account")
+                    problem = answer.problem
+                    if answer == .passed { await model.confirmOwnership() }
+                }
+            }
             HeaderPill("No, it isn't", expands: true) { model.declineOwnership() }
         case .otherAccount:
             AccountDetail(text: "The encrypted content on this device belongs to a different account, so a recovery key can't be set up here. Sign in with that account to manage it.")
             if model.canProveOwnership {
                 AccountDetail(text: "If it's yours, enter this account's recovery key to prove it.")
-                keyField
+                RecoveryKeyField(typed: $typed)
                 AccountButton(title: "It's mine", isWorking: false) { Task { await model.proveOwnership(typed) } }
             }
         case .ready(let copies):
-            Label(copies.matrix && copies.supabase ? "Up to date" : "Backup paused", systemImage: "lock")
-                .font(Typeface.body.weight(.semibold))
-                .foregroundStyle(Theme.current.textPrimary.color)
-            if let date = model.lastBackup {
-                AccountDetail(text: "Last backup · \(date.formatted(date: .abbreviated, time: .shortened))")
-            }
-            if !copies.matrix || !copies.supabase {
-                AccountButton(title: "Try the backup again", isWorking: false) { Task { await model.load() } }
-            }
-            if verifying {
-                keyField
-                AccountButton(title: "Verify backup", isWorking: false) {
-                    verified = model.verify(typed)
-                    typed = ""
-                    verifying = verified != true
+            if model.isKeyHere {
+                StepCard("Saved on this iPhone", detail: "iCloud Keychain can bring it to your next iPhone", systemImage: "lock")
+                keyCard
+                if model.canResetPassword == false {
+                    ProblemText("This key can’t replace a forgotten password right now. Changing your password fixes that.")
                 }
-                HeaderPill("Cancel", expands: true) { typed = ""; verifying = false; verified = nil }
             } else {
-                HeaderPill("Verify backup", expands: true) { verified = nil; verifying = true }
+                StepCard("Not on this iPhone", detail: "Only you have it. Enter it to keep it here too.", systemImage: "key") {
+                    RecoveryKeyField(typed: $typed)
+                    HeaderPill(isSaving ? "Saving…" : "Save on this iPhone", isProminent: true, expands: true) { Task { await keep() } }
+                        .disabled(typed.isEmpty || isSaving)
+                }
             }
-            if let verified {
-                AccountDetail(text: verified ? "Backup verified." : "That key couldn’t open this backup.")
+            if !copies.matrix, !copies.supabase {
+                HeaderPill("Try the backup again", expands: true) { Task { await model.load() } }
             }
-            AccountDetail(text: "Your recovery key is set up, and this device has joined.")
-            AccountDetail(text: copiesText(copies))
-            AccountDetail(text: "Your notes, files, and events sync between your devices once this device finishes its first sync. The servers only ever see them encrypted.")
             warning
         }
+    }
+
+    private var keyCard: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            SectionLabel("Recovery key")
+            Text(shown?.encoded ?? "•••• •••• •••• •••• •••• ••••")
+                .font(Typeface.code)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .hiddenFromPictures(when: shown != nil)
+                .accessibilityLabel(shown?.encoded ?? "Hidden")
+        }
+        .itemCard()
     }
 
     @ViewBuilder private var releaseButton: some View {
@@ -155,25 +191,63 @@ struct BackupView: View {
         }
     }
 
-    private func copiesText(_ copies: BackupCopies) -> String {
-        switch (copies.matrix, copies.supabase) {
-        case (true, true):
-            "A locked copy of your content key is on the Matrix server and in Supabase. Neither can open it."
-        case (false, true):
-            "A locked copy of your content key is in Supabase, which can't open it. The copy on the Matrix server hasn't saved yet, and will be tried again next time you open this."
-        case (true, false):
-            "A locked copy of your content key is on the Matrix server, which can't open it. The copy in Supabase hasn't saved yet, and will be tried again next time you open this."
-        case (false, false):
-            "Neither server has confirmed a copy of your locked key right now. This will be tried again next time you open this."
-        }
-    }
-
     private var warning: some View {
-        Text("If you lose your recovery key and all your devices, your content is gone. Nobody can get it back, including you.")
+        Text(Self.warning)
             .font(Typeface.callout)
             .foregroundStyle(Theme.current.danger.color)
             .fixedSize(horizontal: false, vertical: true)
     }
+}
 
-    private var keyField: some View { RecoveryKeyField(typed: $typed) }
+/// After signing in on a device that has no recovery key for the account (approved mockup, 2026-12-25).
+public struct NeedsKeyPage: View {
+    static let what = "It opens your notes, files, mail and past messages on this iPhone."
+
+    private let model: BackupModel
+    private let onDone: () -> Void
+    @State private var typed = ""
+
+    public init(model: BackupModel, onDone: @escaping () -> Void) {
+        self.model = model
+        self.onDone = onDone
+    }
+
+    public var body: some View {
+        let isWorking = [.working, .checking].contains(model.phase)
+        AuthPage(title: "Recovery key", back: nil) {
+            AccountDetail(text: Self.what)
+            VStack(alignment: .leading, spacing: Space.s3) {
+                RecoveryKeyField(typed: $typed, isBad: model.notice != nil)
+                if let notice = model.phase == .unavailable ? "Couldn’t reach Totality." : model.notice {
+                    ProblemText(notice)
+                        .padding(.horizontal, Space.s4)
+                }
+            }
+            .disabled(isWorking)
+            HeaderPill(isWorking ? "Opening your things…" : model.phase == .unavailable ? "Try again" : "Continue", isProminent: true, expands: true) {
+                Task { await enter() }
+            }
+            .allowsHitTesting(!isWorking)
+            HeaderPill("Not now", expands: true, action: onDone)
+                .disabled(isWorking)
+            SmallText("Until then they stay locked here. Groups, new messages and Social still work.")
+        }
+        .onSubmit { Task { await enter() } }
+        .onDisappear { typed = "" }
+        // iCloud Keychain can bring the key while this is up.
+        .onChange(of: model.phase, initial: true) {
+            switch model.phase {
+            case .needsKey, .checking, .working, .unavailable: break
+            // Joined by itself, or a question only Account can ask.
+            case .ready, .notSetUp, .confirmingOwnership, .otherAccount: onDone()
+            }
+        }
+    }
+
+    private func enter() async {
+        // What was typed stays while the backup is looked for again.
+        if model.phase == .unavailable { await model.load() }
+        guard model.phase == .needsKey, !typed.isEmpty else { return }
+        await model.enter(typed)
+    }
 }

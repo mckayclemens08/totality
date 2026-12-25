@@ -1,164 +1,202 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
-/// Sign in, or create an account, with a username and password. The full-screen sign-in page and the
-/// Account sheet both use it. The password lives only in this view's state while it's typed, goes only to
-/// the account server through `AccountModel`, and is cleared as soon as the account changes or the form
-/// leaves the screen (non-negotiable 3).
-struct SignInForm: View {
+/// Every way in: the first screen, creating an account, signing in, and replacing a forgotten password (approved
+/// mockup, 2026-12-25). The full-screen page and the Account sheet both use it. Passwords live only in these views
+/// while they're typed, go only to the account server through `AccountModel`, and are cleared as soon as the
+/// account changes or the screen goes (non-negotiable 3).
+struct SignInFlow: View {
+    enum Screen { case welcome, create, signIn, newPassword }
+
     let model: AccountModel
-    @Binding var creating: Bool
+    let hasInvite: Bool
+    /// The sheet's way out. Nil on the full-screen page, which goes back to the first screen.
+    let onClose: (() -> Void)?
+    @State private var screen: Screen
     @State private var username = ""
     @State private var password = ""
-    @State private var confirmation = ""
+    @State private var recoveryKey = ""
+    @State private var keyProblem: String?
+
+    init(model: AccountModel, hasInvite: Bool = false, start: Screen = .welcome, onClose: (() -> Void)? = nil) {
+        self.model = model
+        self.hasInvite = hasInvite
+        self.onClose = onClose
+        _screen = State(initialValue: start)
+    }
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Metric.tileGap) {
-            heading
-                .padding(.bottom, Space.s6)
-            formCard
-            if let notice = model.notice {
-                Text(notice)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.danger.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .id(SignInForm.noticeID)
-            }
-            Text("Your password goes only to Totality's account server, over an encrypted connection, and is never kept on this device.")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, Space.s1)
-        }
-        .frame(maxWidth: Metric.formWidth)
-        .onSubmit(submit)
-        .onChange(of: model.phase) { forgetPasswords() }
-        .onDisappear(perform: forgetPasswords)
-    }
-
-    static let noticeID = "notice"
-
-    private var heading: some View {
-        let theme = Theme.current
-        return VStack(spacing: Space.s2) {
-            Text(creating ? "Create account" : "Totality")
-                .font(Typeface.hero)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            Text(creating
-                 ? "Choose a username and a password of at least \(AccountModel.minimumPasswordLength) characters."
-                 : "Everything, in one place.")
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var formCard: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            usernameField
-            passwordField("Password", text: $password)
-            if creating {
-                passwordField("Confirm password", text: $confirmation)
-                Text("Keep your password somewhere safe. You can't reset it here if you forget it. Your username can't be changed later.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            primaryButton
-            Button {
-                withMotion(Motion.snappy) { creating.toggle() }
-                confirmation = ""
-                model.notice = nil
-            } label: {
-                Text(creating ? "Back to sign in" : "Create an account")
-                    .font(Typeface.caption)
-                    .underline()
-                    .foregroundStyle(theme.textPrimary.color)
-                    .multilineTextAlignment(.center)
-                    .padding(.vertical, Space.s2)
-                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(SoftPress())
-        }
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-    }
-
-    private var primaryButton: some View {
-        let theme = Theme.current
-        let title = creating ? "Create account" : "Sign in"
-        return Button(action: submit) {
-            HStack(spacing: Space.s2) {
-                if model.isWorking {
-                    ProgressView()
-                        .tint(theme.accentOn.color)
-                        .accessibilityHidden(true)
+        Group {
+            if model.signInStep != .password {
+                SignInSecondStep(model: model)
+            } else {
+                switch screen {
+                case .welcome: welcome
+                case .create: create
+                case .signIn: signIn
+                case .newPassword: newPassword
                 }
-                Text(model.isWorking ? "Please wait…" : title)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accentOn.color)
-            .padding(.vertical, Space.s2)
-            .padding(.horizontal, Space.s4)
-            .frame(maxWidth: .infinity, minHeight: Space.s7)
-            .background(theme.accent.color, in: Capsule())
-            .contentShape(Capsule())
+        }
+        .tint(Theme.current.accent.color)
+        .onSubmit { Task { await submit() } }
+        .onChange(of: model.phase) { forget() }
+        .onDisappear(perform: forget)
+    }
+
+    private var welcome: some View {
+        let theme = Theme.current
+        return GeometryReader { geometry in
+            ScrollView {
+                VStack(spacing: Space.s3) {
+                    Spacer(minLength: Space.s6)
+                    Text("Totality")
+                        .font(Typeface.hero)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Everything, in one place.")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textSecondary.color)
+                    Spacer(minLength: Space.s6)
+                    if let notice = model.notice { ProblemText(notice) }
+                    if hasInvite {
+                        StepCard("You have a group invitation", detail: "It opens as soon as you’re in", systemImage: "person.2")
+                    }
+                    HeaderPill("Create account", isProminent: true, expands: true) { show(.create) }
+                    HeaderPill("Sign in", expands: true) { show(.signIn) }
+                }
+                .multilineTextAlignment(.center)
+                .padding(Space.s4)
+                .frame(maxWidth: Metric.formWidth, minHeight: geometry.size.height)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(Backdrop().ignoresSafeArea())
+    }
+
+    private var create: some View {
+        AuthPage(title: "Create account", back: back, isBackDisabled: model.isWorking) {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                UsernameField(text: $username, isBad: model.problemField == .username)
+                if model.problemField == .username { problem }
+                PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                if model.problemField != .username { problem }
+            }
+            .disabled(model.isWorking)
+            SmallText("Your username is also your mail address, and it can’t be changed later. Your password goes only to Totality’s account server.")
+            mainButton("Create account", working: "Creating your account…")
+        }
+    }
+
+    private var signIn: some View {
+        AuthPage(title: "Sign in", back: back, isBackDisabled: model.isWorking) {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                UsernameField(text: $username, isBad: model.problemField == .username)
+                PasswordField(title: "Password", text: $password, isBad: model.problemField == .password)
+                problem
+            }
+            .disabled(model.isWorking)
+            mainButton("Sign in", working: "Signing in…")
+            link("Forgot your password?") { show(.newPassword) }
+            // The sheet has no first screen to choose from.
+            if onClose != nil { link("Create an account") { show(.create) } }
+        }
+    }
+
+    private var newPassword: some View {
+        AuthPage(title: "New password", back: back, isBackDisabled: model.isWorking) {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                UsernameField(text: $username, isBad: model.problemField == .username)
+                RecoveryKeyField(typed: $recoveryKey, isBad: model.problemField == .recoveryKey)
+                if recoveryKey.isEmpty, let kept = keptKey {
+                    HeaderPill("Use the key on this iPhone", systemImage: "key", expands: true) {
+                        Task {
+                            let answer = await OwnerCheck.ask("Use your recovery key to set a new password")
+                            keyProblem = answer.problem
+                            if answer == .passed { recoveryKey = kept.encoded }
+                        }
+                    }
+                    if let keyProblem { ProblemText(keyProblem).padding(.horizontal, Space.s4) }
+                }
+                PasswordField(title: "New password", text: $password, isNew: true, isBad: model.problemField == .password)
+                problem
+            }
+            .disabled(model.isWorking)
+            mainButton("Save and sign in", working: "Saving…")
+            SmallText("Your other devices are signed out. Without your recovery key, a forgotten password can’t be replaced.")
+        }
+    }
+
+    private var keptKey: RecoveryKey? {
+        guard let name = Username(username) else { return nil }
+        return model.backup?.savedKey(username: name.value)
+    }
+
+    @ViewBuilder private var problem: some View {
+        if let notice = model.notice {
+            ProblemText(notice)
+                .padding(.horizontal, Space.s4)
+        }
+    }
+
+    private func mainButton(_ title: String, working: String) -> some View {
+        HeaderPill(model.isWorking ? working : title, isProminent: true, expands: true) {
+            Task { await submit() }
+        }
+        .allowsHitTesting(!model.isWorking)
+    }
+
+    private func submit() async {
+        guard !model.isWorking, model.signInStep == .password else { return }
+        switch screen {
+        case .welcome: break
+        case .create: await model.signUp(username: username, password: password)
+        case .signIn: await model.signIn(username: username, password: password)
+        case .newPassword:
+            guard await model.resetPassword(username: username, recoveryKey: recoveryKey, newPassword: password),
+                  model.signInStep == .password else { return }
+            if case .signedIn = model.phase { return }
+            // The password is new but signing in didn't finish, so only that is left to do.
+            recoveryKey = ""
+            screen = .signIn
+        }
+    }
+
+    private func link(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(Typeface.callout)
+                .underline()
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .disabled(model.isWorking)
     }
 
-    private var usernameField: some View {
-        TextField("Username", text: $username, prompt: placeholder("Username"))
-            .font(Typeface.tileRow)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .autocorrectionDisabled()
-            // At sign-up iOS would offer an email address or Hide My Email, and neither is a username.
-            .textContentType(creating ? nil : .username)
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            #endif
-            .raisedField()
-    }
-
-    private func passwordField(_ prompt: String, text: Binding<String>) -> some View {
-        SecureField(prompt, text: text, prompt: placeholder(prompt))
-            .font(Typeface.tileRow)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            #if os(iOS)
-            // iOS's strong-password fill needs Associated Domains, which the free Apple plan can't
-            // have. On a sign-up form it would cover these fields and drop what's typed, even with
-            // .password set, and .oneTimeCode is what keeps it away.
-            .textContentType(creating ? .oneTimeCode : .password)
-            #else
-            .textContentType(.password)
-            #endif
-            .raisedField()
-    }
-
-    private func forgetPasswords() {
+    private func show(_ next: Screen) {
+        model.notice = nil
         password = ""
-        confirmation = ""
+        recoveryKey = ""
+        withMotion(Motion.smooth) { screen = next }
     }
 
-    private func submit() {
-        guard !model.isWorking else { return }
-        Task {
-            if creating {
-                await model.signUp(username: username, password: password, confirmation: confirmation)
-            } else {
-                await model.signIn(username: username, password: password)
-            }
+    private func back() {
+        switch screen {
+        case .welcome: break
+        case .newPassword: show(.signIn)
+        case .create where onClose != nil: show(.signIn)
+        case .create, .signIn:
+            if let onClose { onClose() } else { show(.welcome) }
         }
+    }
+
+    private func forget() {
+        password = ""
+        recoveryKey = ""
     }
 }
 
@@ -166,44 +204,14 @@ struct SignInForm: View {
 /// 2026-11-25). Once someone signs in here, the app opens straight to Home from then on.
 public struct SignInPage: View {
     private let model: AccountModel
-    @State private var creating = false
+    private let hasInvite: Bool
 
-    public init(model: AccountModel) {
+    public init(model: AccountModel, hasInvite: Bool = false) {
         self.model = model
+        self.hasInvite = hasInvite
     }
 
     public var body: some View {
-        if model.signInStep == .password {
-            form
-        } else {
-            SignInSecondStep(model: model)
-                .tint(Theme.current.accent.color)
-        }
-    }
-
-    private var form: some View {
-        GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        Spacer(minLength: Space.s5)
-                        SignInForm(model: model, creating: $creating)
-                        Spacer(minLength: Space.s5)
-                    }
-                    .padding(.horizontal, Space.s4 + Space.s1)
-                    .padding(.bottom, Space.s6)
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
-                }
-                #if os(iOS)
-                .scrollDismissesKeyboard(.interactively)
-                #endif
-                .onChange(of: model.notice) {
-                    guard model.notice != nil else { return }
-                    withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
-                }
-            }
-        }
-        .background(Backdrop().ignoresSafeArea())
-        .tint(Theme.current.accent.color)
+        SignInFlow(model: model, hasInvite: hasInvite)
     }
 }

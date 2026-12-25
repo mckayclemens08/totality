@@ -130,7 +130,7 @@ struct TwoFactorScreen: View {
             GlassGroup {
                 Button { Task { await model.move() } } label: { SettingsRow("Move to another app") }
                 NavigationLink { BackupView(model: model.backup) } label: {
-                    SettingsRow("Recovery key", value: AccountPage.recoveryValue(model.backup.phase))
+                    SettingsRow("Recovery key", value: AccountPage.recoveryValue(model.backup))
                 }
             }
             .buttonStyle(.plain)
@@ -145,7 +145,7 @@ struct TwoFactorScreen: View {
     /// An account can have a recovery key this device hasn't been given yet.
     private var hasRecoveryKey: Bool {
         switch model.backup.phase {
-        case .notSetUp, .showingKey, .confirmingKey: false
+        case .notSetUp: false
         default: true
         }
     }
@@ -335,77 +335,5 @@ private struct CodeEntry: View {
             .overlay {
                 if notice != nil, !isWorking { shape.stroke(theme.danger.color, lineWidth: Space.hairline) }
             }
-    }
-}
-
-private struct StepCard<Actions: View>: View {
-    let title: String
-    let detail: String?
-    let systemImage: String
-    let tint: Color?
-    let actions: Actions
-
-    init(_ title: String, detail: String? = nil, systemImage: String, tint: Color? = nil, @ViewBuilder actions: () -> Actions) {
-        self.title = title
-        self.detail = detail
-        self.systemImage = systemImage
-        self.tint = tint
-        self.actions = actions()
-    }
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                Image(systemName: systemImage)
-                    .font(Typeface.callout)
-                    .foregroundStyle(tint ?? theme.textPrimary.color)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(title)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                    if let detail {
-                        Text(detail)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            .accessibilityElement(children: .combine)
-            if Actions.self != EmptyView.self { actions }
-        }
-        .itemCard()
-    }
-}
-
-extension StepCard where Actions == EmptyView {
-    init(_ title: String, detail: String? = nil, systemImage: String, tint: Color? = nil) {
-        self.init(title, detail: detail, systemImage: systemImage, tint: tint) { EmptyView() }
-    }
-}
-
-private struct SmallText: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.caption)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-private struct ProblemText: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.caption)
-            .foregroundStyle(Theme.current.danger.color)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }

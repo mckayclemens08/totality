@@ -50,7 +50,12 @@ public final class AccountModel {
     public private(set) var profile: Profile?
     /// True when the profile couldn't be read, so the screen can offer another try.
     public private(set) var profileFailed = false
-    public var notice: String?
+    public var notice: String? {
+        didSet { if notice == nil { problemField = nil } }
+    }
+    /// The box the notice is about, which gets a red edge.
+    public enum Field { case username, password, recoveryKey }
+    public private(set) var problemField: Field?
     /// Whether the public web page is up. Nil until the server has said.
     public private(set) var webPage: Bool?
     public private(set) var isChangingWebPage = false
@@ -84,9 +89,14 @@ public final class AccountModel {
     public var twoFactor: TwoFactorModel? {
         didSet { twoFactor?.endingOthers = { [weak self] change in try await self?.endingOtherSessions(change) ?? false } }
     }
+    /// True from creating an account until the app has given it its starting Home.
+    public private(set) var isNewAccount = false
+    public func startedNewAccount() { isNewAccount = false }
     public private(set) var signInStep = SignInStep.password
     /// Whose password was right, while the code is still to come. They aren't signed in.
     private var awaitingCode: String?
+    /// The recovery key that just replaced a password, until the sign-in after it finishes, so it isn't asked for twice.
+    private var resetKey: RecoveryKey?
     private let service: any AccountService
     public var backgroundStore: (any ProfileBackgroundStore)? { service as? any ProfileBackgroundStore }
 
@@ -95,6 +105,8 @@ public final class AccountModel {
     private let marks: UserDefaults
     private static let messagesReadyKey = "account.messagesAccountReady"
     static let signedInHereKey = "account.signedInHere"
+    /// The username whose password was just reset, until Messages' other sessions have been ended too.
+    static func endOthers(_ username: String) -> String { "account.endOthersAfterReset.\(username)" }
     private var settingUpMessages = false
     private var finishing: Task<Void, Never>?
 
@@ -143,7 +155,7 @@ public final class AccountModel {
     public func load() async {
         if let username = await service.currentUsername() {
             phase = .signedIn(username: username)
-            await finishSigningIn()
+            await finishSigningIn { await backup?.accountSignedIn() }
         } else {
             forgetProfile()
             phase = .signedOut
@@ -155,17 +167,82 @@ public final class AccountModel {
             notice = "Enter your username and password."
             return
         }
+        resetKey = nil
+        await run { try await enter(name, password: password) }
+        await waitForSignIn()
+    }
+
+    private func enter(_ name: Username, password: String) async throws {
+        do {
+            try await service.signIn(username: name, password: password)
+        } catch AccountError.codeNeeded {
+            awaitingCode = name.value
+            signInStep = .code
+            return
+        }
+        signedIn(as: name.value)
+    }
+
+    /// The recovery key opens the content; here it also proves whose account this is, so a forgotten password can
+    /// be replaced (owner, 2026-12-25; docs/simpler-setup.md). Returns whether the password was replaced.
+    @discardableResult
+    public func resetPassword(username: String, recoveryKey typed: String, newPassword: String) async -> Bool {
+        guard let name = Username(username) else {
+            tell("Enter your username.", .username)
+            return false
+        }
+        guard let key = try? RecoveryKey(encoded: typed) else {
+            tell("That isn't a recovery key. Check each character.", .recoveryKey)
+            return false
+        }
+        guard passwordIsAllowed(newPassword) else { return false }
+        var replaced = false
         await run {
+            // Noted before asking, because the server can finish and its answer never arrive.
+            let wasDue = marks.bool(forKey: Self.endOthers(name.value))
+            marks.set(true, forKey: Self.endOthers(name.value))
             do {
-                try await service.signIn(username: name, password: password)
-            } catch AccountError.codeNeeded {
-                awaitingCode = name.value
-                signInStep = .code
+                try await service.resetPassword(username: name, recoveryKey: key, newPassword: newPassword)
+            } catch let error as AccountError where [.resetRefused, .weakPassword, .rateLimited].contains(error) {
+                if !wasDue { marks.removeObject(forKey: Self.endOthers(name.value)) }
+                throw error
+            } catch {
+                // It may have worked. Only the new password can tell.
+                do { try await enter(name, password: newPassword) } catch _ { throw error }
+                replaced = true
+                resetKey = key
                 return
             }
-            signedIn(as: name.value)
+            replaced = true
+            resetKey = key
+            do { try await enter(name, password: newPassword) } catch { throw AccountError.passwordReset }
         }
         await waitForSignIn()
+        return replaced
+    }
+
+    /// Messages has sessions of its own, which only a signed-in device can end. Tried until it works.
+    public func finishPasswordReset() async {
+        guard case .signedIn(let username) = phase, marks.bool(forKey: Self.endOthers(username)) else { return }
+        guard await finishOtherSignOuts(await browsers?.load()), phase == .signedIn(username: username) else { return }
+        marks.removeObject(forKey: Self.endOthers(username))
+    }
+
+    private func tell(_ words: String, _ field: Field) {
+        notice = words
+        problemField = field
+    }
+
+    private func passwordIsAllowed(_ password: String) -> Bool {
+        guard password.unicodeScalars.count >= Self.minimumPasswordLength else {
+            tell("Use at least \(Self.minimumPasswordLength) characters for your password.", .password)
+            return false
+        }
+        guard password.utf8.count <= Self.maximumPasswordBytes else {
+            tell("That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer.", .password)
+            return false
+        }
+        return true
     }
 
     public func enterCode(_ typed: String) async {
@@ -221,6 +298,7 @@ public final class AccountModel {
 
     private func backToPassword() {
         awaitingCode = nil
+        resetKey = nil
         signInStep = .password
     }
 
@@ -243,30 +321,21 @@ public final class AccountModel {
         notice = AccountError.signInEnded.message
     }
 
-    /// Passwords stay out of the model. A typo here can't be fixed later, so it's typed twice.
-    public func signUp(username: String, password: String, confirmation: String) async {
+    /// Passwords stay out of the model. It's typed once: Show checks it, and the recovery key replaces a wrong one.
+    public func signUp(username: String, password: String) async {
         guard let name = Username(username) else {
-            notice = "Use 3 to 24 letters, numbers, or underscores for your username."
+            tell("Use 3 to 24 letters, numbers, or underscores for your username.", .username)
             return
         }
         guard !name.isReserved else {
-            notice = AccountError.usernameTaken.message
+            tell(AccountError.usernameTaken.message, .username)
             return
         }
-        guard password.unicodeScalars.count >= Self.minimumPasswordLength else {
-            notice = "Use at least \(Self.minimumPasswordLength) characters for your password."
-            return
-        }
-        guard password.utf8.count <= Self.maximumPasswordBytes else {
-            notice = "That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer."
-            return
-        }
-        guard password == confirmation else {
-            notice = "Those passwords don't match."
-            return
-        }
+        guard passwordIsAllowed(password) else { return }
+        resetKey = nil
         await run {
             try await service.signUp(username: name, password: password)
+            isNewAccount = true
             signedIn(as: name.value)
         }
         await waitForSignIn()
@@ -281,6 +350,7 @@ public final class AccountModel {
             let result = try await service.signOut()
             signedOut = true
             rememberSignedInHere(false)
+            isNewAccount = false
             phase = .signedOut
             deviceRegistered = false
             forgetProfile()
@@ -329,6 +399,8 @@ public final class AccountModel {
             }
             succeeded = true
         }
+        // It may have changed even when the rest failed, and a new password clears the password-reset key.
+        await backup?.passwordChanged()
         return succeeded
     }
 
@@ -503,13 +575,20 @@ public final class AccountModel {
     /// watching the phase change can wait for it with `waitForSignIn`.
     private func signedIn(as username: String) {
         forgetProfile()
+        let key = resetKey
         backToPassword()
         phase = .signedIn(username: username)
-        finishing = Task { await finishSigningIn() }
+        finishing = Task {
+            await finishSigningIn {
+                await backup?.accountSignedIn()
+                // The recovery key is made, or used, before Home opens anything.
+                await backup?.joinIfPossible(with: key)
+            }
+        }
     }
 
-    private func finishSigningIn() async {
-        await backup?.accountSignedIn()
+    private func finishSigningIn(first: () async -> Void) async {
+        await first()
         await registerDevice()
         await loadProfile()
         await loadWebPage()
@@ -561,6 +640,12 @@ public final class AccountModel {
             try await work()
         } catch let error as AccountError {
             notice = error.message
+            problemField = switch error {
+            case .usernameTaken: .username
+            case .wrongPassword, .weakPassword: .password
+            case .resetRefused, .wrongRecoveryKey: .recoveryKey
+            default: nil
+            }
         } catch {
             notice = AccountError.failed.message
         }

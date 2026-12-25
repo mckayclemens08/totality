@@ -3,6 +3,32 @@ import Testing
 import TotalityCore
 @testable import TotalityAccount
 
+/// This device's corner of iCloud Keychain. `refuses` is a Keychain that says no, `forgets` one that says yes and keeps nothing.
+final class MemoryKeychain: ListableKeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: Data] = [:]
+    var refuses = false
+    var forgets = false
+
+    func load(_ name: String) throws -> Data? { lock.withLock { secrets[name] } }
+    func save(_ data: Data, as name: String) throws {
+        if refuses { throw KeyStoreError.keyMissing }
+        if !forgets { lock.withLock { secrets[name] = data } }
+    }
+    func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
+    func names() throws -> [String] { lock.withLock { Array(secrets.keys) } }
+}
+
+extension BackupModel {
+    /// With nothing kept on the device yet.
+    convenience init(service: any KeyBackupService, content: any ContentKeyAccess) {
+        self.init(
+            service: service, content: content, saved: SavedRecoveryKeys(store: MemoryKeychain()),
+            marks: UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        )
+    }
+}
+
 actor FakeBackupService: KeyBackupService {
     var stored: KeyBackup?
     var account: String? = "user-1"
@@ -15,6 +41,16 @@ actor FakeBackupService: KeyBackupService {
     var raceWinner: KeyBackup?
     private(set) var matrixCopies: [KeyBackup] = []
     private(set) var supabaseRestoreCount = 0
+    private(set) var saves = 0
+    /// The public half of the password-reset key, as the server keeps it: the first one stays.
+    private(set) var resetKey: String?
+    func clearResetKey() { resetKey = nil }
+    func setPasswordResetKey(_ key: String, for account: String) async -> Bool? {
+        guard account == self.account else { return nil }
+        if resetKey == nil { resetKey = key }
+        return resetKey == key
+    }
+    func signedInUsername() async -> String? { account == nil ? nil : "mckayclemens" }
 
     func set(stored: KeyBackup?, inSupabase: Bool = true) {
         self.stored = stored
@@ -30,23 +66,33 @@ actor FakeBackupService: KeyBackupService {
     func setMatrixWorks(_ works: Bool) { matrixWorks = works }
     func setRaceWinner(_ backup: KeyBackup) { raceWinner = backup }
 
-    func fetchBackup() async throws -> FetchedBackup? {
+    var hasUploads = false
+    func setUploaded() { hasUploads = true }
+    func hasUploadedContent(for account: String) async throws -> Bool { hasUploads }
+    /// Runs just before the backup is saved, as when someone signs out in the middle.
+    var beforeSaving: (@Sendable () async -> Void)?
+    func setBeforeSaving(_ work: @escaping @Sendable () async -> Void) { beforeSaving = work }
+
+    func fetchBackup(for account: String) async throws -> FetchedBackup? {
         if let fetchError { throw fetchError }
         return stored.map { FetchedBackup(backup: $0, inSupabase: inSupabase, savedAt: inSupabase ? .distantPast : nil) }
     }
-    func saveBackup(_ backup: KeyBackup) async throws {
+    func saveBackup(_ backup: KeyBackup, for account: String) async throws {
+        await beforeSaving?()
+        guard account == self.account else { throw AccountError.failed }
         if let saveError { throw saveError }
         if let raceWinner {
             stored = raceWinner
             throw AccountError.backupExists
         }
         stored = backup
+        saves += 1
     }
-    func restoreSupabaseCopy(_ backup: KeyBackup) async -> Bool {
+    func restoreSupabaseCopy(_ backup: KeyBackup, for account: String) async -> Bool {
         supabaseRestoreCount += 1
         return supabaseRestores
     }
-    func copyBackupToMatrix(_ backup: KeyBackup) async -> Bool {
+    func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool {
         matrixCopies.append(backup)
         return matrixWorks
     }
@@ -121,138 +167,370 @@ actor FakeContentKeys: ContentKeyAccess {
         return (BackupModel(service: service, content: content), service, content)
     }
 
-    private func shownKey(_ model: BackupModel) throws -> String {
-        guard case .showingKey(let key) = model.phase else {
-            Issue.record("No key on screen")
-            throw AccountError.failed
-        }
-        return key
+    private func setUp(_ keychain: MemoryKeychain, marks: UserDefaults? = nil) throws -> (model: BackupModel, service: FakeBackupService, content: FakeContentKeys) {
+        let service = FakeBackupService()
+        let content = FakeContentKeys(key: try ContentRootKey.generate())
+        return (device(service, content, keychain, marks: marks), service, content)
     }
 
-    @Test func aNewAccountIsOfferedSetup() async throws {
-        let (model, _, _) = try setUp()
-        await model.load()
-        #expect(model.phase == .notSetUp)
+    private func device(_ service: FakeBackupService, _ content: FakeContentKeys, _ keychain: MemoryKeychain, marks: UserDefaults? = nil) -> BackupModel {
+        BackupModel(
+            service: service, content: content, saved: SavedRecoveryKeys(store: keychain),
+            marks: marks ?? UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        )
     }
 
-    @Test("Nothing is stored until the key has been typed back")
-    func nothingStoredBeforeConfirming() async throws {
-        let (model, service, _) = try setUp()
-        await model.load()
-        model.begin()
-        _ = try shownKey(model)
-        model.continueToConfirm()
-        #expect(await service.stored == nil)
-    }
+    private let ready = BackupModel.Phase.ready(BackupCopies(supabase: true, matrix: true))
 
-    @Test("Setting up locks this device's own key, and proves the typed key opens it")
-    func setupLocksTheCurrentKey() async throws {
-        let (model, service, content) = try setUp()
+    @Test("A new account's key is made by itself, kept here, and opens the backup that went up")
+    func aNewAccountGetsAKey() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain)
+        let own = await content.key
         await model.load()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await model.confirm(key)
-        #expect(model.phase == .ready(BackupCopies(supabase: true, matrix: true)))
+        #expect(model.phase == ready)
         let stored = try #require(await service.stored)
-        #expect(try stored.open(with: RecoveryKey(encoded: key)) == (await content.key))
+        let key = try #require(await model.savedKey())
+        #expect(try stored.open(with: key) == own)
         #expect(await content.joined == stored.fingerprint)
-        let savedAt = try #require(model.lastBackup)
-        #expect(model.verify(key))
-        #expect(!model.verify("invalid"))
+        #expect(await content.owner == "user-1")
         #expect(await content.adopted.isEmpty)
         #expect(await service.matrixCopies.count == 1)
+        #expect(model.isKeyHere && model.remindsToCopy)
+        #expect(await service.resetKey == (try PasswordResetKey(key).publicKey))
+        #expect(model.canResetPassword == true)
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("Opening Home never waits for the Matrix copy, and the next look makes it")
+    func signingInSkipsTheMatrixCopy() async throws {
+        let (model, service, content) = try setUp()
+        await model.joinIfPossible()
+        #expect(model.phase == .checking)
+        #expect(await content.joined != nil)
+        #expect(await service.matrixCopies.isEmpty)
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(await service.matrixCopies.count == 1)
+        #expect(await service.saves == 1)
+    }
+
+    @Test("Looking twice at once makes one key")
+    func twoScreensMakeOneKey() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        async let first: Void = model.load()
+        async let second: Void = model.load()
+        async let third: Void = model.settle()
+        _ = await (first, second, third)
+        #expect(await service.saves == 1)
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("A key the Keychain won't keep is never used", arguments: [true, false])
+    func anUnkeptKeyIsNeverUsed(refuses: Bool) async throws {
+        let keychain = MemoryKeychain()
+        keychain.refuses = refuses
+        keychain.forgets = !refuses
+        let (model, service, content) = try setUp(keychain)
+        await model.load()
+        #expect(model.phase == .notSetUp)
+        #expect(model.notice != nil)
+        #expect(!model.isKeyHere)
+        #expect(await service.stored == nil)
+        #expect(await content.joined == nil)
+        #expect(await content.owner == nil)
+    }
+
+    @Test("A save that failed is tried again with the same key")
+    func aFailedSaveKeepsItsKey() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain)
+        await service.fail(save: .offline)
+        await model.load()
+        #expect(model.phase == .notSetUp)
+        #expect(model.notice == AccountError.offline.message)
+        #expect(await content.owner == nil)
+        let first = try #require(await model.savedKey())
+        await service.fail()
+        await model.settle()
+        #expect(model.phase == ready)
+        #expect(await model.savedKey() == first)
+        #expect(try #require(await service.stored).opens(with: first))
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("If another device set up first, this one waits for that key instead of replacing it")
+    func losingTheRaceAsks() async throws {
+        let (model, service, content) = try setUp()
+        let other = try KeyBackup.seal(try ContentRootKey.generate(), with: try RecoveryKey.generate())
+        await service.setRaceWinner(other)
+        await model.load()
+        #expect(model.phase == .needsKey)
+        #expect(await service.stored == other)
+        #expect(await content.joined == nil)
+        #expect(!model.isKeyHere, "the one it made opens nothing")
+        #expect(await model.savedKey() == nil)
+    }
+
+    @Test("A new phone that iCloud Keychain brought the key to opens by itself")
+    func aNewPhoneJoinsAlone() async throws {
+        let keychain = MemoryKeychain()
+        let (old, service, oldContent) = try setUp(keychain)
+        await old.load()
+        let content = FakeContentKeys(key: try ContentRootKey.generate())
+        let new = device(service, content, keychain)
+        await new.accountSignedIn()
+        await new.joinIfPossible()
+        #expect(await content.key == (await oldContent.key))
+        #expect(await content.joined == (await service.stored)?.fingerprint)
+        #expect(new.hasJustJoined && new.isKeyHere)
+        #expect(!old.hasJustJoined)
+        #expect(!new.remindsToCopy, "only the phone that made the key asks")
+        #expect(await service.saves == 1)
+    }
+
+    @Test("The key can arrive after the sign-in")
+    func theKeyArrivesLater() async throws {
+        let keychain = MemoryKeychain()
+        let (old, service, _) = try setUp(keychain)
+        await old.load()
+        let key = try #require(await old.savedKey())
+        let late = MemoryKeychain()
+        let new = device(service, FakeContentKeys(key: try ContentRootKey.generate()), late)
+        await new.load()
+        #expect(new.phase == .needsKey)
+        try SavedRecoveryKeys(store: late).save(key, account: "user-1", username: "mckayclemens", madeAt: nil)
+        await new.settle()
+        #expect(new.phase == ready)
+    }
+
+    @Test("Someone else's key in the Keychain opens nothing, and isn't shown as this account's")
+    func anotherAccountsKeyIsNotUsed() async throws {
+        let keychain = MemoryKeychain()
+        let (_, service, content) = try setUp()
+        let recovery = try RecoveryKey.generate(), planted = try RecoveryKey.generate()
+        await service.set(stored: try KeyBackup.seal(try ContentRootKey.generate(), with: recovery))
+        let saved = SavedRecoveryKeys(store: keychain)
+        try saved.save(planted, account: "user-1", username: "mckayclemens", madeAt: .now)
+        try saved.save(recovery, account: "user-2", username: "priya", madeAt: .now)
+        let model = device(service, content, keychain)
+        await model.load()
+        #expect(model.phase == .needsKey)
+        #expect(await model.savedKey() == nil)
+        #expect(await content.adopted.isEmpty)
+        #expect(await service.resetKey == nil)
+        await model.enter(recovery.encoded)
+        #expect(model.phase == ready)
+        #expect(await model.savedKey() == recovery)
+        #expect(saved.named(SavedRecoveryKeys.name("user-1", planted), account: "user-1") == nil && saved.opening(try #require(await service.stored), account: "user-1") == recovery, "keys that open nothing are cleared")
+        #expect(saved.named(SavedRecoveryKeys.name("user-2", recovery), account: "user-2") == recovery, "another account's are left alone")
+    }
+
+    @Test("Typing the key keeps it, so it isn't asked for again")
+    func aTypedKeyIsKept() async throws {
+        let (model, service, _) = try setUp()
+        let recovery = try RecoveryKey.generate()
+        await service.set(stored: try KeyBackup.seal(try ContentRootKey.generate(), with: recovery))
+        await model.load()
+        await model.enter(recovery.encoded)
+        #expect(await model.savedKey() == recovery)
+        #expect(!model.remindsToCopy, "they have it already")
+    }
+
+    @Test("A device that joined before keys were kept is left as it is, and checking the key keeps it")
+    func anOlderDeviceIsLeftAlone() async throws {
+        let (model, service, content) = try setUp()
+        let recovery = try RecoveryKey.generate()
+        let backup = try KeyBackup.seal(await content.key, with: recovery)
+        await service.set(stored: backup)
+        await content.setJoined(backup.fingerprint)
+        await content.setOwner("user-1")
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(!model.isKeyHere && !model.remindsToCopy)
+        #expect(await model.keepTyped("invalid") == nil)
+        #expect(await model.keepTyped(try RecoveryKey.generate().encoded) == nil)
+        #expect(!model.isKeyHere)
+        #expect(await model.keepTyped(recovery.encoded) == true)
+        #expect(await model.savedKey() == recovery)
+        #expect(await service.saves == 0)
+    }
+
+    @Test("A right key that can't be kept says so")
+    func aTypedKeyThatIsNotKeptSaysSo() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain)
+        let recovery = try RecoveryKey.generate()
+        let backup = try KeyBackup.seal(await content.key, with: recovery)
+        await service.set(stored: backup)
+        await content.setJoined(backup.fingerprint)
+        await model.load()
+        keychain.refuses = true
+        #expect(await model.keepTyped(recovery.encoded) == false)
+        #expect(!model.isKeyHere)
+    }
+
+    @Test("A new phone never puts back a missing backup, even with the key: it doesn't have what the backup locked")
+    func aNewPhoneNeverReplacesALostBackup() async throws {
+        let keychain = MemoryKeychain()
+        let (old, service, oldContent) = try setUp(keychain)
+        await old.load()
+        await service.setUploaded()
+        await service.set(stored: nil)
+        let content = FakeContentKeys(key: try ContentRootKey.generate())
+        let new = device(service, content, keychain)
+        await new.load()
+        #expect(new.phase == .notSetUp && new.notice != nil)
+        await new.makeKey()
+        #expect(await service.stored == nil && service.saves == 1)
+        await old.load()
+        await new.load()
+        #expect(new.phase == ready)
+        #expect(await content.key == (await oldContent.key))
+    }
+
+    @Test("A key from another device's failed try never stands in for the one that was used")
+    func aLaterKeyNeverReplacesTheUsedOne() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let key = try #require(await model.savedKey()), other = try RecoveryKey.generate()
+        try SavedRecoveryKeys(store: keychain).save(other, account: "user-1", username: "mckayclemens", madeAt: .distantFuture)
+        #expect(model.savedKey(username: "mckayclemens") == key)
+        await service.set(stored: nil)
+        await model.load()
+        #expect(try #require(await service.stored).opens(with: key))
+    }
+
+    @Test("Signing out in the middle leaves nothing of the first account's under the next")
+    func signingOutInTheMiddleStopsTheWork() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain)
+        await service.setBeforeSaving { [service] in
+            await service.set(account: "user-2")
+            await model.accountSignedOut()
+        }
+        await model.load()
+        #expect(await service.stored == nil)
+        #expect(await service.resetKey == nil)
+        #expect(await content.owner == nil && content.joined == nil)
+        #expect(!model.isKeyHere && model.phase == .checking && model.notice == nil)
+        await service.setBeforeSaving {}
+        await model.accountSignedIn()
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(await content.owner == "user-2")
+        let first = try #require(model.savedKey(username: "mckayclemens"))
+        #expect(try #require(await service.stored).opens(with: first))
+    }
+
+    @Test("A Matrix copy that didn't get there is tried again after a relaunch")
+    func aMissingCopyIsTriedAgain() async throws {
+        let marks = UserDefaults(suiteName: "test.\(UUID().uuidString)")!, keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain, marks: marks)
+        await model.joinIfPossible()
+        let next = device(service, content, keychain, marks: marks)
+        await next.settle()
+        #expect(await service.matrixCopies.count == 1)
+        let after = device(service, content, keychain, marks: marks)
+        await after.settle()
+        #expect(await service.matrixCopies.count == 1, "once it's there, that's that")
+    }
+
+    @Test("When the servers lose the backup, a joined device never makes a new key by itself")
+    func aLostBackupIsNotReplaced() async throws {
+        let (model, service, content) = try setUp()
+        await content.setOwner("user-1")
+        await content.setJoined("0123456789abcdef0123456789abcdef")
+        await model.load()
+        #expect(model.phase == .notSetUp)
+        #expect(await service.stored == nil)
+        await model.makeKey()
+        #expect(model.phase == ready)
+        #expect(await service.stored != nil)
+    }
+
+    @Test("When the servers lose the backup and the key is here, the same key goes back up")
+    func aLostBackupIsRestored() async throws {
+        let (model, service, _) = try setUp()
+        await model.load()
+        let key = try #require(await model.savedKey())
+        await service.set(stored: nil)
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(await model.savedKey() == key)
+        #expect(try #require(await service.stored).opens(with: key))
+    }
+
+    @Test("The reminder to keep a copy goes for good, and never follows someone else in")
+    func theReminderGoes() async throws {
+        let marks = UserDefaults(suiteName: "test.\(UUID().uuidString)")!, keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain, marks: marks)
+        await model.load()
+        #expect(model.remindsToCopy)
+        let next = device(service, content, keychain, marks: marks)
+        await next.load()
+        #expect(next.remindsToCopy, "it's still due after a relaunch")
+        next.settleCopy()
+        #expect(!next.remindsToCopy)
+        let after = device(service, content, keychain, marks: marks)
+        await after.load()
+        #expect(!after.remindsToCopy)
+    }
+
+    @Test("A changed password clears the reset key on the server, and this device puts it back")
+    func aNewPasswordRenewsTheResetKey() async throws {
+        let (model, service, _) = try setUp()
+        await model.load()
+        let onFile = try #require(await service.resetKey)
+        await service.clearResetKey()
+        await model.passwordChanged()
+        #expect(await service.resetKey == onFile)
+        #expect(model.canResetPassword == true)
+    }
+
+    @Test("A different reset key already on file is told apart")
+    func aStrangeResetKeyIsNoticed() async throws {
+        let (model, service, _) = try setUp()
+        _ = await service.setPasswordResetKey(String(repeating: "ab", count: 32), for: "user-1")
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(model.canResetPassword == false)
+    }
+
+    @Test("Signing out leaves the key in the Keychain and shows nothing of it")
+    func signingOutKeepsTheKey() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let key = try #require(await model.savedKey())
+        await service.set(account: nil)
+        await model.accountSignedOut()
+        #expect(!model.isKeyHere && !model.remindsToCopy)
+        #expect(await model.savedKey() == nil)
+        #expect(model.savedKey(username: "mckayclemens") == key, "someone who forgot their password can use it")
+        #expect(model.savedKey(username: "priya") == nil)
+    }
+
+    @Test("The date of the last backup is a real one")
+    func theBackupDateIsReal() async throws {
+        let (model, service, content) = try setUp()
+        await model.load()
+        let savedAt = try #require(model.lastBackup)
         await service.setMatrixWorks(false)
         await model.load()
         #expect(model.lastBackup == savedAt)
         let reopened = BackupModel(service: service, content: content)
         await reopened.load()
         #expect(reopened.lastBackup == .distantPast)
-        #expect(model.verify(key))
-    }
-
-    @Test("A wrong key at the confirm step stores nothing and says so")
-    func wrongConfirmationStoresNothing() async throws {
-        let (model, service, _) = try setUp()
-        await model.load()
-        model.begin()
-        model.continueToConfirm()
-        await model.confirm(try RecoveryKey.generate().encoded)
-        #expect(model.phase == .confirmingKey)
-        #expect(model.notice != nil)
-        #expect(await service.stored == nil)
-    }
-
-    @Test("A typo that isn't a key at all is also refused")
-    func garbageConfirmationIsRefused() async throws {
-        let (model, service, _) = try setUp()
-        await model.load()
-        model.begin()
-        model.continueToConfirm()
-        await model.confirm("not a recovery key")
-        #expect(model.notice != nil)
-        #expect(await service.stored == nil)
-    }
-
-    @Test("You can go back and look at the key before finishing")
-    func canSeeTheKeyAgain() async throws {
-        let (model, _, _) = try setUp()
-        model.begin()
-        let first = try shownKey(model)
-        model.continueToConfirm()
-        model.showKeyAgain()
-        #expect(try shownKey(model) == first)
-    }
-
-    @Test("Leaving the screen forgets an unconfirmed key")
-    func reloadingForgetsTheKey() async throws {
-        let (model, _, _) = try setUp()
-        model.begin()
-        await model.load()
-        model.showKeyAgain()
-        #expect(model.phase == .notSetUp)
-    }
-
-    @Test("A failed save keeps the key so the person can finish")
-    func failedSaveCanRetry() async throws {
-        let (model, service, _) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await service.fail(save: .offline)
-        await model.confirm(key)
-        #expect(model.phase == .confirmingKey)
-        #expect(model.notice == AccountError.offline.message)
-        await service.fail()
-        await model.confirm(key)
-        #expect(model.phase == .ready(BackupCopies(supabase: true, matrix: true)))
-    }
-
-    @Test("If another device set up first, this one joins that key instead of replacing it")
-    func losingTheRaceJoins() async throws {
-        let (model, service, content) = try setUp()
-        let otherRecovery = try RecoveryKey.generate()
-        let other = try KeyBackup.seal(try ContentRootKey.generate(), with: otherRecovery)
-        await model.load()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await service.setRaceWinner(other)
-        await model.confirm(key)
-        #expect(model.phase == .needsKey)
-        #expect(model.notice != nil)
-        #expect(await service.stored == other)
-        #expect(await content.joined == nil)
     }
 
     @Test("Without Matrix, the backup is still saved and the screen says so")
     func matrixDownStillSaves() async throws {
         let (model, service, _) = try setUp()
         await service.setMatrixWorks(false)
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await model.confirm(key)
+        await model.load()
         #expect(model.phase == .ready(BackupCopies(supabase: true, matrix: false)))
         #expect(await service.stored != nil)
     }
@@ -367,19 +645,6 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(await service.stored == nil)
     }
 
-    @Test("Even past the first check, a confirm for another account stores nothing")
-    func confirmRefusesAnotherAccount() async throws {
-        let (model, service, content) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await content.setOwner("user-1")
-        await service.set(account: "user-2")
-        await model.confirm(key)
-        #expect(model.phase == .otherAccount)
-        #expect(await service.stored == nil)
-    }
-
     @Test("Another account's recovery key can't move this device's content")
     func anotherAccountCannotMoveContent() async throws {
         let (model, service, content) = try setUp()
@@ -391,16 +656,6 @@ actor FakeContentKeys: ContentKeyAccess {
         await model.enter(recovery.encoded)
         #expect(model.phase == .otherAccount)
         #expect(await content.adopted.isEmpty)
-    }
-
-    @Test("Setting up ties the key to the signed-in account")
-    func setupClaimsTheKey() async throws {
-        let (model, _, content) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await model.confirm(key)
-        #expect(await content.owner == "user-1")
     }
 
     @Test("A swapped backup with the same ID isn't treated as joined, or pushed over the good copy")
@@ -429,15 +684,6 @@ actor FakeContentKeys: ContentKeyAccess {
         await service.setSupabaseRestores(false)
         await model.load()
         #expect(model.phase == .ready(BackupCopies(supabase: false, matrix: true)))
-    }
-
-    @Test("Leaving the screen drops an unconfirmed key")
-    func leavingForgetsTheKey() async throws {
-        let (model, _, _) = try setUp()
-        model.begin()
-        model.leave()
-        model.showKeyAgain()
-        #expect(model.phase == .checking)
     }
 
     @Test("An old install takes its signed-in account at launch, so a later sign-in can't claim it")
@@ -475,11 +721,12 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(await content.owner == nil)
     }
 
-    @Test("Saying it's yours carries on without claiming, because an answer can be wrong")
+    @Test("Saying it's yours claims nothing until there's a backup, because an answer can be wrong")
     func confirmingClaims() async throws {
         let (model, _, content) = try setUp()
         await content.setSealedContent(true)
         await model.load()
+        await content.setRootKeyMissing()
         await model.confirmOwnership()
         #expect(await content.owner == nil)
         #expect(model.phase == .notSetUp)
@@ -490,6 +737,7 @@ actor FakeContentKeys: ContentKeyAccess {
         let (model, service, content) = try setUp()
         await content.setSealedContent(true)
         await model.load()
+        await service.fail(save: .offline)
         await model.confirmOwnership()
         await service.set(account: "user-2")
         await model.load()
@@ -530,28 +778,6 @@ actor FakeContentKeys: ContentKeyAccess {
         await service.set(account: "user-2")
         await model.accountSignedIn()
         #expect(await content.owner == "user-1")
-    }
-
-    @Test("A failed setup leaves no claim on the device")
-    func failedSetupClaimsNothing() async throws {
-        let (model, service, content) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await service.fail(save: .offline)
-        await model.confirm(key)
-        #expect(await content.owner == nil)
-    }
-
-    @Test("Sealed content with no key can't claim the device either")
-    func missingKeyClaimsNothing() async throws {
-        let (model, _, content) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
-        await content.setRootKeyMissing()
-        await model.confirm(key)
-        #expect(await content.owner == nil)
     }
 
     @Test("A failed join leaves no claim on the device")
@@ -643,7 +869,8 @@ actor FakeContentKeys: ContentKeyAccess {
         let old = await content.key
         await content.setOwner("old-account")
         await model.load()
-        #expect(model.phase == .notSetUp)
+        #expect(model.phase == ready)
+        #expect(await content.owner == "user-1")
         #expect(await content.resets == 1)
         #expect(await content.key != old)
     }
@@ -659,9 +886,10 @@ actor FakeContentKeys: ContentKeyAccess {
 
     @Test("An owner that never joined can release the device, and it asks again")
     func ownerCanRelease() async throws {
-        let (model, _, content) = try setUp()
+        let (model, service, content) = try setUp()
         await content.setOwner("user-1")
         await content.setSealedContent(true)
+        await service.fail(save: .offline)
         await model.load()
         #expect(model.canRelease)
         await model.release()
@@ -692,13 +920,12 @@ actor FakeContentKeys: ContentKeyAccess {
 
     @Test("With content but no key, setup says so instead of offering a retry that can't work")
     func missingKeySaysSo() async throws {
-        let (model, _, content) = try setUp()
-        model.begin()
-        let key = try shownKey(model)
-        model.continueToConfirm()
+        let (model, service, content) = try setUp()
         await content.setRootKeyMissing()
-        await model.confirm(key)
+        await model.load()
         #expect(model.phase == .notSetUp)
+        #expect(await service.stored == nil)
+        #expect(await content.owner == nil)
         #expect(model.notice?.contains("not the key") == true)
     }
 }

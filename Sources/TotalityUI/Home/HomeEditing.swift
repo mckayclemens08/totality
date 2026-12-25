@@ -30,6 +30,30 @@ struct RemoveTileButton: View {
     }
 }
 
+/// The empty space after a new Home's first tiles.
+struct AddTileSpace: View {
+    let action: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        Button(action: action) {
+            VStack(spacing: Metric.tileItemGap) {
+                Image(systemName: "plus")
+                    .font(Typeface.headline)
+                    .accessibilityHidden(true)
+                Text("Add a tile")
+                    .font(Typeface.callout)
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay { shape.strokeBorder(theme.textTertiary.color, style: StrokeStyle(lineWidth: Space.hairline, dash: [Space.s1, Space.s1])) }
+            .contentShape(shape)
+        }
+        .buttonStyle(SoftPress())
+    }
+}
+
 /// Home with every module removed: a note and the way back.
 struct EmptyHome: View {
     let width: CGFloat

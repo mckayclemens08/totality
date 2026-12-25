@@ -212,6 +212,21 @@ private struct Device {
         #expect(await fresh.area.objects.count == 5)
     }
 
+    @Test("A new device hears how far it has got, up to all of it and never back")
+    func progressReachesTheEnd() async throws {
+        actor Heard { var shares: [Double] = []; func add(_ share: Double) { shares.append(share) } }
+        let phone = Device(server: server), heard = Heard()
+        for index in 0..<4 { await phone.area.put(note("item \(index)")) }
+        _ = try await phone.engine.sync()
+        let fresh = Device(server: server)
+        await fresh.area.put(note("written here first"))
+        _ = try await fresh.engine.sync { await heard.add($0) }
+        let shares = await heard.shares
+        #expect(shares.count == 5)
+        #expect(shares == shares.sorted())
+        #expect(shares.last == 1)
+    }
+
     @Test("Two devices with different content end up with all of it")
     func firstSyncMergesTwoDevices() async throws {
         let (phone, mac) = (Device(server: server), Device(server: server))

@@ -317,15 +317,21 @@ public struct PlayerPicture: View {
 public struct SystemShareSheet: UIViewControllerRepresentable {
     private let items: [Any]
     private let onDone: () -> Void
+    private let onShared: () -> Void
 
-    public init(items: [Any], onDone: @escaping () -> Void = {}) {
+    /// `onShared` runs only when something was really done with them, not when the sheet was put away.
+    public init(items: [Any], onDone: @escaping () -> Void = {}, onShared: @escaping () -> Void = {}) {
         self.items = items
+        self.onShared = onShared
         self.onDone = onDone
     }
 
     public func makeUIViewController(context: Context) -> UIActivityViewController {
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in onDone() }
+        sheet.completionWithItemsHandler = { _, completed, _, _ in
+            if completed { onShared() }
+            onDone()
+        }
         return sheet
     }
 

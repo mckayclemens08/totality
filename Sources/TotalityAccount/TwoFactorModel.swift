@@ -55,7 +55,7 @@ public final class TwoFactorModel {
         self.backup = backup
         self.marks = marks
         promptHidden = marks.bool(forKey: Self.promptHiddenKey)
-        backup.onRecoveryKey = { [weak self] key in await self?.remember(key) }
+        backup.onRecoveryKey = { [weak self] key, account in await self?.remember(key, for: account) }
     }
 
     public var requiredBy: String? { managedPublicGroup?() }
@@ -138,7 +138,9 @@ public final class TwoFactorModel {
             notice = AccountError.wrongRecoveryKey.message
             return
         }
-        await remember(key)
+        guard let account = await service.signedInAccountID() else { return }
+        await backup.keepTyped(typed)
+        await remember(key, for: account)
         if case .on = phase { ask(for: afterRecoveryKey) } else { await turnOn() }
     }
 
@@ -293,8 +295,8 @@ public final class TwoFactorModel {
     }
 
     /// Keeps the public half of the key made from the recovery key on this device. It isn't secret.
-    private func remember(_ recovery: RecoveryKey) async {
-        guard let key = try? TwoFactorResetKey(recovery).publicKey, let account = await service.signedInAccountID() else { return }
+    private func remember(_ recovery: RecoveryKey, for account: String) async {
+        guard let key = try? TwoFactorResetKey(recovery).publicKey, await service.signedInAccountID() == account else { return }
         var known = marks.dictionary(forKey: Self.resetKeysKey) as? [String: String] ?? [:]
         known[account] = key
         marks.set(known, forKey: Self.resetKeysKey)

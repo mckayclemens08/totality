@@ -21,6 +21,10 @@ public struct HomeView: View {
     /// The row of group pills under the date, when there's one (Groups, mockup screen 1).
     private let groupBar: AnyView?
     private let onOutbox: (() -> Void)?
+    /// Cards that need something from the person, between the greeting and the tiles.
+    private let notices: AnyView?
+    /// In place of the time of day, for someone back on a new phone.
+    private let greeting: String?
     /// A group opened from its pill, shown in place of the greeting and tiles.
     private let groupScreen: AnyView?
     /// Pulling down fetches what's new, on Home and on an open group.
@@ -48,6 +52,8 @@ public struct HomeView: View {
         onLayoutChanged: ((Data) -> Void)? = nil,
         groupBar: AnyView? = nil,
         groupScreen: AnyView? = nil,
+        notices: AnyView? = nil,
+        greeting: String? = nil,
         onRefresh: (() async -> Void)? = nil,
         onLeaveGroup: (() -> Void)? = nil,
         onOutbox: (() -> Void)? = nil,
@@ -67,6 +73,8 @@ public struct HomeView: View {
         self.groupBar = groupBar
         self.onOutbox = onOutbox
         self.groupScreen = groupScreen
+        self.notices = notices
+        self.greeting = greeting
         self.onRefresh = onRefresh
         self.onLeaveGroup = onLeaveGroup
         self.modules = modules
@@ -117,6 +125,10 @@ public struct HomeView: View {
                             } else {
                                 heading
                                     .frame(width: width)
+                                if let notices, !isEditing {
+                                    notices
+                                        .frame(width: width)
+                                }
                             }
                             if groupScreen != nil, !isEditing {
                                 EmptyView()
@@ -125,7 +137,8 @@ public struct HomeView: View {
                             } else {
                                 BentoGrid(
                                     layout: layout, modules: shown, glances: glances, bigTile: bigTile, lineLink: lineLink,
-                                    width: width, isEditing: $isEditing, onOpen: onOpen, onRemove: onRemove
+                                    width: width, isEditing: $isEditing, onOpen: onOpen, onRemove: onRemove,
+                                    onAdd: !takenOff.isEmpty && shown.count <= HomeLayout.starter.count ? { adding = true } : nil
                                 )
                             }
                         }
@@ -204,7 +217,7 @@ public struct HomeView: View {
     private var heading: some View {
         // The canvas's greeting: big Geist Serif, broken after its first word ("Good / afternoon").
         TimelineView(.everyMinute) { context in
-            let title = HomeGreeting.title(at: context.date)
+            let title = greeting ?? HomeGreeting.title(at: context.date)
             // Two tight lines, as on the canvas (line height about 1.0). Its left edge is the tiles' left edge.
             VStack(alignment: .leading, spacing: -Space.s3) {
                 ForEach(title.split(separator: " ", maxSplits: 1).map(String.init), id: \.self) { line in

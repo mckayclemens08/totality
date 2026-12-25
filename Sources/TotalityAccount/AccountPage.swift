@@ -8,9 +8,12 @@ struct AccountPage: View {
     let username: String
     let activity: AccountActivity?
     let onOpenActivity: ((ModuleID) -> Void)?
+    var opensRecoveryKey = false
     let onClose: () -> Void
     @State private var editing = false
     @State private var settingUpTwoFactor = false
+    @State private var showingRecoveryKey = false
+    @State private var openedRecoveryKey = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,7 +33,7 @@ struct AccountPage: View {
                 .topScrollFade()
                 .onChange(of: model.notice) {
                     guard model.notice != nil else { return }
-                    withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
+                    withMotion(Motion.snappy) { proxy.scrollTo(Self.noticeID, anchor: .bottom) }
                 }
             }
         }
@@ -44,6 +47,10 @@ struct AccountPage: View {
         .navigationDestination(isPresented: $settingUpTwoFactor) {
             if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
         }
+        .navigationDestination(isPresented: $showingRecoveryKey) {
+            if let backup = model.backup { BackupView(model: backup) }
+        }
+        .onAppear { if opensRecoveryKey, !openedRecoveryKey { openedRecoveryKey = true; showingRecoveryKey = true } }
         .task { await model.twoFactor?.load() }
     }
 
@@ -62,7 +69,7 @@ struct AccountPage: View {
             SettingsGroup("Security") {
                 if let backup = model.backup {
                     NavigationLink { BackupView(model: backup) } label: {
-                        SettingsRow("Recovery key", value: Self.recoveryValue(backup.phase))
+                        SettingsRow("Recovery key", value: Self.recoveryValue(backup))
                     }
                 }
                 NavigationLink { DevicesScreen(model: model) } label: {
@@ -114,16 +121,19 @@ struct AccountPage: View {
                 Text(notice)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.danger.color)
-                    .id(SignInForm.noticeID)
+                    .id(Self.noticeID)
             }
         }
         .buttonStyle(.plain)
     }
 
-    static func recoveryValue(_ phase: BackupModel.Phase) -> String? {
-        switch phase {
-        case .ready: "Made"
-        case .notSetUp: "Not set up"
+    private static let noticeID = "notice"
+
+    static func recoveryValue(_ backup: BackupModel) -> String? {
+        if backup.isKeyHere, backup.phase != .notSetUp { return "On this iPhone" }
+        return switch backup.phase {
+        case .ready: "Not on this iPhone"
+        case .notSetUp: "Not backed up"
         case .needsKey: "Needed"
         case .checking, .working: nil
         default: nil
