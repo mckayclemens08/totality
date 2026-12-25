@@ -323,7 +323,8 @@ actor FakeContentKeys: ContentKeyAccess {
         await model.enter(recovery.encoded)
         #expect(model.phase == ready)
         #expect(await model.savedKey() == recovery)
-        #expect(saved.named(SavedRecoveryKeys.name("user-1", planted), account: "user-1") == nil && saved.opening(try #require(await service.stored), account: "user-1") == recovery, "keys that open nothing are cleared")
+        #expect(saved.named(SavedRecoveryKeys.name("user-1", planted), account: "user-1") == nil, "keys that open nothing are cleared")
+        #expect(saved.named(SavedRecoveryKeys.name("user-1", recovery), account: "user-1") == recovery)
         #expect(saved.named(SavedRecoveryKeys.name("user-2", recovery), account: "user-2") == recovery, "another account's are left alone")
     }
 
@@ -383,7 +384,8 @@ actor FakeContentKeys: ContentKeyAccess {
         await new.load()
         #expect(new.phase == .notSetUp && new.notice != nil)
         await new.makeKey()
-        #expect(await service.stored == nil && service.saves == 1)
+        #expect(await service.stored == nil)
+        #expect(await service.saves == 1)
         await old.load()
         await new.load()
         #expect(new.phase == ready)
@@ -414,7 +416,8 @@ actor FakeContentKeys: ContentKeyAccess {
         await model.load()
         #expect(await service.stored == nil)
         #expect(await service.resetKey == nil)
-        #expect(await content.owner == nil && content.joined == nil)
+        #expect(await content.owner == nil)
+        #expect(await content.joined == nil)
         #expect(!model.isKeyHere && model.phase == .checking && model.notice == nil)
         await service.setBeforeSaving {}
         await model.accountSignedIn()
