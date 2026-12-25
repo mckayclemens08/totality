@@ -471,7 +471,13 @@ struct GridCard: View {
             }
             TagLine(model: model, tags: post.tags)
             HStack(spacing: Space.s2) {
-                Text(Handle.display(post.author)).lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let group = post.groupName {
+                        Text(group).font(Typeface.micro.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+                    }
+                    Text((post.groupName == nil ? "" : "by ") + Handle.display(post.author))
+                }
+                .lineLimit(1)
                 Spacer(minLength: Space.s1)
                 Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
                     .labelStyle(.titleAndIcon)

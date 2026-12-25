@@ -216,10 +216,17 @@ struct PostDetailView: View {
         let theme = Theme.current
         return Button { open(.profile(post.author)) } label: {
             HStack(spacing: Space.s3) {
-                PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: forArticle ? 44 : Space.s6 + Space.s1)
+                if let group = post.groupName {
+                    GroupFace(group)
+                } else {
+                    PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: forArticle ? 44 : Space.s6 + Space.s1)
+                }
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    if forArticle {
+                    Text(post.groupName ?? post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    if forArticle, post.groupName != nil {
+                        Text("by \(Handle.display(post.author)) · \(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min")
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    } else if forArticle {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else {
@@ -236,7 +243,7 @@ struct PostDetailView: View {
     private func actions(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            PostFooter(model: model, post: post, showsAuthor: false, showsAudience: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
+            PostFooter(model: model, post: post, showsAuthor: false, showsGroup: false, showsAudience: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
             if post.isArticle, post.audience == .everyone, post.author != model.me {
                 ArticleSubscribeButton(model: model, handle: post.author)
             }

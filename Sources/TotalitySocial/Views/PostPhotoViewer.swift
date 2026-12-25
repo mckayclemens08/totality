@@ -75,7 +75,7 @@ private struct PostPhotoViewer: View {
     var body: some View {
         MediaViewer(
             post.photos.map {
-                ViewedMedia(id: $0.path, title: post.displayName, detail: post.date.formatted(date: .abbreviated, time: .shortened),
+                ViewedMedia(id: $0.path, title: post.byline, detail: post.date.formatted(date: .abbreviated, time: .shortened),
                             isSealed: post.audience.isEncrypted)
             },
             current: $current, onClose: close

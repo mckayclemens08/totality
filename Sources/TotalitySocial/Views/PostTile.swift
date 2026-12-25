@@ -42,7 +42,7 @@ struct PostTile: View {
                         remindDraft = RemindMeDraft(
                             target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
                             title: words.isEmpty ? "Post" : String(words.prefix(80)),
-                            source: "Social · " + (post.authorName ?? "@" + post.author)
+                            source: "Social · " + (post.groupName ?? post.authorName ?? "@" + post.author)
                         )
                     }
                 }
@@ -302,6 +302,9 @@ struct PostFooter: View {
     let model: SocialModel
     let post: SocialPost
     var showsAuthor = true
+    /// A group's article says so wherever it is, also on its writer's profile. Off on the article's own page, which
+    /// has the byline at the top.
+    var showsGroup = true
     /// Off on the post's own page, which says who can see it in full.
     var showsAudience = true
     var onPhoto = false
@@ -311,7 +314,11 @@ struct PostFooter: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: Space.s3) {
-            if showsAuthor {
+            if let group {
+                Button(action: onAuthor) { GroupFace(group, side: Space.s6 + Space.s1 / 2) }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel("Open \(post.displayName)'s profile")
+            } else if showsAuthor {
                 Button(action: onAuthor) {
                     if let ring = model.ring(for: post.author) {
                         StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: Space.s6 - Space.s1 / 2, overPhoto: onPhoto)
@@ -324,6 +331,13 @@ struct PostFooter: View {
             }
             VStack(alignment: .leading, spacing: Space.s2) {
                 who
+                if group != nil {
+                    Text("by \(Handle.display(post.author)) · \(post.date.ago(.numeric, unitsStyle: .narrow))")
+                        .font(Typeface.micro)
+                        .foregroundStyle(quiet)
+                        .lineLimit(1)
+                        .padding(.top, -Space.s2 + Space.s1 / 2)
+                }
                 if let handle = post.bluesky?.handle, showsAuthor {
                     Text(Handle.display(handle))
                         .font(Typeface.micro)
@@ -340,6 +354,8 @@ struct PostFooter: View {
         .dynamicTypeSize(...(onPhoto ? DynamicTypeSize.xxxLarge : .accessibility1))
     }
 
+    private var group: String? { showsGroup ? post.groupName : nil }
+
     private var ink: Color { onPhoto ? PhotoOverlay.ink.color : Theme.current.textPrimary.color }
     private var quiet: Color { onPhoto ? PhotoOverlay.secondaryInk.color : Theme.current.textSecondary.color }
 
@@ -347,7 +363,12 @@ struct PostFooter: View {
         let time = post.date.ago(.numeric, unitsStyle: .narrow)
         return HStack(alignment: .firstTextBaseline, spacing: Space.s1 + Space.s1 / 2) {
             Group {
-                if showsAuthor {
+                if let group {
+                    Button(action: onAuthor) {
+                        Text(group).font(Typeface.tileRow.weight(.medium)).lineLimit(1)
+                    }
+                    .buttonStyle(SoftPress())
+                } else if showsAuthor {
                     Button(action: onAuthor) {
                         Text(post.displayName).font(Typeface.tileRow.weight(.medium)).lineLimit(1)
                     }

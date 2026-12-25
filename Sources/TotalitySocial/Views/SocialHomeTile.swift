@@ -150,11 +150,20 @@ public struct SocialHomeTile: View {
         } else {
             ForEach(posts) { post in
                 HStack(spacing: Space.s3) {
-                    TileAvatar(photo: model.photos[post.author], name: post.displayName, diameter: 36)
+                    if let group = post.groupName {
+                        GroupFace(group, side: 36)
+                    } else {
+                        TileAvatar(photo: model.photos[post.author], name: post.displayName, diameter: 36)
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: Space.s2) {
-                            Text(post.displayName).font(Typeface.tileRow.weight(.semibold))
+                            Text(post.groupName ?? post.displayName).font(Typeface.tileRow.weight(.semibold))
                                 .foregroundStyle(theme.textPrimary.color)
+                            if post.groupName != nil {
+                                Text("by \(Handle.display(post.author))")
+                                    .font(Typeface.micro)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
                             Text(post.date.ago(.numeric))
                                 .font(Typeface.micro)
                                 .foregroundStyle(theme.textSecondary.color)
@@ -166,7 +175,7 @@ public struct SocialHomeTile: View {
                     .lineLimit(1)
                     Spacer(minLength: 0)
                 }
-                .tileLink("\(post.displayName): \(post.headline)") { open(post) }
+                .tileLink("\(post.byline): \(post.headline)") { open(post) }
             }
         }
     }

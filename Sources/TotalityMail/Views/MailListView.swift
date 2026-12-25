@@ -67,7 +67,7 @@ struct MailListView: View {
                             openArticle?(item.id, item.title)
                         } label: {
                             VStack(alignment: .leading, spacing: Space.s1) {
-                                Label("Article · \(item.handle)@usetotality.com", systemImage: "doc.text")
+                                Label(item.groupName.map { "\($0) · by @\(item.handle)" } ?? "Article · \(item.handle)@usetotality.com", systemImage: "doc.text")
                                     .labelStyle(.snug)
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                                 Text(item.title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
