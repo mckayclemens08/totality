@@ -227,6 +227,9 @@ struct RootView: View {
         let messages = AccountSetup.makeMessages()
         messages.blockList = AppBlockList(messages: messages)
         _messages = State(initialValue: messages)
+        AppRefresh.shared.beforeBackground = {
+            await (messages.connectedService as? MatrixMessagesService)?.startSync()
+        }
         AppRefresh.shared.afterBackground = {
             #if os(iOS)
             guard UIApplication.shared.applicationState != .active else { return }
@@ -621,6 +624,11 @@ struct RootView: View {
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .active:
+                // Before anything else: chats and groups can't be read while the message store is closed.
+                Task {
+                    await AppRefresh.shared.beforeBackground?()
+                    if UIApplication.shared.applicationState != .background { groups?.cameBack() }
+                }
                 Task { await account?.checkSession() }
                 Task {
                     await account?.restoreIfNeeded()
@@ -1734,6 +1742,13 @@ struct RootView: View {
             prepareContent()
         case .messages:
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
+        case .groups:
+            // Invitations are answered on Home, where the groups are.
+            hub.discardOpenRequest()
+            prepareContent()
+            open = nil
+            if target.kind == "invite" { Task { await groups?.showInvites() } }
+            return
         default:
             hub.discardOpenRequest()
             return
@@ -2097,7 +2112,14 @@ struct RootView: View {
             task = .invalid
         }
         Task {
-            await messages.pauseSync()
+            // A file on its way into a group gets there first. iOS gives about 30 seconds in all.
+            await groups?.leave(within: .seconds(15))
+            guard application.applicationState == .background else {
+                if task != .invalid { application.endBackgroundTask(task) }
+                return
+            }
+            // Something else in the background still needs them, and pauses them when it's done.
+            if !AppRefresh.shared.isWorkingInBackground { await messages.pauseSync() }
             // Back already, so the return to the app found the sync still running and left it alone.
             if application.applicationState == .active { await messages.wakeSync() }
             if task != .invalid { application.endBackgroundTask(task) }
@@ -3079,7 +3101,7 @@ struct RootView: View {
     private var mentionSuggestions: MentionSuggestions? {
         guard contentSession != nil, let registry else { return nil }
         let people = registry.people
-        let providers = [ModuleID.reader, .tasks].flatMap { registry.providers(for: $0) }
+        let providers = [ModuleID.reader, .tasks].compactMap { registry.provider(of: $0) }
         return MentionSuggestions(
             people: { typed in
                 // On this phone only: what's typed after @ may be a private doc's title, so it never goes to a
@@ -3131,12 +3153,9 @@ struct RootView: View {
         case .person(let handle):
             linkedProfile = LinkedProfile(username: handle)
         case .item(let module, let kind, let id, let title):
-            let providers = registry?.providers(for: module) ?? []
+            let provider = registry?.provider(of: module)
             Task {
-                var yours = false
-                for provider in providers where !yours {
-                    yours = (try? await provider.attachable())?.contains { $0.id == id } ?? false
-                }
+                let yours = (try? await provider?.attachable())?.contains { $0.id == id } ?? false
                 if yours {
                     show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
                 } else {

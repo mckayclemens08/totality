@@ -286,7 +286,7 @@ private struct DriveTextEditor: View {
 }
 
 /// A picture from Drive, fitted to the screen. It's decoded off the main thread, sharp enough to zoom.
-private struct DriveImage: View {
+struct DriveImage: View {
     @Environment(\.dismiss) private var dismiss
     let data: Data
 

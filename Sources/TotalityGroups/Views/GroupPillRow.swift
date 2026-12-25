@@ -201,7 +201,6 @@ struct GroupInvitesView: View {
                                     if let sender = invite.inviter {
                                         Text("@\(sender)").font(Typeface.callout)
                                     }
-                                    if !partial { Text(invite.room).font(Typeface.caption).textSelection(.enabled) }
                                 } else if let handle = invite.inviter {
                                     Text("@\(handle) invited you" + (verifiedRole.map { " · \($0.name)" } ?? ""))
                                         .font(Typeface.headline)

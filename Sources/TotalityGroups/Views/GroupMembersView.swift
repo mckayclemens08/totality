@@ -286,7 +286,8 @@ struct GroupMembersView: View {
         if current.roles.invited.contains(where: { $0.username == member.username.lowercased() }) {
             return (member.isInvited ? "Invited" : "Joined") + " · Channels open once \(managers) phone is online"
         }
-        var parts = [member.roleName]
+        // The invitation a link sends gives nothing yet, but Member is what they'll be.
+        var parts = [model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName]
         if member.isInvited { parts.append("Invited") }
         if member.username.lowercased() == model.ownUsername?.lowercased() { parts.append("You") }
         if current.roles.isLeaving(member.username.lowercased()) {

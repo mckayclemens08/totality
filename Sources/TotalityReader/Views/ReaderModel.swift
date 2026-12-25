@@ -77,6 +77,8 @@ public final class ReaderModel {
     /// How much room is left in the account's storage on the Totality server, or nil when it can't be
     /// told right now. The app sets it, so a file that won't fit is refused before it's sealed.
     public var storageLeft: (@Sendable () async -> Int?)?
+    /// Files opened from a group's Docs, which aren't this person's own.
+    var borrowed: Set<UUID> = []
 
     public let listen: ListenController
     /// Linked Google Drive folders (issue 102), or nil when this build has no Google sign-in.

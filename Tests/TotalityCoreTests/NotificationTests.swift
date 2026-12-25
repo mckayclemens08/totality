@@ -537,3 +537,19 @@ struct NotificationHubTests {
         #expect(backend6.removedPending.isEmpty)
     }
 }
+
+@MainActor @Suite struct BackgroundWorkTests {
+    /// A push during a refresh: the first to end must not close the message store under the other.
+    @Test func onlyTheLastToEndClosesUp() async {
+        let refresh = AppRefresh()
+        var opened = 0, closed = 0
+        refresh.beforeBackground = { opened += 1 }
+        refresh.afterBackground = { closed += 1 }
+        await refresh.beginBackgroundWork()
+        await refresh.beginBackgroundWork()
+        await refresh.endBackgroundWork()
+        #expect(closed == 0 && refresh.isWorkingInBackground)
+        await refresh.endBackgroundWork()
+        #expect(opened == 2 && closed == 1 && !refresh.isWorkingInBackground)
+    }
+}

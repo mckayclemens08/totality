@@ -684,7 +684,7 @@ final class VoiceCalls {
         let time = BackgroundTime("Pause message sync")
         Task {
             service.releaseAfterCall()
-            if UIApplication.shared.applicationState == .background { await service.pauseSync() }
+            if UIApplication.shared.applicationState == .background, !AppRefresh.shared.isWorkingInBackground { await service.pauseSync() }
             time.end()
         }
     }

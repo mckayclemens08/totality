@@ -286,6 +286,118 @@ struct InviteLinkTests {
         #expect(rooms.rooms[room]?.levels["priya"] == 0)
     }
 
+    /// The server stops listing a request when its link expires, though the invitation can still be accepted.
+    @Test func someoneWhoJoinsAfterTheLinkEndedStillBecomesAMember() async throws {
+        let rooms = FakeRooms(), service = RecordingInviteService(), keys = LinkKeys(), account = UUID()
+        func phone() -> GroupsModel {
+            GroupsModel(rooms: rooms, accountID: account, inviteService: service, inviteSigner: FixedSigner(), inviteKeyStore: keys)
+        }
+        let first = phone()
+        let made = await first.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(made)
+        try await rooms.invite("priya", level: 0, to: room)
+        first.inviteKeychain?.saveLinkInvitees([LinkInvitee(
+            requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com", inviteEventId: "$link", invitedAt: .now
+        )], account: account)
+
+        // After a restart it still knows, and says what they'll be.
+        let owner = phone()
+        await owner.load()
+        let invited = try #require(owner.group(room)?.members.first { $0.username == "priya" })
+        #expect(invited.isInvited && invited.role == .guest)
+        let shown = try #require(owner.group(room))
+        #expect(owner.isComingByLink(invited, in: shown))
+        #expect(rooms.rooms[room]?.levels["priya"] == 0)
+
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        rooms.acceptedInvites[room + " priya"] = "$link"
+        await owner.load()
+        #expect(rooms.rooms[room]?.levels["priya"] == GroupRole.member.rawValue)
+        #expect(owner.linkInvitees.isEmpty)
+        for channel in owner.group(room)?.channels ?? [] where channel.kind != .adminWiki {
+            #expect(rooms.rooms[channel.room]?.invited.contains("priya") == true)
+        }
+    }
+
+    /// Another admin's later invitation says what they are, however late this phone hears of it.
+    @Test func joiningWithAnotherInvitationKeepsWhatThatOneGave() async throws {
+        let rooms = FakeRooms(), account = UUID()
+        let owner = GroupsModel(rooms: rooms, accountID: account, inviteService: RecordingInviteService(), inviteSigner: FixedSigner(),
+                                inviteKeyStore: LinkKeys())
+        let made = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(made)
+        try await rooms.invite("priya", level: 0, to: room)
+        owner.linkInvitees = [LinkInvitee(requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com",
+                                          inviteEventId: "$link", invitedAt: .now)]
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        rooms.acceptedInvites[room + " priya"] = "$other"
+        await owner.load()
+        #expect(rooms.rooms[room]?.levels["priya"] == 0 && owner.linkInvitees.isEmpty)
+    }
+
+    /// The same while the link still works and the server hands the request out again.
+    @Test func onlyTheInvitationTheyJustAcceptedCounts() {
+        func took(_ accepted: String?, was: String?) -> Bool {
+            GroupsModel.tookAnother(than: "$link", GroupRoomMemberState(
+                membership: "join", sender: nil, eventId: "$join", powerLevel: 0, previousEventId: accepted, previousMembership: was
+            ))
+        }
+        #expect(took("$other", was: "invite"))
+        #expect(!took("$link", was: "invite"))
+        // Changing their name after joining replaces the join, which says nothing about the invitation.
+        #expect(!took("$join", was: "join"))
+        #expect(!took(nil, was: nil))
+    }
+
+    @Test func aRoleGivenByHandIsNotRaisedByTheLink() async throws {
+        let rooms = FakeRooms(), keys = LinkKeys(), account = UUID()
+        let owner = GroupsModel(rooms: rooms, accountID: account, inviteService: RecordingInviteService(), inviteSigner: FixedSigner(),
+                                inviteKeyStore: keys)
+        let made = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(made)
+        owner.linkInvitees = [LinkInvitee(requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com",
+                                          inviteEventId: nil, invitedAt: .now)]
+        let group = try #require(owner.group(room))
+        #expect(await owner.invite("Priya", as: .guest, to: group))
+        #expect(owner.linkInvitees.isEmpty)
+    }
+
+    @Test func aLinkShowsHowOftenItWasUsed() async throws {
+        let rooms = FakeRooms(), service = RecordingInviteService(), account = UUID()
+        let owner = GroupsModel(rooms: rooms, accountID: account, inviteService: service, inviteSigner: FixedSigner(), inviteKeyStore: LinkKeys())
+        let made = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(made)
+        let group = try #require(owner.group(room))
+        let link = InviteLink.generate(), id = "6f1c2b9e-4d3a-4b8e-9c11-2a7d5e0f3b44"
+        owner.inviteKeychain?.saveCreatedLink(StoredCreatedInviteLink(
+            id: id, groupRoomId: group.room, role: "member", maxUses: 25, usesCount: 0, authorityGeneration: 1,
+            expiresAt: .now.addingTimeInterval(3600), createdAt: .now, originalURL: link.urlString
+        ), account: account)
+        owner.loadInviteLinks(for: group)
+        service.uses = { code in
+            guard code == link.code else { throw GroupInviteServiceError.notFound }
+            return LookedUpInviteLink(
+                id: id, groupRoomId: group.room, creatorId: "", creatorHandle: "mckay", creatorMxid: "@mckay:usetotality.com", role: "member",
+                maxUses: 25, usesCount: 3, authorityGeneration: 1, redemptionPub: Data(), creatorDevicePub: Data(), sealedPreview: Data(),
+                previewNonce: Data(), creatorSignature: Data(), signedFieldsVersion: 1, expiresAt: "", expiresAtSec: 0, myRequest: nil
+            )
+        }
+        await owner.refreshInviteLinks(for: group)
+        #expect(owner.activeInviteLinks[group.room]?.first?.usesCount == 3)
+        // Offline keeps the last count.
+        service.uses = { _ in throw GroupInviteServiceError.offline }
+        await owner.refreshInviteLinks(for: group)
+        #expect(owner.activeInviteLinks[group.room]?.first?.usesCount == 3)
+        #expect(owner.activeInviteLinks[group.room]?.first?.hasEnded != true)
+        service.uses = { _ in throw GroupInviteServiceError.unusableCode }
+        await owner.refreshInviteLinks(for: group)
+        #expect(owner.activeInviteLinks[group.room]?.first?.hasEnded == true)
+    }
+
     @Test func whateverALinkBringsBackEndsAsAMember() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
@@ -327,12 +439,24 @@ struct InviteLinkTests {
 
 private struct ServiceUnavailable: Error {}
 
+private final class LinkKeys: KeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [String: Data] = [:]
+    func load(_ name: String) throws -> Data? { lock.withLock { items[name] } }
+    func save(_ data: Data, as name: String) throws { lock.withLock { items[name] = data } }
+    func delete(_ name: String) throws { lock.withLock { items[name] = nil } }
+}
+
 private final class RecordingInviteService: GroupInviteService, @unchecked Sendable {
     var claims: [ClaimedJoinRequest] = []
     var completed: [(id: String, outcome: CompleteOutcome)] = []
 
     func create(_ request: CreateGroupInviteRequest) async throws -> CreatedGroupInviteRecord { throw ServiceUnavailable() }
-    func lookup(code: Data) async throws -> LookedUpInviteLink { throw ServiceUnavailable() }
+    var uses: ((Data) throws -> LookedUpInviteLink)?
+    func lookup(code: Data) async throws -> LookedUpInviteLink {
+        guard let uses else { throw ServiceUnavailable() }
+        return try uses(code)
+    }
     func redeem(_ request: RedeemGroupInviteRequest) async throws -> RedeemGroupInviteResult { throw ServiceUnavailable() }
     func revoke(linkId: String, groupRoomId: String) async throws -> RevokeGroupInviteResult { throw ServiceUnavailable() }
     func claim(groupRoomId: String, leaseSeconds: Int) async throws -> [ClaimedJoinRequest] {

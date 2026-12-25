@@ -103,7 +103,9 @@ struct ProfileChipFlow: Layout {
         for view in subviews {
             var size = view.sizeThatFits(.unspecified)
             size.width = min(size.width, width)
-            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            // Half a point to spare: it's placed in the width it asked for, rounded to the screen's pixels, and a hair
+            // less than that would send the last one down onto whatever is below.
+            if x > 0, x + size.width > width + 0.5 { x = 0; y += rowHeight + spacing; rowHeight = 0 }
             frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)

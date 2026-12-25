@@ -57,10 +57,13 @@ private struct FilePicking: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .fileImporter(isPresented: $isPresented, allowedContentTypes: types, allowsMultipleSelection: multiple) { result in
-                switch result {
-                case .success(let urls): if !urls.isEmpty { onPick(urls) }
-                case .failure: failed = true
+            // iOS opens only the last picker on a view, so each has a view of its own and a screen can have several.
+            .background {
+                Color.clear.fileImporter(isPresented: $isPresented, allowedContentTypes: types, allowsMultipleSelection: multiple) { result in
+                    switch result {
+                    case .success(let urls): if !urls.isEmpty { onPick(urls) }
+                    case .failure: failed = true
+                    }
                 }
             }
             .alert(multiple ? "Couldn’t open those files" : "Couldn’t open that file", isPresented: $failed) {

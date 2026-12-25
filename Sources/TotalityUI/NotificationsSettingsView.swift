@@ -85,7 +85,7 @@ public struct NotificationsSettingsView: View {
                         Text("Group alerts")
                             .font(Typeface.body)
                             .foregroundStyle(theme.textPrimary.color)
-                        FilterPills(NotificationPreferences.Grouping.allCases, selection: $hub.preferences.grouping) { $0.name }
+                        FilterPills(NotificationPreferences.Grouping.allCases, selection: $hub.preferences.grouping, wraps: true) { $0.name }
                     }
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s3)

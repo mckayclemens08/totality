@@ -310,8 +310,13 @@ final class FakeRooms: GroupRooms {
     func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState? {
         guard let r = rooms[room], let name = mxid.dropFirst().split(separator: ":").first.map(String.init) else { return nil }
         let membership = r.joined.contains(name) ? "join" : r.invited.contains(name) ? "invite" : "leave"
-        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r))
+        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r),
+                                    previousEventId: acceptedInvites[room + " " + name],
+                                    previousMembership: acceptedInvites[room + " " + name] == nil ? nil : "invite")
     }
+
+    /// The invitation someone joined with, by room and name.
+    var acceptedInvites: [String: String] = [:]
 
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
         await beforeLevel?(room, username)
@@ -413,7 +418,7 @@ final class FakeRooms: GroupRooms {
 
     func isChannelRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .channel } }
 
-    func isDocRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .doc } }
+    func isDocRoom(_ room: String) async -> Bool? { isShut ? nil : rooms[room].map { $0.kind == .doc } }
 
     func members(of room: String) async throws -> [SharedRoomMember] {
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
@@ -423,6 +428,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func freshMembers(of room: String) async throws -> [SharedRoomMember] {
+        try checkOpen()
         if offline { throw SharedRoomError.unavailable("Offline") }
         await beforeFreshMembers?(room)
         return try await members(of: room)
@@ -462,6 +468,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        try checkOpen()
         await beforeAccessCheck?(room)
         if offline || failAccessCheck.contains(room) { throw SharedRoomError.unavailable("Offline") }
         accessCheckReads.append(room)
@@ -471,6 +478,7 @@ final class FakeRooms: GroupRooms {
     var incompleteHistory: Set<String> = []
 
     func publicationHistory(of room: String) async throws -> SharedRoomHistory {
+        try checkOpen()
         var result = try await history(of: room)
         if incompleteHistory.contains(room) {
             result = SharedRoomHistory(events: [], members: result.members, isEncrypted: true)
@@ -488,7 +496,14 @@ final class FakeRooms: GroupRooms {
         postsLeft = left - 1
     }
 
+    /// The message store closes while Totality is in the background.
+    var isShut = false
+    private func checkOpen() throws {
+        if isShut { throw SharedRoomError.stillOpening }
+    }
+
     func post(_ body: String, to room: String) async throws {
+        try checkOpen()
         beforePost?()
         try countPost()
         let post = GroupPost.decode(body)
@@ -508,6 +523,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func post(_ body: String, msgtype: String, to room: String) async throws {
+        try checkOpen()
         try countPost()
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         if failDocPost?(body) == true { throw SharedRoomError.failed("Couldn’t send it.") }

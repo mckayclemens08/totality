@@ -133,7 +133,8 @@ public struct PlannedAlert: Equatable, Sendable {
         owner: String? = nil
     ) -> PlannedAlert? {
         guard preferences.isOn(note.kind) else { return nil }
-        let quiet = preferences.isQuiet(at: now, in: calendar) && !(note.fromCloseFriend && preferences.closeFriendsBreakThrough)
+        let quiet = note.isQuiet
+            || preferences.isQuiet(at: now, in: calendar) && !(note.fromCloseFriend && preferences.closeFriendsBreakThrough)
         let thread: String = switch preferences.grouping {
         // Mail's thread is the account it came to, and each account is a group of its own even by app.
         case .module where note.target.module == .mail: note.target.module.rawValue + "." + note.thread

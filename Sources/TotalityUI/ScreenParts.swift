@@ -340,23 +340,40 @@ public struct FilterPill: View {
 public struct FilterPills<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
+    /// Inside a card they go onto a second line instead: scrolling sideways carries them past the card's edges.
+    let wraps: Bool
     let title: (Item) -> String
 
-    public init(_ items: [Item], selection: Binding<Item>, title: @escaping (Item) -> String) {
+    public init(_ items: [Item], selection: Binding<Item>, wraps: Bool = false, title: @escaping (Item) -> String) {
         self.items = items
         _selection = selection
+        self.wraps = wraps
         self.title = title
     }
 
     public var body: some View {
+        if wraps {
+            ProfileChipFlow(spacing: Space.s2) { pills }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Space.s1)
+        } else {
+            sideways
+        }
+    }
+
+    private var pills: some View {
+        ForEach(items, id: \.self) { item in
+            FilterPill(title(item), isSelected: item == selection) {
+                withMotion(Motion.snappy) { selection = item }
+            }
+        }
+    }
+
+    private var sideways: some View {
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
-                    ForEach(items, id: \.self) { item in
-                        FilterPill(title(item), isSelected: item == selection) {
-                            withMotion(Motion.snappy) { selection = item }
-                        }
-                    }
+                    pills
                 }
                 .padding(.vertical, Space.s2)
             }
@@ -414,7 +431,9 @@ private struct AddOfferKey: PreferenceKey {
 extension View {
     /// Asks the screen around this page for the round +, as `.addButton` places it on a screen of its own.
     public func offersAdd(_ title: String, isShown: Bool = true, action: @escaping () -> Void) -> some View {
-        preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
+        // The end of the page scrolls clear of the +.
+        padding(.bottom, isShown ? Metric.addButton + Space.s4 : 0)
+            .preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
     }
 
     /// Shows the + the page inside asked for, this far above the bottom.

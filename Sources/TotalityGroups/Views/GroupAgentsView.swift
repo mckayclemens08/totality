@@ -388,7 +388,7 @@ struct NewAgentJobSheet: View {
                 DateTimeField("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
                 DateTimeField("From", selection: $from, displayedComponents: [.hourAndMinute])
                 DateTimeField("To", selection: $to, displayedComponents: [.hourAndMinute])
-                FilterPills([15, 30, 60], selection: $minutes) { "\($0) min" }
+                FilterPills([15, 30, 60], selection: $minutes, wraps: true) { "\($0) min" }
                 Toggle("Include my free/busy", isOn: $includeMe)
             }
             .font(Typeface.body)

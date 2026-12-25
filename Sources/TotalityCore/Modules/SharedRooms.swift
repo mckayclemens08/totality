@@ -227,6 +227,9 @@ public enum SharedRoomError: Error, Equatable, Sendable {
     case notAllowed
     case failed(String)
 
+    /// The message store is closed, as it is while Totality is in the background.
+    public static let stillOpening = Self.unavailable("Messages is still opening. Try again.")
+
     /// Whoever made something shared can't come back with less than full control over it.
     public static func creatorLeft(_ name: String) -> Self {
         .failed("@\(name) made this, so they’d come back with full control of it. Share a copy with them instead.")

@@ -89,16 +89,17 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         }
         PushShownAlerts.shared.record(room: room, date: item.date)
         let preferences = NotificationSettingsStore.shared.current
+        let channel = ShareHandoff.shared?.directory(account: account)?.channels.first { $0.room == room }
         // A mention is a kind of message: with New messages off, it doesn't alert either.
         let note = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
             isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date,
-            asMention: preferences.isOn(MessagesNotifications.message)
+            asMention: preferences.isOn(MessagesNotifications.message), channel: channel
         )
         // Turned off since the push was sent: the plain, quiet "New message" shows instead.
         let asMessage = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
-            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false
+            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false, channel: channel
         )
         guard let alert = PlannedAlert.plan(note, preferences: preferences, now: Date(), owner: account)
             ?? PlannedAlert.plan(asMessage, preferences: preferences, now: Date(), owner: account) else {
@@ -117,6 +118,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         content.threadIdentifier = alert.thread
         content.categoryIdentifier = alert.category
         content.userInfo = alert.userInfo
+        // A group's channels and docs arrive together, so only the newest line about them stays.
+        if note.target.module == .groups, note.target.kind == MessagesPushWords.partKind {
+            let center = UNUserNotificationCenter.current()
+            let earlier = await center.deliveredNotifications().map(\.request).filter {
+                guard let target = NotificationTarget(userInfo: $0.content.userInfo) else { return false }
+                return target.module == .groups && target.kind == MessagesPushWords.partKind && target.owner == account
+            }.map(\.identifier)
+            if !earlier.isEmpty { center.removeDeliveredNotifications(withIdentifiers: earlier) }
+        }
         // The phone is ringing for this one already.
         if alert.isQuiet || (item.message == .call && SharedContainer.ringsCalls) {
             content.interruptionLevel = .passive

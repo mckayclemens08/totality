@@ -53,6 +53,8 @@ extension ReaderModel {
     /// Records a reading place along with a content-addressed passage anchor.
     public func remember(_ spot: ReadingPlace.Spot, listen: Int? = nil, anchor: ReadingAnchor?, for id: UUID) {
         guard let places else { return }
+        // An anchor quotes the page. For someone else's file only how far in is kept.
+        let anchor = borrowed.contains(id) ? nil : anchor
         Task { try? await places.remember(spot, listen: listen, anchor: anchor, for: id) }
     }
 

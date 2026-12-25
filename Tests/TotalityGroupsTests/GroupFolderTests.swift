@@ -115,7 +115,7 @@ struct GroupFolderTests {
         #expect(owner.folderUploads[room] == nil)
     }
 
-    @Test func offlineItWaitsAndTryAgainCarriesOn() async throws {
+    @Test func offlineItWaitsAndCarriesOnByItself() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
         let sent = Counter()
@@ -124,16 +124,174 @@ struct GroupFolderTests {
             guard number <= 2 else { throw SharedRoomError.unavailable("Offline") }
             return "mxc://totality/\(number)"
         }
-        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
-        #expect(owner.folderUploads[room]?.problem != nil)
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isWaiting != true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room]?.isWaiting == true)
+        #expect(owner.folderUploads[room]?.isRunning == true)
+        #expect(owner.folderUploads[room]?.problem == nil)
         #expect(owner.folderUploads[room]?.done == 2)
-        #expect(owner.docUploadState[room] == nil)
 
         rooms.uploadBlobHandler = nil
-        owner.retryFolder(in: try #require(owner.group(room)))
         for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(owner.folderUploads[room] == nil)
         #expect(try await rows(owner, room).map(\.title).sorted() == ["Gear list.pdf", "Highline.pdf", "Kings Peak.pdf", "Meals.pdf", "Permit.pdf"])
+    }
+
+    /// The first of 596 files stopped the rest on 2026-12-24.
+    @Test func aFileTheServerRefusesDoesntHoldUpTheRest() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let sent = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            let number = await sent.next()
+            guard number > 3 else { throw SharedRoomError.failed("Couldn’t upload file.") }
+            return "mxc://totality/\(number)"
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room]?.done == 4)
+        #expect(owner.folderUploads[room]?.left.map(\.name) == ["Gear list.pdf"])
+        #expect(owner.folderUploads[room]?.problem == "Couldn’t upload file.")
+
+        owner.retryFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func whenNothingGetsThroughItStopsAndKeepsEveryFile() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        rooms.uploadBlobHandler = { _, _ in throw SharedRoomError.failed("Couldn’t upload file.") }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room]?.done == 0)
+        #expect(owner.folderUploads[room]?.left.count == 5)
+        #expect(owner.folderUploads[room]?.refused.isEmpty == true)
+    }
+
+    @Test func leavingTotalityPausesItAndComingBackCarriesOn() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        await owner.leave(within: .seconds(10))
+        #expect(!owner.isWorking)
+        let done = owner.folderUploads[room]?.done
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(owner.folderUploads[room]?.done == done)
+        #expect(owner.folderUploads[room]?.isRunning == true)
+        owner.cameBack()
+        for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    /// Leaving Totality closes the message store, which can stop a file that has its row but isn't in it yet.
+    @Test func aFileStoppedPartwayIsFinishedWithoutBeingAsked() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        var posts = 0
+        rooms.failDocPost = { _ in
+            posts += 1
+            return posts == 1
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(owner.pendingIncompleteDocs.isEmpty)
+        #expect(owner.notice == nil)
+        let rows = try await rows(owner, room)
+        #expect(rows.count == 5)
+        #expect(rows.allSatisfy { $0.problem == nil && $0.preview.title.hasSuffix(".pdf") })
+    }
+
+    /// Leaves with the message store shut, and comes back a little later.
+    private func leaveBriefly(_ owner: GroupsModel, _ rooms: FakeRooms) async {
+        rooms.isShut = true
+        await owner.leave(within: .zero)
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            rooms.isShut = false
+            owner.cameBack()
+        }
+    }
+
+    @Test func whatWasShownStaysWhileTotalityIsAway() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let before = try await rows(owner, room)
+        rooms.isShut = true
+        await owner.leave(within: .zero)
+        owner.notice = SharedRoomError.stillOpening.message
+        await owner.loadDocs(in: try #require(owner.group(room)))
+        #expect(owner.docsLoadState[room] == .ready(before))
+        rooms.isShut = false
+        owner.cameBack()
+        #expect(owner.notice == nil && owner.docsToReadAgain.isEmpty)
+    }
+
+    /// Its pieces are on the server by then, so they aren't sent again and there's no second row.
+    @Test func beingLeftBeforeTheRowIsMadeDoesntSendTheFileAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let uploads = Counter()
+        rooms.uploadBlobHandler = { [self] _, _ in
+            if await uploads.next() == 1 { await leaveBriefly(owner, rooms) }
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(await uploads.next() == 6)
+        #expect(try await rows(owner, room).count == 5)
+        #expect(owner.group(room)?.docs.count == 5)
+    }
+
+    @Test func beingLeftAsTheRowIsMadeNeverMakesASecond() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let uploads = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            _ = await uploads.next()
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        rooms.loseReceipt = [.doc]
+        rooms.beforeDocClaimPost = { [self] _, _ in
+            rooms.beforeDocClaimPost = nil
+            await leaveBriefly(owner, rooms)
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(await uploads.next() == 6)
+        #expect(owner.notice == nil)
+        let rows = try await rows(owner, room)
+        #expect(rows.count == 5 && rows.allSatisfy { $0.problem == nil && !$0.canRetryIncomplete })
+        #expect(owner.group(room)?.docs.count == 5)
+    }
+
+    /// The chat server refuses anything over about 24 MB.
+    @Test func aBigFileGoesUpInPiecesAndComesBackWhole() async throws {
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        let opened = place.appendingPathExtension("opened")
+        let bytes = Data((0..<300_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try bytes.write(to: place)
+        defer { for url in [place, opened] { try? FileManager.default.removeItem(at: url) } }
+        let draft = try GroupDocAttachmentCrypto.sealFile(place, filename: "Atlas.pdf")
+        defer { draft.cleanup() }
+        let rooms = FakeRooms(me: "mckay")
+        let locations = try await GroupDocAttachmentCrypto.send(draft.sealedFile, partSize: 100_000, progress: { _ in }) {
+            try await rooms.uploadEncryptedBlob($0, progress: $1)
+        }
+        #expect(locations.count == 4)
+        #expect(rooms.uploadedBlobs.values.allSatisfy { $0.count <= 100_000 })
+        let attachment = try #require(GroupDocAttachmentCrypto.parseBlock(
+            try GroupDocAttachmentCrypto.blockText(for: draft.attachment(locations: locations))
+        ))
+        let sealed = try await GroupDocAttachmentCrypto.fetch(attachment) { try await rooms.downloadEncryptedBlob(from: $0) }
+        defer { try? FileManager.default.removeItem(at: sealed) }
+        try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: opened)
+        #expect(try Data(contentsOf: opened) == bytes)
+
+        // Pieces in another order never open.
+        let mixed = draft.attachment(locations: locations.reversed())
+        let wrong = try await GroupDocAttachmentCrypto.fetch(mixed) { try await rooms.downloadEncryptedBlob(from: $0) }
+        defer { try? FileManager.default.removeItem(at: wrong) }
+        #expect(throws: (any Error).self) { try GroupDocAttachmentCrypto.open(wrong, attachment: mixed, to: opened) }
     }
 
     @Test func addingItAgainLeavesOutWhatIsThere() async throws {

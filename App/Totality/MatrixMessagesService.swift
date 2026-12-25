@@ -4,6 +4,9 @@ import Foundation
 import TotalityCore
 import TotalityMessages
 import TotalityGroups
+#if os(iOS)
+import UIKit
+#endif
 
 /// Messages over Totality's Matrix server, through matrix-rust-sdk. Nothing here logs, and the Matrix
 /// access token only ever sits in the Keychain and inside the SDK. It lives in the app rather than the
@@ -55,6 +58,13 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var registeringPusher = false
     private var isOnline = false
     private var callsHolding = 0
+    /// The message store is closed, so iOS can suspend the app. It has to be opened again before anything else.
+    private var isPaused = false
+    /// Closing was tried, whether or not it worked, so it has to be opened again.
+    private var needsResume = false
+    /// Set once, when its account is done with it. Nothing opens or syncs it after that.
+    private var isStopped = false
+    private var lastTurn: Task<Void, Never>?
 
     private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
         self.searchStore = searchStore
@@ -386,9 +396,72 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    /// Starting and pausing happen one after another in the order they were asked for, so leaving and coming
+    /// straight back never ends with the store closed. A cancelled caller doesn't cut one short.
+    private func inTurn(_ step: @escaping @Sendable () async -> Void) async {
+        let task = lock.withLock {
+            let before = lastTurn
+            let next = Task {
+                await before?.value
+                await step()
+            }
+            lastTurn = next
+            return next
+        }
+        await task.value
+    }
+
+    /// Opens the store if it was closed, and starts the sync unless it's running.
+    @discardableResult
+    func startSync(onlyOnScreen: Bool = false) async -> Bool {
+        await inTurn { [self] in
+            guard !lock.withLock({ isStopped }) else { return }
+            if lock.withLock({ needsResume }) {
+                // Looked at in its turn, so a pause that came first isn't undone.
+                if onlyOnScreen, await !Self.isOnScreen() { return }
+                // Left as paused if it can't be opened, so the next time tries again.
+                do {
+                    do { try await client.resume() } catch {
+                        try await Task.sleep(for: .milliseconds(300))
+                        try await client.resume()
+                    }
+                } catch { return }
+                lock.withLock {
+                    isPaused = false
+                    needsResume = false
+                }
+            } else if lock.withLock({ isOnline }) {
+                return
+            }
+            await sync.start()
+            // Signed out while it was starting.
+            if lock.withLock({ isStopped }) { await sync.stop() }
+        }
+        return lock.withLock { !needsResume && !isStopped }
+    }
+
+    var isOpen: Bool { lock.withLock { !needsResume && !isStopped } }
+
+    /// Opens the store for something that needs it, if Totality is on screen. In the background only its own work opens
+    /// it, so anything else stops here and starts again with everything read afresh.
+    func openForUse() async throws {
+        guard !isOpen else { return }
+        guard await startSync(onlyOnScreen: true) else {
+            throw SharedRoomError.stillOpening
+        }
+    }
+
+    private static func isOnScreen() async -> Bool {
+        #if os(iOS)
+        await MainActor.run { UIApplication.shared.applicationState != .background }
+        #else
+        true
+        #endif
+    }
+
     func wakeSync() async {
-        let online = lock.withLock { isOnline }
-        if !online { await sync.start() }
+        // Nothing below works with the store closed. The next wake tries again.
+        guard await startSync() else { return }
         if lock.withLock({ needsSuppression }) { await installSuppression() }
         await retryRedactions()
         if let device = await MainActor.run(body: { PushSetup.device }) {
@@ -396,9 +469,26 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    /// Stopping the sync isn't enough: sends, uploads and its own upkeep still write to the store, and iOS kills an
+    /// app it suspends partway through a write (0xdead10cc). This waits for those and lets go of the files.
     func pauseSync() async {
-        guard lock.withLock({ callsHolding == 0 }) else { return }
-        await sync.stop()
+        await inTurn { [self] in
+            guard lock.withLock({ callsHolding == 0 && !isPaused }) else { return }
+            await sync.stop()
+            // A call began while it stopped.
+            guard lock.withLock({ callsHolding == 0 }) else { return await sync.start() }
+            lock.withLock {
+                needsResume = true
+                isOnline = false
+            }
+            // Only a store that did close counts, so the next time it's asked for tries again.
+            for _ in 0..<3 {
+                do {
+                    try await client.pause()
+                    return lock.withLock { isPaused = true }
+                } catch { try? await Task.sleep(for: .milliseconds(300)) }
+            }
+        }
     }
 
     /// A call keeps the sync going with Totality in the background, so its end reaches this phone.
@@ -407,7 +497,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     func syncForCall() async {
-        await sync.start()
+        await startSync()
     }
 
     func releaseAfterCall() {
@@ -428,6 +518,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     func stop() async {
         let old = lock.withLock {
+            isStopped = true
             for timer in previewTimers.values { timer.cancel() }
             previewTimers.removeAll()
             defer { handles = []; refreshRooms = nil; roomListResult = nil; roomList = nil; rooms = [] }

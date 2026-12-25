@@ -402,7 +402,9 @@ struct GroupDocsUITests {
         let openedFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("opened-\(UUID().uuidString.lowercased()).txt")
         defer { try? FileManager.default.removeItem(at: openedFile) }
-        try GroupDocAttachmentCrypto.open(ciphertext, attachment: attachment, to: openedFile)
+        let sealed = try await GroupDocAttachmentCrypto.fetch(attachment) { _ in ciphertext }
+        defer { try? FileManager.default.removeItem(at: sealed) }
+        try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: openedFile)
         let decryptedData = try Data(contentsOf: openedFile)
         #expect(decryptedData == originalData)
     }
@@ -665,6 +667,51 @@ struct GroupDocsUITests {
         #expect(finishedRow.preview.isComplete)
         #expect(!finishedRow.canRetryIncomplete)
         #expect(finishedRow.title == tempFile.lastPathComponent)
+    }
+
+    @Test func aFileRestrictedBeforeItsFinishedStaysRestricted() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.folderPause = .milliseconds(1)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Contracts", template: .empty, showStatus: false))
+        try await rooms.invite("sam", level: GroupRole.member.rawValue, to: room)
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        try Data("Signed PDF bytes".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let ready = try #require(owner.group(room))
+        let docRoom = try #require(ready.docPool.first?.room)
+        rooms.failRotate = [docRoom]
+        #expect(await owner.uploadFile(file, in: ready) == nil)
+        #expect(owner.pendingIncompleteDocs[docRoom]?.restricted == false)
+        rooms.failRotate = []
+
+        // Another phone of theirs keeps sam out of it before this one finishes it.
+        let other = GroupsModel(rooms: rooms)
+        await other.load()
+        let seen = try #require(other.group(room))
+        let doc = try #require(seen.docs.first { $0.room == docRoom })
+        // Even while this one is being left with the old access already read.
+        owner.accessLasts = .zero
+        rooms.beforeFreshMembers = { _ in
+            rooms.beforeFreshMembers = nil
+            await owner.leave(within: .zero)
+            #expect(await other.restrict(doc, grants: GroupDocGrants(userGrants: ["sam": .noAccess]), in: seen))
+            owner.cameBack()
+        }
+        #expect(await owner.retryIncompleteDoc(doc, in: ready) == nil)
+        #expect(rooms.rooms[docRoom]?.joined.contains("sam") == false && rooms.rooms[docRoom]?.invited.contains("sam") == false)
+
+        #expect(await owner.retryIncompleteDoc(doc, in: ready) == docRoom)
+        #expect(owner.group(room)?.docs.first { $0.room == docRoom }?.restricted == true)
+        let made = try #require(rooms.rooms[docRoom])
+        #expect(!made.joined.contains("sam") && !made.invited.contains("sam"))
     }
 }
 

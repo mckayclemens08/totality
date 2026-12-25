@@ -301,6 +301,10 @@ public protocol GroupDocHosting: Sendable {
     /// Source rooms the doc's reference blocks name.
     func referencedSyncedBlocks(room: String, replay: GroupDocReplay) -> [String]
 
+    /// Whether the doc's page brings its own header, as a file open on the Reader's pages does.
+    @MainActor
+    func fillsPage(room: String, replay: GroupDocReplay) -> Bool
+
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
     func view(
@@ -313,6 +317,9 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    @MainActor
+    func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }
+
     func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
         try snapshotPayloads(room: room, replay: replay)
     }
@@ -532,7 +539,10 @@ public struct GroupDocReplay: Equatable, Sendable {
 
                 case "doc", "list":
                     let payloadID = envelope.docID ?? envelope.list?.id
-                    guard senderLevel >= 75, !hasUncoveredGap, let payloadID else {
+                    // A doc's room is set up before anyone else is in it, so all a person can't open from before the doc's
+                    // own first post is that. From there on they have the whole doc.
+                    let isStart = history.reachedStart && !isComplete
+                    guard senderLevel >= 75, !hasUncoveredGap || isStart, let payloadID else {
                         refused += 1
                         continue
                     }
@@ -540,6 +550,12 @@ public struct GroupDocReplay: Equatable, Sendable {
                         guard payloadID == existing else { refused += 1; continue }
                     } else {
                         docID = payloadID
+                    }
+                    if hasUncoveredGap {
+                        hasUncoveredGap = false
+                        hasUnreadable = false
+                        sanitizedEvents.removeAll { if case .unreadable = $0 { true } else { false } }
+                        showHeldComments()
                     }
                     isComplete = true
                     accepted.insert(eventID)

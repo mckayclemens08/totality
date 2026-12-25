@@ -7,6 +7,10 @@ public struct MentionItem: Hashable, Sendable, Identifiable {
     /// The quiet line under the title, such as the module or the group it's in.
     public let detail: String
     public var id: String { mention.token }
+    var isTask: Bool {
+        if case .item(.tasks, _, _, _) = mention { return true }
+        return false
+    }
 
     public init(mention: Mention, detail: String) {
         self.mention = mention
@@ -111,10 +115,18 @@ public struct MentionPicker: View {
                     }
                 }
             }
-            if !items.isEmpty {
+            let shown = items.prefix(3)
+            let tasks = shown.filter(\.isTask), docs = shown.filter { !$0.isTask }
+            if !docs.isEmpty {
                 section("Docs")
-                ForEach(items.prefix(3)) { item in
+                ForEach(docs) { item in
                     row(title: item.mention.shown, detail: item.detail, symbol: "doc.text") { onPick(item.mention) }
+                }
+            }
+            if !tasks.isEmpty {
+                section("Tasks")
+                ForEach(tasks) { item in
+                    row(title: item.mention.shown, detail: item.detail, symbol: "checkmark.circle") { onPick(item.mention) }
                 }
             }
             if !dates.isEmpty {

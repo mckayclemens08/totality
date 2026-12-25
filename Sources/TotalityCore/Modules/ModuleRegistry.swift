@@ -97,6 +97,12 @@ public struct ModuleRegistry: Sendable {
         handlers.compactMap { $0 as? any ContentProvider }.filter { $0.module != module }
     }
 
+    /// One module's own content, when it's installed and can hand any over. Not `providers(for:)`, which is every
+    /// module but that one.
+    public func provider(of module: ModuleID) -> (any ContentProvider)? {
+        handlers.lazy.compactMap { $0 as? any ContentProvider }.first { $0.module == module }
+    }
+
     /// The module that keeps what `module` hands over, which is never `module` itself.
     public func receiver(for module: ModuleID) -> (any ContentReceiver)? {
         handlers.compactMap { $0 as? any ContentReceiver }.first { $0.module != module }

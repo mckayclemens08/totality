@@ -154,7 +154,7 @@ struct GroupSettingsView: View {
         let own = docs.count - inherited
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("What members can do in docs")
-            FilterPills([GroupDocAccess.view, .comment, .edit], selection: $docDefault, title: Self.short)
+            FilterPills([GroupDocAccess.view, .comment, .edit], selection: $docDefault, wraps: true, title: Self.short)
             if inherited > 0 { fact("Docs this covers", "\(inherited)") }
             if own > 0 { fact("Docs with their own access", "\(own)") }
             if defaultFailed {

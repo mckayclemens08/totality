@@ -606,7 +606,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         do {
             _ = try await room.sendRaw(eventType: "m.room.message", content: json)
         } catch {
-            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline {
+            // With the store closed under it, it may have been sent and only not written down.
+            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline || !service.isOpen {
                 throw SharedRoomError.deliveryUnknown
             }
             throw MatrixTaskRooms.translate(error)
@@ -1014,7 +1015,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         var userLevels: [String: Int] = [:]
         var membership: String?
         var memberSender: String?
-        var memberEventId: String?
+        var memberEventId: String?, previousEventId: String?, previousMembership: String?
 
         for event in events {
             guard let type = event["type"] as? String else { continue }
@@ -1035,6 +1036,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 membership = content["membership"] as? String
                 memberSender = event["sender"] as? String
                 memberEventId = event["event_id"] as? String
+                let unsigned = event["unsigned"] as? [String: Any]
+                previousEventId = unsigned?["replaces_state"] as? String
+                previousMembership = (unsigned?["prev_content"] as? [String: Any])?["membership"] as? String
             default:
                 break
             }
@@ -1048,7 +1052,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             membership: membership,
             sender: memberSender,
             eventId: memberEventId,
-            powerLevel: level
+            powerLevel: level,
+            previousEventId: previousEventId,
+            previousMembership: previousMembership
         )
     }
 
@@ -1091,6 +1097,16 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         defer { session.finishTasksAndInvalidate() }
 
         let (data, response) = try await session.upload(for: request, fromFile: file, delegate: delegate)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 {
+            let busy = "Totality’s server is busy. Try again in a moment."
+            if status == 429 {
+                let asked = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                    ?? ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["retry_after_ms"] as? Double).map { $0 / 1000 }
+                try await Task.sleep(for: .seconds(min(60, max(1, asked ?? 5))))
+            }
+            // Not a lost connection: whoever is sending counts these, so one file can't hold up the rest for good.
+            throw SharedRoomError.failed(busy)
+        }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let contentURI = json["content_uri"] as? String,

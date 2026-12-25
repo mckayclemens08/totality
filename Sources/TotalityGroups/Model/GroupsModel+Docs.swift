@@ -440,11 +440,13 @@ extension GroupsModel {
         restricted: Bool,
         grants: GroupDocGrants?,
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
+        isAnotherTry: Bool = false,
         in shown: Group
     ) async -> String? {
         guard !isWorking, !closed, !waitsForCopy(shown) else { return nil }
         isWorking = true
         defer { isWorking = false }
+        let looked = AccessLook(left: timesLeft)
         do {
             try Task.checkCancellation()
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
@@ -469,6 +471,14 @@ extension GroupsModel {
                 kind.isCompanion && group.docs.contains { $0.docKind == kind && $0.docID == preferredDocID }
             }
             guard !isMade(in: group) else { return nil }
+            // An earlier try took a room for it and never heard back. That one is finished, and not a second one made.
+            if isAnotherTry, let preferredDocID, let taken = group.docs.first(where: { $0.docID == preferredDocID }) {
+                pendingIncompleteDocs[taken.room] = PendingIncompleteDoc(
+                    room: taken.room, groupRoom: group.room, kind: kind, docID: preferredDocID,
+                    restricted: restricted, grants: grants, payloads: initialPayloads, creator: own
+                )
+                return nil
+            }
 
             // Collect valid bound pool rooms in order.
             var candidates = group.docPool
@@ -498,12 +508,18 @@ extension GroupsModel {
                 let docID = preferredDocID ?? UUID()
                 let order = (latestGroup.docs.map(\.order).max() ?? -1) + 1
                 let listing = GroupPost.doc(pool.room, docKind: kind, restricted: restricted, order: order, docID: docID)
+                let left = timesLeft
                 do {
                     try await rooms.post(listing.encoded(), to: group.room)
                 } catch SharedRoomError.deliveryUnknown {
                     // Check fresh publication history to establish whether our claim landed first.
                 }
-                let replayHistory = try await rooms.publicationHistory(of: group.room)
+                let replayHistory: SharedRoomHistory
+                do { replayHistory = try await rooms.publicationHistory(of: group.room) } catch where left != timesLeft {
+                    // The claim may be in. Without looking, the file would be added a second time.
+                    await waitToBeInFront()
+                    replayHistory = try await rooms.publicationHistory(of: group.room)
+                }
                 guard replayHistory.isEncrypted, let updated = readGroup(replayHistory, room: group.room) else {
                     throw SharedRoomError.deliveryUnknown
                 }
@@ -532,7 +548,8 @@ extension GroupsModel {
                 initialPayloads: initialPayloads,
                 in: latestGroup,
                 own: own,
-                ownRole: ownRole
+                ownRole: ownRole,
+                looked: looked
             )
             return finished ? room : nil
         } catch {
@@ -550,7 +567,8 @@ extension GroupsModel {
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
         in group: Group,
         own: String,
-        ownRole: GroupRole
+        ownRole: GroupRole,
+        looked: AccessLook
     ) async -> Bool {
         let pending = PendingIncompleteDoc(
             room: room,
@@ -562,6 +580,12 @@ extension GroupsModel {
             payloads: initialPayloads,
             creator: own
         )
+        // After a while away, who can open it is read again before anything is done with it.
+        func checkIsCurrent() throws {
+            guard looked.left == timesLeft || ContinuousClock.now - looked.at < accessLasts else {
+                throw SharedRoomError.unavailable("This stopped when Totality was left. Try again.")
+            }
+        }
         do {
             let freshRoster = try await rooms.freshMembers(of: group.room).map(group.member)
             let beforeOccupants = try await rooms.channelOccupants(room)
@@ -581,9 +605,11 @@ extension GroupsModel {
             } else {
                 expected = expectedDocLevels(for: freshRoster, in: room, restricted: false, grants: nil, docDefault: group.docDefault)
             }
+            try checkIsCurrent()
             if let failure = try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
-                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner, raises: ownRole == .owner
+                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner, raises: ownRole == .owner,
+                check: checkIsCurrent
             ) { throw failure }
             // Verify fresh occupants before forcing Megolm rotation and writing the first content.
             let afterOccupants = try await rooms.channelOccupants(room)
@@ -596,10 +622,12 @@ extension GroupsModel {
             }
             try await rooms.rotateSession(in: room)
             if let effectiveGrants {
+                try checkIsCurrent()
                 try await rooms.post(GroupDocGrantsPost(grants: effectiveGrants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: room)
             }
             if let initialPayloads {
                 for payload in try await initialPayloads(docID) {
+                    try checkIsCurrent()
                     try await rooms.post(payload, msgtype: SharedRoomMarker.groupDoc.messageType, to: room)
                 }
             }
@@ -620,7 +648,11 @@ extension GroupsModel {
         guard !isWorking, !closed, let pending = pendingIncompleteDocs[doc.room] else { return nil }
         isWorking = true
         defer { isWorking = false }
+        let looked = AccessLook(left: timesLeft)
         do {
+            // Someone may have closed it or changed who can open it since, and what it says now is what counts. The listing is
+            // read last, so one restricted between the two has no access list here and isn't finished.
+            let state = try await readDoc(doc, in: shown)
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
                   let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
@@ -631,16 +663,28 @@ extension GroupsModel {
                 notice = "Couldn’t finish this doc."
                 return nil
             }
+            let grants = state.grants ?? pending.grants
+            guard liveDoc.docID == pending.docID, !state.isClosed, !liveDoc.restricted || grants != nil else {
+                notice = "Couldn’t finish this doc."
+                return nil
+            }
+            // All of it got there after all, and only the answer was lost.
+            if state.isComplete {
+                pendingIncompleteDocs[pending.room] = nil
+                await loadDocs(in: shown)
+                return pending.room
+            }
             let finished = await finishClaimedDoc(
                 room: pending.room,
                 docID: pending.docID,
                 kind: pending.kind,
-                restricted: pending.restricted,
-                grants: pending.grants,
+                restricted: liveDoc.restricted,
+                grants: liveDoc.restricted ? grants : nil,
                 initialPayloads: pending.payloads,
                 in: group,
                 own: own,
-                ownRole: ownRole
+                ownRole: ownRole,
+                looked: looked
             )
             await loadDocs(in: shown)
             return finished ? pending.room : nil
@@ -1051,8 +1095,9 @@ extension GroupsModel {
     }
 
     /// `checked` is the group as the server just had it, when several docs are read at once.
-    private func readDoc(_ doc: GroupDoc, in shown: Group, checked: Group?) async throws -> GroupDocRoomState {
+    private func readDoc(_ doc: GroupDoc, in shown: Group, checked: Group?, again: Bool = true) async throws -> GroupDocRoomState {
         guard !closed else { throw SharedRoomError.notAllowed }
+        let left = timesLeft
         do {
             let group = if let checked { checked } else {
                 readGroup(try await rooms.historyForAccessCheck(of: shown.room), room: shown.room)
@@ -1061,7 +1106,10 @@ extension GroupsModel {
                   let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool else {
                 throw SharedRoomError.notAllowed
             }
-            guard await rooms.isDocRoom(liveDoc.room) == true else { throw SharedRoomError.notAllowed }
+            let isDoc = await rooms.isDocRoom(liveDoc.room)
+            // Not knowing because Totality was left isn't a no.
+            if isDoc == nil, left != timesLeft || !isInFront { throw SharedRoomError.stillOpening }
+            guard isDoc == true else { throw SharedRoomError.notAllowed }
             let history = try await rooms.historyForAccessCheck(of: liveDoc.room)
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: history, in: group, doc: liveDoc)
             guard state.binding == .bound else { throw SharedRoomError.notAllowed }
@@ -1075,6 +1123,10 @@ extension GroupsModel {
         } catch {
             if case .notAllowed = error as? SharedRoomError {
                 evictDocFromListState(doc.room, in: shown.room)
+            } else if again, left != timesLeft {
+                // Totality was left during it, which says nothing about the doc.
+                await waitToBeInFront()
+                return try await readDoc(doc, in: shown, checked: nil, again: false)
             }
             throw error
         }
@@ -1225,7 +1277,8 @@ extension GroupsModel {
         occupants: Set<String>,
         docMembers: [SharedRoomMember],
         owner: String?,
-        raises: Bool = true
+        raises: Bool = true,
+        check: () throws -> Void = {}
     ) async throws -> Error? {
         var failure: Error?
         let currentLevels = Dictionary(
@@ -1238,6 +1291,7 @@ extension GroupsModel {
             let handle = occupant.lowercased()
             if handle == ownerHandle { continue }
             if expected[handle] == nil {
+                try check()
                 try? await rooms.remove(handle, from: room)
             }
         }
@@ -1245,6 +1299,7 @@ extension GroupsModel {
         var invitedSomeone = false
         for (handle, targetLevel) in expected.sorted(by: { $0.key < $1.key }) {
             if handle == ownerHandle { continue }
+            try check()
             if occupants.contains(where: { $0.lowercased() == handle }) {
                 if let level = currentLevels[handle], !raises, level < targetLevel { continue }
                 if currentLevels[handle] != targetLevel {
@@ -1415,6 +1470,8 @@ extension GroupsModel {
         }
         let own = await resolvedOwnUsername()
         for doc in docs(of: live) where doc.room == added || docChangesRead[doc.room] != docChanges[doc.room, default: 0] {
+            // One that was stopped leaves this to whichever took its place.
+            guard !Task.isCancelled else { return }
             // Read only once it's shown, so one that's interrupted is read again.
             let change = docChanges[doc.room, default: 0]
             // Counted before reading, so of two reads at once only the later one is shown.
@@ -1442,7 +1499,7 @@ extension GroupsModel {
     /// Titles and excerpts are read strictly from each doc room's encrypted replay, never from group posts.
     public func loadDocs(in shown: Group) async {
         guard !closed else { return }
-        let hadRows = docsLoadState[shown.room]
+        let hadRows = docsLoadState[shown.room], left = timesLeft
         let number = (docLoads[shown.room]?.started ?? 0) + 1
         docLoads[shown.room, default: (0, 0)].started = number
         if hadRows == nil {
@@ -1462,13 +1519,13 @@ extension GroupsModel {
             // Everyone's access to every doc is judged by one fresh look at the group. Opening a doc looks again.
             let history = ordered.isEmpty ? nil : try? await rooms.historyForAccessCheck(of: shown.room)
             let checked = history.flatMap { readGroup($0, room: shown.room) }
-            var items: [GroupDocRowItem] = [], left = ordered[...], changes: [String: Int?] = [:], read: [String: Int] = [:]
+            var items: [GroupDocRowItem] = [], rest = ordered[...], changes: [String: Int?] = [:], read: [String: Int] = [:]
             func listed() -> Set<String> { Set(docs(of: self.group(shown.room) ?? liveGroup).map(\.room)) }
             // Rows changed, added or taken away by themselves since these were read are the newer ones.
             func isCurrent(_ room: String) -> Bool { changes[room].map { $0 == docRowChanges[room] } ?? false }
-            while !left.isEmpty {
-                let some = Array(left.prefix(8))
-                left = left.dropFirst(8)
+            while !rest.isEmpty {
+                let some = Array(rest.prefix(8))
+                rest = rest.dropFirst(8)
                 for doc in some {
                     changes[doc.room] = .some(docRowChanges[doc.room])
                     read[doc.room] = docChanges[doc.room, default: 0]
@@ -1483,7 +1540,7 @@ extension GroupsModel {
                 for (index, doc) in some.enumerated() {
                     if let row = try await docRow(doc, read: await reads[index]?.value, own: own, in: liveGroup) { items.append(row) }
                 }
-                if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
+                if hadRows == nil, !rest.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
             }
             guard !closed, number > (docLoads[shown.room]?.shown ?? 0) else { return }
             docLoads[shown.room]?.shown = number
@@ -1492,11 +1549,17 @@ extension GroupsModel {
             if case .ready(let now) = docsLoadState[shown.room] { items += now.filter { !isCurrent($0.doc.room) } }
             items = items.filter { here.contains($0.doc.room) }.sorted { ($0.doc.order, $0.doc.room) < ($1.doc.order, $1.doc.room) }
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
-            for (room, change) in read where isCurrent(room) { docChangesRead[room] = change }
+            for (room, change) in read where isCurrent(room) { docChangesRead[room] = here.contains(room) ? change : nil }
             // Whatever came or changed in the meantime.
             if here.contains(where: { docChangesRead[$0] != docChanges[$0, default: 0] }) { await loadChangedDocs(in: shown) }
         } catch {
             guard number > (docLoads[shown.room]?.shown ?? 0) else { return }
+            // Totality was left during it. What's shown stays, and is read again once it's back.
+            if !isInFront || left != timesLeft, hadRows?.isRead == true {
+                docsToReadAgain.insert(shown.room)
+                if isInFront { readDocsAgain() }
+                return
+            }
             docsLoadState[shown.room] = .error(Self.describe(error))
         }
     }
@@ -1620,6 +1683,22 @@ extension GroupsModel {
         try await rooms.downloadEncryptedBlob(from: location)
     }
 
+    /// One piece of a sealed file. A connection that drops, as it does when Totality is left, costs that piece
+    /// alone and not the ones before it.
+    private func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        var tries = 0
+        while true {
+            do {
+                return try await rooms.uploadEncryptedBlob(piece, progress: progress)
+            } catch where Self.isConnection(error) && tries < 3 {
+                try Task.checkCancellation()
+                tries += 1
+                await waitToBeInFront()
+                try await Task.sleep(for: folderPause)
+            }
+        }
+    }
+
     /// Starts an asynchronous file upload so the UI can show progress and cancel immediately.
     public func startFileUpload(_ sourceURL: URL, caption: String? = nil, in shown: Group) {
         guard !isAddingFolder(to: shown) else { return }
@@ -1700,6 +1779,8 @@ extension GroupsModel {
             notice = Self.poolEmptyMessage
             return nil
         }
+        uploadLostConnection = false
+        let left = timesLeft
         let uploadID = UUID()
         let rawName = sourceURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         let filename = rawName.isEmpty ? "File" : rawName
@@ -1728,31 +1809,44 @@ extension GroupsModel {
                 }
             }.value
             defer { draft.cleanup() }
+            // Sealed now, so a plain copy made for this has done its job. Nothing else is touched.
+            ReaderCopies.remove(sourceURL)
 
             try Task.checkCancellation()
 
-            let location = try await rooms.uploadEncryptedBlob(draft.sealedFile) { fraction in
+            let locations = try await GroupDocAttachmentCrypto.send(draft.sealedFile) { fraction in
                 Task { @MainActor [weak self] in
                     self?.updateUploadProgress(id: uploadID, in: shown.room, progress: 0.35 + fraction * 0.65)
                 }
-            }
+            } piece: { try await self.sendPiece($0, progress: $1) }
 
             try Task.checkCancellation()
 
-            let attachment = draft.attachment(location: location, folder: folder)
+            let attachment = draft.attachment(locations: locations, folder: folder)
             let initial = try await host.initialPayloads(for: attachment)
 
             try Task.checkCancellation()
 
             // Claim pool room ONLY after encryption and ciphertext upload have both completed.
-            let room = await createDocImpl(
-                kind: .reader,
-                docID: initial.docID,
-                restricted: false,
-                grants: nil,
-                initialPayloads: { _ in initial.payloads },
-                in: shown
-            )
+            let said = notice
+            var room: String?
+            // The file is up by now, so being left before it has a row costs another look at the group and no upload.
+            for attempt in 0..<2 {
+                room = await createDocImpl(
+                    kind: .reader,
+                    docID: initial.docID,
+                    restricted: false,
+                    grants: nil,
+                    initialPayloads: { _ in initial.payloads },
+                    isAnotherTry: attempt > 0,
+                    in: group(shown.room) ?? shown
+                )
+                if room == nil { room = await finishPartway(initial.docID, in: shown) }
+                if room != nil { putBack(said) }
+                guard room == nil, left != timesLeft, !closed, !isClaimed(initial.docID, in: shown) else { break }
+                await waitToBeInFront()
+                putBack(said)
+            }
             guard let room else {
                 docUploadTasks[shown.room] = nil
                 if pendingIncompleteDocs.values.contains(where: { $0.groupRoom == shown.room && $0.docID == initial.docID }) {
@@ -1794,6 +1888,7 @@ extension GroupsModel {
                 return nil
             }
             docUploadTasks[shown.room] = nil
+            uploadLostConnection = Self.isConnection(error)
             docUploadState[shown.room] = .failed(
                 id: uploadID,
                 filename: filename,
@@ -1803,6 +1898,30 @@ extension GroupsModel {
             )
             return nil
         }
+    }
+
+    /// Being left or losing the connection can stop a file once it has its row. It's all on the server by then, so the
+    /// rest is a few short steps. Nil leaves the row with its Try again.
+    private func finishPartway(_ docID: UUID, in shown: Group) async -> String? {
+        for attempt in 0..<3 {
+            guard isClaimed(docID, in: shown) else { return nil }
+            await waitToBeInFront()
+            // The group couldn't be read either, so its row isn't known yet.
+            if group(shown.room)?.docs.contains(where: { $0.docID == docID }) != true { _ = await refresh(checking: nil) }
+            guard !closed, let live = group(shown.room), let doc = live.docs.first(where: { $0.docID == docID }) else { continue }
+            if pendingIncompleteDocs[doc.room] == nil {
+                // Read as whole in the meantime, or closed.
+                return (try? await readDoc(doc, in: live)).flatMap { $0.isComplete && !$0.isClosed ? doc.room : nil }
+            }
+            if let room = await retryIncompleteDoc(doc, in: live) { return room }
+            if attempt < 2 { try? await Task.sleep(for: folderPause * (1 << attempt)) }
+        }
+        return nil
+    }
+
+    private func isClaimed(_ docID: UUID, in shown: Group) -> Bool {
+        pendingIncompleteDocs.values.contains { $0.groupRoom == shown.room && $0.docID == docID }
+            || group(shown.room)?.docs.contains { $0.docID == docID } == true
     }
 
     /// Aborts any in-flight upload in `shown` before claiming a pool room.
@@ -1876,6 +1995,12 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
     public var kind: GroupDocKind { doc.docKind ?? .reader }
     public var title: String { preview.title }
     public var restricted: Bool { doc.restricted }
+}
+
+/// When who can open a doc began to be read, and how often Totality had been left by then.
+struct AccessLook {
+    let left: Int
+    let at = ContinuousClock.now
 }
 
 struct PendingIncompleteDoc {

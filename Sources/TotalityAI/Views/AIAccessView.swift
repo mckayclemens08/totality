@@ -230,7 +230,8 @@ public struct AIAccessView: View {
                 selection: Binding(
                     get: { model.grants[grant.module]?.mode ?? .off },
                     set: { mode in Task { await model.setAccessMode(grant.module, to: mode) } }
-                )
+                ),
+                wraps: true
             ) { $0.rawValue }
             .accessibilityLabel("\(grant.name) access")
             .disabled(model.isSavingAccess || model.accessSaveFailed)

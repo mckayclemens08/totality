@@ -152,6 +152,8 @@ extension ReaderModule: ReaderAttachmentSource {
             return place
         } catch {
             ReaderCopies.remove(place)
+            // Said the way other modules know it, so a folder on its way to a group waits instead of leaving the file out.
+            if let problem = error as? DriveProblem, problem == .offline || problem == .unreachable { throw URLError(.notConnectedToInternet) }
             throw error as? ReaderError == .notFound ? ReaderAttachmentError.missing : error
         }
     }

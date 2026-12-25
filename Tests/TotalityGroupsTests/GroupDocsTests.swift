@@ -869,6 +869,35 @@ struct GroupDocsTests {
         #expect(replayed.refused == 2)
     }
 
+    /// The room is set up while only its owner is in it, so nobody else can open what was posted then.
+    @Test func aDocIsWholeFromItsOwnFirstPost() throws {
+        let create = try makeDocPayload(id: docID, title: "Trail notes")
+        let edit = try makeDocPayload(kind: "blocks", id: docID, title: nil, text: "Boots.")
+        func reading(_ events: [SharedRoomEvent], reachedStart: Bool = true) -> GroupDocReplay {
+            var history = SharedRoomHistory(events: [.roles(["mckay": 100, "ana": 75, "sam": 50])] + events, members: [], isEncrypted: true)
+            history.reachedStart = reachedStart
+            return GroupDocReplay.replay(history, expectedDocID: docID, owner: "mckay")
+        }
+        let setUp = SharedRoomEvent.unreadable(id: "u1", sender: "mckay", date: .now)
+
+        let whole = reading([setUp, .post(id: "p1", sender: "ana", date: .now, body: create), .post(id: "p2", sender: "sam", date: .now, body: edit)])
+        #expect(whole.isComplete)
+        #expect(!whole.hasUncoveredGap)
+        #expect(!whole.hasUnreadable)
+        #expect(whole.acceptedEventIDs == ["p1", "p2"])
+        #expect(!whole.sanitizedHistory.events.contains(setUp))
+
+        // An editor can't start one, and one started already isn't started again past something missing.
+        #expect(!reading([setUp, .post(id: "p1", sender: "sam", date: .now, body: create)]).isComplete)
+        let missing = reading([
+            .post(id: "p1", sender: "mckay", date: .now, body: create), setUp, .post(id: "p2", sender: "mckay", date: .now, body: create),
+        ])
+        #expect(missing.hasUncoveredGap)
+        #expect(missing.acceptedEventIDs == ["p1"])
+        // With the start of the room not reached, there may be more of the doc before it.
+        #expect(!reading([setUp, .post(id: "p1", sender: "mckay", date: .now, body: create)], reachedStart: false).isComplete)
+    }
+
     @Test func exactNumericLevelsAndDocIDBinding() throws {
         let otherID = UUID()
         let createWrong = try makeDocPayload(id: otherID, title: "Wrong doc")

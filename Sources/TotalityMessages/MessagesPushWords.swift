@@ -24,18 +24,32 @@ public enum PushedMessage: Sendable, Equatable {
 }
 
 public enum MessagesPushWords {
+    /// The target of an alert for a group's channel or doc, which the next one replaces.
+    public static let partKind = "part"
+
     /// The alert for one pushed message, worded as the hub words Messages alerts. `sender` is the Matrix
     /// ID; `senderName` the name the room knows them by, if any.
     public static func note(
         _ message: PushedMessage, sender: String, senderName: String?, roomID: String, roomName: String,
-        isDirect: Bool, ownUserID: String?, date: Date, asMention: Bool = true
+        isDirect: Bool, ownUserID: String?, date: Date, asMention: Bool = true, channel: ShareChannel? = nil
     ) -> AppNotification {
         let who = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? MessagesUsername.display(sender)
         let target = NotificationTarget(module: .messages, kind: "chat", item: roomID)
+        // Being asked into a group brings an invitation for the group and one for each channel and doc. The group's is
+        // the one to answer; the rest come with it, so they never ring.
+        if message == .invite, [SharedRoomMarker.group, SharedRoomMarker.groupChannel, SharedRoomMarker.groupDoc].contains(where: { $0.name == roomName }),
+           let shared = inviteTo(roomName) {
+            let isGroup = roomName == SharedRoomMarker.group.name
+            return AppNotification(
+                id: "messages.request.\(roomID)", kind: MessagesNotifications.request, title: "\(who) \(shared)", subtitle: "",
+                body: isGroup ? "Open Totality to accept or decline." : "", thread: "invites",
+                target: NotificationTarget(module: .groups, kind: isGroup ? "invite" : partKind, item: roomID), isQuiet: !isGroup, date: date
+            )
+        }
         if message == .invite, let shared = inviteTo(roomName) {
             return AppNotification(
                 id: "messages.request.\(roomID)", kind: MessagesNotifications.request, title: "\(who) \(shared)",
-                body: "Open Totality to accept or decline.", thread: roomID, target: target, date: date
+                subtitle: "", body: "Open Totality to accept or decline.", thread: roomID, target: target, date: date
             )
         }
         if message == .invite {
@@ -48,11 +62,12 @@ public enum MessagesPushWords {
         let mentioned = asMention && mentions(ownUserID, in: message)
         // A group's rooms carry a plain marker for a name; the real one is encrypted inside the group.
         let isMarked = SharedRoomMarker.all.contains { $0.name == roomName }
-        let place = isDirect || roomName.isEmpty ? "" : isMarked ? " in a group" : " in \(roomName)"
+        // The app leaves its groups' names on this phone for the share sheet, so they're here too.
+        let place = channel.map { " in \($0.group)" } ?? (isDirect || roomName.isEmpty ? "" : isMarked ? " in a group" : " in \(roomName)")
         return AppNotification(
             id: "messages.\(roomID).\(Int(date.timeIntervalSince1970 * 1000))",
             kind: mentioned ? MessagesNotifications.mention : MessagesNotifications.message,
-            title: mentioned ? "\(who) mentioned you\(place)" : "\(who)\(place)",
+            title: mentioned ? "\(who) mentioned you\(place)" : "\(who)\(place)", subtitle: channel?.name,
             body: body(message, ownUserID: ownUserID), isPrivate: true, thread: roomID, target: target,
             actions: [.reply, .markRead], date: date
         )

@@ -395,7 +395,8 @@ struct GroupDocsView: View {
             .background(Backdrop())
             .sheetHeader("New in \(group.name)", close: "Cancel", onClose: { showingNew = false })
         }
-        .halfSheet()
+        // Six choices don't fit in half a screen.
+        .halfSheet(false, selection: .constant(.large))
     }
 
     private func newOptionRow(
@@ -471,7 +472,15 @@ struct GroupDocsView: View {
         guard model.docChanges[room] != nil, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
         while !Task.isCancelled, let opened = openedDoc, opened.doc.room == room {
             let sent = postsSent
-            guard let live = try? await model.openDocState(opened.doc, in: model.group(group.room) ?? group), !Task.isCancelled else { return }
+            let live: (state: GroupDocRoomState, accessLevel: Int)
+            do {
+                live = try await model.openDocState(opened.doc, in: model.group(group.room) ?? group)
+            } catch SharedRoomError.notAllowed {
+                // Taken away from this person, so it closes here.
+                if !Task.isCancelled, openedDoc?.doc.room == room { openedDoc = nil }
+                return
+            } catch { return }
+            guard !Task.isCancelled else { return }
             if sent == postsSent, postsUnderway == 0 {
                 guard openedDoc?.doc.room == room else { return }
                 openedDoc = OpenedGroupDoc(doc: opened.doc, replay: live.state.replay, accessLevel: live.accessLevel)
@@ -500,46 +509,64 @@ struct GroupDocsView: View {
     }
 
     @ViewBuilder
+    private func openedMenu(_ opened: OpenedGroupDoc) -> some View {
+        if let link = model.link(to: opened.doc, in: group) {
+            Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
+        }
+        if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+            Button("Access", systemImage: "person.2") { showingAccess = true }
+        }
+    }
+
     private func openedSheet(_ opened: OpenedGroupDoc) -> some View {
-        NavigationStack {
+        let fills = opened.doc.docKind.flatMap { model.docHosts[$0] }?.fillsPage(room: opened.doc.room, replay: opened.replay) == true
+        return NavigationStack {
             SwiftUI.Group {
-                if let kind = opened.doc.docKind, let host = model.docHosts[kind] {
-                    host.view(
-                        room: opened.doc.room,
-                        accessLevel: opened.accessLevel,
-                        replay: opened.replay,
-                        postMutation: { payload in
-                            try await sending { try await model.postDocMutation(payload, in: opened.doc, group: group) }
-                        },
-                        postComment: { payload in
-                            try await sending { try await model.postDocCommentPayload(payload, in: opened.doc, group: group) }
-                        }
-                    )
-                    .environment(\.groupDocBlobDownloader) { location in
-                        try await model.downloadAttachment(from: location)
-                    }
-                    .environment(\.editorViews, model.editorViewsStore(for: opened.doc, accessLevel: opened.accessLevel, in: group))
+                if fills {
+                    page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
                 } else {
-                    ProblemCard(
-                        "Couldn’t open document",
-                        systemImage: "exclamationmark.triangle",
-                        detail: "This item’s viewer isn’t available right now."
-                    )
-                    .padding(Space.s4)
+                    page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
+                        if let link = model.link(to: opened.doc, in: group) {
+                            HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
+                        }
+                        if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                            HeaderButton("Access", systemImage: "person.2") { showingAccess = true }
+                        }
+                    }
                 }
             }
             .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
-            .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
-                if let link = model.link(to: opened.doc, in: group) {
-                    HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
-                }
-                if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
-                    HeaderButton("Access", systemImage: "person.2") { showingAccess = true }
-                }
-            }
             .navigationDestination(isPresented: $showingAccess) {
                 DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func page(_ opened: OpenedGroupDoc) -> some View {
+        if let kind = opened.doc.docKind, let host = model.docHosts[kind] {
+            host.view(
+                room: opened.doc.room,
+                accessLevel: opened.accessLevel,
+                replay: opened.replay,
+                postMutation: { payload in
+                    try await sending { try await model.postDocMutation(payload, in: opened.doc, group: group) }
+                },
+                postComment: { payload in
+                    try await sending { try await model.postDocCommentPayload(payload, in: opened.doc, group: group) }
+                }
+            )
+            .environment(\.groupDocBlobDownloader) { location in
+                try await model.downloadAttachment(from: location)
+            }
+            .environment(\.editorViews, model.editorViewsStore(for: opened.doc, accessLevel: opened.accessLevel, in: group))
+        } else {
+            ProblemCard(
+                "Couldn’t open document",
+                systemImage: "exclamationmark.triangle",
+                detail: "This item’s viewer isn’t available right now."
+            )
+            .padding(Space.s4)
         }
     }
 
@@ -669,7 +696,7 @@ struct GroupUploadCard: View {
                 ProgressView(value: (Double(folder.total - folder.left.count) + part) / Double(max(folder.total, 1)))
                     .tint(theme.accent.color)
                 HStack(spacing: Space.s2) {
-                    Text(added)
+                    Text(folder.isWaiting ? "\(added). Waiting for a connection." : added)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
