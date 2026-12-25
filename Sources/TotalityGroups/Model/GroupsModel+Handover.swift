@@ -1249,7 +1249,7 @@ extension GroupsModel {
             guard let real = earlierComments[origin.room]?[origin.event] else { continue }
             comments[index] = comments[index].vouched(by: real)
         }
-        return GroupDocRoomState(room: state.room, binding: state.binding, grants: state.grants, replay: state.replay.showing(comments))
+        return GroupDocRoomState(room: state.room, binding: state.binding, grants: state.grants, grantsAreFirstOrOwners: state.grantsAreFirstOrOwners, replay: state.replay.showing(comments))
     }
 
     private static func comments(in history: SharedRoomHistory) -> [String: GroupDocComment] {
