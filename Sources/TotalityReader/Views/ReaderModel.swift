@@ -305,6 +305,20 @@ public final class ReaderModel {
 
     public var publishArticle: ((ArticleSubmission) async throws -> UUID)?
     public var unpublishArticle: ((UUID, ArticleAudience) async throws -> Void)?
+    /// The groups an article can go out as. The app sets it, so the Reader never imports Groups. Nil hides the row.
+    public var articleGroups: (() async throws -> [ArticleGroupChoice])?
+    /// The group a doc belongs to, by the doc's room, if you may publish as it now.
+    public var articleGroupOfDoc: ((String) async -> ArticleGroup?)?
+    /// What the server has of a public article you published. Throws when it can't say.
+    public var articleStanding: ((UUID) async throws -> ArticleStanding)?
+    public var articleUsername: (() async -> String?)?
+
+    /// A copy of a group's doc as an article draft of your own. The doc doesn't change.
+    func newArticle(title: String, body: String, draft: ArticleDraft?) async throws -> UUID {
+        let item = try await vault.createNote(title: title, body: body, article: draft ?? ArticleDraft())
+        await load()
+        return item.id
+    }
 
     public func saveArticleDraft(_ id: UUID, draft: ArticleDraft?) async throws {
         try await vault.updateArticle(id, draft: draft)

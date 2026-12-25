@@ -10,12 +10,15 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     private let loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)?
     private let syncedBlocks: SyncedBlockLookup?
     private let publishing: PublishingContext?
+    private let articles: (@MainActor @Sendable () -> ReaderModel?)?
 
     public init(loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)? = nil,
-                syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil) {
+                syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil,
+                articles: (@MainActor @Sendable () -> ReaderModel?)? = nil) {
         self.loadContent = loadContent
         self.syncedBlocks = syncedBlocks
         self.publishing = publishing
+        self.articles = articles
     }
 
     /// Blocks a reader sees as text: not attachments, synced-block references or a source's marker.
@@ -207,6 +210,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             room: room,
             blocks: syncedBlocks,
             publishing: publishing,
+            articles: articles?(),
             accessLevel: accessLevel,
             replay: replay,
             postMutation: postMutation,
@@ -219,6 +223,7 @@ private struct ReaderGroupDocView: View {
     let room: String
     let blocks: SyncedBlockLookup?
     let publishing: PublishingContext?
+    let articles: ReaderModel?
     let accessLevel: Int
     let replay: GroupDocReplay
     let postMutation: GroupDocEventPoster
@@ -250,11 +255,15 @@ private struct ReaderGroupDocView: View {
     @State private var tappedIndex = 0
     @State private var showingBlockPicker = false
     @State private var showingPublish = false
+    /// The doc's text on its way to being an article.
+    @State private var article: DocArticle?
+    @State private var isCopying = false
 
     init(
         room: String,
         blocks: SyncedBlockLookup?,
         publishing: PublishingContext?,
+        articles: ReaderModel?,
         accessLevel: Int,
         replay: GroupDocReplay,
         postMutation: @escaping GroupDocEventPoster,
@@ -263,6 +272,7 @@ private struct ReaderGroupDocView: View {
         self.room = room
         self.blocks = blocks
         self.publishing = publishing
+        self.articles = articles
         self.accessLevel = accessLevel
         self.replay = replay
         self.postMutation = postMutation
@@ -339,6 +349,22 @@ private struct ReaderGroupDocView: View {
     /// Replaces the reference with a plain copy that stops receiving edits.
     /// Admins publish (docs/publishing-spec.md).
     private var canPublish: Bool { canEdit && accessLevel >= 75 }
+
+    /// Anyone who can edit the doc can start an article from a copy of it. It goes out under their own name, or the
+    /// group's if they may publish as it.
+    private var canStartArticle: Bool { canEdit && articles?.publishArticle != nil }
+
+    private func startArticle() async {
+        guard let articles, !isCopying else { return }
+        isCopying = true
+        defer { isCopying = false }
+        guard let body = await publicBody() else {
+            errorMessage = "The doc is still saving. Try again in a moment."
+            return
+        }
+        errorMessage = nil
+        article = DocArticle(title: postedTitle, body: body, group: await articles.articleGroupOfDoc?(room))
+    }
 
     /// The doc as it goes public: saved text in order, synced blocks as their current text, no attachments.
     /// nil while typing is still unsaved, so the public copy never misses it.
@@ -479,6 +505,9 @@ private struct ReaderGroupDocView: View {
                 ) { await publicBody() }
             }
         }
+        .sheet(item: $article) { article in
+            if let articles { DocArticleView(article: article, model: articles) }
+        }
         .task {
             await openEditorIfNeeded()
         }
@@ -512,7 +541,16 @@ private struct ReaderGroupDocView: View {
                     if canEdit {
                         HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { Task { await openPicker() } }
                     }
-                    if publishing != nil, docState.docID != nil, !docState.isClosed, !isVoided, !accessLost {
+                    let hasWebPage = publishing != nil && docState.docID != nil && !docState.isClosed && !isVoided && !accessLost
+                    if canStartArticle {
+                        PillMenu("Publish", systemImage: "newspaper") {
+                            Button("Publish as an article…", systemImage: "newspaper") { Task { await startArticle() } }
+                            if hasWebPage {
+                                Button(canPublish ? "Publish to the web…" : "Web", systemImage: "globe") { showingPublish = true }
+                            }
+                        }
+                        .disabled(isCopying)
+                    } else if hasWebPage {
                         HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
                     }
                     if canEdit {
