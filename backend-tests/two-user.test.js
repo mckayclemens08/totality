@@ -212,15 +212,16 @@ describe('contact requests', () => {
     // group_page_* change a page only for its owner, or for the one person its owner named; naming someone across a
     // block answers as if they weren't there; articles are listed as that reader could see them, except to people who
     // may take them down (group-articles.test.js).
+    // two_factor_reset_key and set_two_factor_reset_key touch only the caller's own row (two-factor.test.js).
     assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
                              'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time',
-                             'group_page_accept', 'group_page_articles', 'group_page_create', 'group_page_offer', 'group_page_people',
+                             'group_page_accept', 'group_page_articles', 'group_page_close', 'group_page_create', 'group_page_offer', 'group_page_people',
                              'group_page_rename', 'group_page_set_publisher', 'group_page_status', 'group_page_take_down',
                              'group_page_turn_off', 'hike_board',
                              'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
                              'message_requests_accepted', 'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article', 'public_form',
                              'public_form_for_form', 'public_form_submit', 'public_page', 'published_page_for_doc',
-                             'redeem_invite', 'remove_browser', 'request_contact', 'save_home_layout', 'set_profile_background', 'social_activity', 'social_approve_follower',
+                             'redeem_invite', 'remove_browser', 'request_contact', 'save_home_layout', 'set_profile_background', 'set_two_factor_reset_key', 'social_activity', 'social_approve_follower',
                              'social_comments_of', 'social_follow', 'social_follow_requests', 'social_following_feed',
                              'social_for_you', 'social_friends', 'social_mark_seen', 'social_my_settings',
                              'social_people', 'social_post', 'social_posts_by', 'social_profile',
@@ -228,7 +229,7 @@ describe('contact requests', () => {
                              'social_reposts_by', 'social_reposts_feed', 'social_saved', 'social_search_people',
                              'social_set_blocked', 'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
                              'social_unfollow', 'social_unpublish_article', 'social_view_story', 'submit_hike_time',
-                             'unpublish_page_for_doc'])
+                             'two_factor_reset_key', 'unpublish_page_for_doc'])
   })
 
   // Issue 118: Messages shows the other person's photo and name, read the way the app reads them.
