@@ -41,7 +41,7 @@ public final class GroupsModel {
         guard verifiedLinkInvites[invite] != nil, pendingChannels.contains(invite) else { return false }
         guard let group = group(invite.room) else { return true }
         return group.channels.contains { channel in
-            guard channel.kind != .adminWiki else { return false }
+            guard channel.kind != .adminWiki, opens(channel, in: group) else { return false }
             let membership = rooms.membership(in: channel.room)
             return membership == nil || membership == .left
         }
@@ -53,7 +53,7 @@ public final class GroupsModel {
 
     func channelState(in group: Group) -> ChannelState {
         let missing = ownRole(in: group) != .guest && group.channels.contains {
-            $0.kind == .text && !verified.contains(Self.pair(group.room, $0))
+            $0.kind == .text && opens($0, in: group) && !verified.contains(Self.pair(group.room, $0))
         }
         if phase == .loading { return .loading }
         if stale.contains(group.room) || missing || group.listingIncomplete { return refreshing ? .loading : .failed }
@@ -88,13 +88,72 @@ public final class GroupsModel {
     public internal(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
     /// People whose role change didn't reach every channel, by group, with those channels.
     public internal(set) var unfinishedRoles: [String: [String: [String]]] = [:]
+    /// How far a change to a group's custom roles has got, by group.
+    public internal(set) var roleWork: [String: GroupRoleWork] = [:]
+    /// Set by the app: finish custom role changes after each load.
+    @ObservationIgnored public var settlesRoles = false
+    @ObservationIgnored var settlingRoles = false
+    @ObservationIgnored var settledRoles: [String: Int] = [:]
+    @ObservationIgnored var announcedRoles: Set<String> = []
+    @ObservationIgnored var triedRoleInvites: [String: Date] = [:]
+    /// Key changes and copies still to be sent after a role change, by group. Kept, so closing the app loses none.
+    @ObservationIgnored var owedRoleSteps: [String: [String]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(owedRoleSteps, forKey: homeKey + ".roleSteps") }
+        }
+    }
+    /// Set by the app: carry on with handing groups over after each load.
+    @ObservationIgnored public var movesGroups = false
+    @ObservationIgnored var movingGroups = false
+    /// How far this phone has got with a move, by the old group's room.
+    var handoverWork: [String: GroupHandoverWork] = [:]
+    /// People the new owner can't invite, by the old group's room.
+    @ObservationIgnored var leftBehind: [String: Set<String>] = [:]
+    /// Offers whose new owner this phone, the old owner's, has let into everything.
+    @ObservationIgnored var helpedHeirs: Set<UUID> = []
+    /// What a new owner had before this phone began letting them in, by group and offer, until it's done and the move was
+    /// still wanted afterwards. Written down first and kept, so it goes back even if another of the owner's phones called
+    /// the move off and gave everything back while a change from here was still on its way.
+    @ObservationIgnored var lending: [String: [UUID: GroupHandover.Lent]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(try? JSONEncoder().encode(lending), forKey: homeKey + ".lending") }
+        }
+    }
+    /// Handovers this phone asked the other admins' apps about.
+    @ObservationIgnored var askedForHandover: Set<UUID> = []
+    /// What this phone posted into each new room it's copying to, as digests, written down before it's sent. Only
+    /// that is ever cleared to copy again.
+    @ObservationIgnored var handoverCopies: [String: [String]] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(handoverCopies, forKey: homeKey + ".handoverCopies") }
+        }
+    }
+    /// For which offer and until when this device may move each group. By the old group's room.
+    @ObservationIgnored var turns: [String: HandoverTurn] = [:]
+    /// Comments as they stand in rooms from before a handover, by room and event.
+    @ObservationIgnored var earlierComments: [String: [String: GroupDocComment]] = [:]
+    /// Groups followed to their new rooms, by the new group's room. Kept, so closing the app loses nothing.
+    var follows: [String: GroupFollow] = [:] {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(try? JSONEncoder().encode(follows), forKey: homeKey + ".follows") }
+        }
+    }
+    /// How long other phones get to notice that changes should wait.
+    @ObservationIgnored var copyDelay = Duration.seconds(3)
+    @ObservationIgnored var handoverRetry: Task<Void, Never>?
+    /// A group now lives in new rooms: its old room, then its new one.
+    @ObservationIgnored public var groupMoved: ((String, String) -> Void)?
     public var notice: String?
     /// Whether the invitations waiting for an answer are on screen, so a chat can open them too.
     public var answeringInvites = false
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
     /// Busy making, inviting or removing; buttons wait.
-    public var isWorking = false
+    public var isWorking = false {
+        didSet { if isWorking { workCount += 1 } }
+    }
+    /// How many changes this phone has started, so slower work can tell that one happened meanwhile.
+    @ObservationIgnored private(set) var workCount = 0
 
     public var privateMessageRevision = UUID()
     public var eventDraft: (room: String, title: String)?
@@ -121,8 +180,9 @@ public final class GroupsModel {
     public func openForum(_ url: URL) -> String? {
         guard url.scheme == "totality", url.host == "forum", url.pathComponents.count == 3,
               let topic = UUID(uuidString: url.pathComponents[1]), let reply = UUID(uuidString: url.pathComponents[2]),
-              let room = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "room" })?.value,
-              let group = group(room), channels(of: group).contains(where: { $0.kind == .forum }) else { return nil }
+              let named = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "room" })?.value,
+              let group = group(named), channels(of: group).contains(where: { $0.kind == .forum }) else { return nil }
+        let room = group.room
         showingForum = room
         linkedTopic = topic
         linkedReply = reply
@@ -190,6 +250,9 @@ public final class GroupsModel {
     public var docUploadState: [String: GroupDocUploadState] = [:]
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
+    @ObservationIgnored var docLevelsTask: Task<Void, Never>?
+    /// Docs whose people all have the level they should, and who was in the group then.
+    @ObservationIgnored var levelledDocs: [String: Int] = [:]
     var toppingUpPoolRooms: Set<String> = []
     var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
     /// Changes under way here that hold people out of a database's editors' views, by that room.
@@ -236,6 +299,12 @@ public final class GroupsModel {
     @ObservationIgnored var askedForDocCopy = Set<String>()
     /// Docs whose copy for someone else didn't all go out.
     @ObservationIgnored var unfinishedDocCopies = Set<String>()
+    /// Editors' views an access change has already waited for once, because no copy of them could be sent.
+    @ObservationIgnored var waitedForEditorViewsCopy = Set<String>()
+    /// Requests from an invite link whose person this phone has made a Member.
+    @ObservationIgnored var linkMembersMade = Set<String>()
+    /// Who this phone gave more in a doc, from what to what, until it has read the doc's access again.
+    @ObservationIgnored var uncheckedRaises: [String: [String: (before: Int, given: Int)]] = [:]
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
@@ -301,6 +370,11 @@ public final class GroupsModel {
             let store = defaults ?? .standard
             awaitingForget = Set(store.stringArray(forKey: key + ".forget") ?? [])
             tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
+            owedRoleSteps = store.dictionary(forKey: key + ".roleSteps") as? [String: [String]] ?? [:]
+            handoverCopies = store.dictionary(forKey: key + ".handoverCopies") as? [String: [String]] ?? [:]
+            lending = store.data(forKey: key + ".lending")
+                .flatMap { try? JSONDecoder().decode([String: [UUID: GroupHandover.Lent]].self, from: $0) } ?? [:]
+            follows = store.data(forKey: key + ".follows").flatMap { try? JSONDecoder().decode([String: GroupFollow].self, from: $0) } ?? [:]
         }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
@@ -327,11 +401,15 @@ public final class GroupsModel {
         self.rooms = rooms
     }
 
-    public func group(_ room: String) -> Group? { groups.first { $0.room == room } }
+    /// A room from before a handover finds the group as it is now, so links and open pages carry on.
+    public func group(_ room: String) -> Group? {
+        let current = latestRoom(room)
+        return groups.first { $0.room == current }
+    }
 
     public func ownRole(in group: Group) -> GroupRole? { group.role(of: ownUsername) }
 
-    private static func pair(_ group: String, _ channel: GroupChannel) -> String {
+    static func pair(_ group: String, _ channel: GroupChannel) -> String {
         // A changed listing must never reuse verification for a different audience.
         group + (channel.kind == .adminWiki ? " admin " : " ") + channel.room
     }
@@ -435,6 +513,9 @@ public final class GroupsModel {
     public func load() async {
         _ = await refresh(checking: nil)
         scheduleOwnedDocPoolTopUps()
+        scheduleDocLevels()
+        if settlesRoles, !settlingRoles { Task { await settleRoles() } }
+        if movesGroups, !movingGroups { Task { await moveGroups() } }
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
@@ -484,19 +565,26 @@ public final class GroupsModel {
                 forgetCalendars(departed)
                 await updateReminders()
             }
-            for room in joinedGroups {
+            let followed = Set(follows.values.filter(\.isDone).map(\.old))
+            var missed: [String] = []
+            for room in joinedGroups where !followed.contains(room) {
                 if let history = try? await rooms.history(of: room), let group = readGroup(history, room: room) {
                     read.append(group)
                 } else {
-                    // A group that didn't load this time keeps what it showed, rather than vanish, and Home
-                    // says so either way.
-                    if let earlier = group(room) { read.append(earlier) }
-                    behind.insert(room)
-                    trouble = true
+                    missed.append(room)
                 }
             }
+            let handovers = await settleHandovers(read, missed: missed, own: own)
+            read = handovers.groups
+            for room in missed where !handovers.hidden.contains(room) && !read.contains(where: { $0.room == room }) {
+                // A group that didn't load this time keeps what it showed, rather than vanish, and Home
+                // says so either way.
+                if let earlier = groups.first(where: { $0.room == room }) { read.append(earlier) }
+                behind.insert(room)
+                trouble = true
+            }
             if inviteService != nil { await refreshApplicantStatusesIfNeeded() }
-            let waiting = try await rooms.invites()
+            let waiting = try await rooms.invites().filter { !handovers.hides($0) }
             var roles: [SharedRoomInvite: GroupRole] = [:]
             var linkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
             var confirmed: Set<SharedRoomInvite> = []
@@ -594,6 +682,8 @@ public final class GroupsModel {
             }
             var names = currentNames
             for group in read { names[group.room] = group.name }
+            // Leaving a group's old rooms isn't news.
+            for follow in follows.values where follow.isDone { names[follow.old] = nil }
             let dismissed = Set(dismissalKey.flatMap { defaults?.stringArray(forKey: $0) } ?? [])
             removals = []
             for room in departedRooms where changes[room] == nil { names[room] = nil }
@@ -635,6 +725,7 @@ public final class GroupsModel {
                       let role = ownRole(in: group) else { return true }
                 return group.channels.contains { channel in
                     if channel.kind == .adminWiki && !role.manages { return false }
+                    if !opens(channel, in: group) { return false }
                     // A link always joins as a member. Until an admin's phone gives them their role they look
                     // like a guest with no channels, which isn't a finished join.
                     if role == .guest, partial.link == nil {
@@ -727,11 +818,12 @@ public final class GroupsModel {
     /// another load overtook never stands in for it. Nil, with `notice` saying so, when it can't be read.
     func current(_ shown: Group) async -> Group? {
         await load()
-        guard let history = try? await rooms.history(of: shown.room), let group = readGroup(history, room: shown.room) else {
+        let room = latestRoom(shown.room)
+        guard let history = try? await rooms.history(of: room), let group = readGroup(history, room: room) else {
             notice = "\(shown.name) didn't load just now. Try again in a moment."
             return nil
         }
-        return group
+        return waitsForCopy(group) ? nil : group
     }
 
     /// Bindings already checked on this device, by group and channel. A binding never goes away.
@@ -960,8 +1052,16 @@ public final class GroupsModel {
 
     /// Adds a channel. Only the owner makes rooms, so nobody else ever becomes a channel's permanent creator.
     @discardableResult
-    public func addChannel(_ typed: String, to group: Group, guests: Set<String> = []) async -> Bool {
-        await addChannel(typed, kind: .text, to: group, guests: guests)
+    public func addChannel(_ typed: String, to group: Group, guests: Set<String> = [],
+                           roleAccess: [UUID: RoleChannelAccess] = [:], request: UUID? = nil) async -> Bool {
+        let added = await addChannel(typed, kind: .text, to: group, guests: guests, roleAccess: roleAccess, request: request)
+        // People with a custom role come in only once its access to this channel is posted.
+        if added, let now = self.group(group.room), now.roles.everExisted {
+            isWorking = true
+            defer { isWorking = false }
+            _ = await settle(now, title: "Adding #\(GroupNames.channel(typed) ?? typed)")
+        }
+        return added
     }
 
     // Keep only room IDs. A stale offline replay must never undo a known removal.
@@ -1071,6 +1171,7 @@ public final class GroupsModel {
             guard !closed else { return false }
             // A forget whose reply was lost leaves no local room behind to forget again.
             if rooms.membership(in: id) != nil { try await rooms.forget(id) }
+            forgetSteps(in: id, of: group.room)
             clearChannelCopies(id)
             awaitingForget.remove(key)
             unfinishedDeletions[id] = nil
@@ -1089,7 +1190,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         guard let group = await current(shown), !closed else { return false }
-        guard !stale.contains(group.room), !group.listingIncomplete, ownRole(in: group)?.manages == true,
+        guard !stale.contains(group.room), !group.listingIncomplete, canRenameChannels(in: group),
               channel.kind == .text, channels(of: group).contains(channel) else {
             notice = "Can’t edit this channel. Reopen its settings and try again."
             return false
@@ -1166,7 +1267,7 @@ public final class GroupsModel {
 
     /// Whether "/event" can open here: there's a calendar, or this person can set one up.
     public func canAddEvent(in group: Group) -> Bool {
-        guard let role = ownRole(in: group), role >= .member else { return false }
+        guard let role = ownRole(in: group), role >= .member, canPost(to: .calendar, in: group) else { return false }
         return group.channels.contains { $0.kind == .calendar } || (role == .owner && !group.listingIncomplete)
     }
 
@@ -1190,7 +1291,8 @@ public final class GroupsModel {
         }
     }
 
-    private func addChannel(_ typed: String, kind: ChannelKind, to shown: Group, guests: Set<String> = []) async -> Bool {
+    private func addChannel(_ typed: String, kind: ChannelKind, to shown: Group, guests: Set<String> = [],
+                            roleAccess: [UUID: RoleChannelAccess] = [:], request: UUID? = nil) async -> Bool {
         guard !isWorking, !closed else { return false }
         isWorking = true
         defer { isWorking = false }
@@ -1227,12 +1329,26 @@ public final class GroupsModel {
                 && guests.contains(person.username.lowercased())
         }
         let people = Dictionary(
-            current.filter { ($0.level >= minimum || selectedGuest($0)) && $0.username.lowercased() != own }
+            current.filter { ($0.level >= minimum || selectedGuest($0)) && $0.username.lowercased() != own && group.member($0).customRole == nil }
                 .map { ($0.username, selectedGuest($0) ? GroupRole.guest.rawValue : min($0.level, GroupRole.admin.rawValue)) },
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
-        guard let channel = await makeChannel(name, order: order, in: group.room, members: people, kind: kind) else { return false }
+        // A role's access to the new channel is posted before the channel is, so no admin's phone can add
+        // someone by the role's default in between.
+        let exceptions = group.roles.list.compactMap { role -> (GroupCustomRole, RoleChannelAccess)? in
+            roleAccess[role.id].flatMap { $0 == role.channels ? nil : (role, $0) }
+        }
+        if let full = exceptions.first(where: { $0.0.channelExceptions.count >= GroupCustomRole.exceptionLimit })?.0 {
+            notice = "\(full.name) already differs in \(GroupCustomRole.exceptionLimit) channels. Change some back to its default first."
+            return false
+        }
+        guard let channel = await makeChannel(name, order: order, in: group.room, members: people, kind: kind, request: request, beforeListing: { room in
+            for (role, access) in exceptions {
+                // Only this one setting, so a change another admin just made to the role stays.
+                try await self.rooms.post(GroupPost.roleException(role.id, room: room, access: access).encoded(), to: group.room)
+            }
+        }) else { return false }
         // Anyone removed from the group on another phone while this was being made is taken back out.
         var leftover: [String] = []
         if let now = try? await rooms.members(of: group.room) {
@@ -1246,15 +1362,17 @@ public final class GroupsModel {
         if !leftover.isEmpty {
             notice = "#\(name) is made, but check \(leftover.formatted(.list(type: .and))) in Members: they may have been removed from the group while it was being made."
         }
-        if kind == .text { pendingOpen = (group.room, channel) }
+        if kind == .text, request == nil { pendingOpen = (group.room, channel) }
         await load()
         return true
     }
 
-    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int], kind: ChannelKind = .text) async -> String? {
+    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int], kind: ChannelKind = .text, request: UUID? = nil,
+                             beforeListing: (String) async throws -> Void = { _ in }) async -> String? {
         do {
             let channel = try await rooms.create(.channel, inviting: members)
-            try await publishChannel(channel, name: name, order: order, in: group, kind: kind)
+            try await beforeListing(channel)
+            try await publishChannel(channel, name: name, order: order, in: group, kind: kind, request: request)
             return channel
         } catch {
             notice = Self.describe(error)
@@ -1262,9 +1380,11 @@ public final class GroupsModel {
         }
     }
 
-    private func publishChannel(_ channel: String, name: String, order: Int, in group: String, kind: ChannelKind) async throws {
+    private func publishChannel(_ channel: String, name: String, order: Int, in group: String, kind: ChannelKind, request: UUID?) async throws {
         try await rooms.post(GroupPost.binding(to: group, kind: kind).encoded(), to: channel)
-        try await rooms.post(GroupPost.channel(channel, name: name, order: order, channelKind: kind).encoded(), to: group)
+        var listing = GroupPost.channel(channel, name: name, order: order, channelKind: kind)
+        listing.requestID = request
+        try await rooms.post(listing.encoded(), to: group)
     }
 
     // MARK: People
@@ -1298,12 +1418,20 @@ public final class GroupsModel {
             notice = "@\(handle) is already in \(group.name)."
             return false
         }
+        guard canReadRoles(of: group), mayManage(handle, as: role, existing: existing, in: group) else { return false }
+        guard group.roles.removed[handle] == nil else {
+            notice = "@\(handle) is still being removed from \(group.name). Invite them again once that’s done."
+            return false
+        }
         guard !isWorking else { return false }
         isWorking = true
         defer { isWorking = false }
+        if let custom = existing?.customRole { return await settle(group, title: "Adding @\(handle) as \(custom.name)") }
         var failure: (any Error)?
         var added = existing == nil
         do {
+            // A custom role from an earlier time in the group doesn't come back with them.
+            if existing == nil { try await endEarlierRole(of: handle, in: group) }
             // Decision A3 (X13): pending invitations hold a seat for 7 days, then expire and free it.
             let inviteAt = Date()
             let expiredExisting = existing.map { $0.isInvited && isInviteExpired($0.username, in: group.room, now: inviteAt) } ?? false
@@ -1443,6 +1571,15 @@ public final class GroupsModel {
         return failure == nil
     }
 
+    /// Once a group has custom roles, only someone whose phone understands them can be an admin: an older app
+    /// would undo levels it doesn't know.
+    private func mayManage(_ handle: String, as role: GroupRole, existing: GroupMember?, in group: Group) -> Bool {
+        guard role.manages, existing?.role.manages != true, !group.roles.list.isEmpty, !group.roles.supports.contains(handle) else { return true }
+        notice = existing == nil ? "This group has its own roles, so invite @\(handle) as a Member first."
+            : "@\(handle) needs to open the latest Totality before becoming an admin here."
+        return false
+    }
+
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     func repostDetails(of cached: Group, includeAdmins: Bool) async throws {
         // Read fresh so a late joiner also sees a rename made on another phone.
@@ -1482,7 +1619,8 @@ public final class GroupsModel {
     /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.
     func send(_ post: ForumPost, in shown: Group) async throws {
         guard let group = group(shown.room), let role = ownRole(in: group), role >= .member,
-              let channel = channels(of: group).first(where: { $0.kind == .forum }) else { throw SharedRoomError.notAllowed }
+              let channel = channels(of: group).first(where: { $0.kind == .forum }), canPost(in: channel, of: group) else { throw SharedRoomError.notAllowed }
+        try checkNotCopying(group)
         var redact: [String] = []
         if post.kind == .remove, let id = post.id {
             let forum = try await forum(in: group)
@@ -1508,10 +1646,18 @@ public final class GroupsModel {
     /// didn't take is listed in `unfinishedRoles`, and the group's own role waits, so trying again finishes it.
     @discardableResult
     public func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
-        await syncEditorViews(after: await changeRole(role, for: shown, in: shownGroup), in: shownGroup)
+        await setRole(role, for: shown, in: shownGroup, keepingCustomRole: false)
     }
 
-    private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
+    func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {
+        let now = group(shownGroup.room) ?? shownGroup
+        // Ending a custom role goes through `settle`, where docs and the editors' views wait for the owner's phone.
+        let waits = !keepingCustomRole && !role.manages && ownRole(in: now) != .owner && now.roles.assigned[shown.username.lowercased()] != nil
+        let changed = await changeRole(role, for: shown, in: shownGroup, keepingCustomRole: keepingCustomRole)
+        return waits ? changed : await syncEditorViews(after: changed, in: shownGroup)
+    }
+
+    private func changeRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group, keepingCustomRole: Bool) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
         guard let group = await current(shownGroup) else { return false }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
@@ -1526,6 +1672,22 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         let handle = member.username.lowercased()
+        guard canReadRoles(of: group), mayManage(handle, as: role, existing: member, in: group) else { return false }
+        if !keepingCustomRole, !role.manages, member.role == .member, group.roles.assigned[handle] != nil {
+            // They keep the custom role until every room has let go of it. Ended first, a change that stopped half
+            // way would leave them a plain Member, with more than the role gave. Becoming an Admin ends it by itself.
+            do {
+                try await rooms.post((role == .guest ? GroupPost.memberLowered(handle) : .roleAssigned(nil, to: handle)).encoded(), to: group.room)
+            } catch {
+                notice = Self.describe(error)
+                return false
+            }
+            guard let updated = await self.group(group, showing: { role == .guest ? $0.lowering.contains(handle) : $0.assigned[handle] == nil }) else {
+                if notice == nil { notice = "Couldn’t confirm @\(member.username)’s role. Try again." }
+                return false
+            }
+            return await settle(updated, title: "Making @\(member.username) a \(role.name)")
+        }
         var missed = unchecked(in: group).map(\.name)
             + uncheckedInheritedOrPoolDocs(in: group, forLevel: max(role.rawValue, member.role.rawValue)).map { _ in "docs" }
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
@@ -1645,6 +1807,8 @@ public final class GroupsModel {
         }
         var rollbackBlocked = false
         if !missed.isEmpty, role > member.role {
+            // Put back at a Member's level below, so the rooms are compared with a custom role again.
+            settledRoles[group.room] = nil
             let wikis = await revokeAdminWikis(handle, in: group)
             let retained = wikis + (await revokePoolRooms(handle, in: group))
             missed += retained
@@ -1706,11 +1870,15 @@ public final class GroupsModel {
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
             if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
+        // The room keeps a level after someone's gone. A role that invites can't set one, so they'd come back
+        // with it.
+        if stillIn.isEmpty, group.roles.everExisted { try? await rooms.setLevel(0, for: handle, in: group.room) }
         await releaseEditorViews(in: group)
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
         unfinished[handle] = stillIn.isEmpty ? nil : stillIn
         unfinishedRemovals[group.room] = unfinished.isEmpty ? nil : unfinished
+        if stillIn.isEmpty { await removeFromEarlierRooms(handle, of: group) }
         if !stillIn.isEmpty {
             notice = "@\(handle) may still be in \(Self.places(stillIn, group: group)). Try again."
         }

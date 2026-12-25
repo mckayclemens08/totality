@@ -98,7 +98,7 @@ public final class WeatherModel {
 
     // MARK: What shows
 
-    static let noLocationLine = "Your location couldn't be found. Try again in a minute."
+    static let noLocationLine = "Couldn't find your location. Try again."
     private var cannotLocate = false
 
     /// Whether to show where the person is: they allowed it and didn't turn it off here.

@@ -31,5 +31,5 @@ test('rejects writes', async () => {
 });
 
 test('every site file is allowed', () => {
-  for (const p of ['/', '/styles.css', '/main.js', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2']) assert.ok(PATHS.has(p), p);
+  for (const p of ['/', '/styles.css', '/main.js', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/fonts/GeistSerif-Regular.ttf']) assert.ok(PATHS.has(p), p);
 });

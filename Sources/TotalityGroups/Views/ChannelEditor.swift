@@ -15,6 +15,7 @@ struct ChannelEditor: View {
     @State private var original = Set<String>()
     @State private var loaded = false
     @State private var failure: String?
+    @State private var roleAccess: [UUID: RoleChannelAccess] = [:]
 
     init(model: GroupsModel, group: Group, channel: GroupChannel? = nil) {
         self.model = model
@@ -23,10 +24,14 @@ struct ChannelEditor: View {
         _name = State(initialValue: channel?.name ?? "")
     }
 
-    private var canEdit: Bool { model.ownRole(in: group)?.manages == true }
+    private var canEdit: Bool { channel == nil ? model.canAddChannels(in: group) : model.canRenameChannels(in: group) }
+    private var manages: Bool { model.ownRole(in: group)?.manages == true }
+    private var roles: [GroupCustomRole] { (model.group(group.room) ?? group).roles.list }
 
     private var guests: [GroupMember] {
-        (model.group(group.room) ?? group).members.filter { $0.role == .guest && !$0.isInvited }
+        // Only the owner's phone makes the room, so only there can Guests be added while it's made.
+        guard manages, channel != nil || model.ownRole(in: group) == .owner else { return [] }
+        return (model.group(group.room) ?? group).members.filter { $0.role == .guest && !$0.isInvited }
     }
 
     static func deleteTitle(owner: Bool, retired: Bool) -> String {
@@ -56,6 +61,12 @@ struct ChannelEditor: View {
                         .disabled(model.groupMuted(group) || model.updatingMutes)
                         .itemCard()
                     }
+                    if let channel, channel.kind == .text, let earlier = model.earlierRoom(of: channel, in: group) {
+                        HeaderPill("Earlier messages", systemImage: "clock", expands: true) {
+                            dismiss()
+                            model.openChannel?(earlier, "Earlier in #\(channel.name)")
+                        }
+                    }
                     if canEdit && !retired {
                         SectionLabel("Channel name")
                         HStack(spacing: Space.s2) {
@@ -68,6 +79,17 @@ struct ChannelEditor: View {
                                 .onChange(of: name) { if loaded { failure = nil } }
                         }
                         .raisedField()
+                        if channel == nil, manages, !roles.isEmpty {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                SectionLabel("Roles")
+                                ForEach(roles) { role in
+                                    RoleMenuRow(title: role.name, image: "person.2", options: RoleChannelAccess.allCases, selection: Binding(
+                                        get: { roleAccess[role.id] ?? role.channels }, set: { roleAccess[role.id] = $0 }
+                                    ), isDifferent: (roleAccess[role.id] ?? role.channels) != role.channels, label: \.name)
+                                }
+                            }
+                            .itemCard()
+                        }
                         if !guests.isEmpty && (channel == nil || channel?.kind == .text) {
                             SectionLabel("Guests")
                             if !loaded && failure == nil { ProgressView() }
@@ -89,7 +111,7 @@ struct ChannelEditor: View {
                     } else if channel == nil {
                         HeaderPill("Create channel", isProminent: true, expands: true, action: save)
                             .disabled(model.isWorking)
-                    } else if let channel, canEdit, channel.kind == .text {
+                    } else if let channel, manages, channel.kind == .text {
                         let owner = model.ownRole(in: model.group(group.room) ?? group) == .owner
                         SwiftUI.Group {
                             if owner {
@@ -174,7 +196,9 @@ struct ChannelEditor: View {
                     saved = await model.renameChannel(channel, to: name, in: group)
                 }
             } else {
-                saved = await model.addChannel(name, to: group, guests: selected)
+                saved = model.ownRole(in: group) == .owner
+                    ? await model.addChannel(name, to: group, guests: selected, roleAccess: roleAccess)
+                    : await model.requestChannel(name, access: roleAccess, in: group)
             }
             saving = false
             if saved { dismiss() }

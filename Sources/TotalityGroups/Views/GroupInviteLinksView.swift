@@ -40,6 +40,10 @@ struct GroupInviteLinksView: View {
                     StateBanner(errorMessage, systemImage: "exclamationmark.circle")
                 }
 
+                if model.oldLinksEnded(in: group) {
+                    StateBanner("Links made on this phone before the new owner have stopped working", systemImage: "link")
+                }
+
                 if links.isEmpty {
                     EmptyCard("No active invite links", systemImage: "link")
                 } else {

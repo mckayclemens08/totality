@@ -33,6 +33,29 @@ public struct GroupPost: Codable, Equatable, Sendable {
         /// invite, so someone who joined later, and can't open what came before, still has the whole group.
         /// It fills in only what a device doesn't already know.
         case snapshot
+        /// A custom role, made or changed. Apps from before custom roles skip these and the ones below.
+        case role
+        case roleRemoved
+        /// One role's access to one channel, so a channel being added never sends back an older copy of the role.
+        case roleException
+        /// Which custom role someone has, or none.
+        case roleAssigned
+        /// Someone is on their way from a custom role to Guest. It ends when the server has them as one.
+        case memberLowered
+        /// An admin opened the roles page and asks which phones understand roles, and an answer.
+        case rolesAsked
+        case supports
+        /// Rooms an admin's phone found just as the roles say, and as of which change to them.
+        case rolesSettled
+        /// A channel for the owner's phone to make, and one it won't.
+        case channelRequest
+        case channelRequestDone
+        /// Someone with a custom role asks for a person to be invited, or removed one. An admin's phone does the
+        /// rest and posts the same when it's finished.
+        case memberInvited
+        case memberRemoved
+        /// An admin's phone is about to invite the person asked for, with the role they get.
+        case memberAdded
     }
 
     /// One channel in a snapshot.
@@ -93,6 +116,24 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var isPublic: Bool?
     public var summary: String?
     var renameID: UUID?
+    var role: GroupCustomRole?
+    var roleID: UUID?
+    var roles: GroupRoles?
+    /// In a snapshot: its sender couldn't read all of the group's roles, so leaving them out doesn't mean there are none.
+    var rolesUnknown: Bool?
+    var username: String?
+    var features: [String]?
+    var requestID: UUID?
+    /// A requested channel's access, by role ID.
+    var roleAccess: [String: RoleChannelAccess]?
+    /// How many times the role had been changed when its sender changed it.
+    var version: Int?
+    var channelAccess: RoleChannelAccess?
+    var joinAs: RoleJoin?
+    /// The person's last membership event in the group's room before they're invited.
+    var before: String?
+    var revision: Int?
+    var settled: [String]?
 
     public static let summaryLimit = 280
 
@@ -136,8 +177,37 @@ public struct GroupPost: Codable, Equatable, Sendable {
             entries: entries, adminTags: group.adminTags, docDefault: group.docDefault,
             docs: docs.isEmpty ? nil : docs,
             isPublic: group.isPublic ? true : nil,
-            summary: group.summary.isEmpty ? nil : group.summary
+            summary: group.summary.isEmpty ? nil : group.summary,
+            // Left out when this phone doesn't have all of it, so nobody takes a part for the whole, and in a
+            // group where nobody has opened the roles page.
+            roles: group.roles.isIncomplete || !(group.roles.everExisted || group.roles.ask != nil) ? nil : group.roles.forSnapshot(),
+            rolesUnknown: group.roles.isIncomplete ? true : nil
         )
+    }
+
+    /// `version` is the role's own count of changes this one was made from. A new role's is 0.
+    static func role(_ role: GroupCustomRole, version: Int = 0) -> GroupPost { GroupPost(kind: .role, role: role, version: version) }
+    static func roleException(_ id: UUID, room: String, access: RoleChannelAccess) -> GroupPost {
+        GroupPost(kind: .roleException, room: room, roleID: id, channelAccess: access)
+    }
+    static func roleRemoved(_ id: UUID) -> GroupPost { GroupPost(kind: .roleRemoved, roleID: id) }
+    static func roleAssigned(_ id: UUID?, to username: String) -> GroupPost {
+        GroupPost(kind: .roleAssigned, roleID: id, username: username.lowercased())
+    }
+    static func memberLowered(_ username: String) -> GroupPost { GroupPost(kind: .memberLowered, username: username.lowercased()) }
+    static func rolesAsked(_ id: UUID) -> GroupPost { GroupPost(kind: .rolesAsked, requestID: id) }
+    static func supports(_ features: [String]) -> GroupPost { GroupPost(kind: .supports, features: features) }
+    static func rolesSettled(_ rooms: [String], revision: Int) -> GroupPost {
+        GroupPost(kind: .rolesSettled, revision: revision, settled: rooms)
+    }
+    static func channelRequest(_ id: UUID, name: String, access: [String: RoleChannelAccess]) -> GroupPost {
+        GroupPost(kind: .channelRequest, name: name, requestID: id, roleAccess: access.isEmpty ? nil : access)
+    }
+    static func channelRequestDone(_ id: UUID) -> GroupPost { GroupPost(kind: .channelRequestDone, requestID: id) }
+    static func memberInvited(_ username: String) -> GroupPost { GroupPost(kind: .memberInvited, username: username.lowercased()) }
+    static func memberRemoved(_ username: String) -> GroupPost { GroupPost(kind: .memberRemoved, username: username.lowercased()) }
+    static func memberAdded(_ username: String, joinAs: RoleJoin, before: String?) -> GroupPost {
+        GroupPost(kind: .memberAdded, username: username.lowercased(), joinAs: joinAs, before: before)
     }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
@@ -193,6 +263,26 @@ public struct GroupPost: Codable, Equatable, Sendable {
                       })
                 else { return nil }
             }
+            if let roles = post.roles, !roles.isValid { return nil }
+        case .role:
+            guard post.role?.isValid == true else { return nil }
+        case .roleRemoved:
+            guard post.roleID != nil else { return nil }
+        case .roleException:
+            guard post.roleID != nil, post.channelAccess != nil, let room = post.room, GroupNames.isRoomID(room) else { return nil }
+        case .rolesAsked:
+            guard post.requestID != nil else { return nil }
+        case .rolesSettled:
+            guard (post.revision ?? -1) >= 0, let rooms = post.settled, rooms.count <= 1_000, rooms.allSatisfy(GroupNames.isRoomID) else { return nil }
+        case .roleAssigned, .memberInvited, .memberRemoved, .memberLowered, .memberAdded:
+            guard let username = post.username, !GroupsModel.handle(username).isEmpty, username.count <= 64,
+                  post.kind != .memberAdded || post.joinAs != nil else { return nil }
+        case .supports:
+            guard (post.features?.count ?? 0) <= 20 else { return nil }
+        case .channelRequest:
+            guard post.requestID != nil, let name = post.name, GroupNames.channel(name) == name else { return nil }
+        case .channelRequestDone:
+            guard post.requestID != nil else { return nil }
         }
         return post
     }

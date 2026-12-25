@@ -35,7 +35,7 @@ struct ForumView: View {
                     LoadingCard("Forum", status: "Opening topics")
                 }
             }
-            .offersAdd("New topic", isShown: (model.ownRole(in: group) ?? .guest) >= .member) { model.makingTopic = true }
+            .offersAdd("New topic", isShown: (model.ownRole(in: group) ?? .guest) >= .member && model.canPost(to: .forum, in: group)) { model.makingTopic = true }
             .task(id: model.forumRevision) {
                 do {
                     let result = try await model.forum(in: group)

@@ -172,8 +172,10 @@ extension GroupsModel {
     /// Opens a private doc link in a group this account already belongs to. Returns the group's room.
     /// Groups load first if they haven't yet, so a link tapped at launch still opens.
     public func openDocLink(_ url: URL) async -> String? {
-        guard let link = GroupDocLink(url) else { return nil }
+        guard var link = GroupDocLink(url) else { return nil }
         if group(link.group) == nil { await load() }
+        // A link from before the group was handed over opens the doc that follows.
+        link = GroupDocLink(group: latestRoom(link.group), doc: latestRoom(link.doc)) ?? link
         guard let group = group(link.group), ownRole(in: group) != nil,
               group.docs.contains(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else { return nil }
         linkedDoc = link
@@ -319,7 +321,7 @@ extension GroupsModel {
         }
     }
 
-    /// Open requests across the group for docs this account manages (joined at Admin or above), newest last.
+    /// Open requests across the group for docs whose access this account can change, newest last.
     public func reviewableRequests(in shown: Group) async -> [GroupDocAccessRequest] {
         guard let own = await rooms.ownUsername, ownRole(in: shown)?.manages == true,
               let history = try? await rooms.historyForAccessCheck(of: shown.room) else { return [] }
@@ -334,7 +336,7 @@ extension GroupsModel {
             if managed[request.room] == nil {
                 guard rooms.membership(in: request.room) == .joined,
                       let inDoc = try? await rooms.freshMembers(of: request.room),
-                      inDoc.contains(where: { !$0.isInvited && $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.manageLevel }) else {
+                      inDoc.contains(where: { !$0.isInvited && $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.owner.rawValue }) else {
                     managed[request.room] = .some(nil)
                     continue
                 }

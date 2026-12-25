@@ -84,9 +84,7 @@ struct DatabaseAutomationsSheet: View {
                 .buttonStyle(SoftPress())
                 if rule.trigger != .button {
                     Toggle(rule.name, isOn: Binding(get: { rule.enabled }, set: { automations.setEnabled(rule, $0) }))
-                        .toggleStyle(GlassToggleStyle())
-                        .labelsHidden()
-                        .fixedSize()
+                        .toggleStyle(GlassToggleStyle(showsLabel: false))
                 }
             }
             if rule.trigger == .schedule, rule.enabled, let schedule = rule.schedule {
@@ -288,21 +286,18 @@ struct DatabaseRuleEditor: View {
                     case .rowChange:
                         section("When · Row changes") {
                             propertyRow
-                            row("Changes to") { choice($rule.value, named: "Changes to") }
+                            choice($rule.value, named: "Changes to")
                         }
                         postSection("Then · Draft a post", placeholders: schema.properties.map { "{\($0.name)}" })
                     case .schedule:
                         section("When · Schedule") {
-                            row("Repeats") {
-                                Picker("Repeats", selection: Binding(get: { schedule.weekday ?? 0 }, set: { day in
-                                    var next = schedule
-                                    next.weekday = day == 0 ? nil : day
-                                    rule.schedule = next
-                                })) {
-                                    Text("Every day").tag(0)
-                                    ForEach(1...7, id: \.self) { Text(Calendar.current.standaloneWeekdaySymbols[$0 - 1]).tag($0) }
-                                }
-                                .labelsHidden()
+                            PickerRow("Repeats", selection: Binding(get: { schedule.weekday ?? 0 }, set: { day in
+                                var next = schedule
+                                next.weekday = day == 0 ? nil : day
+                                rule.schedule = next
+                            })) {
+                                Text("Every day").tag(0)
+                                ForEach(1...7, id: \.self) { Text(Calendar.current.standaloneWeekdaySymbols[$0 - 1]).tag($0) }
                             }
                             DateTimeField("Time", selection: time, displayedComponents: .hourAndMinute)
                         }
@@ -311,8 +306,8 @@ struct DatabaseRuleEditor: View {
                     case .button:
                         section("Changes rows") {
                             propertyRow
-                            row("From") { choice($rule.value, named: "From") }
-                            row("To") { choice(Binding(get: { rule.changeTo ?? "" }, set: { rule.changeTo = $0 }), named: "To") }
+                            choice($rule.value, named: "From")
+                            choice(Binding(get: { rule.changeTo ?? "" }, set: { rule.changeTo = $0 }), named: "To")
                         }
                     }
                     Text(rule.trigger == .button ? "The button is on this iPhone only. Its changes go to everyone in this database."
@@ -343,28 +338,15 @@ struct DatabaseRuleEditor: View {
     }
 
     private var propertyRow: some View {
-        row("Property") {
-            Picker("Property", selection: $rule.property) { ForEach(selects) { Text($0.name).tag($0.id) } }
-                .labelsHidden()
-        }
+        PickerRow("Property", selection: $rule.property) { ForEach(selects) { Text($0.name).tag($0.id) } }
     }
 
     private func choice(_ selection: Binding<String>, named name: String) -> some View {
-        Picker(name, selection: selection) {
+        PickerRow(name, selection: selection) {
             // A choice that was removed from the property shows as none picked, not as another one.
             if watched?.options.contains(selection.wrappedValue) != true { Text("Choose").tag(selection.wrappedValue) }
             ForEach(watched?.options ?? [], id: \.self) { Text($0).tag($0) }
         }
-        .labelsHidden()
-    }
-
-    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
-        HStack(spacing: Space.s3) {
-            Text(title)
-            Spacer(minLength: 0)
-            control()
-        }
-        .frame(minHeight: Metric.headerButton)
     }
 
     private func postSection(_ title: String, placeholders: [String]) -> some View {
@@ -373,14 +355,11 @@ struct DatabaseRuleEditor: View {
             if channels.isEmpty {
                 Text("This group has no text channels").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
             } else {
-                row("Channel") {
-                    Picker("Channel", selection: Binding(get: { rule.channelRoom }, set: { room in
-                        rule.channelRoom = room
-                        rule.channelName = channels.first { $0.room == room }?.name ?? ""
-                    })) {
-                        ForEach(channels, id: \.room) { Text("#\($0.name)").tag($0.room) }
-                    }
-                    .labelsHidden()
+                PickerRow("Channel", selection: Binding(get: { rule.channelRoom }, set: { room in
+                    rule.channelRoom = room
+                    rule.channelName = channels.first { $0.room == room }?.name ?? ""
+                })) {
+                    ForEach(channels, id: \.room) { Text("#\($0.name)").tag($0.room) }
                 }
             }
             TextField("", text: Binding(get: { rule.template }, set: { rule.template = String($0.prefix(DBAutomation.maxTemplate)) }),

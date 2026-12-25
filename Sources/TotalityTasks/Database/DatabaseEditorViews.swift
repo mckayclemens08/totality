@@ -14,10 +14,10 @@ extension DatabaseDocView {
         guard let store = editorStore, let docID = state.docID, state.isComplete else { return }
         if editorViews != .ready { editorViews = .waiting }
         // Everyone in the database has these already, and they say so from now on.
-        let older = (state.schema?.views ?? []).map { view in
+        var older = (state.schema?.views ?? []).map { view in
             var view = view
             view.wasForEveryone = true
-            return view
+            return (original: view, moved: view)
         }
         do {
             var room = try await store.load()
@@ -28,7 +28,7 @@ extension DatabaseDocView {
                     return
                 }
                 do {
-                    try await store.make([try Self.openingPost(older, docID: store.id).encoded()])
+                    try await store.make([try Self.openingPost(older.map(\.moved), docID: store.id).encoded()])
                 } catch {
                     editorViews = .missing(Self.describe(error))
                     return
@@ -36,8 +36,9 @@ extension DatabaseDocView {
                 room = try await store.load()
             }
             var views = Self.views(in: room)
+            older = Self.apart(older, from: views)
             // What the room holds is what counts, not what this phone sent: another phone may have started it too.
-            let missing = Self.unmoved(older, in: views)
+            let missing = Self.unmoved(older.map(\.moved), in: views)
             if !missing.isEmpty {
                 for view in missing { try await store.post(try DatabasePost(kind: .dbView, docID: store.id, view: view).encoded()) }
                 views = Self.views(in: try await store.load())
@@ -53,8 +54,13 @@ extension DatabaseDocView {
             return
         }
         // Only the ones read back from the editors' room exactly as they were.
-        for view in Self.safelyMoved(older, in: editorList) {
-            let gone = DatabasePost(kind: .dbRemoveView, docID: docID, viewID: view.id)
+        let kept = Self.safelyMoved(older.map(\.moved), in: editorList)
+        for (original, moved) in older where kept.contains(moved) {
+            // An older version of the app may have changed it meanwhile. That one is moved next time.
+            guard var now = state.schema?.views.first(where: { $0.id == original.id }) else { continue }
+            now.wasForEveryone = true
+            guard now == original else { continue }
+            let gone = DatabasePost(kind: .dbRemoveView, docID: docID, viewID: original.id)
             guard let body = try? gone.encoded(), (try? await post(body)) != nil else { return }
             state.apply(gone)
         }
@@ -67,6 +73,21 @@ extension DatabaseDocView {
 
     static func views(in room: GroupDocReplay?) -> [DBView] {
         room.flatMap { DatabaseState.build(history: $0.sanitizedHistory).schema?.views } ?? []
+    }
+
+    /// What each older view moves as. One the editors' room already has differently was changed in both places, so it
+    /// moves as a second view and neither change is lost. Every phone gives that one the same ID.
+    static func apart(_ older: [(original: DBView, moved: DBView)], from views: [DBView]) -> [(original: DBView, moved: DBView)] {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return older.map { pair in
+            guard let there = views.first(where: { $0.id == pair.original.id }), there != pair.original,
+                  let content = try? encoder.encode(pair.original) else { return pair }
+            var copy = pair.original
+            copy.id = UUID(derivedFrom: "totality/moved-view/v1/\(pair.original.id.uuidString.lowercased())/\(String(decoding: content, as: UTF8.self))")
+            copy.name = pair.original.name.prefix(DBLimits.name - 2) + " 2"
+            return (pair.original, copy)
+        }
     }
 
     /// Older views the editors' room doesn't have, as many as fit.

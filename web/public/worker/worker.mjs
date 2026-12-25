@@ -2,7 +2,7 @@
 // It runs only on the routes in wrangler.toml. Every other path on the apex (Matrix, mail, search,
 // blobs, profiles, /privacy) stays on the server tunnel and never reaches this Worker.
 export const ORIGIN = 'https://totality-public.pages.dev';
-export const PATHS = new Set(['/', '/styles.css', '/main.js', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/fonts/OFL.txt']);
+export const PATHS = new Set(['/', '/styles.css', '/main.js', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/fonts/GeistSerif-Regular.ttf', '/fonts/OFL.txt']);
 
 export default {
   async fetch(request) {

@@ -84,13 +84,24 @@ import TotalityCore
         #expect(next.daysAway == 4)
         #expect(next.turning == 27)
         #expect(Birthdays.headline(next, in: utc) == "Priya Patel's birthday is Sunday")
-        #expect(Birthdays.detail(next, in: utc) == "22 November · turning 27")
+        for (locale, words) in [("en_US", "November 22"), ("en_GB", "22 November")] {
+            var calendar = utc
+            calendar.locale = Locale(identifier: locale)
+            #expect(Birthdays.detail(next, in: calendar) == "\(words) · turning 27")
+        }
     }
 
     @Test func leapDayFallsOnThe28th() throws {
         let card = ContactCard(givenName: "Leap", birthday: .init(month: 2, day: 29))
         let date = try #require(Birthdays.next(card.birthday!, from: friday, in: utc))
         #expect(utc.dateComponents([.year, .month, .day], from: date) == DateComponents(year: 2027, month: 2, day: 28))
+    }
+
+    @Test func aBirthdayWithoutAYearCanBeTheLeapDay() throws {
+        let known = try #require(utc.date(from: DateComponents(year: 1999, month: 2, day: 28)))
+        let date = Birthdays.withoutYear(known, calendar: utc)
+        #expect(utc.dateComponents([.year, .month, .day], from: date) == DateComponents(year: 2000, month: 2, day: 28))
+        #expect(utc.range(of: .day, in: .month, for: date)?.count == 29)
     }
 
     @Test func calendarGetsAllDayItemsWithTitlesOnly() {

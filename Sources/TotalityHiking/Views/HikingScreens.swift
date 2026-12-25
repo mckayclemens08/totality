@@ -333,7 +333,7 @@ struct HikeDetailView: View {
                             model.share(current, image: ShareCard.jpeg(current, units: units, trim: model.shareTrim))
                             onClose()
                         } label: {
-                            Label("Share to Social", systemImage: "square.and.arrow.up")
+                            Label(ShareWords.social, systemImage: "person.2")
                                 .font(Typeface.headline)
                                 .foregroundStyle(theme.accentOn.color)
                                 .frame(maxWidth: .infinity)

@@ -156,7 +156,7 @@ struct ForumTopicView: View {
                         .font(Typeface.callout)
                 }
                 Text(MentionText.attributed(reply.body).linkingAddresses(webOnly: true)).font(Typeface.body)
-                if topic.lockedBy == nil {
+                if topic.lockedBy == nil, model.canPost(to: .forum, in: group) {
                     Button("Reply") { draft.parent = reply; writing = true }
                         .disabled(sending)
                         .buttonStyle(TextPress()).font(Typeface.caption)
@@ -173,6 +173,12 @@ struct ForumTopicView: View {
                 Text(MentionText.attributed(draft.text)).font(Typeface.body).textSelection(.enabled).lineLimit(5).itemCard()
             }
             Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
+        } else if !model.canPost(to: .forum, in: group) {
+            if model.isSettled(.forum, in: group) {
+                Label("You can read this forum but not post", systemImage: "eye").font(Typeface.callout).itemCard()
+            } else {
+                Label("Changing to read only", systemImage: "clock").font(Typeface.callout).itemCard()
+            }
         } else {
             if let parent = draft.parent {
                 HStack(spacing: Space.s2) {

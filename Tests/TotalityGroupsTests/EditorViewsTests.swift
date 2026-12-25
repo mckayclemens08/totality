@@ -50,7 +50,7 @@ private let databaseID = UUID(uuidString: "6B1F0C52-7A0E-4C39-9E0B-2F6C1B7D9A11"
 private let viewsID = GroupDocKind.editorViewsID(for: databaseID, in: "!d:totality")
 private struct NoGroup: Error {}
 
-@MainActor private func live(_ phone: GroupsModel, _ room: String) throws -> Group {
+@MainActor private func live(_ phone: GroupsModel, _ room: String) throws -> TotalityGroups.Group {
     guard let group = phone.group(room) else { throw NoGroup() }
     return group
 }
@@ -98,7 +98,7 @@ private struct Garden {
         return phone
     }
 
-    func group(_ phone: GroupsModel) throws -> Group { try live(phone, room) }
+    func group(_ phone: GroupsModel) throws -> TotalityGroups.Group { try live(phone, room) }
 
     func database(_ phone: GroupsModel) throws -> GroupDoc {
         try #require(try group(phone).docs.first { $0.docKind == .database })
@@ -456,6 +456,25 @@ private struct Garden {
         #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
     }
 
+    @Test func accessWaitsUntilWhatSomeoneSavedIsKept() async throws {
+        let garden = try await Garden(people: ["ana": .member, "priya": .member])
+        let views = try await garden.makeViews()
+        let priya = try await garden.use("priya")
+        try await garden.store(priya).post(try garden.post("Needs watering", by: priya))
+        try await garden.use("mckay")
+        // The copy that keeps Priya's view can't be sent.
+        garden.rooms.failDocPost = { $0.contains("snapshot") }
+        #expect(try await !garden.set(.view, for: "priya"))
+        let database = try garden.database(garden.owner).room
+        #expect(garden.rooms.rooms[database]?.levels["priya"] == 50)
+        garden.rooms.failDocPost = nil
+        #expect(try await garden.set(.view, for: "priya"))
+        #expect(garden.rooms.rooms[database]?.levels["priya"] == 0)
+        #expect(garden.inside(views) == ["mckay", "ana"])
+        let ana = try await garden.use("ana")
+        #expect(names(try await garden.store(ana).load()) == ["All plants", "Needs watering"])
+    }
+
     @Test func someoneWhoStopsEditingIsOutBeforeTheirAccessChanges() async throws {
         let garden = try await Garden()
         let views = try await garden.makeViews()
@@ -520,6 +539,24 @@ private struct Garden {
         // The group's own default counts for a database that follows it.
         #expect(await owner.setDocDefault(.view, in: try garden.group(owner)))
         #expect(garden.inside(views) == ["mckay"])
+    }
+
+    @Test func anAdminsRoleChangeLeavesTheViewsToTheOwnersPhone() async throws {
+        let garden = try await Garden(restricted: false, people: ["ana": .admin, "priya": .member])
+        let views = try await garden.makeViews()
+        let owner = garden.owner
+        await owner.askAboutRoles(in: try garden.group(owner))
+        for name in ["ana", "priya", "mckay"] { await (try await garden.use(name)).settleRoles() }
+        let reader = GroupCustomRole(name: "Reader", docs: .view)
+        #expect(await owner.saveRole(reader, in: try garden.group(owner)))
+        let ana = try await garden.use("ana")
+        func priya(on phone: GroupsModel) throws -> GroupMember {
+            try #require(try garden.group(phone).members.first { $0.username == "priya" })
+        }
+        _ = await ana.give(.custom(reader.id), to: try priya(on: ana), in: try garden.group(ana))
+        #expect(garden.inside(views) == ["mckay", "ana", "priya"])
+        await (try await garden.use("mckay")).settleRoles()
+        #expect(garden.inside(views) == ["mckay", "ana"])
     }
 
     @Test("Two-user live: editors' views reach an editor and never a viewer",

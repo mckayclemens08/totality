@@ -8,14 +8,14 @@ extension ReaderModule {
     static func mailAttachment(for file: DriveListedFile) -> ReaderAttachment? {
         guard file.entry.canDownload != false, let kind = GoogleDrive.readerMime(for: file.entry) else { return nil }
         let id = DriveModel.readerID(account: file.account, fileID: file.entry.id)
-        // Google's own formats have no file, so they go as the PDF Google makes of them.
+        // Google's own formats have no file, so they go as the PDF Google makes of them, whose size isn't known yet.
         let isPDF = kind.export != nil
         let name = file.entry.name
         return ReaderAttachment(
             ref: ContentRef(module: .reader, kind: .file, id: id, keyRef: .crk(objectID: id), preview: .init(title: DriveModel.title(of: name))),
             filename: isPDF && !name.lowercased().hasSuffix(".pdf") ? "\(name).pdf" : name,
             mimeType: isPDF ? "application/pdf" : file.entry.mime,
-            detail: "\(file.entry.typeName) · Google Drive", byteCount: file.entry.size ?? 0,
+            detail: "\(file.entry.typeName) · Google Drive", byteCount: isPDF ? 0 : file.entry.size ?? 0,
             revision: file.entry.modifiedAt.map { String($0.timeIntervalSince1970) }
         )
     }
@@ -127,7 +127,7 @@ extension GoogleDrive {
             guard file.entry.isGoogleDoc || file.folderID == Self.anywhere else {
                 return try await self.file(file.entry.id, in: file.folderID, account: file.account, limit: limit).file
             }
-            if let size = file.entry.size, size > ReaderFile.wholeLimit { throw ReaderAttachmentError.tooLarge }
+            if !file.entry.isGoogleFormat, let size = file.entry.size, size > ReaderFile.wholeLimit { throw ReaderAttachmentError.tooLarge }
             let (api, token) = try await reader(file.account)
             let data = try await api.download(file.entry, exportingAs: file.entry.isGoogleFormat ? "application/pdf" : nil, accessToken: token)
             guard data.count <= ReaderFile.wholeLimit else { throw ReaderAttachmentError.tooLarge }

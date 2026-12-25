@@ -159,8 +159,7 @@ private struct AlarmRow: View {
             Toggle(isOn: Binding(get: { alarm.isOn }, set: { on in Task { await model.setOn(alarm.id, on) } })) {
                 Text(alarm.label.isEmpty ? "Alarm" : alarm.label)
             }
-            .labelsHidden()
-            .tint(theme.accent.color)
+            .toggleStyle(GlassToggleStyle(showsLabel: false))
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
