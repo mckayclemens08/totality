@@ -3079,7 +3079,7 @@ struct RootView: View {
     private var mentionSuggestions: MentionSuggestions? {
         guard contentSession != nil, let registry else { return nil }
         let people = registry.people
-        let providers = [ModuleID.reader, .tasks].flatMap { registry.providers(for: $0) }
+        let providers = [ModuleID.reader, .tasks].compactMap { registry.provider(of: $0) }
         return MentionSuggestions(
             people: { typed in
                 // On this phone only: what's typed after @ may be a private doc's title, so it never goes to a
@@ -3131,12 +3131,9 @@ struct RootView: View {
         case .person(let handle):
             linkedProfile = LinkedProfile(username: handle)
         case .item(let module, let kind, let id, let title):
-            let providers = registry?.providers(for: module) ?? []
+            let provider = registry?.provider(of: module)
             Task {
-                var yours = false
-                for provider in providers where !yours {
-                    yours = (try? await provider.attachable())?.contains { $0.id == id } ?? false
-                }
+                let yours = (try? await provider?.attachable())?.contains { $0.id == id } ?? false
                 if yours {
                     show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
                 } else {

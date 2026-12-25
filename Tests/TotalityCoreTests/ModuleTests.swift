@@ -59,6 +59,17 @@ struct ModuleTests {
         #expect(registry.receiver(for: .reader) == nil)
     }
 
+    @Test("One module's own content comes from that module alone, so @ never offers a contact as a doc")
+    func ownProvider() throws {
+        let registry = try ModuleRegistry(handlers: [
+            Receiver(module: .contacts), Receiver(module: .reader), Receiver(module: .tasks), Handler(module: .web, kinds: []),
+        ])
+        #expect([ModuleID.reader, .tasks].compactMap { registry.provider(of: $0)?.module } == [.reader, .tasks])
+        #expect(registry.provider(of: .web) == nil)
+        #expect(registry.provider(of: .photos) == nil)
+        #expect(registry.providers(for: .reader).map(\.module) == [.contacts, .tasks])
+    }
+
     @Test("Only modules that refresh ahead are asked to")
     func refreshers() async throws {
         let count = Count()
