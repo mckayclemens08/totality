@@ -293,7 +293,9 @@ extension GroupsModel {
               group.handover?.isCopying(at: .now) != true,
               let own = await rooms.ownUsername, group.role(of: own) == .owner else { return nil }
         guard let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return [:] }
-        let state = try await readDoc(live, in: group)
+        let state: GroupDocRoomState
+        // Someone holds more in it than its list says. That may be this phone's doing: see `uncheckedRaises`.
+        do { state = try await readDoc(live, in: group) } catch SharedRoomError.failed(GroupDocReplay.voidMessage) { return nil }
         guard !live.restricted || state.grants != nil else { return nil }
         // Someone on their way out is raised nowhere.
         let roster = try await rooms.freshMembers(of: group.room).map(group.member).filter {
