@@ -975,8 +975,8 @@ extension AppAIToolBridge {
             return items + lists.map { selection($0.id.uuidString, .tasks, $0.name, detail: "List", body: "", metadata: ["isList": "1"]) }
         case .reader where tools.contains("share_doc"):
             guard reader.phase == .ready else { throw AISourceBridgeError.unreadable }
-            return reader.items.filter { $0.kind == .note && $0.journal == nil }
-                .map { selection($0.id.uuidString, .reader, $0.displayTitle, body: "", date: $0.updatedAt) }
+            return reader.items.filter { ($0.kind == .note || $0.kind == .file) && $0.journal == nil }
+                .map { selection($0.id.uuidString, .reader, $0.displayTitle, body: "", date: $0.updatedAt, metadata: $0.kind == .file ? ["file": "1"] : [:]) }
         case .photos where tools.contains("send_photos"):
             let model = photos()
             guard model.phase == .ready else { throw AISourceBridgeError.unreadable }

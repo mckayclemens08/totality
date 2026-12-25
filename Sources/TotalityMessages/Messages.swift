@@ -521,6 +521,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     /// A room another part of the app runs, such as a group's channel, by its fixed marker: its name,
     /// people and settings aren't changed from the chat screen.
     var isManaged: Bool { get }
+    /// A group's channel this person's role can read but not post in. The server refuses their posts too.
+    var isReadOnly: Bool { get }
     func openThread(root: String) async throws -> any ChatChannel
     func loadThreads() async throws -> ChannelThreadPage
     func observePins(_ refresh: @escaping @Sendable () -> Void)
@@ -563,6 +565,7 @@ public extension ChatChannel {
     }
     func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
+    var isReadOnly: Bool { false }
     func openThread(root: String) async throws -> any ChatChannel { throw MessagesError.failed("Couldn’t open thread.") }
     func loadThreads() async throws -> ChannelThreadPage { throw MessagesError.failed("Couldn’t load threads.") }
     func observePins(_ refresh: @escaping @Sendable () -> Void) {}

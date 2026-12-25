@@ -1290,6 +1290,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 channelInvited: info.map { Int($0.invitedMembersCount) } ?? 0
             )
             chat.isManaged = isGroupChannel
+            chat.isReadOnly = isGroupChannel && info?.powerLevels?.canOwnUserSendMessage(message: .roomMessage) == false
             return chat
         } catch {
             throw Self.translate(error)
@@ -1414,6 +1415,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     let channelMembers: Int
     let channelInvited: Int
     var isManaged = false
+    var isReadOnly = false
 
     init(
         composerStore: ComposerStore?, edits: MatrixEditStore, cleanup: @escaping @Sendable () -> Void,
@@ -1904,6 +1906,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             channelMembers: channelMembers, channelInvited: channelInvited
         )
         chat.isManaged = true
+        chat.isReadOnly = isReadOnly
         return chat
     }
 
@@ -2105,7 +2108,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     func upload(_ attachment: ComposerUpload, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
-        guard room.membership() == .joined, channelAccess?.canPost != false else {
+        guard room.membership() == .joined, channelAccess?.canPost != false, !isReadOnly else {
             throw MessagesError.failed("You can no longer send to this chat.")
         }
         let token = UUID().uuidString

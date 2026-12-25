@@ -76,7 +76,7 @@ struct GroupCalendarView: View {
                 HeaderButton("Next month", systemImage: "chevron.right") { move(1) }
                 Spacer()
                 if !items.isEmpty {
-                    HeaderButton("New event", systemImage: "plus") { making = true }
+                    if model.canPost(to: .calendar, in: group) { HeaderButton("New event", systemImage: "plus") { making = true } }
                 }
             }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -103,7 +103,7 @@ struct GroupCalendarView: View {
             }
             if items.isEmpty {
                 EmptyCard("No events", systemImage: "calendar") {
-                    HeaderPill("New event", isProminent: true) { making = true }
+                    if model.canPost(to: .calendar, in: group) { HeaderPill("New event", isProminent: true) { making = true } }
                 }
             }
             ForEach(items) { item in
@@ -195,7 +195,7 @@ struct GroupEventDetail: View {
                     }
                     .font(Typeface.body)
                     .itemCard()
-                    .disabled(sending)
+                    .disabled(sending || !model.canPost(to: .calendar, in: group))
                 }
                 .topScrollFade()
                 .sheet(isPresented: $editing) { GroupEventEditor(model: model, group: group, item: item) }

@@ -186,11 +186,11 @@ struct GroupCalendar: Sendable {
     }
 
     /// The catch-up copy carries everyone's latest answer, own or reported.
-    func snapshots() throws -> [String] {
+    func snapshots(following links: HandoverLinks? = nil) throws -> [String] {
         try ContentSnapshot.parts(items.values.map { item in
             var copy = item
             copy.answers = item.reported.merging(item.answers) { _, own in own }
             return copy
-        })
+        }, following: links)
     }
 }

@@ -690,6 +690,15 @@ public actor ReaderVault {
         }
     }
 
+    /// A file already here, byte for byte, so one sent back and forth isn't kept twice.
+    func sameFile(as data: Data, named filename: String) throws -> ReaderItem? {
+        guard !data.isEmpty else { return nil }
+        let mime = ReadableText.mime(forFilename: filename)
+        return try list().items.first {
+            $0.kind == .file && $0.byteCount == data.count && $0.mime == mime && (try? file(of: $0.id).whole()) == data
+        }
+    }
+
     public func importFile(_ data: Data, filename: String, folder: UUID? = nil) throws -> ReaderItem {
         guard data.count <= Self.maxFileBytes else { throw ReaderError.tooLarge }
         // A .bib or CSL JSON file becomes a reference library, stored as CSL JSON whatever it came as.

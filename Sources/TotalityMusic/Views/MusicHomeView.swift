@@ -1302,7 +1302,7 @@ private struct PlaylistDetailSheet: View {
                 } else {
                     GlassGroup {
                         ForEach(tracks) { track in
-                            MusicSheetRow(title: track.title, detail: "\(track.subtitle) · \(track.source.displayName)") {
+                            MusicSheetRow(title: track.title, detail: track.subtitleAndSource) {
                                 Task { await model.play(track, in: tracks) }
                             }
                         }

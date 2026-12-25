@@ -409,6 +409,13 @@ struct ChatView: View {
                 EmptyView()
             } else if let access = model.channelAccess, !access.canPost {
                 ChannelFollowerBar(owner: model.channelOwner) { messageOwner() }
+            } else if model.isReadOnly {
+                Label(ChannelLabels.readOnly, systemImage: "eye")
+                    .font(Typeface.callout)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .frame(maxWidth: .infinity)
+                    .padding(Space.s4)
+                    .background(Backdrop())
             } else if model.editingEvent != nil {
                 editComposer
             } else {

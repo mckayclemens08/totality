@@ -7,7 +7,7 @@ extension GroupsModel {
     /// Whether the group can run agent jobs here: it needs a Calendar tab this account is in.
     public func agentsAvailable(in group: Group) -> Bool {
         guard let role = ownRole(in: group), role >= .member else { return false }
-        return channels(of: group).contains { $0.kind == .calendar }
+        return channels(of: group).contains { $0.kind == .calendar && canPost(in: $0, of: group) }
     }
 
     /// Show the Agents tab: someone turned on Ask here, or a request is waiting for this person.

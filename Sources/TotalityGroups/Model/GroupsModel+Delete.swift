@@ -97,7 +97,7 @@ extension GroupsModel {
     }
 
     /// Removes everyone but `me` from a room, invites included, and checks the room afterwards.
-    private func empty(_ room: String, except me: String) async -> Bool {
+    func empty(_ room: String, except me: String) async -> Bool {
         guard let people = try? await rooms.freshMembers(of: room) else { return false }
         var done = true
         for person in people where person.username.lowercased() != me {

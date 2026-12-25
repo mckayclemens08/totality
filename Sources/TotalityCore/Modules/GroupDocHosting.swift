@@ -136,13 +136,83 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
     public let author: String
     public let date: Date
     public let text: String
+    /// Who copied it here when the group was handed over. Set only once this device has found the comment it was copied
+    /// from; until then `author` is the copier and `date` is when they posted it, as the room says.
+    public var copiedBy: String?
+    /// The comment the copier says it's a copy of.
+    public var origin: Origin?
 
-    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String) {
+    public struct Origin: Codable, Equatable, Sendable {
+        public let room: String
+        public let event: String
+        public let author: String
+        public let date: Date
+
+        public init(room: String, event: String, author: String, date: Date) {
+            self.room = room
+            self.event = event
+            self.author = author
+            self.date = date
+        }
+    }
+
+    /// This comment as `real`'s writer's, if it says just what that one does. Otherwise unchanged.
+    public func vouched(by real: GroupDocComment) -> GroupDocComment {
+        guard let origin, real.id == origin.event, real.author.lowercased() == origin.author.lowercased(),
+              abs(real.date.timeIntervalSince(origin.date)) < 1, real.text == text, real.targetID == targetID else { return self }
+        // Copied by themselves: theirs either way.
+        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin)
+    }
+
+    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil) {
         self.id = id
         self.targetID = targetID
         self.author = author
         self.date = date
         self.text = text
+        self.copiedBy = copiedBy
+        self.origin = origin
+    }
+}
+
+/// A comment a group's new owner carries over from the doc's old room. Its own kind, so an app from before
+/// handovers leaves it out instead of showing it as something the new owner said. It counts only from the owner.
+public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
+    public var v = 1
+    public var kind = "copiedComment"
+    public var targetID: UUID?
+    public var author: String
+    public var date: Date
+    public var text: String
+    /// The comment's own room and event, for others to check it against.
+    public var room: String?
+    public var event: String?
+
+    /// `room` is the one it's copied from now. One copied before still names where it was written.
+    public init(_ comment: GroupDocComment, in room: String) {
+        let origin = comment.copiedBy == nil ? nil : comment.origin
+        targetID = comment.targetID
+        author = comment.author
+        date = comment.date
+        text = comment.text
+        self.room = origin?.room ?? room
+        event = origin?.event ?? comment.id
+    }
+
+    public func encoded() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+
+    public static func decode(_ body: String) -> GroupDocCopiedComment? {
+        guard body.utf8.count <= 32_768,
+              let post = try? JSONDecoder().decode(GroupDocCopiedComment.self, from: Data(body.utf8)),
+              post.v == 1, post.kind == "copiedComment", !post.author.isEmpty, post.author.count <= 255,
+              !post.author.contains(where: \.isNewline), post.date.timeIntervalSince1970.isFinite,
+              !post.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              post.text.count <= GroupDocCommentPost.maxLength else { return nil }
+        return post
     }
 }
 
@@ -199,6 +269,13 @@ public protocol GroupDocHosting: Sendable {
     /// Produces encrypted payload strings for a full snapshot of the doc or list for late joiners.
     func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String]
 
+    /// The same for the doc's new room when its group is handed over. Comments aren't in it: they go separately,
+    /// marked as copies.
+    func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String]
+
+    /// Every comment on the doc this phone can read, for the new room.
+    func handoverComments(room: String, replay: GroupDocReplay) -> [GroupDocComment]
+
     /// Produces initial encrypted payload strings when creating a blank doc/list or importing a `ContentRef`.
     func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String])
 
@@ -232,6 +309,12 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    func handoverPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
+        try snapshotPayloads(room: room, replay: replay)
+    }
+
+    func handoverComments(room: String, replay: GroupDocReplay) -> [GroupDocComment] { replay.comments }
+
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
         try await initialPayloads(title: attachment.filename, from: nil)
     }
@@ -285,9 +368,16 @@ public struct GroupDocReplay: Equatable, Sendable {
     /// changes others see.
     public let hasUncoveredGap: Bool
     public let refused: Int
-    public let comments: [GroupDocComment]
+    public private(set) var comments: [GroupDocComment]
     public let acceptedEventIDs: Set<String>
     public let sanitizedHistory: SharedRoomHistory
+
+    /// The same with comments a module has checked against the ones they were copied from.
+    public func showing(_ comments: [GroupDocComment]) -> Self {
+        var replay = self
+        replay.comments = comments
+        return replay
+    }
 
     private struct Envelope: Decodable {
         struct ListHeader: Decodable { var id: UUID }
@@ -514,6 +604,19 @@ public struct GroupDocReplay: Equatable, Sendable {
                     if let payloadID = envelope.docID, payloadID != existing { refused += 1; continue }
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
+
+                case "copiedComment":
+                    guard senderLevel >= 100, !hasUncoveredGap, let copy = GroupDocCopiedComment.decode(body) else {
+                        refused += 1
+                        continue
+                    }
+                    comments.append(GroupDocComment(
+                        id: eventID, targetID: copy.targetID, author: sender, date: date, text: copy.text,
+                        origin: copy.room.flatMap { room in
+                            copy.event.map { GroupDocComment.Origin(room: room, event: $0, author: copy.author, date: copy.date) }
+                        }
+                    ))
+                    accepted.insert(eventID)
 
                 case "askForCopy":
                     guard senderLevel >= 50 else { refused += 1; continue }

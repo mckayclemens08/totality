@@ -148,7 +148,12 @@ public struct ReaderHomeView: View {
             model.listen.warmUp()
             await model.load()
         }
+        .onDisappear { model.goBack = nil }
         .onChange(of: path) {
+            if path.isEmpty, let back = model.goBack {
+                model.goBack = nil
+                back()
+            }
             guard let id = path.last?.opens else { return }
             Task { await model.markOpened(id) }
         }
@@ -311,7 +316,7 @@ struct ReaderCover: View {
             if let thumbnail, loadedID == item?.id {
                 Image(decorative: thumbnail, scale: 1)
                     .resizable()
-                    .scaledToFit()
+                    .aspectRatio(contentMode: fills(thumbnail) ? .fill : .fit)
             } else {
                 Image(systemName: systemImage)
                     .font(Typeface.headline)
@@ -332,6 +337,14 @@ struct ReaderCover: View {
             thumbnail = image
             loadedID = item.id
         }
+    }
+
+    /// A page nearly the cover's own shape fills it, so no strip of colour shows along two edges. A real cover
+    /// of another shape is shown whole.
+    private func fills(_ image: CGImage) -> Bool {
+        guard image.width > 0, image.height > 0, width > 0, height > 0 else { return false }
+        let ratio = (CGFloat(image.width) / CGFloat(image.height)) / (width / height)
+        return min(ratio, 1 / ratio) > 0.93
     }
 }
 

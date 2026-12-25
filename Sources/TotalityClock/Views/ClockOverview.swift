@@ -56,7 +56,7 @@ struct ClockOverview: View {
                     get: { alarm.isOn },
                     set: { isOn in Task { await model.setOn(alarm.id, isOn) } }
                 ))
-                .labelsHidden()
+                .toggleStyle(GlassToggleStyle(showsLabel: false))
             }
         }
     }
@@ -78,7 +78,7 @@ struct ClockOverview: View {
                     Task { await model.save(updated) }
                 }
             ))
-            .labelsHidden()
+            .toggleStyle(GlassToggleStyle(showsLabel: false))
         }
     }
 

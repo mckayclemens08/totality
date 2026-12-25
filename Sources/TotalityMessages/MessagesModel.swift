@@ -1160,6 +1160,7 @@ public final class ChatModel {
     public var extraPeople: [String] { channel.extraPeople }
     /// Nil in a chat or group. In a broadcast channel, what you can do there.
     public var channelAccess: ChannelAccess? { channel.channelAccess }
+    public var isReadOnly: Bool { channel.isReadOnly }
     public var channelOwner: String? { channel.channelOwner }
     /// Joined and invited, as Matrix and the size cap count them.
     public var channelMembers: Int { channel.channelMembers }
@@ -1527,6 +1528,10 @@ public final class ChatModel {
         // The server refuses it too. This just says so before the message is queued.
         if let access = channel.channelAccess, !access.canPost {
             notice = ChannelLabels.followerNote
+            return false
+        }
+        guard !channel.isReadOnly else {
+            notice = ChannelLabels.readOnly
             return false
         }
         guard !sendingText, !chatClosed,

@@ -22,9 +22,34 @@ public protocol GroupRooms: AnyObject {
     /// level in its first power levels.
     /// Once allocated, always return the ID, even if local sync times out or is cancelled.
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
-    /// Gives someone a level, then invites them. They never hold more than given.
+    /// Makes the empty room that follows `old` when a group is handed over: its settings, these levels and nobody
+    /// invited. The new room names the old one and the handover, so a phone that stopped here finds it again. The server
+    /// can read both. `redact` is what deleting others' posts takes there, when it isn't what `old` asks now.
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation
+    /// What a room, or an invitation to one, says it follows. Nil when it doesn't show all of it.
+    func successor(_ room: String) async -> GroupSuccessor?
+    /// Tells the server who accepted this handover, so it doesn't count the invitations into the rooms that follow.
+    /// It runs out by itself. Owner only: the server looks at who said it.
+    func allowMove(by heir: String, handover: UUID, until: Date, in room: String) async throws
+    func endMove(in room: String) async throws
+    /// This device's own ID, which no other device has.
+    var deviceID: String? { get async }
+    /// The old room a joined room says it follows. Whoever made the room says so, which proves nothing by itself.
+    func predecessor(of room: String) async -> String?
+    /// Rooms this account made, and is in, to follow one of these.
+    func successors(of old: Set<String>) async throws -> [String: [String]]
+    /// Invites someone from an old room to the one following it, and tells a refusal from a limit.
+    func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong
+    /// Gives someone a level, then invites them. They never hold more than given. Only a doc room's maker can change
+    /// its levels, so an admin's invitation to one leaves theirs as it is, and is refused if that's more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
+    /// Who's in a room and its rules, both straight from the server. Fails closed offline.
+    func power(of room: String) async throws -> GroupRoomPower
+    /// Changes several levels and rules in one event, so a room is never left half changed.
+    func change(_ change: RoomLevelChange, in room: String) async throws
+    /// Invites someone without giving them a level, for a sender the room lets invite but not change levels.
+    func inviteOnly(_ username: String, to room: String) async throws
     func remove(_ username: String, from room: String) async throws
     /// Joins a room you're invited to. Fails, leaving it, if the room isn't end-to-end encrypted.
     func accept(_ room: String) async throws
@@ -73,6 +98,9 @@ public protocol GroupRooms: AnyObject {
     func inviteViaLink(_ mxid: String, to room: String, receipt: String, linkId: String, requestId: String) async throws -> String
     /// Reads authoritative membership and effective power state for `mxid` in `room`.
     func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState?
+    /// The ID of someone's latest membership event in a room, by handle, whatever it says. Nil if they never had
+    /// one. Straight from the server.
+    func lastMembershipEvent(of username: String, in room: String) async throws -> String?
     /// Confirms an incoming Matrix invite matches the group room marker and the sender it was shown with.
     func isGroupInvite(for invite: SharedRoomInvite) async -> Bool
     /// Whether `room` is encrypted.
@@ -100,6 +128,43 @@ public struct GroupRoomMemberState: Sendable, Equatable {
         self.eventId = eventId
         self.powerLevel = powerLevel
     }
+}
+
+public struct GroupRoomPower: Sendable {
+    public let members: [SharedRoomMember]
+    public let rules: RoomPowerSettings
+
+    public init(members: [SharedRoomMember], rules: RoomPowerSettings) {
+        self.members = members
+        self.rules = rules
+    }
+}
+
+/// A room made to follow another in a handover, as the server has it.
+public struct GroupSuccessor: Equatable, Sendable {
+    /// The one person who made it.
+    public let maker: String
+    public let old: String
+    public let handover: UUID
+    public let isEncrypted: Bool
+    /// It carries the mark of a group's own room.
+    public let isGroup: Bool
+
+    public init(maker: String, old: String, handover: UUID, isEncrypted: Bool, isGroup: Bool) {
+        self.maker = maker
+        self.old = old
+        self.handover = handover
+        self.isEncrypted = isEncrypted
+        self.isGroup = isGroup
+    }
+}
+
+public enum GroupBringAlong: Sendable {
+    case invited
+    /// Their settings, or a block, don't let this account invite them.
+    case refused
+    /// Too many invitations for now.
+    case later
 }
 
 public enum GroupRoomKind: Sendable {

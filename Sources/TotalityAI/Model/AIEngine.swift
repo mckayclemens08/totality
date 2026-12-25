@@ -306,7 +306,13 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             return Self.findTime(request, question: question, context: authorizedContext,
                                  canMessage: grantedPropose.contains(.messages), usages: usages, now: now)
         }
-        if !proposable.isEmpty, AIIntentGuard.looksActionable(question) {
+        // A change asked of a part of the app that's only readable says how to allow it.
+        if focusedItem == nil, proposable.isEmpty, !isDirect,
+           let module = AIIntentGuard.instructions(question).lazy.compactMap({ AIStepResolver.changedModule(by: $0.tool) }).first,
+           grantedRead.contains(module) {
+            return AIEngineReply(answer: AIStepResolver.needsAct(AIAccessGrant.emptyGrants[module]?.name ?? "that module"), readSummary: usages)
+        }
+        if !proposable.isEmpty || isDirect, AIIntentGuard.looksActionable(question) {
             var steps: [AIPlanStep] = []
             if !isDirect, let planner = await modelStore.verifiedModel() {
                 try Task.checkCancellation()
@@ -398,7 +404,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             if !resolution.notes.isEmpty { return AIEngineReply(answer: resolution.notes.joined(separator: "\n"), readSummary: usages) }
             let answer = grantedRead.isEmpty
                 ? "Turn on Read access for at least one module so Ask Totality can help locally on this iPhone."
-                : "I checked your granted modules on this iPhone and didn't find anything matching that yet."
+                : "I looked through what you let me read and didn't find anything about that."
             return AIEngineReply(answer: answer, readSummary: usages)
         }
 

@@ -568,6 +568,7 @@ private struct ReaderGroupDocView: View {
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
                     }
+                    CopiedCommentLabel(comment)
                     Text(comment.text)
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)

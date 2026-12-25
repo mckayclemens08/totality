@@ -169,6 +169,19 @@ struct DocumentAccessView: View {
                 .buttonStyle(.plain)
                 .disabled(!snapshot.canChange(role) || model.isWorking)
             }
+            ForEach(snapshot.customRoles) { role in
+                NavigationLink {
+                    CustomRoleAccessView(snapshot: snapshot, role: role, isWorking: model.isWorking) { await save($0, for: role, snapshot) }
+                } label: {
+                    AccessRow(
+                        title: role.name,
+                        detail: snapshot.access(for: role).label + (snapshot.access(for: role) == role.docs ? " · Role default" : ""),
+                        showsChevron: true
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(model.isWorking)
+            }
         }
 
         AccessLabel("People")
@@ -184,7 +197,7 @@ struct DocumentAccessView: View {
                     } label: {
                         AccessRow(
                             person: member,
-                            detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""),
+                            detail: member.roleName + " · " + (snapshot.override(for: member)?.label ?? ""),
                             showsChevron: snapshot.canChange(member.role)
                         )
                     }
@@ -264,6 +277,20 @@ struct DocumentAccessView: View {
         return saved
     }
 
+    /// A doc that follows the group takes a role's level from the role, so that's what changes.
+    private func save(_ access: GroupDocAccess, for role: GroupCustomRole, _ snapshot: GroupDocAccessSnapshot) async {
+        guard !snapshot.restricted else {
+            _ = await save(snapshot.setting(access, for: role), snapshot)
+            return
+        }
+        saveFailed = false
+        model.notice = nil
+        var role = role
+        role.docExceptions[doc.room] = access == role.docs ? nil : access
+        saveFailed = !(await model.saveRole(role, in: model.group(group.room) ?? group))
+        await load()
+    }
+
     private func restoreGroup() async {
         saveFailed = false
         model.notice = nil
@@ -303,6 +330,34 @@ private struct RoleAccessView: View {
     }
 }
 
+/// One of the group's own roles in this doc.
+private struct CustomRoleAccessView: View {
+    let snapshot: GroupDocAccessSnapshot
+    let role: GroupCustomRole
+    let isWorking: Bool
+    let save: (GroupDocAccess) async -> Void
+    @State private var level: GroupDocAccess
+    @Environment(\.dismiss) private var dismiss
+
+    init(snapshot: GroupDocAccessSnapshot, role: GroupCustomRole, isWorking: Bool, save: @escaping (GroupDocAccess) async -> Void) {
+        self.snapshot = snapshot
+        self.role = role
+        self.isWorking = isWorking
+        self.save = save
+        _level = State(initialValue: snapshot.access(for: role))
+    }
+
+    var body: some View {
+        AccessScreen(title: role.name) {
+            AccessLabel("\(role.name) · This doc")
+            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
+            AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
+                await save(level); dismiss()
+            }
+        }
+    }
+}
+
 /// One person's personal level, with a way back to their role's level.
 private struct PersonAccessView: View {
     let snapshot: GroupDocAccessSnapshot
@@ -322,12 +377,12 @@ private struct PersonAccessView: View {
 
     var body: some View {
         AccessScreen(title: "@\(member.username)") {
-            AccessRow(person: member, detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
+            AccessRow(person: member, detail: member.roleName + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
             AccessButton("Save", warning: snapshot.warning("@\(member.username)", from: snapshot.override(for: member) ?? snapshot.roleAccess(for: member), to: level), disabled: isWorking || level == snapshot.override(for: member)) {
                 _ = await save(snapshot.setting(level, for: member)); dismiss()
             }
-            Text("@\(member.username) gets \(snapshot.roleAccess(for: member).label) as one of the \(member.role.pluralName.lowercased()) unless you choose something here.")
+            Text("@\(member.username) gets \(snapshot.roleAccess(for: member).label) \(member.customRole.map { "from the \($0.name) role" } ?? "as one of the \(member.role.pluralName.lowercased())") unless you choose something here.")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
             AccessButton("Use the group’s access", prominent: false,
@@ -377,7 +432,7 @@ private struct AddPersonAccessView: View {
                     } label: {
                         AccessRow(
                             person: member,
-                            detail: member.role.name + " · " + snapshot.roleAccess(for: member).label,
+                            detail: member.roleName + " · " + snapshot.roleAccess(for: member).label,
                             showsChevron: false,
                             checked: chosen == member
                         )

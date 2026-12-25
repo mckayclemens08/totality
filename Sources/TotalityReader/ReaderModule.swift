@@ -56,6 +56,7 @@ extension ReaderModule: ContentReceiver {
 
     public func receive(file data: Data, named filename: String) async throws -> ContentRef {
         guard let vault else { throw ReaderError.notFound }
+        if let kept = try await vault.sameFile(as: data, named: filename) { return Self.ref(kept) }
         return Self.ref(try await vault.importFile(data, filename: filename))
     }
 }
@@ -117,7 +118,10 @@ extension ReaderModule: ReaderAttachmentSource {
 
     private func contents(of file: DriveListedFile) async throws -> ReaderFile {
         guard let drive else { throw ReaderAttachmentError.missing }
-        return try await drive.drive.shared(file, limit: drive.cacheLimit)
+        let whole = try await drive.drive.shared(file, limit: drive.cacheLimit)
+        // Someone else may have changed it while it was coming, so it's asked about again.
+        if let item = Self.mailAttachment(for: file) { _ = try await listed(item) }
+        return whole
     }
 
     public func copy(_ item: ReaderAttachment) async throws -> URL {
@@ -127,6 +131,7 @@ extension ReaderModule: ReaderAttachmentSource {
             if let file = try await listed(item) {
                 if file.folderID == GoogleDrive.anywhere, item.byteCount > GoogleDrive.inMemoryBytes, let drive {
                     try await drive.drive.write(file, to: place)
+                    _ = try await listed(item)
                     return place
                 }
                 let whole = try await contents(of: file)
