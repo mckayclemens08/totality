@@ -431,7 +431,9 @@ private struct AddOfferKey: PreferenceKey {
 extension View {
     /// Asks the screen around this page for the round +, as `.addButton` places it on a screen of its own.
     public func offersAdd(_ title: String, isShown: Bool = true, action: @escaping () -> Void) -> some View {
-        preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
+        // The end of the page scrolls clear of the +.
+        padding(.bottom, isShown ? Metric.addButton + Space.s4 : 0)
+            .preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
     }
 
     /// Shows the + the page inside asked for, this far above the bottom.
