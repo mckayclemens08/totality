@@ -446,14 +446,17 @@ private final class ShareLifetime {
     let service = SharingService(chats(1))
     let unconnected = MessagesModel(account: { account }, connector: { _ in service })
     service.places = [.groupInvite]
-    #expect(await unconnected.placeElsewhere(of: "!group") == nil, "it can't be known yet")
+    #expect(await unconnected.placeElsewhere(of: "!group") == .groupInvite, "it connects first instead of guessing")
+    service.places = [.missing, .missing, .groupInvite]
+    #expect(await unconnected.placeElsewhere(of: "!late") == .groupInvite, "a room that's still arriving is waited for")
     let model = await connected(service)
     #expect(await model.placeElsewhere(of: "!group") == .groupInvite)
     service.places = [.module(.tasks)]
     #expect(await model.placeElsewhere(of: "!list") == .module(.tasks))
+    model.arrival = .milliseconds(200)
     for place in [RoomPlace.chat, .request, .missing] {
         service.places = [place]
-        #expect(await model.placeElsewhere(of: "!chat0") == nil)
+        #expect(await model.placeElsewhere(of: "!stranger") == nil)
     }
     // Asked in and not joined yet, a channel opened from its own group still opens.
     service.places = [.groupInvite]

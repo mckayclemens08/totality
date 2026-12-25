@@ -105,8 +105,13 @@ struct RootView: View {
     @State private var homeGroup: String?
     /// The latest alert or link still looking for the group it's about.
     @State private var roomRequest: UUID?
+    /// The last one whose groups have all been looked at again.
+    @State private var lookedUp: UUID?
     /// The tapped alert already found to be about a chat.
     @State private var checkedAlert: UUID?
+    @State private var checkingAlert: UUID?
+    /// A module's cover is up or still on its way down, so nothing can be presented over Home yet.
+    @State private var coverIsUp = false
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -668,6 +673,9 @@ struct RootView: View {
             }
         }
         .onChange(of: open) {
+            #if os(iOS)
+            if open != nil { coverIsUp = true }
+            #endif
             guard open == nil else { return }
             Task {
                 await account?.restoreIfNeeded()
@@ -956,6 +964,7 @@ struct RootView: View {
             .fullScreenCover(
                 item: Binding(get: { open.map(OpenModule.init) }, set: { open = $0?.id }),
                 onDismiss: {
+                    coverIsUp = open != nil
                     if let next = audioModuleAfterDismiss {
                         audioModuleAfterDismiss = nil
                         bringUp(next)
@@ -1737,9 +1746,11 @@ struct RootView: View {
         let hub = NotificationHub.shared
         hub.activate(owner: session.owner)
         guard let target = hub.requestedTarget else { return }
-        if target.module == .messages, target.kind == "chat", messages.connectedService != nil, checkedAlert != hub.routingRevision {
+        if target.module == .messages, target.kind == "chat", checkedAlert != hub.routingRevision {
             // Not every room is a chat: an invitation to a group, or a shared list, is answered where it belongs.
             let revision = hub.routingRevision
+            guard checkingAlert != revision else { return }
+            checkingAlert = revision
             Task {
                 let place = await messages.placeElsewhere(of: target.item)
                 guard contentSession == session, hub.routingRevision == revision, hub.requestedTarget == target else { return }
@@ -2840,10 +2851,14 @@ struct RootView: View {
         guard let session = contentSession else { return }
         if groups == nil { groups = makeGroups() }
         guard let groups else { return }
-        let wasOpen = open != nil
         open = nil
         let request = UUID(), group = homeGroup
         roomRequest = request
+        #if os(iOS)
+        let isCurrent = { session == contentSession && open == nil && roomRequest == request && homeGroup == group && NotificationHub.shared.requestedTarget == nil }
+        #else
+        let isCurrent = { session == contentSession && open == nil && roomRequest == request && homeGroup == group }
+        #endif
         switch place {
         case .module(let module):
             prepareContent()
@@ -2851,23 +2866,27 @@ struct RootView: View {
         case .groupInvite, .group, .groupChannel:
             Task {
                 // Acts as soon as it's listed, which is well before every group has loaded.
-                Task { await groups.load() }
-                // What was open has to finish closing, or an invitation can't come up over Home.
-                if wasOpen { try? await Task.sleep(for: .milliseconds(700)) }
-                let deadline = ContinuousClock.now + .seconds(20)
+                Task { await groups.load(); lookedUp = request }
+                let started = ContinuousClock.now, deadline = started + .seconds(20)
                 while ContinuousClock.now < deadline {
                     // A newer alert, or going somewhere else meanwhile, wins.
-                    guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }
+                    guard isCurrent() else { return }
+                    // What was open has to finish closing, or an invitation can't come up over Home.
+                    if coverIsUp, ContinuousClock.now < started + .seconds(2) {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
                     if showRoom(room, in: groups) { return }
-                    // A channel or doc of a group that hasn't been answered yet isn't listed until it is.
-                    if place == .groupInvite, groups.phase == .ready, !groups.invites.isEmpty {
+                    // A channel or doc of a group that hasn't been answered yet isn't listed until it is. Only once
+                    // everything has been looked at again, so it's never someone else's invitation from before.
+                    if place == .groupInvite, lookedUp == request, groups.phase == .ready, !groups.invites.isEmpty {
                         homeGroup = nil
                         groups.answeringInvites = true
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }
+                guard isCurrent() else { return }
                 homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
             }
         case .chat, .request, .missing:
@@ -2886,6 +2905,8 @@ struct RootView: View {
         }
         if let group = groups.groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
             homeGroup = group.room
+            // The doc itself, when it's one the group lists for this person.
+            if let link = GroupDocLink(group: group.room, doc: room) { Task { _ = await groups.openDocLink(link.url) } }
             return true
         }
         for group in groups.groups {

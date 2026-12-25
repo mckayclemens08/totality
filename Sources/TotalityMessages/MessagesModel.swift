@@ -660,10 +660,17 @@ public final class MessagesModel {
     }
 
     /// Where a room is shown when that isn't Messages, so what an alert is about opens without a stop here. Nil for a chat or a
-    /// request, or when it isn't known yet.
+    /// request. An alert can come before Messages has connected or the room has arrived, so it waits for both, but not for long.
     public func placeElsewhere(of room: String) async -> RoomPlace? {
-        guard let service = connectedService, managedChats[room] == nil else { return nil }
-        let place = await service.place(of: room)
+        guard managedChats[room] == nil, !chats.contains(where: { $0.id == room }) else { return nil }
+        let deadline = ContinuousClock.now + min(arrival, .seconds(5))
+        if connectedService == nil { Task { await connect() } }
+        var place = RoomPlace.missing
+        while !Task.isCancelled {
+            if let service = connectedService { place = await service.place(of: room) }
+            guard place == .missing, ContinuousClock.now < deadline else { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
         switch place {
         case .chat, .request, .missing: return nil
         case .groupInvite, .groupChannel, .group, .module: return place
