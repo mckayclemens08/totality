@@ -397,7 +397,9 @@ interface PublicArticle {
   author: string | null;
   tags: string[];
   published_at: string;
-  edited_at: string | null; cover_path?: string | null
+  edited_at: string | null; cover_path?: string | null;
+  /** The group it was published as. Missing from a server that doesn't know groups' articles. */
+  group_name?: string | null;
 }
 
 export interface BoardRow { time_id: string; rank: number; handle: string; display_name: string | null; seconds: number; mine: boolean }

@@ -58,6 +58,24 @@ export function publicShell(app: HTMLElement): { shell: HTMLElement; brand(): HT
 
 export const homeLink = (): HTMLElement => h("a", { class: "button-link", href: "/" }, "Back to Totality");
 
+/** Who an article is from. A group's says its name with the writer's username under it, always, because a group can
+ *  call itself anything. A server that knows nothing of groups sends no name, and the writer's shows as before. */
+export function byline(article: { author: string | null; handle: string; group_name?: string | null }, details: string):
+  { group: string; initials: string; under: string } | { line: string } {
+  const group = typeof article.group_name === "string" ? article.group_name.trim() : "";
+  if (!group) return { line: `${article.author || article.handle} · ${details}` };
+  const words = group.split(/\s+/);
+  const letters = words.length > 1 ? words.slice(0, 2).map(word => [...word][0] ?? "") : [...group].slice(0, 1);
+  return { group, initials: letters.join("").toUpperCase(), under: `by @${article.handle} · ${details}` };
+}
+
+function bylineView(from: ReturnType<typeof byline>): HTMLElement {
+  if ("line" in from) return h("p", { class: "public-article-byline" }, from.line);
+  return h("div", { class: "public-article-byline public-article-group" },
+    h("span", { class: "public-article-mark", "aria-hidden": "true" }, from.initials),
+    h("p", {}, h("strong", {}, from.group), h("span", {}, from.under)));
+}
+
 export async function showPublicArticle(app: HTMLElement): Promise<boolean> {
   const match = route.exec(location.pathname);
   if (!match) return false;
@@ -76,14 +94,14 @@ export async function showPublicArticle(app: HTMLElement): Promise<boolean> {
       document.title = `${article.title} · Totality`;
       const words = article.body.trim().split(/\s+/).length;
       const stamp = new Date(article.edited_at ?? article.published_at).toLocaleDateString(undefined, { dateStyle: "medium" });
-      const details = `${article.author || article.handle} · ${Math.max(1, Math.ceil(words / 220))} min read · ${article.edited_at ? "Edited " : ""}${stamp}`;
+      const details = `${Math.max(1, Math.ceil(words / 220))} min read · ${article.edited_at ? "Edited " : ""}${stamp}`;
       const cover = article.cover_path ? h("div", { class: "public-article-cover" }) : undefined;
       shell.replaceChildren(
         brand(),
         ...cover ? [cover] : [],
         h("header", {}, h("h1", {}, article.title),
           article.subtitle ? h("p", { class: "public-article-subtitle" }, article.subtitle) : null,
-          h("p", { class: "public-article-byline" }, details)),
+          bylineView(byline(article, details))),
         h("article", {}, ...blocks(article.body)),
         h("footer", {},
           article.tags.length ? h("div", { class: "public-article-tags" }, ...article.tags.map(tag => h("span", {}, `#${tag}`))) : null,
