@@ -440,6 +440,7 @@ extension GroupsModel {
         restricted: Bool,
         grants: GroupDocGrants?,
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
+        isAnotherTry: Bool = false,
         in shown: Group
     ) async -> String? {
         guard !isWorking, !closed, !waitsForCopy(shown) else { return nil }
@@ -471,7 +472,7 @@ extension GroupsModel {
             }
             guard !isMade(in: group) else { return nil }
             // An earlier try took a room for it and never heard back. That one is finished, and not a second one made.
-            if !kind.isCompanion, let preferredDocID, let taken = group.docs.first(where: { $0.docID == preferredDocID }) {
+            if isAnotherTry, let preferredDocID, let taken = group.docs.first(where: { $0.docID == preferredDocID }) {
                 pendingIncompleteDocs[taken.room] = PendingIncompleteDoc(
                     room: taken.room, groupRoom: group.room, kind: kind, docID: preferredDocID,
                     restricted: restricted, grants: grants, payloads: initialPayloads, creator: own
@@ -1819,13 +1820,14 @@ extension GroupsModel {
             let said = notice
             var room: String?
             // The file is up by now, so being left before it has a row costs another look at the group and no upload.
-            for _ in 0..<2 {
+            for attempt in 0..<2 {
                 room = await createDocImpl(
                     kind: .reader,
                     docID: initial.docID,
                     restricted: false,
                     grants: nil,
                     initialPayloads: { _ in initial.payloads },
+                    isAnotherTry: attempt > 0,
                     in: group(shown.room) ?? shown
                 )
                 if room == nil { room = await finishPartway(initial.docID, in: shown) }
