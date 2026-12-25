@@ -349,6 +349,36 @@ describe('articles from a group', () => {
     assert.deepEqual([row.title, row.group_name], ['Old app, edited', null])
   })
 
+  // Needs `grant update (media)` from 20261223000002_article_media_update_grant.sql.
+  test('an edit from an old app and a new one goes through, cover and all, with the checks kept', async () => {
+    const { mckay, dana, page } = await people()
+    const cover = (u) => ({ kind: 'photo', path: `${u.id}/${randomUUID()}`, size: 1000, width: 1200, height: 800, store: 'totality' })
+    // Every app sends the cover with each edit, changed or not. Neither sends the group: the new one also leaves alone
+    // an article that was taken down.
+    const send = (u, id, media, body = 'We left at seven.', more = '') => q(u,
+      `update public.social_posts set title = 'Nine miles', article_subtitle = '', body = $3, tags = '{}', media = $2
+       where id = $1 ${more} returning media, group_page_id`, [id, JSON.stringify(media), body])
+    const upOnly = 'and article_unpublished_at is null'
+    for (const post of [await publish(dana, page), await publish(dana, null)]) {
+      const now = cover(dana)
+      for (const more of ['', upOnly]) {
+        for (const media of [[], [now], [now]]) {
+          assert.deepEqual(await send(dana, post.id, media, 'We left at seven.', more), [{ media, group_page_id: post.group_page_id }])
+        }
+      }
+      await assert.rejects(send(dana, post.id, [cover(mckay)]), /social_posts_media_valid/, 'somebody else’s file')
+      await assert.rejects(send(dana, post.id, [{ ...cover(dana), key: 'k' }]), /social_posts_media_valid/)
+      assert.deepEqual(await send(mckay, post.id, []), [], 'not even the page’s owner changes someone’s article')
+    }
+    // A change to the cover alone is a change to what readers see, so it needs the list too.
+    const post = await publish(dana, page)
+    await may(mckay, page, dana, false)
+    await assert.rejects(q(dana, 'update public.social_posts set media = $2 where id = $1', [post.id, JSON.stringify([cover(dana)])]), refused)
+    await assert.rejects(send(dana, post.id, [cover(dana)]), refused)
+    await q(mckay, 'select public.group_page_take_down($1, $2)', [page, post.id])
+    assert.deepEqual(await send(dana, post.id, [], 'x', upOnly), [], 'nothing to change once it’s down')
+  })
+
   test('the rollback leaves the articles, their writers and the schema check as they were', async () => {
     const fresh = await newDatabase()
     const keep = db
