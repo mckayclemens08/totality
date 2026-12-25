@@ -209,8 +209,14 @@ describe('contact requests', () => {
     // public_page, public_form and public_form_submit serve only what was published to everyone, signed out too;
     // published_page_for_doc, public_form_for_form and unpublish_page_for_doc need a doc's or form's random ID,
     // which only its group's members know, and name no person but the publisher of a public page (publishing.test.js).
+    // group_page_* change a page only for its owner, or for the one person its owner named; naming someone across a
+    // block answers as if they weren't there; articles are listed as that reader could see them, except to people who
+    // may take them down (group-articles.test.js).
     assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
-                             'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time', 'hike_board',
+                             'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time',
+                             'group_page_accept', 'group_page_articles', 'group_page_create', 'group_page_offer', 'group_page_people',
+                             'group_page_rename', 'group_page_set_publisher', 'group_page_status', 'group_page_take_down',
+                             'group_page_turn_off', 'hike_board',
                              'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
                              'message_requests_accepted', 'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article', 'public_form',
                              'public_form_for_form', 'public_form_submit', 'public_page', 'published_page_for_doc',
