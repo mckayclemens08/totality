@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -18,6 +19,7 @@ struct SignInFlow: View {
     @State private var password = ""
     @State private var recoveryKey = ""
     @State private var keyProblem: String?
+    @State private var isOffline = false
 
     init(model: AccountModel, hasInvite: Bool = false, start: Screen = .welcome, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -43,6 +45,7 @@ struct SignInFlow: View {
         .onSubmit { Task { await submit() } }
         .onChange(of: model.phase) { forget() }
         .onDisappear(perform: forget)
+        .task { for await path in NWPathMonitor() { isOffline = path.status == .unsatisfied } }
     }
 
     private var welcome: some View {
@@ -78,6 +81,7 @@ struct SignInFlow: View {
 
     private var create: some View {
         AuthPage(title: "Create account", back: back, isBackDisabled: model.isWorking) {
+            if isOffline { offline("Create your account when you’re back.") }
             VStack(alignment: .leading, spacing: Space.s3) {
                 UsernameField(text: $username, isBad: model.problemField == .username)
                 if model.problemField == .username { problem }
@@ -92,6 +96,7 @@ struct SignInFlow: View {
 
     private var signIn: some View {
         AuthPage(title: "Sign in", back: back, isBackDisabled: model.isWorking) {
+            if isOffline { offline("Sign in when you’re back.") }
             VStack(alignment: .leading, spacing: Space.s3) {
                 UsernameField(text: $username, isBad: model.problemField == .username)
                 PasswordField(title: "Password", text: $password, isBad: model.problemField == .password)
@@ -107,6 +112,7 @@ struct SignInFlow: View {
 
     private var newPassword: some View {
         AuthPage(title: "New password", back: back, isBackDisabled: model.isWorking) {
+            if isOffline { offline("Set your new password when you’re back.") }
             VStack(alignment: .leading, spacing: Space.s3) {
                 UsernameField(text: $username, isBad: model.problemField == .username)
                 RecoveryKeyField(typed: $recoveryKey, isBad: model.problemField == .recoveryKey)
@@ -127,6 +133,10 @@ struct SignInFlow: View {
             mainButton("Save and sign in", working: "Saving…")
             SmallText("Your other devices are signed out. Without your recovery key, a forgotten password can’t be replaced.")
         }
+    }
+
+    private func offline(_ next: String) -> some View {
+        StepCard("You’re offline", detail: next, systemImage: "exclamationmark.triangle", tint: Theme.current.danger.color)
     }
 
     private var keptKey: RecoveryKey? {
