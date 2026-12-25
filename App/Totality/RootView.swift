@@ -105,6 +105,8 @@ struct RootView: View {
     @State private var homeGroup: String?
     /// The latest alert or link still looking for the group it's about.
     @State private var roomRequest: UUID?
+    /// The tapped alert already found to be about a chat.
+    @State private var checkedAlert: UUID?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -1735,6 +1737,22 @@ struct RootView: View {
         let hub = NotificationHub.shared
         hub.activate(owner: session.owner)
         guard let target = hub.requestedTarget else { return }
+        if target.module == .messages, target.kind == "chat", messages.connectedService != nil, checkedAlert != hub.routingRevision {
+            // Not every room is a chat: an invitation to a group, or a shared list, is answered where it belongs.
+            let revision = hub.routingRevision
+            Task {
+                let place = await messages.placeElsewhere(of: target.item)
+                guard contentSession == session, hub.routingRevision == revision, hub.requestedTarget == target else { return }
+                if let place {
+                    hub.discardOpenRequest()
+                    openRoom(target.item, place)
+                } else {
+                    checkedAlert = revision
+                    openRequestedNotificationIfReady()
+                }
+            }
+            return
+        }
         switch target.module {
         case .social:
             if social == nil { social = makeSocial() }
@@ -1746,8 +1764,7 @@ struct RootView: View {
             // Invitations are answered on Home, where the groups are.
             hub.discardOpenRequest()
             prepareContent()
-            open = nil
-            if target.kind == "invite" { Task { await groups?.showInvites() } }
+            openRoom(target.item, .groupInvite)
             return
         default:
             hub.discardOpenRequest()
@@ -1763,7 +1780,7 @@ struct RootView: View {
     private func openActivityTarget() {
         guard let target = activityTarget else { return }
         activityTarget = nil
-        let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages, .reader, .ai, .health]
+        let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages, .groups, .reader, .ai, .health]
         if routed.contains(target.module), target.owner != nil {
             Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }
             return
@@ -2823,6 +2840,7 @@ struct RootView: View {
         guard let session = contentSession else { return }
         if groups == nil { groups = makeGroups() }
         guard let groups else { return }
+        let wasOpen = open != nil
         open = nil
         let request = UUID(), group = homeGroup
         roomRequest = request
@@ -2834,11 +2852,19 @@ struct RootView: View {
             Task {
                 // Acts as soon as it's listed, which is well before every group has loaded.
                 Task { await groups.load() }
+                // What was open has to finish closing, or an invitation can't come up over Home.
+                if wasOpen { try? await Task.sleep(for: .milliseconds(700)) }
                 let deadline = ContinuousClock.now + .seconds(20)
                 while ContinuousClock.now < deadline {
                     // A newer alert, or going somewhere else meanwhile, wins.
                     guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }
                     if showRoom(room, in: groups) { return }
+                    // A channel or doc of a group that hasn't been answered yet isn't listed until it is.
+                    if place == .groupInvite, groups.phase == .ready, !groups.invites.isEmpty {
+                        homeGroup = nil
+                        groups.answeringInvites = true
+                        return
+                    }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
                 guard session == contentSession, open == nil, roomRequest == request, homeGroup == group else { return }

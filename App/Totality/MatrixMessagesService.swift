@@ -1392,8 +1392,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         guard membership == .joined || membership == .invited, let info = try? await room.roomInfo() else { return .missing }
         let matches = { (marker: RoomMarker) in marker.matches(name: info.rawName, topic: info.topic) }
         if matches(SharedRoomMarker.group) { return membership == .invited ? .groupInvite : .group }
-        if matches(SharedRoomMarker.groupChannel) { return .groupChannel }
-        if matches(SharedRoomMarker.groupDoc) { return .group }
+        // Asked into one of these and not in yet, the group is what to answer.
+        if matches(SharedRoomMarker.groupChannel) { return membership == .invited ? .groupInvite : .groupChannel }
+        if matches(SharedRoomMarker.groupDoc) { return membership == .invited ? .groupInvite : .group }
         if matches(SharedRoomMarker.tasks) { return .module(.tasks) }
         if matches(SharedRoomMarker.reader) { return .module(.reader) }
         if matches(SharedRoomMarker.social) { return .module(.social) }

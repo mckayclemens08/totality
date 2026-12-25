@@ -439,6 +439,7 @@ public enum RoomPlace: Sendable, Equatable {
     case chat
     /// Someone new asking to chat, answered from the list.
     case request
+    /// An invitation to a group, or to a channel or doc that came with it.
     case groupInvite
     case groupChannel
     /// A group's own room, or one of its docs.
