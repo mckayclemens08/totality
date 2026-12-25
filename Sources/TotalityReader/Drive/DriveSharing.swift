@@ -86,8 +86,7 @@ extension GoogleDrive {
     /// The same file, asked of Google again. Nil when Drive never listed it, and an error when it's gone or
     /// can't be checked.
     func current(_ id: UUID) async throws -> DriveListedFile? {
-        guard let file = try listedFile(id) else {
-            guard let file = seen[id] else { return nil }
+        if let file = seen[id] {
             do {
                 let (api, token) = try await reader(file.account)
                 return DriveListedFile(account: file.account, folderID: Self.anywhere, entry: try await api.entry(file.entry.id, accessToken: token))
@@ -95,6 +94,7 @@ extension GoogleDrive {
                 throw ReaderAttachmentError.missing
             }
         }
+        guard let file = try listedFile(id) else { return nil }
         do {
             let listing = try await refresh(file.folderID, account: file.account)
             guard let entry = listing.entries.first(where: { $0.id == file.entry.id }) else { throw ReaderAttachmentError.missing }
@@ -118,7 +118,10 @@ extension GoogleDrive {
             return DriveListing(account: account, folderID: folder, entries: entries, readAt: now())
         }
         if !asItIsNow, let kept = try kept(folder, account: account) { return kept }
-        return try await refresh(folder, account: account)
+        let listing = try await refresh(folder, account: account)
+        // Each file is then checked by itself as it's taken, rather than by reading its whole folder again.
+        if asItIsNow { seeing(listing.entries, account: account) }
+        return listing
     }
 
     /// The whole file, as it leaves the Reader.

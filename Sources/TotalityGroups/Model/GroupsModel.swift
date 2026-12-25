@@ -269,6 +269,10 @@ public final class GroupsModel {
     var docsArriving: [String: [GroupDocRowItem]] = [:]
     /// What `docChanges` was when each doc was last read for its row.
     @ObservationIgnored var docChangesRead: [String: Int] = [:]
+    /// Goes up each time a doc's row is changed or taken away by itself, so a longer read that began before doesn't undo it.
+    @ObservationIgnored var docRowChanges: [String: Int] = [:]
+    /// The whole reads of each group's docs that have started, and the latest one shown.
+    @ObservationIgnored var docLoads: [String: (started: Int, shown: Int)] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
