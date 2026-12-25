@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The group an article is published as (docs/group-articles-design.md). The page's ID is the server's and random;
@@ -60,6 +61,31 @@ public enum ArticleRefusal: LocalizedError, Equatable, Sendable {
     }
 }
 
+/// Which page is a group's, as the group's owner said in its encrypted room. Anyone can learn a page's ID, so the ID
+/// alone proves nothing: the page's owner also gave the server a keyed hash of the room, and a group that only names
+/// somebody else's page can't come up with a key that fits its own room. The server never sees the key or the room.
+public struct GroupPageRef: Codable, Sendable, Equatable, Hashable {
+    public let page: UUID
+    public let key: Data
+
+    public init(page: UUID, key: Data = Self.newKey()) {
+        self.page = page
+        self.key = key
+    }
+
+    public static func newKey() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
+
+    public var isValid: Bool { key.count == 32 }
+
+    public func binding(to room: String) -> String { Self.binding(key: key, to: room) }
+
+    /// What the server keeps for the page's owner.
+    public static func binding(key: Data, to room: String) -> String {
+        HMAC<SHA256>.authenticationCode(for: Data(("totality.group-page.v1\n" + room).utf8), using: SymmetricKey(data: key))
+            .map { String(format: "%02x", $0) }.joined()
+    }
+}
+
 /// A group's page as this account may know it. Who else may publish is only for its owner (`publishers`).
 public struct GroupPageStatus: Sendable, Equatable {
     public let id: UUID
@@ -69,14 +95,21 @@ public struct GroupPageStatus: Sendable, Equatable {
     /// Who the owner said may take it over. Only the owner sees this.
     public let nextOwner: String?
     public let isOfferedToMe: Bool
+    /// Which group it belongs to, as its owner told the server (`GroupPageRef`).
+    public let binding: String
+    /// The group's new room, for its owner and the person it's offered to.
+    public let offeredBinding: String?
 
-    public init(id: UUID, name: String, isOwner: Bool, mayPublish: Bool, nextOwner: String? = nil, isOfferedToMe: Bool = false) {
+    public init(id: UUID, name: String, isOwner: Bool, mayPublish: Bool, nextOwner: String? = nil, isOfferedToMe: Bool = false,
+                binding: String, offeredBinding: String? = nil) {
         self.id = id
         self.name = name
         self.isOwner = isOwner
         self.mayPublish = mayPublish
         self.nextOwner = nextOwner
         self.isOfferedToMe = isOfferedToMe
+        self.binding = binding
+        self.offeredBinding = offeredBinding
     }
 }
 
@@ -126,7 +159,8 @@ public enum GroupPageError: LocalizedError, Equatable, Sendable {
 /// Groups' public pages on Totality's server, which decides who may publish and checks it on every article. None of
 /// it is encrypted: the group's name, its owner, who may publish and the articles.
 public protocol GroupPageService: Sendable {
-    func create(name: String) async throws -> UUID
+    /// `binding` says which group it's for (`GroupPageRef.binding`).
+    func create(name: String, binding: String) async throws -> UUID
     func rename(_ page: UUID, to name: String) async throws
     func setPublisher(_ handle: String, _ may: Bool, on page: UUID) async throws
     func publishers(of page: UUID) async throws -> [String]
@@ -136,8 +170,9 @@ public protocol GroupPageService: Sendable {
     func takeDown(_ article: UUID, from page: UUID) async throws
     /// Takes every article down and forgets the page. Safe to repeat.
     func turnOff(_ page: UUID) async throws
-    /// Says who may take the page over, or nobody. It stays its owner's until that person accepts.
-    func offer(_ page: UUID, to handle: String?) async throws
+    /// Lets someone take the page over, for the group's new room. They can do it at once, so this is only for a group
+    /// whose handover is finished.
+    func offer(_ page: UUID, to handle: String, binding: String) async throws
     /// Safe to repeat.
     func accept(_ page: UUID) async throws
     /// Your own article, or nil if the server has none of yours with that ID.
@@ -178,13 +213,14 @@ public final class RestGroupPages: GroupPageService {
 
     private struct StatusRow: Decodable {
         let id: UUID, name: String, is_owner: Bool, may_publish: Bool, next_owner: String?, offered_to_me: Bool
+        let binding: String, offered_binding: String?
     }
     private struct PersonRow: Decodable { let handle: String }
     private struct ArticleRow: Decodable { let id: UUID, title: String, handle: String, published_at: String }
     private struct StandingRow: Decodable { let article_unpublished_at: String?, group_page_id: UUID? }
 
-    public func create(name: String) async throws -> UUID {
-        try decode(UUID.self, try await call("group_page_create", ["p_name": GroupPageName.clean(name)]))
+    public func create(name: String, binding: String) async throws -> UUID {
+        try decode(UUID.self, try await call("group_page_create", ["p_name": GroupPageName.clean(name), "p_binding": binding]))
     }
 
     public func rename(_ page: UUID, to name: String) async throws {
@@ -204,7 +240,8 @@ public final class RestGroupPages: GroupPageService {
         let rows = try decode([StatusRow].self, try await call("group_page_status", ["p_pages": pages.map(Self.text)]))
         return Dictionary(rows.map {
             ($0.id, GroupPageStatus(id: $0.id, name: $0.name, isOwner: $0.is_owner, mayPublish: $0.may_publish,
-                                    nextOwner: $0.next_owner, isOfferedToMe: $0.offered_to_me))
+                                    nextOwner: $0.next_owner, isOfferedToMe: $0.offered_to_me,
+                                    binding: $0.binding, offeredBinding: $0.offered_binding))
         }) { first, _ in first }
     }
 
@@ -222,8 +259,8 @@ public final class RestGroupPages: GroupPageService {
         _ = try await call("group_page_turn_off", ["p_page": Self.text(page)])
     }
 
-    public func offer(_ page: UUID, to handle: String?) async throws {
-        _ = try await call("group_page_offer", ["p_page": Self.text(page), "p_handle": handle?.lowercased() ?? NSNull()])
+    public func offer(_ page: UUID, to handle: String, binding: String) async throws {
+        _ = try await call("group_page_offer", ["p_page": Self.text(page), "p_handle": handle.lowercased(), "p_binding": binding])
     }
 
     public func accept(_ page: UUID) async throws {

@@ -1,14 +1,21 @@
 -- Articles from a group (docs/group-articles-design.md). A group's roles are in its encrypted rooms, which the server
 -- can't read, so turning Articles on registers a page here: the group's name, its owner and who may publish. None
 -- of that is encrypted, and the screen says so. The page's ID is made here and isn't the room's ID.
+--
+-- Anyone can learn a page's ID, so any group could claim one. `binding` says which group a page belongs to without
+-- saying it to the server: it's a keyed hash of the group's room, and the key is only in that room, encrypted. Only
+-- the page's owner sets it, and phones do nothing with a page whose binding doesn't fit the group naming it.
 
 create table public.group_pages (
   id            uuid primary key default gen_random_uuid(),
   owner_id      uuid not null default auth.uid() references auth.users(id) on delete cascade,
   visibility    public.visibility_t not null default 'public' check (visibility = 'public'),
   name          text not null check (char_length(name) between 1 and 80 and name = btrim(name) and name !~ '[[:cntrl:]]'),
-  -- While the group is handed over: the only account that may take the page, because its owner said so.
+  binding       text not null check (binding ~ '^[0-9a-f]{64}$'),
+  -- After the group was handed over: the only account that may take the page, because its owner said so, and the
+  -- binding it then gets, to the new owner's room.
   next_owner_id uuid references auth.users(id) on delete set null,
+  next_binding  text check (next_binding ~ '^[0-9a-f]{64}$'),
   created_at    timestamptz not null default now(),
   updated_at    timestamptz not null default now(),
   unique (id, owner_id)
@@ -131,7 +138,7 @@ begin
 end $$;
 revoke all on function private.own_group_page(uuid), private.group_page_person(text) from public, anon, authenticated;
 
-create function public.group_page_create(p_name text) returns uuid
+create function public.group_page_create(p_name text, p_binding text) returns uuid
 language plpgsql security definer set search_path = '' as $$
 declare made uuid;
 begin
@@ -141,7 +148,7 @@ begin
   if (select count(*) from public.group_pages g where g.owner_id = auth.uid()) >= 20 then
     raise exception 'group page: too many' using errcode = '23514';
   end if;
-  insert into public.group_pages (owner_id, name) values (auth.uid(), btrim(p_name)) returning id into made;
+  insert into public.group_pages (owner_id, name, binding) values (auth.uid(), btrim(p_name), p_binding) returning id into made;
   return made;
 end $$;
 
@@ -179,13 +186,16 @@ language sql stable security definer set search_path = '' as $$
   where m.page_id = p_page and m.owner_id = auth.uid() order by m.created_at, p.handle
 $$;
 
--- What the caller may do on pages whose IDs their phone knows. Never who else may.
+-- What the caller may do on pages whose IDs their phone knows. Never who else may. The binding tells nothing without
+-- the key from the group's room. The next one is for the owner and the person named.
 create function public.group_page_status(p_pages uuid[])
-returns table (id uuid, name text, is_owner boolean, may_publish boolean, next_owner text, offered_to_me boolean)
+returns table (id uuid, name text, is_owner boolean, may_publish boolean, next_owner text, offered_to_me boolean,
+  binding text, offered_binding text)
 language sql stable security definer set search_path = '' as $$
   select g.id, g.name, g.owner_id = auth.uid(), private.may_publish_as(g.id, auth.uid()),
     case when g.owner_id = auth.uid() then (select p.handle::text from public.profiles p where p.id = g.next_owner_id) end,
-    coalesce(g.next_owner_id = auth.uid(), false)
+    coalesce(g.next_owner_id = auth.uid(), false), g.binding,
+    case when g.next_owner_id is not null and auth.uid() in (g.owner_id, g.next_owner_id) then g.next_binding end
   from public.group_pages g
   where auth.uid() is not null and g.id = any (p_pages[1:200])
 $$;
@@ -225,9 +235,10 @@ begin
   delete from public.group_pages g where g.id = p_page;
 end $$;
 
--- Handing over, in two halves so the page always has an owner: the owner names who may take it (or nobody, with
--- null), and it stays theirs until that person does.
-create function public.group_page_offer(p_page uuid, p_handle text) returns void
+-- Handing over, in two halves so the page always has an owner: the owner names who may take it and the group's new
+-- room as a binding (or nobody, with null), and it stays theirs until that person does. Whoever is named can take it at
+-- once, so a phone calls this only when the group's handover is finished and can't be called off any more.
+create function public.group_page_offer(p_page uuid, p_handle text, p_binding text) returns void
 language plpgsql security definer set search_path = '' as $$
 declare person uuid;
 begin
@@ -235,8 +246,10 @@ begin
   if p_handle is not null then
     person := private.group_page_person(p_handle);
     if person = auth.uid() then raise exception 'group page: no such person' using errcode = 'P0002'; end if;
+    if p_binding is null then raise exception 'group page: no binding' using errcode = '22004'; end if;
   end if;
-  update public.group_pages g set next_owner_id = person where g.id = p_page and g.next_owner_id is distinct from person;
+  update public.group_pages g set next_owner_id = person, next_binding = case when person is not null then p_binding end
+    where g.id = p_page;
 end $$;
 
 -- The person before keeps publishing until the new owner's list says otherwise. Safe to repeat.
@@ -247,25 +260,26 @@ declare
 begin
   select * into page from public.group_pages g where g.id = p_page for update;
   if auth.uid() is not null and page.owner_id = auth.uid() then return; end if;
-  if auth.uid() is null or page.next_owner_id is distinct from auth.uid() then
+  if auth.uid() is null or page.next_owner_id is distinct from auth.uid() or page.next_binding is null then
     raise exception 'group page: not offered' using errcode = '42501';
   end if;
   delete from public.group_page_publishers m where m.page_id = p_page and m.publisher_id = auth.uid();
-  update public.group_pages g set owner_id = auth.uid(), next_owner_id = null where g.id = p_page;
+  update public.group_pages g set owner_id = auth.uid(), binding = page.next_binding,
+    next_owner_id = null, next_binding = null where g.id = p_page;
   if (select count(*) from public.group_page_publishers m where m.page_id = p_page) < 20 then
     insert into public.group_page_publishers (page_id, publisher_id, owner_id) values (p_page, page.owner_id, auth.uid())
       on conflict do nothing;
   end if;
 end $$;
 
-revoke all on function public.group_page_create(text), public.group_page_rename(uuid, text),
+revoke all on function public.group_page_create(text, text), public.group_page_rename(uuid, text),
   public.group_page_set_publisher(uuid, text, boolean), public.group_page_people(uuid), public.group_page_status(uuid[]),
   public.group_page_articles(uuid), public.group_page_take_down(uuid, uuid), public.group_page_turn_off(uuid),
-  public.group_page_offer(uuid, text), public.group_page_accept(uuid) from public, anon;
-grant execute on function public.group_page_create(text), public.group_page_rename(uuid, text),
+  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid) from public, anon;
+grant execute on function public.group_page_create(text, text), public.group_page_rename(uuid, text),
   public.group_page_set_publisher(uuid, text, boolean), public.group_page_people(uuid), public.group_page_status(uuid[]),
   public.group_page_articles(uuid), public.group_page_take_down(uuid, uuid), public.group_page_turn_off(uuid),
-  public.group_page_offer(uuid, text), public.group_page_accept(uuid) to authenticated;
+  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid) to authenticated;
 
 -- The byline, wherever an article is read. The name comes from the page, so renaming reaches every article. Added
 -- last, so apps that don't know it read what they always did.

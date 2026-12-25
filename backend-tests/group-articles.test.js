@@ -2,7 +2,7 @@
 // an article, now and at every later change, and a page always has an owner.
 import { test, before, describe } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { newDatabase, newUser, as } from './harness.js'
 
@@ -20,7 +20,11 @@ const people = async () => {
   return { mckay, dana, priya, page }
 }
 const q = (u, sql, params = []) => as(db, u, (run) => run(sql, params))
-const create = (u, name = 'Trail Crew') => q(u, 'select public.group_page_create($1) as id', [name]).then((r) => r[0].id)
+// As a phone makes one: a keyed hash of the group's room. The key never leaves the room.
+const bind = (room = '!crew:totality', key = randomBytes(32)) => createHmac('sha256', key).update(room).digest('hex')
+const create = (u, name = 'Trail Crew', binding = bind()) => q(u, 'select public.group_page_create($1, $2) as id', [name, binding]).then((r) => r[0].id)
+const offer = (u, page, person, binding = bind()) => q(u, 'select public.group_page_offer($1, $2, $3)', [page, person?.handle ?? null, binding])
+const accept = (u, page) => q(u, 'select public.group_page_accept($1)', [page])
 const may = (u, page, person, on = true) => q(u, 'select public.group_page_set_publisher($1, $2, $3)', [page, person.handle, on])
 const publish = (u, page, title = 'Nine miles above the fog') => q(u,
   `insert into public.social_posts (title, body, tags, article_subtitle, group_page_id)
@@ -32,6 +36,7 @@ const live = async (post) => (await db.query('select article_unpublished_at is n
 const pageOf = async (post) => (await db.query('select group_page_id as id from public.social_posts where id = $1', [post.id])).rows[0].id
 const list = (u, page) => q(u, 'select handle from public.group_page_people($1)', [page]).then((r) => r.map((x) => x.handle))
 const status = (u, page) => q(u, 'select * from public.group_page_status($1)', [[page]]).then((r) => r[0])
+const bindingOf = async (page) => (await db.query('select binding from public.group_pages where id = $1', [page])).rows[0].binding
 const articles = (u, page) => q(u, 'select title, handle from public.group_page_articles($1)', [page])
 const refused = /group page: not a publisher/
 
@@ -146,8 +151,8 @@ describe('articles from a group', () => {
       await assert.rejects(may(u, page, dana, false), /not the owner/)
       await assert.rejects(q(u, 'select public.group_page_rename($1, $2)', [page, 'Mine now']), /not the owner/)
       await assert.rejects(q(u, 'select public.group_page_turn_off($1)', [page]), /not the owner/)
-      await assert.rejects(q(u, 'select public.group_page_offer($1, $2)', [page, u.handle]), /not the owner/)
-      await assert.rejects(q(u, 'select public.group_page_accept($1)', [page]), /not offered/)
+      await assert.rejects(offer(u, page, u), /not the owner/)
+      await assert.rejects(accept(u, page), /not offered/)
       for (const sql of ['update public.group_pages set owner_id = auth.uid()', 'delete from public.group_pages',
                          `insert into public.group_pages (name) values ('Trail Crew')`,
                          'insert into public.group_page_publishers select id, auth.uid(), auth.uid() from public.group_pages',
@@ -165,7 +170,7 @@ describe('articles from a group', () => {
     assert.deepEqual((await q(dana, 'select publisher_id from public.group_page_publishers')).map((r) => r.publisher_id), [dana.id])
     assert.deepEqual(await q(priya, 'select * from public.group_page_publishers'), [])
     assert.deepEqual(await q(priya, 'select * from public.group_pages'), [])
-    const seen = { id: page, name: 'Trail Crew', next_owner: null, offered_to_me: false }
+    const seen = { id: page, name: 'Trail Crew', next_owner: null, offered_to_me: false, offered_binding: null, binding: await bindingOf(page) }
     assert.deepEqual(await status(mckay, page), { ...seen, is_owner: true, may_publish: true })
     assert.deepEqual(await status(dana, page), { ...seen, is_owner: false, may_publish: true })
     assert.deepEqual(await status(priya, page), { ...seen, is_owner: false, may_publish: false })
@@ -221,26 +226,48 @@ describe('articles from a group', () => {
   test('handing over: only the person named can take it, and it is never without an owner', async () => {
     const { mckay, dana, priya, page } = await people()
     const post = await publish(mckay, page)
-    await q(mckay, 'select public.group_page_offer($1, $2)', [page, dana.handle])
+    await offer(mckay, page, dana)
     assert.equal((await status(mckay, page)).next_owner, dana.handle)
     assert.deepEqual([(await status(dana, page)).offered_to_me, (await status(dana, page)).next_owner], [true, null])
-    await assert.rejects(q(priya, 'select public.group_page_accept($1)', [page]), /not offered/)
+    await assert.rejects(accept(priya, page), /not offered/)
     assert.equal((await status(mckay, page)).is_owner, true, 'still theirs until it is taken')
     // Called off: the offer is gone.
-    await q(mckay, 'select public.group_page_offer($1, null)', [page])
-    await assert.rejects(q(dana, 'select public.group_page_accept($1)', [page]), /not offered/)
+    await offer(mckay, page, null)
+    await assert.rejects(accept(dana, page), /not offered/)
 
-    await q(mckay, 'select public.group_page_offer($1, $2)', [page, dana.handle])
-    await q(mckay, 'select public.group_page_offer($1, $2)', [page, dana.handle])
-    await q(dana, 'select public.group_page_accept($1)', [page])
-    await q(dana, 'select public.group_page_accept($1)', [page]) // safe to repeat
+    await offer(mckay, page, dana)
+    await offer(mckay, page, dana)
+    await accept(dana, page)
+    await accept(dana, page) // safe to repeat
     assert.equal((await status(dana, page)).is_owner, true)
     assert.deepEqual(await list(dana, page), [mckay.handle], 'the owner before is on the list, the new one isn’t')
     await assert.rejects(q(mckay, 'select public.group_page_rename($1, $2)', [page, 'Mine']), /not the owner/)
     assert.equal(await live(post), true)
     await may(dana, page, mckay, false)
     await assert.rejects(edit(mckay, post), refused)
-    await assert.rejects(q(mckay, 'select public.group_page_offer($1, $2)', [page, mckay.handle]), /not the owner/)
+    await assert.rejects(offer(mckay, page, mckay), /not the owner/)
+  })
+
+  test('which group a page belongs to is its owner’s word alone, and only an accepted offer moves it', async () => {
+    const { mckay, dana, priya, page } = await people()
+    const [first, next] = [await bindingOf(page), bind('!crew2:totality')]
+    for (const bad of [null, '', '!crew:totality', first.toUpperCase(), first.slice(1)]) {
+      await assert.rejects(create(mckay, 'Trail Crew', bad), undefined, String(bad))
+      await assert.rejects(offer(mckay, page, dana, bad), undefined, String(bad))
+    }
+    for (const u of [dana, priya]) {
+      await assert.rejects(q(u, 'update public.group_pages set binding = $1', [next]), /permission denied/)
+      await assert.rejects(offer(u, page, u, next), /not the owner/)
+    }
+    // Being told a page's ID gives no way to it, and no offer means nothing to accept.
+    await assert.rejects(accept(dana, page), /not offered/)
+    await offer(mckay, page, dana, next)
+    assert.deepEqual([(await status(dana, page)).binding, (await status(dana, page)).offered_binding], [first, next])
+    assert.equal((await status(mckay, page)).offered_binding, next)
+    assert.equal((await status(priya, page)).offered_binding, null)
+    await accept(dana, page)
+    const now = await status(dana, page)
+    assert.deepEqual([now.binding, now.offered_binding, now.next_owner], [next, null, null])
   })
 
   test('the owner leaving Totality leaves other people’s articles up as their own', async () => {
@@ -255,7 +282,7 @@ describe('articles from a group', () => {
 
   test('someone on the list or named next leaving Totality doesn’t disturb the page', async () => {
     const { mckay, dana, priya, page } = await people()
-    await q(mckay, 'select public.group_page_offer($1, $2)', [page, priya.handle])
+    await offer(mckay, page, priya)
     await db.query('delete from auth.users where id = any ($1)', [[dana.id, priya.id]])
     assert.deepEqual(await list(mckay, page), [])
     const now = await status(mckay, page)
@@ -278,8 +305,8 @@ describe('articles from a group', () => {
     await may(mckay, page, more[18]) // already on it
     await assert.rejects(may(mckay, page, more[19]), /too many/)
     // Taking the page over with a full list still works; the owner before just isn't added.
-    await q(mckay, 'select public.group_page_offer($1, $2)', [page, more[19].handle])
-    await q(more[19], 'select public.group_page_accept($1)', [page])
+    await offer(mckay, page, more[19])
+    await accept(more[19], page)
     assert.equal((await list(more[19], page)).length, 20)
     for (let i = 0; i < 20; i += 1) await create(mckay, `Group ${i}`)
     await assert.rejects(create(mckay), /too many/)

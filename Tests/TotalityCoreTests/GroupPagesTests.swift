@@ -39,6 +39,15 @@ struct GroupPagesTests {
         }
     }
 
+    @Test func aPageFitsOnlyTheRoomItWasMadeFor() {
+        let ref = GroupPageRef(page: UUID())
+        #expect(ref.isValid && ref.binding(to: "!crew:totality") == ref.binding(to: "!crew:totality"))
+        #expect(ref.binding(to: "!crew:totality") != ref.binding(to: "!other:totality"))
+        #expect(GroupPageRef(page: ref.page).binding(to: "!crew:totality") != ref.binding(to: "!crew:totality"), "a guessed key doesn't fit")
+        #expect(ref.binding(to: "!crew:totality").wholeMatch(of: /[0-9a-f]{64}/) != nil)
+        #expect(!GroupPageRef(page: UUID(), key: Data()).isValid)
+    }
+
     @Test func linksNameTheWriterNotTheGroup() throws {
         let id = UUID()
         #expect(ArticleLink.url(handle: "mckayclemens", title: "Three days in the Uintas", id: id)?.absoluteString
