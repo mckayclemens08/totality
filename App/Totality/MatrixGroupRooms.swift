@@ -929,7 +929,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 service.sharedPosts.keep(.init(sender: item.sender, type: type, body: body), event: item.event_id, in: id)
                 post = (type, body)
             }
-            if let post, ChannelPins.isControl(post.type) || SharedRoomMarker.isBackground(type: post.type, body: post.body) { hidden += 1 }
+            if let type = post?.type, let body = post?.body, ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) {
+                hidden += 1
+            }
         }
         return hidden
     }
