@@ -608,7 +608,8 @@ extension GroupsModel {
             try checkIsCurrent()
             if let failure = try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
-                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner, raises: ownRole == .owner
+                occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner, raises: ownRole == .owner,
+                check: checkIsCurrent
             ) { throw failure }
             // Verify fresh occupants before forcing Megolm rotation and writing the first content.
             let afterOccupants = try await rooms.channelOccupants(room)
@@ -621,6 +622,7 @@ extension GroupsModel {
             }
             try await rooms.rotateSession(in: room)
             if let effectiveGrants {
+                try checkIsCurrent()
                 try await rooms.post(GroupDocGrantsPost(grants: effectiveGrants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: room)
             }
             if let initialPayloads {
@@ -1275,7 +1277,8 @@ extension GroupsModel {
         occupants: Set<String>,
         docMembers: [SharedRoomMember],
         owner: String?,
-        raises: Bool = true
+        raises: Bool = true,
+        check: () throws -> Void = {}
     ) async throws -> Error? {
         var failure: Error?
         let currentLevels = Dictionary(
@@ -1288,6 +1291,7 @@ extension GroupsModel {
             let handle = occupant.lowercased()
             if handle == ownerHandle { continue }
             if expected[handle] == nil {
+                try check()
                 try? await rooms.remove(handle, from: room)
             }
         }
@@ -1295,6 +1299,7 @@ extension GroupsModel {
         var invitedSomeone = false
         for (handle, targetLevel) in expected.sorted(by: { $0.key < $1.key }) {
             if handle == ownerHandle { continue }
+            try check()
             if occupants.contains(where: { $0.lowercased() == handle }) {
                 if let level = currentLevels[handle], !raises, level < targetLevel { continue }
                 if currentLevels[handle] != targetLevel {
