@@ -165,6 +165,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
     func application(
         _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
     ) async -> UIBackgroundFetchResult {
+        await AppRefresh.shared.beforeBackground?()
         let result = await PushSetup.shared.woke()
         // Reading what's new started the message sync. iOS suspends the app as soon as this returns, and
         // kills one that's still holding the message store (0xdead10cc).

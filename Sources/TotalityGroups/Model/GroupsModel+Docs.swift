@@ -1622,6 +1622,22 @@ extension GroupsModel {
         try await rooms.downloadEncryptedBlob(from: location)
     }
 
+    /// One piece of a sealed file. A connection that drops, as it does when Totality is left, costs that piece
+    /// alone and not the ones before it.
+    private func sendPiece(_ piece: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        var tries = 0
+        while true {
+            do {
+                return try await rooms.uploadEncryptedBlob(piece, progress: progress)
+            } catch where Self.isConnection(error) && tries < 3 {
+                try Task.checkCancellation()
+                tries += 1
+                await waitToBeInFront()
+                try await Task.sleep(for: folderPause)
+            }
+        }
+    }
+
     /// Starts an asynchronous file upload so the UI can show progress and cancel immediately.
     public func startFileUpload(_ sourceURL: URL, caption: String? = nil, in shown: Group) {
         guard !isAddingFolder(to: shown) else { return }
@@ -1702,6 +1718,7 @@ extension GroupsModel {
             notice = Self.poolEmptyMessage
             return nil
         }
+        uploadLostConnection = false
         let uploadID = UUID()
         let rawName = sourceURL.lastPathComponent.trimmingCharacters(in: .whitespacesAndNewlines)
         let filename = rawName.isEmpty ? "File" : rawName
@@ -1733,15 +1750,15 @@ extension GroupsModel {
 
             try Task.checkCancellation()
 
-            let location = try await rooms.uploadEncryptedBlob(draft.sealedFile) { fraction in
+            let locations = try await GroupDocAttachmentCrypto.send(draft.sealedFile) { fraction in
                 Task { @MainActor [weak self] in
                     self?.updateUploadProgress(id: uploadID, in: shown.room, progress: 0.35 + fraction * 0.65)
                 }
-            }
+            } piece: { try await self.sendPiece($0, progress: $1) }
 
             try Task.checkCancellation()
 
-            let attachment = draft.attachment(location: location, folder: folder)
+            let attachment = draft.attachment(locations: locations, folder: folder)
             let initial = try await host.initialPayloads(for: attachment)
 
             try Task.checkCancellation()
@@ -1796,6 +1813,7 @@ extension GroupsModel {
                 return nil
             }
             docUploadTasks[shown.room] = nil
+            uploadLostConnection = Self.isConnection(error)
             docUploadState[shown.room] = .failed(
                 id: uploadID,
                 filename: filename,

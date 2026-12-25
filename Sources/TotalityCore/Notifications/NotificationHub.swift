@@ -466,6 +466,7 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         let resolvedAction = action
         let text = (response as? UNTextInputNotificationResponse)?.userText
         Task { @MainActor in
+            if resolvedAction != nil { await AppRefresh.shared.beforeBackground?() }
             await self.respond(to: target, action: resolvedAction, text: text)
             // A button finished the job, so the alert leaves the lock screen.
             if resolvedAction != nil {

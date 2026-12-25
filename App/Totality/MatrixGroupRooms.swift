@@ -1091,6 +1091,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         defer { session.finishTasksAndInvalidate() }
 
         let (data, response) = try await session.upload(for: request, fromFile: file, delegate: delegate)
+        if let status = (response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 {
+            throw SharedRoomError.unavailable("Totality’s server is busy. Try again in a moment.")
+        }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let contentURI = json["content_uri"] as? String,

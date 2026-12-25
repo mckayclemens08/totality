@@ -402,7 +402,9 @@ struct GroupDocsUITests {
         let openedFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("opened-\(UUID().uuidString.lowercased()).txt")
         defer { try? FileManager.default.removeItem(at: openedFile) }
-        try GroupDocAttachmentCrypto.open(ciphertext, attachment: attachment, to: openedFile)
+        let sealed = try await GroupDocAttachmentCrypto.fetch(attachment) { _ in ciphertext }
+        defer { try? FileManager.default.removeItem(at: sealed) }
+        try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: openedFile)
         let decryptedData = try Data(contentsOf: openedFile)
         #expect(decryptedData == originalData)
     }

@@ -227,6 +227,9 @@ struct RootView: View {
         let messages = AccountSetup.makeMessages()
         messages.blockList = AppBlockList(messages: messages)
         _messages = State(initialValue: messages)
+        AppRefresh.shared.beforeBackground = {
+            await (messages.connectedService as? MatrixMessagesService)?.startSync()
+        }
         AppRefresh.shared.afterBackground = {
             #if os(iOS)
             guard UIApplication.shared.applicationState != .active else { return }
@@ -621,6 +624,11 @@ struct RootView: View {
         .onChange(of: scenePhase) {
             switch scenePhase {
             case .active:
+                // Before anything else: chats and groups can't be read while the message store is closed.
+                Task {
+                    await AppRefresh.shared.beforeBackground?()
+                    if UIApplication.shared.applicationState != .background { groups?.cameBack() }
+                }
                 Task { await account?.checkSession() }
                 Task {
                     await account?.restoreIfNeeded()
@@ -2097,6 +2105,12 @@ struct RootView: View {
             task = .invalid
         }
         Task {
+            // A file on its way into a group gets there first. iOS gives about 30 seconds in all.
+            await groups?.leave(within: .seconds(15))
+            guard application.applicationState == .background else {
+                if task != .invalid { application.endBackgroundTask(task) }
+                return
+            }
             await messages.pauseSync()
             // Back already, so the return to the app found the sync still running and left it alone.
             if application.applicationState == .active { await messages.wakeSync() }

@@ -884,7 +884,8 @@ private struct GroupDocAttachmentCard: View {
         }
         do {
             errorMessage = nil
-            let sealed = try await downloadBlob(attachment.location)
+            let sealed = try await GroupDocAttachmentCrypto.fetch(attachment, piece: downloadBlob)
+            defer { try? FileManager.default.removeItem(at: sealed) }
             try Task.checkCancellation()
             let dest = try await Task.detached(priority: .userInitiated) {
                 try GroupDocAttachmentCrypto.openToLaunchTemp(sealed, attachment: attachment)

@@ -670,7 +670,7 @@ struct GroupUploadCard: View {
                 ProgressView(value: (Double(folder.total - folder.left.count) + part) / Double(max(folder.total, 1)))
                     .tint(theme.accent.color)
                 HStack(spacing: Space.s2) {
-                    Text(added)
+                    Text(folder.isWaiting ? "\(added). Waiting for a connection." : added)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()

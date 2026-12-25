@@ -115,7 +115,8 @@ extension GroupsModel {
                     let plain = folder.appendingPathComponent(UUID().uuidString)
                     defer { try? FileManager.default.removeItem(at: plain) }
                     do {
-                        let sealed = try await downloadAttachment(from: attachment.location)
+                        let sealed = try await GroupDocAttachmentCrypto.fetch(attachment) { try await self.downloadAttachment(from: $0) }
+                        defer { try? FileManager.default.removeItem(at: sealed) }
                         try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: plain)
                     } catch is CancellationError {
                         throw CancellationError()

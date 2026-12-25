@@ -18,6 +18,8 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
     public let filename: String
     public let byteCount: Int
     public let location: String
+    /// Where each piece of the sealed file is, in order, when it went up in more than one.
+    public let parts: [String]?
     public let keyData: Data
     public let chunked: Bool
     public var caption: String?
@@ -33,8 +35,10 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         keyData: Data,
         chunked: Bool,
         caption: String? = nil,
-        folder: [String]? = nil
+        folder: [String]? = nil,
+        parts: [String]? = nil
     ) {
+        self.parts = parts
         self.id = id
         self.filename = filename
         self.byteCount = byteCount
@@ -73,16 +77,17 @@ public enum GroupDocAttachmentCrypto {
         public let caption: String?
         public let sealedFile: URL
 
-        public func attachment(location: String, folder: [String] = []) -> GroupDocAttachment {
+        public func attachment(locations: [String], folder: [String] = []) -> GroupDocAttachment {
             GroupDocAttachment(
                 id: id,
                 filename: filename,
                 byteCount: byteCount,
-                location: location,
+                location: locations.first ?? "",
                 keyData: keyData,
                 chunked: chunked,
                 caption: caption,
-                folder: folder.isEmpty ? nil : GroupDocAttachment.shownFolder(folder)
+                folder: folder.isEmpty ? nil : GroupDocAttachment.shownFolder(folder),
+                parts: locations.count > 1 ? locations : nil
             )
         }
 
@@ -144,6 +149,59 @@ public enum GroupDocAttachmentCrypto {
         }
     }
 
+    /// The chat server refuses anything over about 24 MB at once, so a bigger sealed file goes up in pieces.
+    public static let partSize = 16 * 1024 * 1024
+    /// More pieces than any real file has, since whoever wrote the attachment could have put anything in it.
+    static let mostParts = 4096
+
+    /// Sends a sealed file a piece at a time, and says where each piece went. A piece is only ever ciphertext.
+    public static func send(
+        _ sealed: URL, partSize: Int = partSize, progress: @escaping @Sendable (Double) -> Void,
+        piece send: @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> String
+    ) async throws -> [String] {
+        let total = try sealed.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard total > partSize else { return [try await send(sealed, progress)] }
+        guard total <= partSize * mostParts else { throw SharedRoomError.failed("That file is too big to add.") }
+        let file = try FileHandle(forReadingFrom: sealed)
+        defer { try? file.close() }
+        var locations: [String] = [], sent = 0
+        while sent < total {
+            try Task.checkCancellation()
+            guard let data = try file.read(upToCount: partSize), !data.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            let part = sealed.deletingLastPathComponent().appendingPathComponent("totality-part-\(UUID().uuidString.lowercased()).bin")
+            defer { try? FileManager.default.removeItem(at: part) }
+            try data.write(to: part)
+            let before = sent
+            locations.append(try await send(part) { progress((Double(before) + $0 * Double(data.count)) / Double(total)) })
+            sent += data.count
+        }
+        return locations
+    }
+
+    /// Brings the sealed file back together in the temporary folder. Whoever asked removes it. Nothing here is
+    /// trusted: opening it checks every byte.
+    public static func fetch(
+        _ attachment: GroupDocAttachment, piece get: @Sendable (String) async throws -> Data
+    ) async throws -> URL {
+        let locations = attachment.parts.flatMap { $0.isEmpty ? nil : $0 } ?? [attachment.location]
+        guard locations.count <= mostParts else { throw CocoaError(.fileReadCorruptFile) }
+        let sealed = FileManager.default.temporaryDirectory
+            .appendingPathComponent("totality-fetched-\(UUID().uuidString.lowercased()).bin")
+        try Data().write(to: sealed)
+        do {
+            let file = try FileHandle(forWritingTo: sealed)
+            defer { try? file.close() }
+            for location in locations {
+                try Task.checkCancellation()
+                try file.write(contentsOf: try await get(location))
+            }
+            return sealed
+        } catch {
+            try? FileManager.default.removeItem(at: sealed)
+            throw error
+        }
+    }
+
     private static let launchFolderPrefix = "totality-attachments-"
     private static let launchFolderID = UUID().uuidString.lowercased()
 
@@ -154,25 +212,21 @@ public enum GroupDocAttachmentCrypto {
     }
 
     /// Decrypts ciphertext bytes on device using the attachment's per-file key and authenticated ID.
-    public static func open(_ sealedData: Data, attachment: GroupDocAttachment, to plainFile: URL) throws {
+    public static func open(_ sealed: URL, attachment: GroupDocAttachment, to plainFile: URL) throws {
         let key = try attachment.objectKey()
         if attachment.chunked {
-            let tempSealed = FileManager.default.temporaryDirectory
-                .appendingPathComponent("totality-open-\(UUID().uuidString.lowercased()).bin")
-            defer { try? FileManager.default.removeItem(at: tempSealed) }
-            try sealedData.write(to: tempSealed, options: .atomic)
-            let reader = try ChunkedCipher.Reader(file: tempSealed, key: key, objectID: attachment.id)
+            let reader = try ChunkedCipher.Reader(file: sealed, key: key, objectID: attachment.id)
             try reader.verifyAll()
             try reader.copyPlain(to: plainFile)
         } else {
-            let plain = try ContentCipher.open(sealedData, key: key, objectID: attachment.id)
+            let plain = try ContentCipher.open(try Data(contentsOf: sealed), key: key, objectID: attachment.id)
             try? FileManager.default.removeItem(at: plainFile)
             try plain.write(to: plainFile, options: [.atomic, .completeFileProtection])
         }
     }
 
     /// Decrypts `attachment` into this launch's protected temporary folder and returns the plain file URL.
-    public static func openToLaunchTemp(_ sealedData: Data, attachment: GroupDocAttachment) throws -> URL {
+    public static func openToLaunchTemp(_ sealed: URL, attachment: GroupDocAttachment) throws -> URL {
         let safeName = (attachment.filename as NSString).lastPathComponent
         let folder = decryptedLaunchDirectory
             .appendingPathComponent(attachment.id.uuidString.lowercased(), isDirectory: true)
@@ -184,7 +238,7 @@ public enum GroupDocAttachmentCrypto {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: attributes)
         let destination = folder.appendingPathComponent(safeName.isEmpty ? "file" : safeName)
         do {
-            try open(sealedData, attachment: attachment, to: destination)
+            try open(sealed, attachment: attachment, to: destination)
             return destination
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -204,7 +258,7 @@ public enum GroupDocAttachmentCrypto {
         let currentName = "\(launchFolderPrefix)\(launchFolderID)"
         guard let entries = try? files.contentsOfDirectory(atPath: temp.path) else { return }
         for name in entries {
-            if name.hasPrefix("totality-attachment-") {
+            if name.hasPrefix("totality-attachment-") || name.hasPrefix("totality-part-") || name.hasPrefix("totality-fetched-") {
                 try? files.removeItem(at: temp.appendingPathComponent(name))
             } else if name.hasPrefix(launchFolderPrefix), includingCurrentLaunch || name != currentName {
                 try? files.removeItem(at: temp.appendingPathComponent(name))

@@ -275,6 +275,11 @@ public final class GroupsModel {
     @ObservationIgnored var docLoads: [String: (started: Int, shown: Int)] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
+    /// Whether the last file that didn't make it failed for want of a connection.
+    @ObservationIgnored var uploadLostConnection = false
+    /// Whether Totality is open. With it closed the message store is too, so nothing new starts.
+    @ObservationIgnored var isInFront = true
+    @ObservationIgnored var timesLeft = 0
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     @ObservationIgnored var docLevelsTask: Task<Void, Never>?
@@ -2135,6 +2140,7 @@ public final class GroupsModel {
 
     static func describe(_ error: any Error) -> String {
         if let error = error as? SharedRoomError { return error.message }
+        if isConnection(error) { return "Couldn’t reach Totality’s server. Check your connection and try again." }
         return "Something went wrong. Try again."
     }
 }

@@ -55,6 +55,8 @@ public final class AppRefresh {
         guard let last else { return true }
         return last.duration(to: now) + slack >= every
     }
+    /// Runs before anything is fetched in the background: what was closed when the app was left opens again.
+    public var beforeBackground: (@MainActor () async -> Void)?
     /// Runs when a background refresh ends, cut short or not, before iOS suspends the app again.
     public var afterBackground: (@MainActor () async -> Void)?
     private static let log = Logger(subsystem: "app.totality.client", category: "refresh")
@@ -112,6 +114,7 @@ public final class AppRefresh {
     /// Alerts are collected first, so a window iOS cuts short has still posted what's new.
     public func runInBackground() async {
         scheduleBackground()
+        await beforeBackground?()
         if let notify = extras["notifications"] { await notify() }
         await refresh()
         await afterBackground?()

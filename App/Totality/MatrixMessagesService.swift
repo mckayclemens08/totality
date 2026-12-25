@@ -55,6 +55,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var registeringPusher = false
     private var isOnline = false
     private var callsHolding = 0
+    /// The message store is closed, so iOS can suspend the app. It has to be opened again before anything else.
+    private var isPaused = false
+    private var lastTurn: Task<Void, Never>?
 
     private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
         self.searchStore = searchStore
@@ -386,9 +389,37 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    /// Starting and pausing happen one after another in the order they were asked for, so leaving and coming
+    /// straight back never ends with the store closed. A cancelled caller doesn't cut one short.
+    private func inTurn(_ step: @escaping @Sendable () async -> Void) async {
+        let task = lock.withLock {
+            let before = lastTurn
+            let next = Task {
+                await before?.value
+                await step()
+            }
+            lastTurn = next
+            return next
+        }
+        await task.value
+    }
+
+    /// Opens the store if it was closed, and starts the sync unless it's running.
+    func startSync() async {
+        await inTurn { [self] in
+            if lock.withLock({ isPaused }) {
+                // Left as paused if it can't be opened, so the next time tries again.
+                do { try await client.resume() } catch { return }
+                lock.withLock { isPaused = false }
+            } else if lock.withLock({ isOnline }) {
+                return
+            }
+            await sync.start()
+        }
+    }
+
     func wakeSync() async {
-        let online = lock.withLock { isOnline }
-        if !online { await sync.start() }
+        await startSync()
         if lock.withLock({ needsSuppression }) { await installSuppression() }
         await retryRedactions()
         if let device = await MainActor.run(body: { PushSetup.device }) {
@@ -396,9 +427,20 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    /// Stopping the sync isn't enough: sends, uploads and its own upkeep still write to the store, and iOS kills an
+    /// app it suspends partway through a write (0xdead10cc). This waits for those and lets go of the files.
     func pauseSync() async {
-        guard lock.withLock({ callsHolding == 0 }) else { return }
-        await sync.stop()
+        await inTurn { [self] in
+            guard lock.withLock({ callsHolding == 0 && !isPaused }) else { return }
+            await sync.stop()
+            // A call began while it stopped.
+            guard lock.withLock({ callsHolding == 0 }) else { return await sync.start() }
+            lock.withLock {
+                isPaused = true
+                isOnline = false
+            }
+            try? await client.pause()
+        }
     }
 
     /// A call keeps the sync going with Totality in the background, so its end reaches this phone.
@@ -407,7 +449,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     func syncForCall() async {
-        await sync.start()
+        await startSync()
     }
 
     func releaseAfterCall() {
