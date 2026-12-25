@@ -668,6 +668,41 @@ struct GroupDocsUITests {
         #expect(!finishedRow.canRetryIncomplete)
         #expect(finishedRow.title == tempFile.lastPathComponent)
     }
+
+    @Test func aFileRestrictedBeforeItsFinishedStaysRestricted() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Contracts", template: .empty, showStatus: false))
+        try await rooms.invite("sam", level: GroupRole.member.rawValue, to: room)
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
+        try Data("Signed PDF bytes".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let ready = try #require(owner.group(room))
+        let docRoom = try #require(ready.docPool.first?.room)
+        rooms.failRotate = [docRoom]
+        #expect(await owner.uploadFile(file, in: ready) == nil)
+        #expect(owner.pendingIncompleteDocs[docRoom]?.restricted == false)
+        rooms.failRotate = []
+
+        // Another phone of theirs keeps sam out of it before this one finishes it.
+        let other = GroupsModel(rooms: rooms)
+        await other.load()
+        let seen = try #require(other.group(room))
+        let doc = try #require(seen.docs.first { $0.room == docRoom })
+        #expect(await other.restrict(doc, grants: GroupDocGrants(userGrants: ["sam": .noAccess]), in: seen))
+
+        #expect(await owner.retryIncompleteDoc(doc, in: ready) == docRoom)
+        #expect(owner.group(room)?.docs.first { $0.room == docRoom }?.restricted == true)
+        let made = try #require(rooms.rooms[docRoom])
+        #expect(!made.joined.contains("sam") && !made.invited.contains("sam"))
+    }
 }
 
 private final class SendableBox<Value>: @unchecked Sendable {

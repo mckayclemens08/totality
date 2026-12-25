@@ -62,6 +62,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var isPaused = false
     /// Closing was tried, whether or not it worked, so it has to be opened again.
     private var needsResume = false
+    /// Set once, when its account is done with it. Nothing opens or syncs it after that.
+    private var isStopped = false
     private var lastTurn: Task<Void, Never>?
 
     private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
@@ -413,6 +415,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     @discardableResult
     func startSync() async -> Bool {
         await inTurn { [self] in
+            guard !lock.withLock({ isStopped }) else { return }
             if lock.withLock({ needsResume }) {
                 // Left as paused if it can't be opened, so the next time tries again.
                 do {
@@ -429,14 +432,17 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 return
             }
             await sync.start()
+            // Signed out while it was starting.
+            if lock.withLock({ isStopped }) { await sync.stop() }
         }
-        return lock.withLock { !needsResume }
+        return lock.withLock { !needsResume && !isStopped }
     }
 
     /// Waits for a closed store, so what was partway through when Totality was left carries on after it.
     /// The turns are counted and not timed: none pass while iOS has the app suspended.
     func waitUntilOpen() async throws {
         for _ in 0..<100 {
+            guard !lock.withLock({ isStopped }) else { break }
             guard lock.withLock({ needsResume }) else { return }
             try Task.checkCancellation()
             #if os(iOS)
@@ -509,6 +515,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     func stop() async {
         let old = lock.withLock {
+            isStopped = true
             for timer in previewTimers.values { timer.cancel() }
             previewTimers.removeAll()
             defer { handles = []; refreshRooms = nil; roomListResult = nil; roomList = nil; rooms = [] }

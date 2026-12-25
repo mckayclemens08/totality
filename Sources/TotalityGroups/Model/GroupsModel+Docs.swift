@@ -631,12 +631,25 @@ extension GroupsModel {
                 notice = "Couldn’t finish this doc."
                 return nil
             }
+            // Someone may have closed it or changed who can open it since, and what it says now is what counts.
+            let state = try await readDoc(liveDoc, in: group)
+            let grants = state.grants ?? pending.grants
+            guard liveDoc.docID == pending.docID, !state.isClosed, !liveDoc.restricted || grants != nil else {
+                notice = "Couldn’t finish this doc."
+                return nil
+            }
+            // All of it got there after all, and only the answer was lost.
+            if state.isComplete, liveDoc.restricted == pending.restricted {
+                pendingIncompleteDocs[pending.room] = nil
+                await loadDocs(in: shown)
+                return pending.room
+            }
             let finished = await finishClaimedDoc(
                 room: pending.room,
                 docID: pending.docID,
                 kind: pending.kind,
-                restricted: pending.restricted,
-                grants: pending.grants,
+                restricted: liveDoc.restricted,
+                grants: liveDoc.restricted ? grants : nil,
                 initialPayloads: pending.payloads,
                 in: group,
                 own: own,
@@ -1051,8 +1064,9 @@ extension GroupsModel {
     }
 
     /// `checked` is the group as the server just had it, when several docs are read at once.
-    private func readDoc(_ doc: GroupDoc, in shown: Group, checked: Group?) async throws -> GroupDocRoomState {
+    private func readDoc(_ doc: GroupDoc, in shown: Group, checked: Group?, again: Bool = true) async throws -> GroupDocRoomState {
         guard !closed else { throw SharedRoomError.notAllowed }
+        let left = timesLeft
         do {
             let group = if let checked { checked } else {
                 readGroup(try await rooms.historyForAccessCheck(of: shown.room), room: shown.room)
@@ -1075,6 +1089,10 @@ extension GroupsModel {
         } catch {
             if case .notAllowed = error as? SharedRoomError {
                 evictDocFromListState(doc.room, in: shown.room)
+            } else if again, left != timesLeft {
+                // Totality was left during it, which says nothing about the doc.
+                await waitToBeInFront()
+                return try await readDoc(doc, in: shown, checked: nil, again: false)
             }
             throw error
         }
