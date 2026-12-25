@@ -267,7 +267,7 @@ public final class GroupsModel {
     }
     /// Rows read so far while a group's docs load for the first time. Only for show: the rest may still come.
     var docsArriving: [String: [GroupDocRowItem]] = [:]
-    /// What `docChanges` was when each doc was last read for its row.
+    /// What `docChanges` was when the row shown for each doc was read. Nil when it isn't shown or must be read again.
     @ObservationIgnored var docChangesRead: [String: Int] = [:]
     /// Goes up each time a doc's row is changed or taken away by itself, so a longer read that began before doesn't undo it.
     @ObservationIgnored var docRowChanges: [String: Int] = [:]

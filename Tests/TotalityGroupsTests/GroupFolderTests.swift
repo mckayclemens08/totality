@@ -201,6 +201,16 @@ struct GroupFolderTests {
         #expect(rooms.historyReads.contains(before[1].doc.room))
         #expect(owner.docsLoadState[room] == .ready(before))
 
+        // Someone posts in one that has been read while the rest are still being read.
+        rooms.beforeFreshMembers = nil
+        owner.docsLoadState[room] = nil
+        let loading = Task { await owner.loadDocs(in: try #require(owner.group(room))) }
+        await Task.yield()
+        owner.posted(in: before[0].doc.room)
+        try await loading.value
+        #expect(owner.docsLoadState[room] == .ready(before))
+        #expect(owner.docChangesRead[before[0].doc.room] == owner.docChanges[before[0].doc.room])
+
         // Taken away while the whole list is being read.
         rooms.rooms[before[2].doc.room]?.joined.remove("mckay")
         await owner.loadDocs(in: try #require(owner.group(room)))
