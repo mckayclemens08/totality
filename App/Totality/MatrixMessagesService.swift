@@ -23,6 +23,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     let sharedPosts = SharedPostCache()
     private let edits: MatrixEditStore
     private var needsSuppression = true
+    /// Rooms with no chat messages whose alerts this phone has turned off, or is turning off.
+    private var quietedRooms: Set<String> = []
     private var cleaning = false
     private var watchedRooms = Set<String>()
     /// Who a chat of two was with, once nobody else is in it.
@@ -180,6 +182,27 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             try await notifications.setRoomNotificationMode(roomId: chat, mode: .mute)
         } else {
             try await notifications.unmuteRoom(roomId: chat, isEncrypted: true, isOneToOne: isOneToOne)
+        }
+    }
+
+    /// Turns off alerts for rooms that never hold a chat message. The homeserver can't read their posts, so each one
+    /// would arrive as "New message" with nothing to open, and the phone can't take an alert back.
+    private func quietRoomsWithoutMessages(_ rooms: Set<String>) async {
+        let new = lock.withLock { () -> Set<String> in
+            let new = rooms.subtracting(quietedRooms)
+            quietedRooms.formUnion(new)
+            return new
+        }
+        guard !new.isEmpty else { return }
+        let notifications = await client.getNotificationSettings()
+        for room in new {
+            do {
+                if try await notifications.getUserDefinedRoomNotificationMode(roomId: room) == .mute { continue }
+                try await notifications.setRoomNotificationMode(roomId: room, mode: .mute)
+            } catch {
+                // Tried again the next time the rooms are read.
+                lock.withLock { _ = quietedRooms.remove(room) }
+            }
         }
     }
 
@@ -401,18 +424,22 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
             // Membership protects live cards even when their rooms aren't on this page of chat summaries.
             var sharedRooms: Set<String> = []
+            var withoutMessages: Set<String> = []
             var people: [String: RoomPeople] = [:]
             for room in client.rooms() where room.membership() == .joined || room.membership() == .invited {
                 guard let info = try? await room.roomInfo(),
                       SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) else { continue }
                 if info.membership == .joined {
                     sharedRooms.insert(info.id)
+                    if SharedRoomMarker.hasNoMessages(name: info.rawName, topic: info.topic) { withoutMessages.insert(info.id) }
                     people[info.id] = RoomPeople(joined: info.joinedMembersCount, invited: info.invitedMembersCount,
                                                  levels: info.powerLevels?.userPowerLevels() ?? [:])
                 } else if info.membership == .invited {
                     people[info.id] = RoomPeople()
                 }
             }
+            let quiet = withoutMessages
+            Task { await self.quietRoomsWithoutMessages(quiet) }
             let membershipChanged = lock.withLock { () -> (@Sendable () -> Void)? in
                 guard round == summaryRound, joinedSharedRooms != sharedRooms || sharedRoomPeople != people else { return nil }
                 joinedSharedRooms = sharedRooms

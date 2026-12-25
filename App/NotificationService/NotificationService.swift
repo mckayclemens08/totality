@@ -78,8 +78,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               // Signed out or switched account while this was being fetched: show nothing of theirs.
               SharedContainer.account == account else { return nil }
         if item.replacement {
-            // Never fall through to the audible fallback for an edit.
+            // Never fall through to the audible fallback. iOS shows the push's own "New message" when it's handed
+            // nothing to say, so this says what happened, without a sound.
             let quiet = UNMutableNotificationContent()
+            quiet.title = "Totality"
+            quiet.body = "A chat was updated"
+            quiet.threadIdentifier = room
             quiet.interruptionLevel = .passive
             return quiet
         }

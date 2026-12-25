@@ -44,6 +44,18 @@ struct AvailabilityTests {
         #expect(SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: body))
         #expect(!SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: #"{"kind":"fbRequest"}"#))
         #expect(!SharedRoomMarker.isBackground(type: "m.text", body: body))
+        // Nothing a group posts to keep its own lists in step is a message to anyone.
+        for post in try [GroupPost.group(name: "Studio North", template: .empty, showStatus: false).encoded(),
+                         GroupPost.binding(to: "!g:totality", kind: .text).encoded(),
+                         GroupPost.doc("!d:totality", docKind: .reader, restricted: false, order: 0, docID: UUID()).encoded(),
+                         GroupPost(kind: .snapshot, name: "Studio North", template: .empty, entries: []).encoded()] {
+            #expect(SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: post))
+        }
+        // Only a chat or a group's channel can alert.
+        for marker in SharedRoomMarker.all {
+            #expect(SharedRoomMarker.hasNoMessages(name: marker.name, topic: nil) == (marker != SharedRoomMarker.groupChannel))
+        }
+        #expect(!SharedRoomMarker.hasNoMessages(name: "Climbing", topic: nil))
         #expect(!AgentPost(kind: .availability, end: now, text: "at the dentist").isValid)
         #expect(!AgentPost(kind: .availability, text: "busy").isValid)
         #expect(!AgentPost(kind: .availability, title: "Dentist", end: now, text: "busy").isValid)
