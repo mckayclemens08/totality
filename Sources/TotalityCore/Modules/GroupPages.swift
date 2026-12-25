@@ -114,19 +114,29 @@ public struct GroupPageStatus: Sendable, Equatable {
 }
 
 public struct GroupPageArticle: Sendable, Equatable, Identifiable {
+    /// What someone who may read it sees.
+    public struct Details: Sendable, Equatable {
+        public let title: String
+        public let handle: String
+        public let publishedAt: Date
+    }
+
     public let id: UUID
-    public let title: String
-    public let handle: String
-    public let publishedAt: Date
+    /// Nil for one whose writer is private or blocked, or blocks this person. It can still be taken down.
+    public let details: Details?
 
     public init(id: UUID, title: String, handle: String, publishedAt: Date) {
         self.id = id
-        self.title = title
-        self.handle = handle
-        self.publishedAt = publishedAt
+        details = Details(title: title, handle: handle, publishedAt: publishedAt)
     }
 
-    public var url: URL? { ArticleLink.url(handle: handle, title: title, id: id) }
+    /// One this person may take down but not read.
+    public init(hidden id: UUID) {
+        self.id = id
+        details = nil
+    }
+
+    public var url: URL? { details.flatMap { ArticleLink.url(handle: $0.handle, title: $0.title, id: id) } }
 }
 
 /// Where the website shows a public article.
@@ -216,7 +226,7 @@ public final class RestGroupPages: GroupPageService {
         let binding: String, offered_binding: String?
     }
     private struct PersonRow: Decodable { let handle: String }
-    private struct ArticleRow: Decodable { let id: UUID, title: String, handle: String, published_at: String }
+    private struct ArticleRow: Decodable { let id: UUID, title: String?, handle: String?, published_at: String? }
     private struct StandingRow: Decodable { let article_unpublished_at: String?, group_page_id: UUID? }
 
     public func create(name: String, binding: String) async throws -> UUID {
@@ -246,8 +256,16 @@ public final class RestGroupPages: GroupPageService {
     }
 
     public func articles(of page: UUID) async throws -> [GroupPageArticle] {
-        try decode([ArticleRow].self, try await call("group_page_articles", ["p_page": Self.text(page)])).map {
-            GroupPageArticle(id: $0.id, title: $0.title, handle: $0.handle, publishedAt: Self.date($0.published_at) ?? .distantPast)
+        try Self.articles(from: try await call("group_page_articles", ["p_page": Self.text(page)]))
+    }
+
+    static func articles(from data: Data) throws -> [GroupPageArticle] {
+        guard let rows = try? JSONDecoder().decode([ArticleRow].self, from: data) else { throw GroupPageError.failed }
+        return rows.map { row in
+            guard let title = row.title, let handle = row.handle, let date = row.published_at.flatMap(Self.date) else {
+                return GroupPageArticle(hidden: row.id)
+            }
+            return GroupPageArticle(id: row.id, title: title, handle: handle, publishedAt: date)
         }
     }
 

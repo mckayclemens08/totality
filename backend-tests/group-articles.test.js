@@ -207,20 +207,41 @@ describe('articles from a group', () => {
     assert.equal(await live(b), false)
   })
 
-  test('the published list shows people who may take articles down all of it, and others what they could read', async () => {
+  test('the published list shows what each person could read, and only an ID more to people who may take articles down', async () => {
     const { mckay, dana, priya, page } = await people()
     await publish(mckay, page, 'By McKay')
     const danas = await publish(dana, page, 'By Dana')
     assert.equal((await articles(priya, page)).length, 2)
     await q(dana, 'select public.block_contact($1)', [mckay.id])
     await q(dana, 'select public.block_contact($1)', [priya.id])
-    assert.deepEqual((await articles(mckay, page)).map((a) => a.title), ['By Dana', 'By McKay'], 'a block can’t hide it from its page’s owner')
+    const hidden = { id: danas.id, title: null, handle: null, published_at: null }
+    const all = (u) => q(u, 'select * from public.group_page_articles($1)', [page])
+    // A block can't keep it up, and doesn't say whose it is or what it's called.
+    assert.deepEqual((await all(mckay)).slice(1), [hidden])
+    assert.equal((await all(mckay))[0].title, 'By McKay')
     assert.deepEqual((await articles(priya, page)).map((a) => a.title), ['By McKay'])
     await q(mckay, 'select public.group_page_take_down($1, $2)', [page, danas.id])
     await may(mckay, page, dana, false) // a block can't keep someone on the list either
     assert.deepEqual(await list(mckay, page), [])
     await assert.rejects(may(mckay, page, dana), /no such person/)
     await assert.rejects(may(mckay, page, { handle: 'nobody_at_all' }), /no such person/)
+  })
+
+  test('a writer who goes private is hidden from everyone on the list who doesn’t follow them', async () => {
+    const { mckay, dana, priya, page } = await people()
+    await may(mckay, page, priya)
+    const post = await publish(dana, page, 'By Dana')
+    await q(mckay, 'select public.social_follow($1)', [dana.handle])
+    await db.query(`insert into public.social_settings (owner_id, private_account) values ($1, true)
+      on conflict (owner_id) do update set private_account = true`, [dana.id])
+    const all = (u) => q(u, 'select * from public.group_page_articles($1)', [page])
+    assert.deepEqual(await all(priya), [{ id: post.id, title: null, handle: null, published_at: null }])
+    assert.equal((await all(mckay))[0].title, 'By Dana', 'they followed Dana before')
+    assert.equal((await all(dana))[0].title, 'By Dana')
+    const stranger = await newUser(db, `lee_g${n}`)
+    assert.deepEqual(await all(stranger), [], 'someone who can’t take it down gets no ID either')
+    await q(priya, 'select public.group_page_take_down($1, $2)', [page, post.id])
+    assert.equal(await live(post), false)
   })
 
   test('handing over: only the person named can take it, and it is never without an owner', async () => {

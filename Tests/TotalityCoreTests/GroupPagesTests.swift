@@ -55,6 +55,17 @@ struct GroupPagesTests {
         #expect(ArticleLink.url(handle: "not a handle", title: "Uintas", id: id) == nil)
     }
 
+    @Test func anArticleThisPersonCantReadIsOnlyAnID() throws {
+        let (seen, hidden) = (UUID(), UUID())
+        let list = try RestGroupPages.articles(from: Data("""
+        [{"id":"\(seen)","title":"Three days in the Uintas","handle":"dana","published_at":"2026-12-24T18:00:00.123456+00:00"},
+         {"id":"\(hidden)","title":null,"handle":null,"published_at":null}]
+        """.utf8))
+        #expect(list.map(\.id) == [seen, hidden])
+        #expect(list[0].details?.title == "Three days in the Uintas" && list[0].url != nil)
+        #expect(list[1].details == nil && list[1].url == nil)
+    }
+
     @Test func theServersRefusalsBecomePlainWords() {
         func error(_ status: Int, _ json: String) -> GroupPageError { RestGroupPages.error(status: status, data: Data(json.utf8)) }
         #expect(error(401, "{}") == .signedOut)

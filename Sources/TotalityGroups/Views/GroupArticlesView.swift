@@ -162,19 +162,22 @@ struct GroupArticlesView: View {
 
     private func row(_ article: GroupPageArticle, mayTakeDown: Bool) -> some View {
         let theme = Theme.current
+        let title = article.details?.title ?? "An article you can’t see"
         return HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(article.title)
+                Text(title)
                     .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
+                    .foregroundStyle((article.details == nil ? theme.textSecondary : theme.textPrimary).color)
                     .multilineTextAlignment(.leading)
-                Text("@\(article.handle) · \(article.publishedAt.formatted(.dateTime.month(.abbreviated).day()))")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                if let details = article.details {
+                    Text("@\(details.handle) · \(details.publishedAt.formatted(.dateTime.month(.abbreviated).day()))")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: Space.s2)
-            HeaderMenu("More for \(article.title)", systemImage: "ellipsis") {
+            HeaderMenu("More for \(title)", systemImage: "ellipsis") {
                 if let url = article.url {
                     Button("Open", systemImage: "eye") { openURL(url) }
                     Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }

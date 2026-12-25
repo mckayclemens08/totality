@@ -200,15 +200,18 @@ language sql stable security definer set search_path = '' as $$
   where auth.uid() is not null and g.id = any (p_pages[1:200])
 $$;
 
--- What's up under a page. People who may take articles down see all of them; anyone else, what they could read anyway.
+-- What's up under a page, as far as the caller could read it anyway. People who may take articles down also get the ID
+-- of each one they can't read, such as a private or blocking writer's, and nothing else about it, not even its order.
 create function public.group_page_articles(p_page uuid)
 returns table (id uuid, title text, handle text, published_at timestamptz)
 language sql stable security definer set search_path = '' as $$
-  select s.id, s.title, p.handle::text, s.created_at
+  select s.id, case when seen.ok then s.title end, case when seen.ok then p.handle::text end,
+    case when seen.ok then s.created_at end
   from public.social_posts s join public.profiles p on p.id = s.owner_id
+  cross join lateral (select private.social_can_see(s.owner_id) as ok) seen
   where auth.uid() is not null and s.group_page_id = p_page and s.article_unpublished_at is null
-    and (private.may_publish_as(p_page, auth.uid()) or private.social_can_see(s.owner_id))
-  order by s.created_at desc, s.id
+    and (seen.ok or private.may_publish_as(p_page, auth.uid()))
+  order by seen.ok desc, case when seen.ok then s.created_at end desc, s.id
   limit 500
 $$;
 
