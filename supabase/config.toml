@@ -34,3 +34,7 @@ verify_jwt = false
 # Gets someone back in without their authenticator. It checks the caller's session and signature itself.
 [functions.two-factor-reset]
 verify_jwt = false
+
+# Replaces a forgotten password, so nobody is signed in. It checks the recovery key's signature itself.
+[functions.password-reset]
+verify_jwt = false
