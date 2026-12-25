@@ -157,12 +157,16 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
     func predecessor(of id: String) async throws -> String? {
         let room = try await room(id)
         guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
-        if let from = room.predecessorRoom()?.roomId { return from }
-        // Until the event that made the room is here, "none" would only mean it hasn't arrived.
-        guard try await room.stateEvents(eventType: .roomCreate).contains(where: { $0.stateKey.isEmpty }) else {
+        // Read from the event that made the room itself: until that's here, "none" would only mean it hasn't arrived.
+        struct Create: Decodable {
+            struct Room: Decodable { let room_id: String }
+            let predecessor: Room?
+        }
+        guard let made = try await room.stateEvents(eventType: .roomCreate).first(where: { $0.stateKey.isEmpty }),
+              let content = try? JSONDecoder().decode(Create.self, from: Data(made.contentJson.utf8)) else {
             throw SharedRoomError.failed("That group isn't on this device yet. Pull down to try again.")
         }
-        return nil
+        return content.predecessor?.room_id
     }
 
     func successor(_ id: String) async -> GroupSuccessor? {

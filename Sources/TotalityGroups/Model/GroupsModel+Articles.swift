@@ -359,7 +359,8 @@ extension GroupsModel {
         do {
             var status = try await groupPages.status(of: [ref.page])[ref.page]
             if let offered = status, !offered.isOwner, offered.isOfferedToMe, offered.offeredBinding == here {
-                try await groupPages.accept(ref.page, binding: here)
+                // With as many pages as there can be, someone on the page's list can still take everything down.
+                do { try await groupPages.accept(ref.page, binding: here) } catch GroupPageError.tooMany {}
                 status = try await groupPages.status(of: [ref.page])[ref.page]
             }
             if let status {

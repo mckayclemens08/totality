@@ -26,6 +26,8 @@ actor FakePagesServer {
     func afterNextStatus(_ change: @escaping @Sendable (inout Page) -> Void) { afterStatus = change }
     func go(offline: Bool) { self.offline = offline }
     func forget() { changes = [] }
+    /// As many pages as one account can have.
+    func fill(for me: String) { for _ in 0..<20 { pages[UUID()] = Page(name: "Another group", owner: me, binding: UUID().uuidString) } }
 
     func own(_ page: UUID, _ me: String) throws -> Page {
         if offline { throw GroupPageError.offline }
@@ -473,6 +475,23 @@ struct GroupArticlesTests {
         // The room says which one it follows, so what's up there is this group's, and Dana is on its list.
         crew.rooms.hidesPredecessor = false
         #expect(await dana.deleteGroup(new))
+        #expect(await server.pages[page]?.articles.isEmpty == true)
+    }
+
+    /// The page can't become theirs, but someone on its list can still take everything down and delete the group.
+    @Test func aNewOwnerWithTooManyPagesCanStillDeleteTheGroup() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        let page = try await crew.startPublishing(server)
+        try await server.publish("Three days in the Uintas", as: page, by: "mckay")
+        try await startHandover(crew, from: "mckay", to: "dana", server)
+        await server.fill(for: "dana")
+        await crew.visit("mckay", server)
+        for _ in 0..<3 { await crew.visit("dana", server) }
+        await crew.visit("mckay", server)
+        try #require(await server.pages[page]?.next == "dana")
+        let dana = await crew.visit("dana", server)
+        try #require(await server.pages[page]?.owner == "mckay")
+        #expect(await dana.deleteGroup(try #require(dana.group(crew.room))))
         #expect(await server.pages[page]?.articles.isEmpty == true)
     }
 
