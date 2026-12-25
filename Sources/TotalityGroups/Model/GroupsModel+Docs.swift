@@ -1415,6 +1415,8 @@ extension GroupsModel {
         }
         let own = await resolvedOwnUsername()
         for doc in docs(of: live) where doc.room == added || docChangesRead[doc.room] != docChanges[doc.room, default: 0] {
+            // One that was stopped leaves this to whichever took its place.
+            guard !Task.isCancelled else { return }
             // Read only once it's shown, so one that's interrupted is read again.
             let change = docChanges[doc.room, default: 0]
             // Counted before reading, so of two reads at once only the later one is shown.
@@ -1492,7 +1494,7 @@ extension GroupsModel {
             if case .ready(let now) = docsLoadState[shown.room] { items += now.filter { !isCurrent($0.doc.room) } }
             items = items.filter { here.contains($0.doc.room) }.sorted { ($0.doc.order, $0.doc.room) < ($1.doc.order, $1.doc.room) }
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
-            for (room, change) in read where isCurrent(room) { docChangesRead[room] = change }
+            for (room, change) in read where isCurrent(room) { docChangesRead[room] = here.contains(room) ? change : nil }
             // Whatever came or changed in the meantime.
             if here.contains(where: { docChangesRead[$0] != docChanges[$0, default: 0] }) { await loadChangedDocs(in: shown) }
         } catch {
