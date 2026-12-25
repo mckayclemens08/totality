@@ -352,7 +352,8 @@ public enum SharedRoomMarker {
 
     private static let backgroundKinds: Set = [
         "availability", "group", "channel", "doc", "channelRemoved", "channelEmptied", "binding", "snapshot",
-        "contentSnapshot",
+        "contentSnapshot", "role", "roleRemoved", "roleException", "roleAssigned", "memberLowered", "rolesAsked", "supports",
+        "rolesSettled", "channelRequest", "channelRequestDone", "memberInvited", "memberRemoved", "memberAdded",
     ]
 
     /// A room that never holds a chat message, only what a module keeps in step: a group's own room, a doc, a list, or
