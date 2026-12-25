@@ -200,30 +200,51 @@ struct GroupFolderTests {
         #expect(rows.allSatisfy { $0.problem == nil && $0.preview.title.hasSuffix(".pdf") })
     }
 
+    /// Leaves with the message store shut, and comes back a little later.
+    private func leaveBriefly(_ owner: GroupsModel, _ rooms: FakeRooms) async {
+        rooms.isShut = true
+        await owner.leave(within: .zero)
+        Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            rooms.isShut = false
+            owner.cameBack()
+        }
+    }
+
     /// Its pieces are on the server by then, so they aren't sent again and there's no second row.
     @Test func beingLeftBeforeTheRowIsMadeDoesntSendTheFileAgain() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
-        var uploads = 0
-        rooms.uploadBlobHandler = { _, _ in
-            await MainActor.run {
-                uploads += 1
-                guard uploads == 1 else { return }
-                rooms.failListing = [room]
-                Task {
-                    await owner.leave(within: .milliseconds(1))
-                    try? await Task.sleep(for: .milliseconds(200))
-                    rooms.failListing = []
-                    owner.cameBack()
-                }
-            }
-            try await Task.sleep(for: .milliseconds(50))
+        let uploads = Counter()
+        rooms.uploadBlobHandler = { [self] _, _ in
+            if await uploads.next() == 1 { await leaveBriefly(owner, rooms) }
             return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
         }
         try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
         #expect(owner.folderUploads[room] == nil)
-        #expect(uploads == 5)
+        #expect(await uploads.next() == 6)
         #expect(try await rows(owner, room).count == 5)
+        #expect(owner.group(room)?.docs.count == 5)
+    }
+
+    @Test func beingLeftAsTheRowIsMadeNeverMakesASecond() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let uploads = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            _ = await uploads.next()
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        rooms.loseReceipt = [.doc]
+        rooms.beforeDocClaimPost = { [self] _, _ in
+            rooms.beforeDocClaimPost = nil
+            await leaveBriefly(owner, rooms)
+        }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(await uploads.next() == 6)
+        let rows = try await rows(owner, room)
+        #expect(rows.count == 5 && rows.allSatisfy { $0.problem == nil && !$0.canRetryIncomplete })
         #expect(owner.group(room)?.docs.count == 5)
     }
 

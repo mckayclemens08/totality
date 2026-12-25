@@ -445,6 +445,7 @@ extension GroupsModel {
         guard !isWorking, !closed, !waitsForCopy(shown) else { return nil }
         isWorking = true
         defer { isWorking = false }
+        let looked = AccessLook(left: timesLeft)
         do {
             try Task.checkCancellation()
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
@@ -469,6 +470,14 @@ extension GroupsModel {
                 kind.isCompanion && group.docs.contains { $0.docKind == kind && $0.docID == preferredDocID }
             }
             guard !isMade(in: group) else { return nil }
+            // An earlier try took a room for it and never heard back. That one is finished, and not a second one made.
+            if !kind.isCompanion, let preferredDocID, let taken = group.docs.first(where: { $0.docID == preferredDocID }) {
+                pendingIncompleteDocs[taken.room] = PendingIncompleteDoc(
+                    room: taken.room, groupRoom: group.room, kind: kind, docID: preferredDocID,
+                    restricted: restricted, grants: grants, payloads: initialPayloads, creator: own
+                )
+                return nil
+            }
 
             // Collect valid bound pool rooms in order.
             var candidates = group.docPool
@@ -498,12 +507,12 @@ extension GroupsModel {
                 let docID = preferredDocID ?? UUID()
                 let order = (latestGroup.docs.map(\.order).max() ?? -1) + 1
                 let listing = GroupPost.doc(pool.room, docKind: kind, restricted: restricted, order: order, docID: docID)
+                let left = timesLeft
                 do {
                     try await rooms.post(listing.encoded(), to: group.room)
                 } catch SharedRoomError.deliveryUnknown {
                     // Check fresh publication history to establish whether our claim landed first.
                 }
-                let left = timesLeft
                 let replayHistory: SharedRoomHistory
                 do { replayHistory = try await rooms.publicationHistory(of: group.room) } catch where left != timesLeft {
                     // The claim may be in. Without looking, the file would be added a second time.
@@ -538,7 +547,8 @@ extension GroupsModel {
                 initialPayloads: initialPayloads,
                 in: latestGroup,
                 own: own,
-                ownRole: ownRole
+                ownRole: ownRole,
+                looked: looked
             )
             return finished ? room : nil
         } catch {
@@ -556,7 +566,8 @@ extension GroupsModel {
         initialPayloads: (@MainActor (UUID) async throws -> [String])?,
         in group: Group,
         own: String,
-        ownRole: GroupRole
+        ownRole: GroupRole,
+        looked: AccessLook
     ) async -> Bool {
         let pending = PendingIncompleteDoc(
             room: room,
@@ -568,10 +579,9 @@ extension GroupsModel {
             payloads: initialPayloads,
             creator: own
         )
-        // Who can open it was read just before this. After a while away it's read again before anything is done with it.
-        let left = timesLeft, start = ContinuousClock.now
+        // After a while away, who can open it is read again before anything is done with it.
         func checkIsCurrent() throws {
-            guard left == timesLeft || ContinuousClock.now - start < accessLasts else {
+            guard looked.left == timesLeft || ContinuousClock.now - looked.at < accessLasts else {
                 throw SharedRoomError.unavailable("This stopped when Totality was left. Try again.")
             }
         }
@@ -635,6 +645,7 @@ extension GroupsModel {
         guard !isWorking, !closed, let pending = pendingIncompleteDocs[doc.room] else { return nil }
         isWorking = true
         defer { isWorking = false }
+        let looked = AccessLook(left: timesLeft)
         do {
             // Someone may have closed it or changed who can open it since, and what it says now is what counts. The listing is
             // read last, so one restricted between the two has no access list here and isn't finished.
@@ -669,7 +680,8 @@ extension GroupsModel {
                 initialPayloads: pending.payloads,
                 in: group,
                 own: own,
-                ownRole: ownRole
+                ownRole: ownRole,
+                looked: looked
             )
             await loadDocs(in: shown)
             return finished ? pending.room : nil
@@ -1093,7 +1105,7 @@ extension GroupsModel {
             }
             let isDoc = await rooms.isDocRoom(liveDoc.room)
             // Not knowing because Totality was left isn't a no.
-            if isDoc == nil, left != timesLeft { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
+            if isDoc == nil, left != timesLeft || !isInFront { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
             guard isDoc == true else { throw SharedRoomError.notAllowed }
             let history = try await rooms.historyForAccessCheck(of: liveDoc.room)
             let state = GroupDocRoomState.reading(room: liveDoc.room, history: history, in: group, doc: liveDoc)
@@ -1970,6 +1982,12 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
     public var kind: GroupDocKind { doc.docKind ?? .reader }
     public var title: String { preview.title }
     public var restricted: Bool { doc.restricted }
+}
+
+/// When who can open a doc began to be read, and how often Totality had been left by then.
+struct AccessLook {
+    let left: Int
+    let at = ContinuousClock.now
 }
 
 struct PendingIncompleteDoc {

@@ -697,7 +697,16 @@ struct GroupDocsUITests {
         await other.load()
         let seen = try #require(other.group(room))
         let doc = try #require(seen.docs.first { $0.room == docRoom })
-        #expect(await other.restrict(doc, grants: GroupDocGrants(userGrants: ["sam": .noAccess]), in: seen))
+        // Even while this one is being left with the old access already read.
+        owner.accessLasts = .zero
+        rooms.beforeFreshMembers = { _ in
+            rooms.beforeFreshMembers = nil
+            await owner.leave(within: .zero)
+            #expect(await other.restrict(doc, grants: GroupDocGrants(userGrants: ["sam": .noAccess]), in: seen))
+            owner.cameBack()
+        }
+        #expect(await owner.retryIncompleteDoc(doc, in: ready) == nil)
+        #expect(rooms.rooms[docRoom]?.joined.contains("sam") == false && rooms.rooms[docRoom]?.invited.contains("sam") == false)
 
         #expect(await owner.retryIncompleteDoc(doc, in: ready) == docRoom)
         #expect(owner.group(room)?.docs.first { $0.room == docRoom }?.restricted == true)

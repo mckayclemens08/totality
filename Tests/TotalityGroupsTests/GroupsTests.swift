@@ -418,7 +418,7 @@ final class FakeRooms: GroupRooms {
 
     func isChannelRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .channel } }
 
-    func isDocRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .doc } }
+    func isDocRoom(_ room: String) async -> Bool? { isShut ? nil : rooms[room].map { $0.kind == .doc } }
 
     func members(of room: String) async throws -> [SharedRoomMember] {
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
@@ -428,6 +428,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func freshMembers(of room: String) async throws -> [SharedRoomMember] {
+        try checkOpen()
         if offline { throw SharedRoomError.unavailable("Offline") }
         await beforeFreshMembers?(room)
         return try await members(of: room)
@@ -467,6 +468,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        try checkOpen()
         await beforeAccessCheck?(room)
         if offline || failAccessCheck.contains(room) { throw SharedRoomError.unavailable("Offline") }
         accessCheckReads.append(room)
@@ -476,6 +478,7 @@ final class FakeRooms: GroupRooms {
     var incompleteHistory: Set<String> = []
 
     func publicationHistory(of room: String) async throws -> SharedRoomHistory {
+        try checkOpen()
         var result = try await history(of: room)
         if incompleteHistory.contains(room) {
             result = SharedRoomHistory(events: [], members: result.members, isEncrypted: true)
@@ -493,7 +496,14 @@ final class FakeRooms: GroupRooms {
         postsLeft = left - 1
     }
 
+    /// The message store closes while Totality is in the background.
+    var isShut = false
+    private func checkOpen() throws {
+        if isShut { throw SharedRoomError.unavailable("Messages is still opening. Try again.") }
+    }
+
     func post(_ body: String, to room: String) async throws {
+        try checkOpen()
         beforePost?()
         try countPost()
         let post = GroupPost.decode(body)
@@ -513,6 +523,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func post(_ body: String, msgtype: String, to room: String) async throws {
+        try checkOpen()
         try countPost()
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         if failDocPost?(body) == true { throw SharedRoomError.failed("Couldn’t send it.") }
