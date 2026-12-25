@@ -311,7 +311,8 @@ final class FakeRooms: GroupRooms {
         guard let r = rooms[room], let name = mxid.dropFirst().split(separator: ":").first.map(String.init) else { return nil }
         let membership = r.joined.contains(name) ? "join" : r.invited.contains(name) ? "invite" : "leave"
         return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r),
-                                    previousEventId: acceptedInvites[room + " " + name])
+                                    previousEventId: acceptedInvites[room + " " + name],
+                                    previousMembership: acceptedInvites[room + " " + name] == nil ? nil : "invite")
     }
 
     /// The invitation someone joined with, by room and name.

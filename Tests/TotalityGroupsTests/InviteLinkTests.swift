@@ -305,11 +305,12 @@ struct InviteLinkTests {
         await owner.load()
         let invited = try #require(owner.group(room)?.members.first { $0.username == "priya" })
         #expect(invited.isInvited && invited.role == .guest)
-        #expect(owner.isComingByLink(invited, in: try #require(owner.group(room))))
+        let shown = try #require(owner.group(room))
+        #expect(owner.isComingByLink(invited, in: shown))
         #expect(rooms.rooms[room]?.levels["priya"] == 0)
 
         rooms.me = "priya"
-        try await rooms.join(room)
+        try await rooms.accept(room)
         rooms.me = "mckay"
         rooms.acceptedInvites[room + " priya"] = "$link"
         await owner.load()
@@ -331,11 +332,25 @@ struct InviteLinkTests {
         owner.linkInvitees = [LinkInvitee(requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com",
                                           inviteEventId: "$link", invitedAt: .now)]
         rooms.me = "priya"
-        try await rooms.join(room)
+        try await rooms.accept(room)
         rooms.me = "mckay"
         rooms.acceptedInvites[room + " priya"] = "$other"
         await owner.load()
         #expect(rooms.rooms[room]?.levels["priya"] == 0 && owner.linkInvitees.isEmpty)
+    }
+
+    /// The same while the link still works and the server hands the request out again.
+    @Test func onlyTheInvitationTheyJustAcceptedCounts() {
+        func took(_ accepted: String?, was: String?) -> Bool {
+            GroupsModel.tookAnother(than: "$link", GroupRoomMemberState(
+                membership: "join", sender: nil, eventId: "$join", powerLevel: 0, previousEventId: accepted, previousMembership: was
+            ))
+        }
+        #expect(took("$other", was: "invite"))
+        #expect(!took("$link", was: "invite"))
+        // Changing their name after joining replaces the join, which says nothing about the invitation.
+        #expect(!took("$join", was: "join"))
+        #expect(!took(nil, was: nil))
     }
 
     @Test func aRoleGivenByHandIsNotRaisedByTheLink() async throws {
@@ -346,7 +361,8 @@ struct InviteLinkTests {
         let room = try #require(made)
         owner.linkInvitees = [LinkInvitee(requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com",
                                           inviteEventId: nil, invitedAt: .now)]
-        #expect(await owner.invite("Priya", as: .guest, to: try #require(owner.group(room))))
+        let group = try #require(owner.group(room))
+        #expect(await owner.invite("Priya", as: .guest, to: group))
         #expect(owner.linkInvitees.isEmpty)
     }
 
@@ -354,7 +370,8 @@ struct InviteLinkTests {
         let rooms = FakeRooms(), service = RecordingInviteService(), account = UUID()
         let owner = GroupsModel(rooms: rooms, accountID: account, inviteService: service, inviteSigner: FixedSigner(), inviteKeyStore: LinkKeys())
         let made = await owner.create(name: "Studio North", template: .empty, showStatus: false)
-        let group = try #require(owner.group(try #require(made)))
+        let room = try #require(made)
+        let group = try #require(owner.group(room))
         let link = InviteLink.generate(), id = "6f1c2b9e-4d3a-4b8e-9c11-2a7d5e0f3b44"
         owner.inviteKeychain?.saveCreatedLink(StoredCreatedInviteLink(
             id: id, groupRoomId: group.room, role: "member", maxUses: 25, usesCount: 0, authorityGeneration: 1,

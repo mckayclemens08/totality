@@ -407,7 +407,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     /// Opens the store if it was closed, and starts the sync unless it's running.
-    func startSync() async {
+    @discardableResult
+    func startSync() async -> Bool {
         await inTurn { [self] in
             if lock.withLock({ needsResume }) {
                 // Left as paused if it can't be opened, so the next time tries again.
@@ -426,10 +427,12 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             }
             await sync.start()
         }
+        return lock.withLock { !needsResume }
     }
 
     func wakeSync() async {
-        await startSync()
+        // Nothing below works with the store closed. The next wake tries again.
+        guard await startSync() else { return }
         if lock.withLock({ needsSuppression }) { await installSuppression() }
         await retryRedactions()
         if let device = await MainActor.run(body: { PushSetup.device }) {
@@ -450,10 +453,12 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 isOnline = false
             }
             // Only a store that did close counts, so the next time it's asked for tries again.
-            do {
-                try await client.pause()
-                lock.withLock { isPaused = true }
-            } catch {}
+            for _ in 0..<3 {
+                do {
+                    try await client.pause()
+                    return lock.withLock { isPaused = true }
+                } catch { try? await Task.sleep(for: .milliseconds(300)) }
+            }
         }
     }
 

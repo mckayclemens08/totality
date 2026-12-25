@@ -1014,7 +1014,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         var userLevels: [String: Int] = [:]
         var membership: String?
         var memberSender: String?
-        var memberEventId: String?, previousEventId: String?
+        var memberEventId: String?, previousEventId: String?, previousMembership: String?
 
         for event in events {
             guard let type = event["type"] as? String else { continue }
@@ -1035,7 +1035,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 membership = content["membership"] as? String
                 memberSender = event["sender"] as? String
                 memberEventId = event["event_id"] as? String
-                previousEventId = (event["unsigned"] as? [String: Any])?["replaces_state"] as? String
+                let unsigned = event["unsigned"] as? [String: Any]
+                previousEventId = unsigned?["replaces_state"] as? String
+                previousMembership = (unsigned?["prev_content"] as? [String: Any])?["membership"] as? String
             default:
                 break
             }
@@ -1050,7 +1052,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             sender: memberSender,
             eventId: memberEventId,
             powerLevel: level,
-            previousEventId: previousEventId
+            previousEventId: previousEventId,
+            previousMembership: previousMembership
         )
     }
 
@@ -1095,8 +1098,13 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         let (data, response) = try await session.upload(for: request, fromFile: file, delegate: delegate)
         if let status = (response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 {
             let busy = "Totality’s server is busy. Try again in a moment."
-            // Asked to slow down, it waits like a lost connection. An error could be the file's fault, so that's counted.
-            throw status == 429 ? SharedRoomError.unavailable(busy) : SharedRoomError.failed(busy)
+            if status == 429 {
+                let asked = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init)
+                    ?? ((try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["retry_after_ms"] as? Double).map { $0 / 1000 }
+                try await Task.sleep(for: .seconds(min(60, max(1, asked ?? 5))))
+            }
+            // Not a lost connection: whoever is sending counts these, so one file can't hold up the rest for good.
+            throw SharedRoomError.failed(busy)
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

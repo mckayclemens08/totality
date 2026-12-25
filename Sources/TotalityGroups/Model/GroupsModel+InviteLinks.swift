@@ -692,6 +692,19 @@ extension GroupsModel {
 
         // Applicant confirmed joined after link invite: promote to Member(50) and deliver channels.
         if state?.membership == "join" && (req.status == "invited" || req.groupInviteEventId != nil) {
+            // They came in on a later invitation, such as one another admin sent, so what that one gave stands.
+            if let expected = req.groupInviteEventId, let state, Self.tookAnother(than: expected, state) {
+                forgetLinkInvitee(applicantHandle, in: group.room)
+                _ = try? await service.complete(
+                    requestId: req.requestId,
+                    groupRoomId: group.room,
+                    leaseGeneration: req.leaseGeneration,
+                    outcome: .cancelled,
+                    groupInviteEventId: nil,
+                    historyCheckpoint: "mismatched-invite-event"
+                )
+                return
+            }
             await finalizeJoinedMember(
                 req: req,
                 state: state,
@@ -748,42 +761,46 @@ extension GroupsModel {
                    reconciled.membership == "invite",
                    reconciled.sender == ownIdentity.mxid,
                    let foundEvent = reconciled.eventId {
-                    remember(req, handle: applicantHandle, in: liveGroup.room, event: foundEvent)
-                    _ = try? await service.complete(
-                        requestId: req.requestId,
-                        groupRoomId: liveGroup.room,
-                        leaseGeneration: req.leaseGeneration,
-                        outcome: .invited,
-                        groupInviteEventId: foundEvent,
-                        historyCheckpoint: "reconciled-invite"
-                    )
+                    await confirmInvite(foundEvent, for: req, handle: applicantHandle, in: liveGroup.room, as: "reconciled-invite", with: service, own: ownIdentity.mxid)
                 }
                 return
             }
 
-            remember(req, handle: applicantHandle, in: liveGroup.room, event: eventId)
-            do {
-                _ = try await service.complete(
-                    requestId: req.requestId,
-                    groupRoomId: liveGroup.room,
-                    leaseGeneration: req.leaseGeneration,
-                    outcome: .invited,
-                    groupInviteEventId: eventId,
-                    historyCheckpoint: "group-invited"
-                )
-            } catch GroupInviteServiceError.unusableCode, GroupInviteServiceError.forbidden,
-                    GroupInviteServiceError.staleLease, GroupInviteServiceError.terminalOutcome {
-                // Link was revoked/expired or our lease was superseded while sending; withdraw if still pending.
-                // Joining before that is noticed doesn't make them a Member either.
-                forgetLinkInvitee(applicantHandle, in: liveGroup.room)
-                if let currentState = try? await rooms.roomMemberState(for: req.applicantMxid, in: liveGroup.room),
-                   currentState.membership == "invite",
-                   currentState.sender == ownIdentity.mxid {
-                    _ = await removeAndCheck(applicantHandle, from: liveGroup.room)
-                }
-            } catch {
-                // Lease remains on `.claimed`; next claim will reconcile `reconciled.sender == ownIdentity.mxid`.
+            await confirmInvite(eventId, for: req, handle: applicantHandle, in: liveGroup.room, as: "group-invited", with: service, own: ownIdentity.mxid)
+        }
+    }
+
+    /// Whether someone joined with a different invitation from the one a link sent.
+    static func tookAnother(than sent: String, _ state: GroupRoomMemberState) -> Bool {
+        state.previousMembership == "invite" && state.previousEventId.map { $0 != sent } == true
+    }
+
+    /// Tells the server an invitation went out. Only once it agrees is the person remembered as coming by the link.
+    private func confirmInvite(
+        _ event: String, for req: ClaimedJoinRequest, handle: String, in room: String, as checkpoint: String, with service: any GroupInviteService,
+        own: String
+    ) async {
+        do {
+            _ = try await service.complete(
+                requestId: req.requestId,
+                groupRoomId: room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .invited,
+                groupInviteEventId: event,
+                historyCheckpoint: checkpoint
+            )
+            remember(req, handle: handle, in: room, event: event)
+        } catch GroupInviteServiceError.unusableCode, GroupInviteServiceError.forbidden,
+                GroupInviteServiceError.staleLease, GroupInviteServiceError.terminalOutcome {
+            // Link was revoked/expired or our lease was superseded while sending; withdraw if still pending.
+            forgetLinkInvitee(handle, in: room)
+            if let now = try? await rooms.roomMemberState(for: req.applicantMxid, in: room),
+               now.membership == "invite",
+               now.sender == own {
+                _ = await removeAndCheck(handle, from: room)
             }
+        } catch {
+            // Lease remains on `.claimed`; the next claim finds the invitation and tries again.
         }
     }
 

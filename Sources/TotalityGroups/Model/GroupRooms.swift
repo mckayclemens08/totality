@@ -124,13 +124,17 @@ public struct GroupRoomMemberState: Sendable, Equatable {
     public let powerLevel: Int
     /// The membership event this one took the place of: for someone who joined, the invitation they accepted.
     public let previousEventId: String?
+    /// What they were before it, `invite` for someone who has only just joined.
+    public let previousMembership: String?
 
-    public init(membership: String, sender: String?, eventId: String?, powerLevel: Int, previousEventId: String? = nil) {
+    public init(membership: String, sender: String?, eventId: String?, powerLevel: Int, previousEventId: String? = nil,
+                previousMembership: String? = nil) {
         self.membership = membership
         self.sender = sender
         self.eventId = eventId
         self.powerLevel = powerLevel
         self.previousEventId = previousEventId
+        self.previousMembership = previousMembership
     }
 }
 

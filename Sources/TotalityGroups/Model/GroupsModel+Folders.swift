@@ -121,6 +121,8 @@ struct GroupFolderUpload: Identifiable, Sendable {
     var unread: [String] = []
     /// Files the group didn't take after several tries. They're offered again once the rest are in.
     var refused: [GroupFolder.File] = []
+    /// What was wrong with the last of them.
+    var refusal: String?
     /// There's no connection, so it's trying again until there is.
     var isWaiting = false
     /// Why it's waiting for Try again.
@@ -261,6 +263,8 @@ extension GroupsModel {
                 // One that's gone, changed or can't be copied doesn't hold up the others.
                 folderUploads[group.room]?.left.removeFirst()
                 folderUploads[group.room]?.unread.append(file.name)
+                failures = 0
+                if offerRefused(in: group, inARow: inARow) { return }
                 continue
             }
             guard isAdding(id, to: group) else { return ReaderCopies.remove(copy) }
@@ -297,6 +301,7 @@ extension GroupsModel {
                     continue
                 }
                 folderUploads[group.room]?.refused.append(file)
+                folderUploads[group.room]?.refusal = why
                 inARow += 1
             } else {
                 inARow = 0
@@ -305,16 +310,19 @@ extension GroupsModel {
             waits = 0
             folderUploads[group.room]?.isWaiting = false
             folderUploads[group.room]?.left.removeFirst()
-            // Once the others are in, or when nothing is getting through, those are what Try again is for.
-            if let now = folderUploads[group.room], !now.refused.isEmpty, now.left.isEmpty || inARow >= Self.refusedInARow {
-                folderUploads[group.room]?.left = now.refused + now.left
-                folderUploads[group.room]?.refused = []
-                folderUploads[group.room]?.problem = why
-                return
-            }
+            if offerRefused(in: group, inARow: inARow) { return }
         }
         guard isAdding(id, to: group), let now = folderUploads[group.room], now.problem == nil else { return }
         if now.unread.isEmpty { folderUploads[group.room] = nil }
+    }
+
+    /// Once the others are in, or when nothing is getting through, the refused ones are what Try again is for.
+    private func offerRefused(in group: Group, inARow: Int) -> Bool {
+        guard let now = folderUploads[group.room], !now.refused.isEmpty, now.left.isEmpty || inARow >= Self.refusedInARow else { return false }
+        folderUploads[group.room]?.left = now.refused + now.left
+        folderUploads[group.room]?.refused = []
+        folderUploads[group.room]?.problem = now.refusal ?? "Some files couldn’t be added."
+        return true
     }
 
     /// Docs that reached this group without all that's in them.
