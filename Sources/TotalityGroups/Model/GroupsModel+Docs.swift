@@ -215,7 +215,9 @@ extension GroupsModel {
         let targets = groups.filter { ownRole(in: $0) == .owner && !stale.contains($0.room) && !$0.listingIncomplete }
             .map { group in
                 let people = Self.levels(in: group)
-                return (group, people, docs(of: group).filter { $0.docKind?.isCompanion != true && levelledDocs[$0.room] != people })
+                return (group, people, docs(of: group).filter {
+                    $0.docKind?.isCompanion != true && (levelledDocs[$0.room] != people || uncheckedRaises[$0.room] != nil)
+                })
             }
             .filter { !$0.2.isEmpty }
         guard !targets.isEmpty else { return }
@@ -249,8 +251,10 @@ extension GroupsModel {
         let started = workCount
         guard !isWorking, !settlingRoles else { return false }
         do {
+            // Before anything new, so a change that keeps failing never holds up taking something back.
+            guard try await settleRaises(doc, in: shown, started: started) else { return false }
             let first = try await raisableDocLevels(doc, in: shown)
-            guard first?.isEmpty == false || uncheckedRaises[doc.room] != nil else { return first != nil }
+            guard first?.isEmpty == false else { return first != nil }
             var inside = try await rooms.freshMembers(of: doc.room)
             for person in inside {
                 let handle = person.username.lowercased()
@@ -258,31 +262,70 @@ extension GroupsModel {
                 guard let now = try await raisableDocLevels(doc, in: shown) else { return false }
                 guard let level = now[handle], person.level < level else { continue }
                 guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
-                uncheckedRaises[doc.room, default: [:]][handle] = (uncheckedRaises[doc.room]?[handle]?.before ?? person.level, level)
-                try await rooms.setLevel(level, for: person.username, in: doc.room)
-            }
-            // Kept until this has gone through, so one that couldn't be read back is looked at next time. A doc where
-            // someone holds more than its list says can't be read at all, so then what was given here is taken back.
-            if let raised = uncheckedRaises[doc.room] {
-                let after = try await raisableDocLevels(doc, in: shown)
-                inside = try await rooms.freshMembers(of: doc.room)
-                for person in inside {
-                    let handle = person.username.lowercased()
-                    guard let (before, given) = raised[handle], person.level == given else { continue }
-                    let level = max(after?[handle] ?? 0, before)
-                    guard person.level > level else { continue }
-                    guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
+                uncheckedRaises[doc.room, default: [:]][handle] = level
+                do {
                     try await rooms.setLevel(level, for: person.username, in: doc.room)
+                } catch {
+                    // One that didn't go through isn't this phone's to take back: someone else may give the same later.
+                    var refused = false
+                    if case .notAllowed = error as? SharedRoomError { refused = true }
+                    if !refused, let now = try? await rooms.freshMembers(of: doc.room) {
+                        refused = now.first { $0.username.lowercased() == handle }?.level != level
+                    }
+                    if refused {
+                        uncheckedRaises[doc.room]?[handle] = nil
+                        if uncheckedRaises[doc.room]?.isEmpty == true { uncheckedRaises[doc.room] = nil }
+                    }
+                    throw error
                 }
-                uncheckedRaises[doc.room] = nil
-                guard after != nil else { return false }
             }
+            guard try await settleRaises(doc, in: shown, started: started) else { return false }
+            inside = try await rooms.freshMembers(of: doc.room)
             guard let first else { return false }
             // Someone still on their way in is looked at again.
             return Set(first.keys).isSubset(of: inside.map { $0.username.lowercased() })
         } catch {
             return false
         }
+    }
+
+    /// Checks what this phone gave people in a doc against its access now, and takes back what's over it. What was given is
+    /// remembered until that could be read, however long it takes and across a restart. False to try again later.
+    private func settleRaises(_ doc: GroupDoc, in shown: Group, started: Int) async throws -> Bool {
+        guard let raised = uncheckedRaises[doc.room] else { return true }
+        let inside = try await rooms.freshMembers(of: doc.room)
+        guard try await allowedDocLevels(doc, in: shown) != nil else { return false }
+        var tookBack = false, left: [String: Int] = [:]
+        for person in inside {
+            let handle = person.username.lowercased()
+            guard let given = raised[handle], person.level == given else { continue }
+            // Read after seeing what they hold, so access someone else just gave them counts.
+            guard let allowed = try await allowedDocLevels(doc, in: shown) else { return false }
+            let level = allowed[handle] ?? 0
+            guard given > level else { continue }
+            guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
+            // One that fails is kept for next time and doesn't stop the others.
+            do { try await rooms.setLevel(level, for: person.username, in: doc.room) } catch { left[handle] = given }
+            tookBack = true
+        }
+        uncheckedRaises[doc.room] = left.isEmpty ? nil : left
+        return !tookBack
+    }
+
+    /// What a doc's access allows each person now, whoever set it and even when someone holds more than that. Nil when
+    /// it can't be told, which is never a reason to take anything away.
+    private func allowedDocLevels(_ doc: GroupDoc, in shown: Group) async throws -> [String: Int]? {
+        let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
+        guard let group = readGroup(groupHistory, room: shown.room), !group.listingIncomplete, !group.roles.isIncomplete,
+              group.handover?.isCopying(at: .now) != true,
+              let own = await rooms.ownUsername, group.role(of: own) == .owner,
+              let live = group.docs.first(where: { $0.room == doc.room }), !live.pool else { return nil }
+        let history = try await rooms.historyForAccessCheck(of: live.room)
+        let state = GroupDocRoomState.reading(room: live.room, history: history, in: group, doc: live)
+        guard state.binding == .bound, !live.restricted || state.grants != nil else { return nil }
+        // Someone on their way out has nothing here.
+        let roster = try await rooms.freshMembers(of: group.room).map(group.member).filter { !group.roles.isLeaving($0.username.lowercased()) }
+        return expectedDocLevels(for: roster, in: live.room, restricted: live.restricted, grants: state.grants, docDefault: group.docDefault)
     }
 
     /// What everyone but the owner may be raised to in a doc, from access the owner set or the doc started with. Empty when

@@ -342,11 +342,23 @@ public enum SharedRoomMarker {
     public static let groupChannel = RoomMarker(name: "Totality group channel", topic: "app.totality.groups.channel.v1", messageType: "app.totality.groups.channel")
     /// One of a group's docs or task lists: encrypted, with its title and content inside the room.
     public static let groupDoc = RoomMarker(name: "Totality group doc", topic: "app.totality.groups.doc.v1", messageType: "app.totality.groups.doc")
-    /// A post nobody should be alerted about: someone in a group became busy, free or started focusing.
+    /// A post nobody should be alerted about: it keeps a group's own settings and lists in step, or says someone became
+    /// busy, free or started focusing.
     public static func isBackground(type: String, body: String) -> Bool {
         struct Post: Decodable { let kind: String }
         return type == group.messageType
-            && (try? JSONDecoder().decode(Post.self, from: Data(body.utf8)))?.kind == "availability"
+            && (try? JSONDecoder().decode(Post.self, from: Data(body.utf8))).map { backgroundKinds.contains($0.kind) } == true
+    }
+
+    private static let backgroundKinds: Set = [
+        "availability", "group", "channel", "doc", "channelRemoved", "channelEmptied", "binding", "snapshot",
+        "contentSnapshot",
+    ]
+
+    /// A room that never holds a chat message, only what a module keeps in step: a group's own room, a doc, a list, or
+    /// Friends posts. The push can't tell what a post is, so one from these would say "New message" with nothing to open.
+    public static func hasNoMessages(name: String?, topic: String?) -> Bool {
+        !groupChannel.matches(name: name, topic: topic) && isSharedRoom(name: name, topic: topic)
     }
 
     /// Distinct inner msgtype for comments inside a group doc room.

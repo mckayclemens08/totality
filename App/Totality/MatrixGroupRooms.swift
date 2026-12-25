@@ -882,11 +882,58 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         try await room(id).redact(eventId: event, reason: nil)
     }
 
+    /// How many of a channel's newest `unread` posts from others only keep the group in step. Read from the room's
+    /// history, because the live timeline leaves out post types it doesn't know. One that can't be opened counts as unread.
+    private static func hiddenUnread(in room: Room, unread: Int, service: MatrixMessagesService) async throws -> Int {
+        struct Page: Decodable {
+            struct Event: Decodable { let event_id: String; let sender: String; let content: Content; let unsigned: Unsigned? }
+            struct Content: Decodable {
+                let ciphertext: String?
+                let relation: Relation?
+                enum CodingKeys: String, CodingKey { case ciphertext, relation = "m.relates_to" }
+            }
+            struct Relation: Decodable { let rel_type: String? }
+            struct Unsigned: Decodable { let redacted_because: Redaction? }
+            struct Redaction: Decodable {}
+            let chunk: [Event]
+        }
+        let id = room.id()
+        guard let base = MatrixMessagesService.clientURL(path: "/rooms/\(id)/messages"),
+              var parts = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return 0 }
+        parts.queryItems = [
+            URLQueryItem(name: "dir", value: "b"), URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted"]}"#),
+        ]
+        guard let url = parts.url else { return 0 }
+        let (data, response) = try await URLSession.shared.data(for: MatrixMessagesService.freshRead(url, client: service.client))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return 0 }
+        let theirs = try JSONDecoder().decode(Page.self, from: data).chunk.filter {
+            $0.sender != service.userID && $0.content.ciphertext?.isEmpty == false && $0.unsigned?.redacted_because == nil
+                && $0.content.relation?.rel_type != "m.replace"
+        }
+        var hidden = 0
+        for item in theirs.prefix(unread) {
+            var post = service.sharedPosts.post(item.event_id, in: id, from: item.sender).map { (type: $0.type, body: $0.body) }
+            if post == nil, let event = try? await room.loadOrFetchEvent(eventId: item.event_id), event.senderId() == item.sender,
+               case .messageLike(.roomMessage(.other(let type, let body), _))? = try? event.content() {
+                service.sharedPosts.keep(.init(sender: item.sender, type: type, body: body), event: item.event_id, in: id)
+                post = (type, body)
+            }
+            if let post, ChannelPins.isControl(post.type) || SharedRoomMarker.isBackground(type: post.type, body: post.body) { hidden += 1 }
+        }
+        return hidden
+    }
+
     func unreadCounts(_ ids: [String]) async -> [String: Int] {
         var counts: [String: Int] = [:]
         for id in ids {
             guard let room = try? await room(id), let info = try? await room.roomInfo() else { continue }
-            counts[id] = Int(info.numUnreadMessages) + (info.isMarkedUnread ? 1 : 0)
+            var unread = Int(info.numUnreadMessages)
+            // Inviting someone posts to every channel, and that's nothing to read.
+            if unread > 0, let service = try? await groupRooms.service() {
+                unread -= (try? await Self.hiddenUnread(in: room, unread: unread, service: service)) ?? 0
+            }
+            counts[id] = max(unread, 0) + (info.isMarkedUnread ? 1 : 0)
         }
         return counts
     }
