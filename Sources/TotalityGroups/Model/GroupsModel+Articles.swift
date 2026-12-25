@@ -290,6 +290,47 @@ extension GroupsModel {
         return true
     }
 
+    // MARK: Deleting the group
+
+    /// Whether the server confirms that nothing is up any more. If it can't be asked, or doesn't say so, it isn't.
+    func takeArticlesDown(before group: Group) async -> Bool {
+        guard let ref = group.articles else { return true }
+        guard let groupPages else {
+            notice = "\(group.name)’s articles can’t be taken down from here. \(GroupPageError.unavailable.localizedDescription)"
+            return false
+        }
+        do {
+            guard var status = try await groupPages.status(of: [ref.page])[ref.page] else { return true }
+            if !status.isOwner, status.isOfferedToMe, status.offeredBinding == ref.binding(to: group.room) {
+                try await groupPages.accept(ref.page)
+                guard let now = try await groupPages.status(of: [ref.page])[ref.page] else { return true }
+                status = now
+            }
+            var found = place(of: status, for: group)
+            // This phone may not have kept the handover. The room itself says which one it follows.
+            if found == .elsewhere, let before = await rooms.predecessor(of: group.room), ref.binding(to: before) == status.binding {
+                found = .earlier
+            }
+            // Made for another group, so what's up there isn't this one's.
+            if found == .elsewhere { return true }
+            if status.isOwner, found == .here {
+                try await groupPages.turnOff(ref.page)
+                if try await groupPages.status(of: [ref.page])[ref.page] == nil { return true }
+            } else if status.mayPublish {
+                // The page is still with the owner before, but someone on its list can take down what's up.
+                for article in try await groupPages.articles(of: ref.page) { try await groupPages.takeDown(article.id, from: ref.page) }
+                if try await groupPages.articles(of: ref.page).isEmpty { return true }
+            } else {
+                notice = "\(group.name)’s articles are still with its owner before you. Their phone has to open Totality first."
+                return false
+            }
+            notice = "\(group.name)’s articles couldn’t be taken down. Try deleting again."
+        } catch {
+            notice = "\(group.name)’s articles couldn’t be taken down. \(Self.describePage(error))"
+        }
+        return false
+    }
+
     // MARK: Handing the group over
 
     /// Gives the page to the group's new owner, on the old owner's phone. Whoever is offered a page can take it at once,

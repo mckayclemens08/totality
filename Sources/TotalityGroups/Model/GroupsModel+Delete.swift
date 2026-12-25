@@ -52,20 +52,9 @@ extension GroupsModel {
         }
         if !stuck.isEmpty { return stop(group, stuck) }
 
-        // The group's articles come down while there's still an owner to take them down.
-        if let page = group.articlesPage, let groupPages {
-            do {
-                if let status = try await groupPages.status(of: [page])[page], status.isOwner || status.isOfferedToMe {
-                    if !status.isOwner { try await groupPages.accept(page) }
-                    try await groupPages.turnOff(page)
-                }
-            } catch GroupPageError.unavailable {
-                // This server has no pages, so there's nothing up.
-            } catch {
-                notice = "\(group.name)’s articles couldn’t be taken down. Try deleting again."
-                return false
-            }
-        }
+        // The group's articles come down while there's still an owner to take them down. Nothing goes on until the server
+        // says so: afterwards nobody would have a group to do it from.
+        guard await takeArticlesDown(before: group) else { return false }
 
         var seen = Set<String>()
         var targets: [(room: String, name: String)] = []

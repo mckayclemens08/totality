@@ -464,14 +464,42 @@ struct GroupArticlesTests {
 
     @Test func deletingTheGroupTakesItsArticlesDownFirst() async throws {
         let crew = try await Crew(), server = FakePagesServer()
-        _ = try await crew.startPublishing(server)
+        let page = try await crew.startPublishing(server)
+        try await server.publish("Three days in the Uintas", as: page, by: "dana")
         let owner = await crew.visit("mckay", server)
         await server.go(offline: true)
         #expect(await owner.deleteGroup(try crew.group("mckay")) == false)
         #expect(owner.notice?.contains("articles couldn’t be taken down") == true)
         #expect(crew.isIn("dana", crew.room))
         await server.go(offline: false)
+        // Nor when this build has no server to ask.
+        owner.groupPages = nil
+        #expect(await owner.deleteGroup(try crew.group("mckay")) == false)
+        #expect(owner.notice?.contains("articles") == true)
+        #expect(crew.isIn("dana", crew.room))
+        #expect(await server.pages[page]?.articles.count == 1)
+        owner.groupPages = FakePages(server: server, me: "mckay")
         #expect(await owner.deleteGroup(try crew.group("mckay")))
         #expect(await server.pages.isEmpty)
+    }
+
+    @Test func aNewOwnerCantDeleteTheGroupAndLeaveItsArticlesUp() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        let page = try await crew.startPublishing(server)
+        try await server.publish("Three days in the Uintas", as: page, by: "mckay")
+        try await startHandover(crew, from: "mckay", to: "dana", server)
+        await crew.visit("mckay", server)
+        for _ in 0..<3 { await crew.visit("dana", server) }
+        let dana = crew.phone("dana"), new = try #require(dana.group(crew.room))
+        try #require(new.owner == "dana")
+        // The page is still McKay's, and McKay took Dana off its list meanwhile.
+        try await FakePages(server: server, me: "mckay").setPublisher("dana", false, on: page)
+        #expect(await dana.deleteGroup(new) == false)
+        #expect(dana.notice?.contains("still with its owner before you") == true)
+        #expect(await server.pages[page]?.articles.count == 1)
+        #expect(dana.group(crew.room) != nil)
+        try await FakePages(server: server, me: "mckay").setPublisher("dana", true, on: page)
+        #expect(await dana.deleteGroup(try #require(dana.group(crew.room))))
+        #expect(await server.pages[page]?.articles.isEmpty == true)
     }
 }
