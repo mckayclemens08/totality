@@ -21,6 +21,9 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
     public let keyData: Data
     public let chunked: Bool
     public var caption: String?
+    /// The folders it came in, outermost first. It's inside the doc's own encrypted text and never in the group's list
+    /// of docs, which people who can't open this one can read.
+    public var folder: [String]?
 
     public init(
         id: UUID,
@@ -29,7 +32,8 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         location: String,
         keyData: Data,
         chunked: Bool,
-        caption: String? = nil
+        caption: String? = nil,
+        folder: [String]? = nil
     ) {
         self.id = id
         self.filename = filename
@@ -38,6 +42,12 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         self.keyData = keyData
         self.chunked = chunked
         self.caption = caption
+        self.folder = folder
+    }
+
+    /// The folders as they may be shown, since whoever added it could have written anything.
+    public static func shownFolder(_ folder: [String]?) -> [String] {
+        (folder ?? []).prefix(8).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)) }.filter { !$0.isEmpty }
     }
 
     public var formattedSize: String {
@@ -63,7 +73,7 @@ public enum GroupDocAttachmentCrypto {
         public let caption: String?
         public let sealedFile: URL
 
-        public func attachment(location: String) -> GroupDocAttachment {
+        public func attachment(location: String, folder: [String] = []) -> GroupDocAttachment {
             GroupDocAttachment(
                 id: id,
                 filename: filename,
@@ -71,7 +81,8 @@ public enum GroupDocAttachmentCrypto {
                 location: location,
                 keyData: keyData,
                 chunked: chunked,
-                caption: caption
+                caption: caption,
+                folder: folder.isEmpty ? nil : GroupDocAttachment.shownFolder(folder)
             )
         }
 

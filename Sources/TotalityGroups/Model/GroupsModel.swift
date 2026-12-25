@@ -261,6 +261,10 @@ public final class GroupsModel {
     @ObservationIgnored public var docHosts: [GroupDocKind: any GroupDocHosting] = [:]
     public var docsLoadState: [String: GroupDocsListState] = [:]
     public var docUploadState: [String: GroupDocUploadState] = [:]
+    /// A folder on its way into each group's Docs, by the group's room.
+    var folderUploads: [String: GroupFolderUpload] = [:]
+    /// How long to wait before looking again for a room to put the next file in.
+    @ObservationIgnored var folderPause = Duration.seconds(2)
     @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
     @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
     @ObservationIgnored var docLevelsTask: Task<Void, Never>?

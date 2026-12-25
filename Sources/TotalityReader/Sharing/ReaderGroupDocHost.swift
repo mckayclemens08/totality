@@ -61,7 +61,8 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             ref: nil,
             isComplete: state.isComplete && !replay.isVoided,
             isClosed: state.isClosed || replay.isClosed,
-            hasUnreadable: replay.hasUnreadable || state.unreadable > 0
+            hasUnreadable: replay.hasUnreadable || state.unreadable > 0,
+            folder: GroupDocAttachment.shownFolder(parts.attachments.first?.folder)
         )
     }
 

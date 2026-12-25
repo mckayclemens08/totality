@@ -721,6 +721,7 @@ struct StubGroupDocHost: GroupDocHosting, Sendable {
     func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview {
         var title = docKind == .reader ? "Untitled" : "Shared list"
         var itemID = replay.docID
+        var folder: [String] = []
         for event in replay.sanitizedHistory.events {
             guard case .post(_, _, _, let body) = event,
                   let data = body.data(using: .utf8),
@@ -731,13 +732,17 @@ struct StubGroupDocHost: GroupDocHosting, Sendable {
             }
             if let t = env.title, !t.isEmpty { title = t }
             if let id = env.docID { itemID = id }
+            if let file = env.blocks?.compactMap({ GroupDocAttachmentCrypto.parseBlock($0.text) }).first {
+                folder = GroupDocAttachment.shownFolder(file.folder)
+            }
         }
         return GroupDocPreview(
             docID: itemID,
             title: title,
             isComplete: replay.isComplete && !replay.isVoided,
             isClosed: replay.isClosed,
-            hasUnreadable: replay.hasUnreadable
+            hasUnreadable: replay.hasUnreadable,
+            folder: folder
         )
     }
 

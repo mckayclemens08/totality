@@ -107,6 +107,8 @@ public struct GroupDocPreview: Equatable, Sendable {
     public let isComplete: Bool
     public let isClosed: Bool
     public let hasUnreadable: Bool
+    /// The folders it's in, outermost first. Empty at the top.
+    public let folder: [String]
 
     public init(
         docID: UUID?,
@@ -116,8 +118,10 @@ public struct GroupDocPreview: Equatable, Sendable {
         ref: ContentRef? = nil,
         isComplete: Bool,
         isClosed: Bool,
-        hasUnreadable: Bool
+        hasUnreadable: Bool,
+        folder: [String] = []
     ) {
+        self.folder = folder
         self.docID = docID
         self.title = title
         self.excerpt = excerpt

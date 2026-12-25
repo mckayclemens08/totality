@@ -19,6 +19,15 @@ struct GroupDocsView: View {
     @State private var creatingDoc = false
     @State private var pendingFilePick = false
     @State private var pickingFile = false
+    @State private var pendingFolderPick = false
+    @State private var pickingFolder = false
+    /// A folder that's been read and is waiting for a yes.
+    @State private var chosenFolder: GroupFolder?
+    /// The same while the sheet it came from is still closing.
+    @State private var folderToAsk: GroupFolder?
+    @State private var readingFolder = false
+    /// The folder that's open, outermost first.
+    @State private var path: [String] = []
     @State private var pendingReaderPick = false
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
@@ -54,6 +63,7 @@ struct GroupDocsView: View {
             }
 
             GroupUploadCard(model: model, group: group)
+            if readingFolder { LoadingCard("Folder", status: "Reading") }
 
             if let openError {
                 Text(openError)
@@ -87,10 +97,31 @@ struct GroupDocsView: View {
                 }
 
             case .ready(let rows):
-                VStack(spacing: Space.s3) {
-                    ForEach(rows) { row in
+                let shown = GroupDocFolder.contents(of: path, in: rows)
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if let name = path.last {
+                        HStack(spacing: Space.s3) {
+                            HeaderButton("Back to \(path.dropLast().last ?? "all documents")", systemImage: "chevron.left") { path.removeLast() }
+                            Text(name)
+                                .font(Typeface.headline)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .accessibilityAddTraits(.isHeader)
+                        }
+                    }
+                    ForEach(shown.folders) { folder in
+                        Button { path = folder.path } label: {
+                            GroupPageRow(folder.name, systemImage: "folder", note: folder.count == 1 ? "1 file" : "\(folder.count) files")
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityElement(children: .combine)
+                    }
+                    ForEach(shown.docs) { row in
                         docRow(row)
                     }
+                }
+                .onChange(of: shown.folders.isEmpty && shown.docs.isEmpty) { _, isEmpty in
+                    // The last of it was taken away.
+                    if isEmpty { path = [] }
                 }
             }
         }
@@ -134,6 +165,10 @@ struct GroupDocsView: View {
                 pendingFilePick = false
                 pickingFile = true
             }
+            if pendingFolderPick {
+                pendingFolderPick = false
+                pickingFolder = true
+            }
             if pendingReaderPick {
                 pendingReaderPick = false
                 pickingFromReader = true
@@ -153,16 +188,56 @@ struct GroupDocsView: View {
         }) { opened in
             openedSheet(opened)
         }
-        .sheet(isPresented: $pickingFromReader) {
+        .sheet(isPresented: $pickingFromReader, onDismiss: {
+            chosenFolder = folderToAsk
+            folderToAsk = nil
+        }) {
             if let source = model.readerAttachments {
                 // It carries on in the Docs page, where its progress shows.
-                ReaderFileSheet("Add from Reader", action: "Add", source: source) { item in
+                ReaderFileSheet("Add from Reader", action: "Add", source: source, onPickFolder: { place in
+                    await choose({ try await GroupFolder.reading(place, from: source) }, then: { folderToAsk = $0 })
+                }) { item in
                     model.startReaderUpload(item, source: source, in: group)
                 }
             }
         }
+        .picksFiles(isPresented: $pickingFolder, types: [.folder]) { urls in
+            guard let url = urls.first else { return }
+            Task {
+                readingFolder = true
+                defer { readingFolder = false }
+                openError = await choose({ try await GroupFolder.reading(url) }, then: { chosenFolder = $0 })
+            }
+        }
+        .confirmationDialog(
+            chosenFolder.map { "Add \($0.files.count == 1 ? "1 file" : "\($0.files.count) files") to \(group.name)?" } ?? "",
+            isPresented: Binding(get: { chosenFolder != nil }, set: { if !$0 { chosenFolder = nil } }),
+            titleVisibility: .visible, presenting: chosenFolder
+        ) { folder in
+            Button("Add \(folder.name)") { model.addFolder(folder, to: group) }
+        } message: { folder in
+            Text((folder.known == 0 ? "" : folder.known == 1 ? "1 more is already here. " : "\(folder.known) more are already here. ")
+                 + "People get the access this group gives to new docs. Keep Totality open until it’s done.")
+        }
         .picksFiles(isPresented: $pickingFile) { urls in
             if let url = urls.first { model.startFileUpload(url, in: group) }
+        }
+    }
+
+    /// Reads a folder and asks before anything is added. What's wrong with it, or nil.
+    private func choose(_ read: () async throws -> GroupFolder, then ask: (GroupFolder) -> Void) async -> String? {
+        do {
+            let folder = model.withoutKnown(try await read(), in: group)
+            guard !Task.isCancelled else { return nil }
+            guard !folder.files.isEmpty else { return "Everything in \(folder.name) is already here." }
+            ask(folder)
+            return nil
+        } catch GroupFolder.Problem.empty {
+            return "There’s nothing in this folder to add."
+        } catch GroupFolder.Problem.tooMany {
+            return "This folder has too much in it. You can add up to \(GroupFolder.most) files at once."
+        } catch {
+            return "This folder couldn’t be read. Try again."
         }
     }
 
@@ -285,10 +360,20 @@ struct GroupDocsView: View {
                         showingNew = false
                     }
 
+                    newOptionRow(
+                        title: "Upload folder",
+                        subtitle: "Choose a folder",
+                        systemImage: "folder",
+                        disabled: !hasPool
+                    ) {
+                        pendingFolderPick = true
+                        showingNew = false
+                    }
+
                     if model.readerAttachments != nil {
                         newOptionRow(
                             title: "From Reader",
-                            subtitle: "A book, file or doc",
+                            subtitle: "A book, file or folder",
                             systemImage: "book",
                             disabled: !hasPool
                         ) {
@@ -554,7 +639,53 @@ struct GroupUploadCard: View {
     let group: Group
 
     var body: some View {
-        if let state = model.docUploadState[group.room] { card(state) }
+        if let folder = model.folderUploads[group.room] {
+            folderCard(folder)
+        } else if let state = model.docUploadState[group.room] {
+            card(state)
+        }
+    }
+
+    /// The whole folder, with the file that's going now counted as far as it's got.
+    @ViewBuilder
+    private func folderCard(_ folder: GroupFolderUpload) -> some View {
+        let theme = Theme.current
+        let added = "\(folder.done) of \(folder.total) files added"
+        VStack(alignment: .leading, spacing: Space.s3) {
+            if folder.isRunning {
+                let part: Double = if case .uploading(_, _, let progress) = model.docUploadState[group.room] { min(max(progress, 0), 1) } else { 0 }
+                Text("Adding \(folder.name)")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                ProgressView(value: (Double(folder.total - folder.left.count) + part) / Double(max(folder.total, 1)))
+                    .tint(theme.accent.color)
+                HStack(spacing: Space.s2) {
+                    Text(added)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                    HeaderPill("Stop") { model.stopFolder(in: group) }
+                }
+            } else {
+                Text("\(folder.name): \(added)")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(folder.problem ?? "Couldn’t read \(folder.unread.formatted())")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Space.s2) {
+                    if folder.problem != nil {
+                        HeaderPill("Try again", isProminent: true) { model.retryFolder(in: group) }
+                    }
+                    HeaderPill("Dismiss") { model.stopFolder(in: group) }
+                }
+            }
+        }
+        .itemCard()
     }
 
     @ViewBuilder
