@@ -20,6 +20,9 @@ struct SignInFlow: View {
     @State private var recoveryKey = ""
     @State private var keyProblem: String?
     @State private var isOffline = false
+    /// The key came from this device, so it goes again once nobody has used it for a while.
+    @State private var isKeptKey = false
+    @Environment(\.scenePhase) private var scenePhase
 
     init(model: AccountModel, hasInvite: Bool = false, start: Screen = .welcome, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -45,6 +48,11 @@ struct SignInFlow: View {
         .onSubmit { Task { await submit() } }
         .onChange(of: model.phase) { forget() }
         .onDisappear(perform: forget)
+        .onChange(of: scenePhase) { if scenePhase == .background { forgetKeptKey() } }
+        .task(id: isKeptKey) {
+            guard isKeptKey, (try? await Task.sleep(for: .seconds(120))) != nil else { return }
+            forgetKeptKey()
+        }
         .task { for await path in NWPathMonitor() { isOffline = path.status == .unsatisfied } }
     }
 
@@ -121,7 +129,9 @@ struct SignInFlow: View {
                         Task {
                             let answer = await OwnerCheck.ask("Use your recovery key to set a new password")
                             keyProblem = answer.problem
-                            if answer == .passed { recoveryKey = kept.encoded }
+                            guard answer == .passed else { return }
+                            recoveryKey = kept.encoded
+                            isKeptKey = true
                         }
                     }
                     if let keyProblem { ProblemText(keyProblem).padding(.horizontal, Space.s4) }
@@ -133,6 +143,13 @@ struct SignInFlow: View {
             mainButton("Save and sign in", working: "Saving…")
             SmallText("Your other devices are signed out. Without your recovery key, a forgotten password can’t be replaced.")
         }
+    }
+
+    /// Not while it's being used.
+    private func forgetKeptKey() {
+        guard isKeptKey, !model.isWorking else { return }
+        recoveryKey = ""
+        isKeptKey = false
     }
 
     private func offline(_ next: String) -> some View {

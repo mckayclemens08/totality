@@ -9,6 +9,11 @@ public struct LookedUpInvitePreview: Sendable, Equatable {
     public let preview: InvitePreviewPayload
     public var existingRequest: PersistedJoinRequest?
 
+    /// Join was already pressed and an admin's phone can see it.
+    var isAsked: Bool {
+        existingRequest?.isSent == true || (serverLink.myRequest.map { $0.status != "cancelled" && $0.status != "expired" } ?? false)
+    }
+
     public init(
         parsedLink: InviteLink,
         serverLink: LookedUpInviteLink,
@@ -333,7 +338,7 @@ extension GroupsModel {
 
         // Persist the request ID, challenge, and deadline locally BEFORE calling redeem so an
         // uncertain network outcome retries with the exact same idempotency payload and receipt.
-        var staged: PersistedJoinRequest
+        let staged: PersistedJoinRequest
         if let account = inviteAccountID,
            let keychain = inviteKeychain,
            let existing = keychain.joinRequest(account: account, linkId: lookedUp.serverLink.id),
@@ -341,7 +346,10 @@ extension GroupsModel {
            existing.status != "expired",
            InviteLinkCrypto.constantTimeEqual(existing.authHash, authHash),
            existing.proofDeadlineSec > nowSec + 30 {
-            staged = existing
+            var answered = existing
+            answered.joinsByItself = true
+            keychain.saveJoinRequest(answered, account: account)
+            staged = answered
         } else {
             let requestId = UUID().uuidString.lowercased()
             let challenge = UUID().uuidString.lowercased() + "-" + UUID().uuidString.lowercased()
@@ -362,7 +370,8 @@ extension GroupsModel {
                 groupName: lookedUp.preview.groupName,
                 creatorHandle: lookedUp.serverLink.creatorHandle,
                 createdAt: now,
-                expiresAt: expiresDate
+                expiresAt: expiresDate,
+                joinsByItself: true
             )
             if let account = inviteAccountID, let keychain = inviteKeychain {
                 keychain.saveJoinRequest(newRequest, account: account)
@@ -370,7 +379,6 @@ extension GroupsModel {
             }
             staged = newRequest
         }
-        staged.joinsByItself = true
 
         let proofFields = RedeemProofFields(
             authHash: staged.authHash,
@@ -423,6 +431,8 @@ extension GroupsModel {
         pendingJoinRequests = current
         guard current.contains(where: { !$0.isTerminal }) else { return }
         guard let remote = try? await service.status(requestId: nil) else { return }
+        // Read again: they may have answered while this waited.
+        current = keychain.joinRequests(account: account, now: now)
         let byId = Dictionary(remote.map { ($0.requestId.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         for idx in current.indices {
             if let match = byId[current[idx].id.lowercased()] {
@@ -469,6 +479,8 @@ extension GroupsModel {
                         candidates[idx].status = row.status
                         candidates[idx].senderMxid = row.senderMxid
                         candidates[idx].groupInviteEventId = row.groupInviteEventId
+                        // They may have declined while this waited.
+                        candidates[idx].joinsByItself = pendingJoinRequests.first { $0.id == candidates[idx].id }?.joinsByItself
                         if let account = inviteAccountID, let keychain = inviteKeychain {
                             keychain.saveJoinRequest(candidates[idx], account: account)
                         }

@@ -761,6 +761,9 @@ public struct PersistedJoinRequest: Codable, Sendable, Equatable, Identifiable {
         self.expiresAt = expiresAt
     }
 
+    /// It reached the server and still stands. One that never got there can be sent again as it is.
+    var isSent: Bool { status != "staged" && status != "cancelled" && status != "expired" }
+
     public var isTerminal: Bool {
         status == "completed" || status == "cancelled" || status == "expired"
     }

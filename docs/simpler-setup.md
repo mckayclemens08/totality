@@ -38,7 +38,8 @@ everything") and approved the mockup, the automatic recovery key and the passwor
   picked by date. A joined device without that key makes a new one only when asked.
 - **A device that never joined can't replace a lost backup** once the account has anything encrypted on the server, with
   or without the key. It doesn't have the content key, so a new backup would lock the person out of their own things. It
-  says so instead. A lost backup of an account that only ever had chats can't be told apart from a new account.
+  says so instead. (The check and the new backup are two requests. A device uploading its first encrypted thing ever
+  between them, while both backups are gone, would slip through.) A lost backup of an account that only ever had chats can't be told apart from a new account.
 - Content on a device that no account owns is asked about, and "Yes, it's mine" needs Face ID or the passcode.
 
 ## Replacing a forgotten password
@@ -48,7 +49,8 @@ everything") and approved the mockup, the automatic recovery key and the passwor
    hash of the new password. The server checks the signature against the key on file.
 3. The server takes the challenge for good, then sets the password. In that same database change every session ends,
    paired browsers are told to wipe themselves, and the recovery key stops replacing an authenticator's code. If the
-   password is refused, none of that happens.
+   password is refused, none of that happens. A second change of password within ten minutes of a reset ends every
+   session too, so two resets at once can't leave one behind.
 4. The iPhone signs in, then ends the other Messages sessions, and tries again each time it opens until it has. It notes
    that before asking, so an answer that never arrives doesn't lose it.
 

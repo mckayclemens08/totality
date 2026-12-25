@@ -20,7 +20,7 @@ Deno.serve((request) => {
     now: Date.now,
     lookup: async (username) => await rpc("password_reset_lookup", { p_username: username }) as { user: string; key: string } | null,
     claim: async (user, key, challenge) => await rpc("password_reset_claim", { p_user: user, p_key: key, p_challenge: challenge }) === true,
-    refused: async (user) => { await rpc("password_reset_refused", { p_user: user }); },
+    refused: async (user, challenge) => { await rpc("password_reset_refused", { p_user: user, p_challenge: challenge }); },
     setPassword: async (user, password) => {
       const answer = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(user)}`, {
         method: "PUT", headers: service, body: JSON.stringify({ password }), signal: AbortSignal.timeout(10_000),

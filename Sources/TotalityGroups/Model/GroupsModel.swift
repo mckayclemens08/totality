@@ -2086,6 +2086,9 @@ public final class GroupsModel {
         openJoined()
     }
 
+    /// What `joinAskedFor` depends on: the invitations, and which of them they've already answered.
+    var askedFor: [[SharedRoomInvite]] { [invites, invites.filter(hasAnswered)] }
+
     /// Someone who pressed Join on a link has already answered, so the invitation it brings is accepted for them.
     /// `accept` checks again that it's the one the link promised. Each is tried once; after that it's theirs to press.
     func joinAskedFor() async {
@@ -2110,6 +2113,8 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         failedDecline = nil
+        // First, so an answer lost on the way can't leave them joining by themselves.
+        forgetAsking(in: invite.room)
         guard rooms.membership(in: invite.room) == .invited else {
             await load()
             return
@@ -2120,7 +2125,6 @@ public final class GroupsModel {
             failedDecline = invite
             return
         }
-        forgetAsking(in: invite.room)
         // Only when no other group from the same person is waiting, since then the channels could be either's.
         let others = invites.filter { $0.room != invite.room && $0.inviter?.lowercased() == invite.inviter?.lowercased() }
         if others.isEmpty, !isIncomplete, stale.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {

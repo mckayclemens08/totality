@@ -46,8 +46,9 @@ public final class BackupModel {
     @discardableResult
     func keepTyped(_ typed: String) async -> Bool? {
         guard let recovery = opened(typed) else { return nil }
+        let checked = existing
         await next {
-            guard let turn = await self.begin() else { return }
+            guard self.existing == checked, let turn = await self.begin() else { return }
             try? await self.keep(recovery, turn)
         }
         if isKeyHere { settleCopy() }
@@ -97,7 +98,7 @@ public final class BackupModel {
     private static let copyDueKey = "account.recoveryKeyCopyDue"
     /// The name of the recovery key this device made or joined with. The only one it would ever put a lost backup back with.
     private static let usedKey = "account.recoveryKeyUsed"
-    /// The backup whose Matrix copy hasn't been confirmed.
+    /// The account and backup whose Matrix copy hasn't been confirmed.
     private static let matrixDueKey = "account.recoveryKeyMatrixDue"
     private var copiesDue: Set<String>
     private var account: String?
@@ -138,6 +139,18 @@ public final class BackupModel {
     private func remindToCopy(_ account: String) {
         copiesDue.insert(account)
         marks.set(Array(copiesDue), forKey: Self.copyDueKey)
+    }
+
+    private func isMatrixDue(_ account: String?) -> Bool {
+        guard let account else { return false }
+        return marks.string(forKey: Self.matrixDueKey)?.hasPrefix(account + "/") == true
+    }
+    private func setMatrixDue(_ due: Bool, _ backup: KeyBackup, _ account: String) {
+        if due {
+            marks.set("\(account)/\(backup.fingerprint)", forKey: Self.matrixDueKey)
+        } else if isMatrixDue(account) {
+            marks.removeObject(forKey: Self.matrixDueKey)
+        }
     }
 
     /// The key this device used before, if it's still kept here.
@@ -231,7 +244,8 @@ public final class BackupModel {
     /// and holds the key only makes sure the password-reset key is on file, once a launch, and that the second copy is.
     public func settle() async {
         let isReady = if case .ready = phase { true } else { false }
-        if marks.string(forKey: Self.matrixDueKey) == nil {
+        let current = await service.signedInAccountID()
+        if !isMatrixDue(current) {
             if isReady, !isKeyHere || canResetPassword != nil { return }
             if !isReady, await deviceCanSync() {
                 guard canResetPassword == nil, let account = await service.signedInAccountID(), saved.hasAny(account: account) else { return }
@@ -247,9 +261,14 @@ public final class BackupModel {
         await settle()
     }
 
+    /// Work asked for under one sign-in never starts under another.
     private func next(_ work: @escaping @MainActor () async -> Void) async {
-        let previous = loading
-        let task = Task { await previous?.value; await work() }
+        let previous = loading, number = turns
+        let task = Task {
+            await previous?.value
+            guard number == turns else { return }
+            await work()
+        }
         loading = task
         await task.value
     }
@@ -258,6 +277,7 @@ public final class BackupModel {
         phase = .checking
         lastBackup = nil
         notice = nil
+        isBackupMissing = false
         guard let turn = await begin() else {
             phase = .unavailable
             return
@@ -400,11 +420,7 @@ public final class BackupModel {
         let supabase = fetched.inSupabase ? true : await service.restoreSupabaseCopy(fetched.backup, for: account)
         let matrix = await service.copyBackupToMatrix(fetched.backup, for: account)
         // Kept across launches, so a copy that never got there is tried again.
-        if matrix {
-            marks.removeObject(forKey: Self.matrixDueKey)
-        } else {
-            marks.set(fetched.backup.fingerprint, forKey: Self.matrixDueKey)
-        }
+        setMatrixDue(!matrix, fetched.backup, account)
         // Only a confirmed write gets today's date. Reading an existing row isn't a backup.
         let fingerprint = fetched.backup.fingerprint
         if matrix || (supabase && !fetched.inSupabase) {
@@ -425,6 +441,8 @@ public final class BackupModel {
 
     /// The backup is gone and this device never had what it locked, so a new one would lock the person out of it.
     private struct BackupMissing: Error {}
+    /// Then making a key isn't offered here.
+    public private(set) var isBackupMissing = false
 
     /// Makes the recovery key, or uses the one from a try that didn't finish. It's in the Keychain before anything
     /// is sent, so there's never a backup that nobody can open.
@@ -443,7 +461,7 @@ public final class BackupModel {
             isKeyHere = true
             if kept == nil { remindToCopy(account) }
             // Until the second copy is confirmed.
-            marks.set(backup.fingerprint, forKey: Self.matrixDueKey)
+            setMatrixDue(true, backup, account)
             try await service.saveBackup(backup, for: account)
             let fetched = FetchedBackup(backup: backup, inSupabase: true, savedAt: now())
             try await check(turn)
@@ -459,8 +477,8 @@ public final class BackupModel {
         } catch where error is Ended || turn.number != turns {
         } catch is BackupMissing {
             isKeyHere = false
+            isBackupMissing = true
             phase = .notSetUp
-            notice = "Your account’s backup is missing, and this device doesn’t have what it opens. Open Totality on a device that already has your things."
         } catch ContentKeyError.otherAccount {
             phase = .otherAccount
         } catch KeyStoreError.keyMissing {
@@ -519,7 +537,7 @@ public final class BackupModel {
             try await content.markJoined(fetched.backup.fingerprint)
             try await check(turn)
             hasJustJoined = true
-            if !copying { marks.set(fetched.backup.fingerprint, forKey: Self.matrixDueKey) }
+            if !copying { setMatrixDue(true, fetched.backup, turn.account) }
             try await keep(recovery, turn)
             try await finish(fetched, turn, copying: copying)
             if report.unreadable > 0 {

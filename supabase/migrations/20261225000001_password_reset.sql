@@ -13,12 +13,12 @@ create policy password_resets_no_direct_access on private.password_resets for al
 revoke all on private.password_resets from public, anon, authenticated, service_role;
 
 -- A challenge that was answered. Kept past the time it runs out, so none ever works twice, even once the same key is
--- back on file. `pending` while the new password is on its way in.
+-- back on file. `counts` until the account server turns the password down.
 create table private.password_reset_uses (
   challenge  bytea primary key check (octet_length(challenge) = 32),
   owner_id   uuid not null references auth.users(id) on delete cascade,
   visibility public.visibility_t not null default 'private' check (visibility = 'private'),
-  pending    boolean not null default true,
+  counts     boolean not null default true,
   created_at timestamptz not null default now()
 );
 create index on private.password_reset_uses (owner_id);
@@ -31,19 +31,20 @@ revoke all on private.password_reset_uses from public, anon, authenticated, serv
 -- had the old password dies with that password. The owner's iPhone puts its own back.
 -- When it's a reset, this same change also ends every session, tells paired browsers to wipe themselves, and stops the
 -- recovery key standing in for an authenticator until a code confirms it again. So the recovery key alone never gets
--- past two-factor, and a reset that fails changes none of it.
+-- past two-factor, and a reset that fails changes none of it. Any change within ten minutes of a reset counts as one, so
+-- two resets at once, or one that lands late, can't leave a session behind.
 create function private.forget_password_reset() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
   delete from private.password_resets where owner_id = new.id;
   if exists (select 1 from private.password_reset_uses u
-             where u.owner_id = new.id and u.pending and u.created_at > now() - interval '2 minutes') then
-    delete from private.two_factor_resets where owner_id = new.id;
-    delete from private.two_factor_challenges where owner_id = new.id;
+             where u.owner_id = new.id and u.counts and u.created_at > now() - interval '10 minutes') then
+    -- In the order `two_factor_reset_finish` takes them, so the two never wait on each other.
     update public.web_browsers set removed_at = now() where owner_id = new.id and removed_at is null;
     delete from auth.sessions where user_id = new.id;
+    delete from private.two_factor_resets where owner_id = new.id;
+    delete from private.two_factor_challenges where owner_id = new.id;
   end if;
-  update private.password_reset_uses set pending = false where owner_id = new.id and pending;
   return null;
 end $$;
 revoke all on function private.forget_password_reset() from public, anon, authenticated, service_role;
@@ -93,15 +94,16 @@ begin
   return found;
 end $$;
 
--- The account server wouldn't take the password, so nothing changed.
-create function public.password_reset_refused(p_user uuid) returns void
+-- The account server wouldn't take the password this challenge was for, so nothing changed.
+create function public.password_reset_refused(p_user uuid, p_challenge text) returns void
 language sql security definer set search_path = '' as $$
-  update private.password_reset_uses set pending = false where owner_id = p_user and pending
+  update private.password_reset_uses set counts = false
+  where owner_id = p_user and challenge = decode(p_challenge, 'hex')
 $$;
 
 revoke all on function public.set_password_reset_key(uuid, text), public.password_reset_lookup(text),
-  public.password_reset_claim(uuid, text, text), public.password_reset_refused(uuid)
+  public.password_reset_claim(uuid, text, text), public.password_reset_refused(uuid, text)
   from public, anon, authenticated, service_role;
 grant execute on function public.set_password_reset_key(uuid, text) to authenticated;
 grant execute on function public.password_reset_lookup(text), public.password_reset_claim(uuid, text, text),
-  public.password_reset_refused(uuid) to service_role;
+  public.password_reset_refused(uuid, text) to service_role;

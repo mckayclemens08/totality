@@ -65,11 +65,7 @@ struct JoinGroupLinkSheet: View {
                     if let sentRequest {
                         sentCard(groupName: sentRequest.groupName, creatorHandle: sentRequest.creatorHandle, theme: theme)
                     } else if let preview {
-                        if let existing = preview.existingRequest,
-                           existing.status != "cancelled", existing.status != "expired" {
-                            sentCard(groupName: preview.preview.groupName, creatorHandle: preview.serverLink.creatorHandle, theme: theme)
-                        } else if let remote = preview.serverLink.myRequest,
-                                  remote.status != "cancelled", remote.status != "expired" {
+                        if preview.isAsked {
                             sentCard(groupName: preview.preview.groupName, creatorHandle: preview.serverLink.creatorHandle, theme: theme)
                         } else {
                             reviewCard(preview, theme: theme)

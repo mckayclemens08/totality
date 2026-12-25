@@ -37,11 +37,7 @@ public final class OpenedInviteLink {
         do {
             let found = try await model.lookupInviteLink(from: link)
             guard turn == mine else { return }
-            let live = { (status: String?) in status.map { $0 != "cancelled" && $0 != "expired" } ?? false }
-            // One that never reached the server is still theirs to send, as the same request.
-            let sent = found.existingRequest?.status == "staged" ? nil : found.existingRequest?.status
-            let asked = live(sent) || live(found.serverLink.myRequest?.status)
-            step = asked ? .joining(found) : .ready(found)
+            step = found.isAsked ? .joining(found) : .ready(found)
         } catch {
             guard turn == mine else { return }
             step = .failed(GroupInviteServiceError.unusableCodeMessage)

@@ -663,7 +663,7 @@ public final class MessagesModel {
     /// request. An alert can come before Messages has connected or the room has arrived, so it waits for both, but not for long.
     public func placeElsewhere(of room: String) async -> RoomPlace? {
         guard managedChats[room] == nil, !chats.contains(where: { $0.id == room }) else { return nil }
-        let deadline = ContinuousClock.now + min(arrival, .seconds(5))
+        let deadline = ContinuousClock.now + min(arrival, .seconds(2))
         if connectedService == nil { Task { await connect() } }
         var place = RoomPlace.missing
         while !Task.isCancelled {

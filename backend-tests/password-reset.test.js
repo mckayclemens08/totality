@@ -21,7 +21,7 @@ const service = async (sql, params) => db.transaction(async (tx) => {
 const lookup = (name) => service('select public.password_reset_lookup($1) as r', [name])
 const challenge = () => randomBytes(32).toString('hex')
 const claim = (u, key = KEY, given = challenge()) => service('select public.password_reset_claim($1, $2, $3) as r', [u.id, key, given])
-const refused = (u) => service('select public.password_reset_refused($1) as r', [u.id])
+const refused = (u, given) => service('select public.password_reset_refused($1, $2) as r', [u.id, given])
 const setPassword = (u, hash) => db.query('update auth.users set encrypted_password = $2 where id = $1', [u.id, hash])
 const sessions = async (u) => (await db.query('select id from auth.sessions where user_id = $1', [u.id])).rows.length
 
@@ -92,14 +92,27 @@ test('a reset ends this account\'s sessions with the password, and the recovery 
 
 test('a reset the account server refuses changes nothing, and neither does it later', async () => {
   const u = await withTwoFactor(), before = await sessions(u)
-  await claim(u)
-  await refused(u)
+  const given = challenge()
+  await claim(u, KEY, given)
+  await refused(u, given)
   assert.equal(await sessions(u), before)
   assert.notEqual(await wayBack(u), 'no_key')
   assert.ok(await lookup(u.name), 'they can try again')
   await setPassword(u, 'changed the usual way')
   assert.ok(await sessions(u) > 0)
   assert.notEqual(await wayBack(u), 'no_key')
+})
+
+test('two resets at once each end every session, and one refused doesn\'t speak for the other', async () => {
+  const u = await person(), first = challenge(), second = challenge(), third = challenge()
+  await setKey(u, KEY)
+  for (const given of [first, second, third]) assert.equal(await claim(u, KEY, given), true)
+  await refused(u, third)
+  await setPassword(u, 'first')
+  await signIn(db, u)
+  assert.equal(await sessions(u), 1)
+  await setPassword(u, 'second')
+  assert.equal(await sessions(u), 0)
 })
 
 test('a challenge works once, and only with the key on file', async () => {
@@ -131,7 +144,7 @@ test('nobody signed in or out can read the keys or use the reset function\'s ste
     await assert.rejects(as(db, who, (q) => q('select public.password_reset_lookup($1)', [u.name])), /permission denied/)
     await assert.rejects(as(db, who, (q) => q('select * from private.password_reset_uses')), /permission denied/)
     await assert.rejects(as(db, who, (q) => q('select public.password_reset_claim($1, $2, $3)', [u.id, KEY, challenge()])), /permission denied/)
-    await assert.rejects(as(db, who, (q) => q('select public.password_reset_refused($1)', [u.id])), /permission denied/)
+    await assert.rejects(as(db, who, (q) => q('select public.password_reset_refused($1, $2)', [u.id, challenge()])), /permission denied/)
   }
   assert.equal(await sessions(u), 1)
 })

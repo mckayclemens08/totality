@@ -58,7 +58,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
-        model.revokeOtherMatrixSessions = { true }
+        model.revokeOtherMatrixSessions = { _ in true }
 
         // Rejects empty current, short new, and mismatched confirmation before calling backend.
         #expect(await model.changePassword(current: "", new: "longenough1", confirmation: "longenough1") == false)
@@ -76,7 +76,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
-        model.revokeOtherMatrixSessions = { true }
+        model.revokeOtherMatrixSessions = { _ in true }
         #expect(await model.signOutOtherDevices())
         #expect(await service.calls == ["signOutOthers"])
         #expect(AccountError.passwordChangedSignOutFailed.message.contains("password was updated"))
@@ -102,7 +102,7 @@ struct PasswordAndDevicesTests {
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
         var attempts = 0
-        model.revokeOtherMatrixSessions = { attempts += 1; return true }
+        model.revokeOtherMatrixSessions = { _ in attempts += 1; return true }
         await service.pair(failDevice: true)
         #expect(await model.signOutOtherDevices() == false)
         #expect(await service.removed)
@@ -117,7 +117,7 @@ struct PasswordAndDevicesTests {
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
         await service.pair()
-        model.revokeOtherMatrixSessions = { false }
+        model.revokeOtherMatrixSessions = { _ in false }
         #expect(await model.changePassword(current: "oldpassword12", new: "longenough12", confirmation: "longenough12") == false)
         #expect(await service.removed)
         #expect(model.notice == AccountError.passwordChangedSignOutFailed.message)

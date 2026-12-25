@@ -11,9 +11,16 @@ extension SupabaseAccountService {
             guard let data = try await askPasswordReset(["step": "begin", "username": username.value]) else { throw AccountError.failed }
             let challenge = try JSONDecoder().decode(ResetChallenge.self, from: data).challenge
             let signature = try PasswordResetKey(recoveryKey).answer(username: username.value, challenge: challenge, newPassword: newPassword)
-            _ = try await askPasswordReset([
-                "step": "finish", "username": username.value, "challenge": challenge, "signature": signature, "password": newPassword,
-            ])
+            do {
+                _ = try await askPasswordReset([
+                    "step": "finish", "username": username.value, "challenge": challenge, "signature": signature, "password": newPassword,
+                ])
+            } catch let error as AccountError where error != .failed {
+                throw error
+            } catch {
+                // It was sent, so it may have been done.
+                throw AccountError.resetUnsure
+            }
         }
     }
 

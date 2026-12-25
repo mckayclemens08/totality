@@ -31,6 +31,8 @@ public enum AccountError: Error, Equatable {
     case resetRefused
     /// The new password is set, but signing in with it didn't finish.
     case passwordReset
+    /// The new password was sent and no answer came back.
+    case resetUnsure
 }
 
 extension AccountError {
@@ -58,6 +60,7 @@ extension AccountError {
         case .moveNotFinished: "Your new codes work, but your recovery key isn’t confirmed for them yet. Your old codes keep working until you confirm it."
         case .resetRefused: "That username and recovery key don’t match. If they’re right, open the newest Totality on a device that’s still signed in, then try again."
         case .passwordReset: "Your new password is saved. Sign in with it."
+        case .resetUnsure: "Totality couldn’t tell if your password changed. Try signing in with the new one, then the old one."
         }
     }
 }

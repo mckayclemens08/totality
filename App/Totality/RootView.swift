@@ -2556,10 +2556,10 @@ struct RootView: View {
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
-        account?.revokeOtherMatrixSessions = {
+        account?.revokeOtherMatrixSessions = { username in
             #if canImport(MatrixRustSDK)
             guard let id = await AccountSetup.accountID?(), id == SignedInAccount.shared.id,
-                  let pass = AccountSetup.matrixPass else { return false }
+                  let pass = AccountSetup.matrixPass, account?.phase == .signedIn(username: username) else { return false }
             do {
                 try await MatrixMessagesService.revokeOtherSessions(
                     account: id, connected: messages.connectedService as? MatrixMessagesService, pass: pass

@@ -70,7 +70,7 @@ actor FakeAccountService: AccountService {
     func resetPassword(username: Username, recoveryKey: RecoveryKey, newPassword: String) async throws {
         if let resetError { throw resetError }
         resets.append((username.value, recoveryKey))
-        if answerIsLost { throw AccountError.offline }
+        if answerIsLost { throw AccountError.resetUnsure }
     }
     func signUp(username: Username, password: String) async throws {
         if let signUpError { throw signUpError }
@@ -459,13 +459,18 @@ actor FakeAccountService: AccountService {
         #expect(model.phase == .signedIn(username: "owner"))
         #expect(marks.bool(forKey: AccountModel.endOthers("owner")))
 
-        let failed = FakeAccountService()
-        await failed.failReset(.offline)
+        let failed = FakeAccountService(), untouched = freshMarks()
+        await failed.failReset(.resetUnsure)
         await failed.fail(signIn: .wrongPassword)
-        let other = AccountModel(service: failed, marks: freshMarks())
+        let other = AccountModel(service: failed, marks: untouched)
         await other.load()
         #expect(await !other.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
-        #expect(other.notice == AccountError.offline.message)
+        #expect(other.notice == AccountError.resetUnsure.message)
+        #expect(untouched.bool(forKey: AccountModel.endOthers("owner")), "it may have changed")
+        untouched.removeObject(forKey: AccountModel.endOthers("owner"))
+        await failed.failReset(.offline)
+        #expect(await !other.resetPassword(username: "owner", recoveryKey: try RecoveryKey.generate().encoded, newPassword: password))
+        #expect(!untouched.bool(forKey: AccountModel.endOthers("owner")), "nothing was sent, so nothing changed")
     }
 
     @Test("Only an account made just now starts with the small Home")

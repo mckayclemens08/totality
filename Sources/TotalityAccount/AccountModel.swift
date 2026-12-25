@@ -43,7 +43,7 @@ public final class AccountModel {
     /// being registered for the account's pushes.
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
     @ObservationIgnored public var signOutFailed: (@MainActor () -> Void)?
-    @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor () async -> Bool)?
+    @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor (_ username: String) async -> Bool)?
     public private(set) var isWorking = false
     /// False after sign-in if this device could not be added. Signing in still counts.
     public private(set) var deviceRegistered = false
@@ -203,15 +203,19 @@ public final class AccountModel {
             marks.set(true, forKey: Self.endOthers(name.value))
             do {
                 try await service.resetPassword(username: name, recoveryKey: key, newPassword: newPassword)
-            } catch let error as AccountError where [.resetRefused, .weakPassword, .rateLimited].contains(error) {
+            } catch AccountError.resetUnsure {
+                // It may have worked. Only the new password can tell.
+                resetKey = key
+                do { try await enter(name, password: newPassword) } catch {
+                    resetKey = nil
+                    throw AccountError.resetUnsure
+                }
+                replaced = true
+                return
+            } catch {
+                // Nothing changed.
                 if !wasDue { marks.removeObject(forKey: Self.endOthers(name.value)) }
                 throw error
-            } catch {
-                // It may have worked. Only the new password can tell.
-                do { try await enter(name, password: newPassword) } catch _ { throw error }
-                replaced = true
-                resetKey = key
-                return
             }
             replaced = true
             resetKey = key
@@ -224,7 +228,7 @@ public final class AccountModel {
     /// Messages has sessions of its own, which only a signed-in device can end. Tried until it works.
     public func finishPasswordReset() async {
         guard case .signedIn(let username) = phase, marks.bool(forKey: Self.endOthers(username)) else { return }
-        guard await finishOtherSignOuts(await browsers?.load()), phase == .signedIn(username: username) else { return }
+        guard await finishOtherSignOuts(await browsers?.load(), for: username), phase == .signedIn(username: username) else { return }
         marks.removeObject(forKey: Self.endOthers(username))
     }
 
@@ -239,7 +243,7 @@ public final class AccountModel {
             return false
         }
         guard password.utf8.count <= Self.maximumPasswordBytes else {
-            tell("That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer.", .password)
+            tell("That password is too long. Use a shorter one.", .password)
             return false
         }
         return true
@@ -319,6 +323,7 @@ public final class AccountModel {
         deviceRegistered = false
         forgetProfile()
         notice = AccountError.signInEnded.message
+        await backup?.accountSignedOut()
     }
 
     /// Passwords stay out of the model. It's typed once: Show checks it, and the recovery key replaces a wrong one.
@@ -382,7 +387,7 @@ public final class AccountModel {
             return false
         }
         guard new.utf8.count <= Self.maximumPasswordBytes else {
-            notice = "That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer."
+            notice = "That password is too long. Use a shorter one."
             return false
         }
         guard new == confirmation else {
@@ -394,7 +399,7 @@ public final class AccountModel {
             // my_browsers only lists live sessions. Snapshot before Supabase revokes them.
             let list = signOutOthers ? await browsers?.load() : nil
             try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers)
-            if signOutOthers, await finishOtherSignOuts(list) == false {
+            if signOutOthers, await finishOtherSignOuts(list, for: currentName) == false {
                 throw AccountError.passwordChangedSignOutFailed
             }
             succeeded = true
@@ -404,9 +409,14 @@ public final class AccountModel {
         return succeeded
     }
 
-    private func finishOtherSignOuts(_ list: [WebBrowser]?) async -> Bool {
+    private var currentName: String? { if case .signedIn(let username) = phase { username } else { nil } }
+
+    /// Only while it's still them who's signed in.
+    private func finishOtherSignOuts(_ list: [WebBrowser]?, for username: String?) async -> Bool {
+        guard let username, currentName == username else { return false }
         let removed = await browsers?.removeAll(list ?? [])
-        let revoked = await revokeOtherMatrixSessions?()
+        guard currentName == username else { return false }
+        let revoked = await revokeOtherMatrixSessions?(username)
         return list != nil && removed == true && revoked == true
     }
 
@@ -414,7 +424,7 @@ public final class AccountModel {
     private func endingOtherSessions(_ change: @MainActor () async throws -> Void) async throws -> Bool {
         let list = await browsers?.load()
         try await change()
-        return await finishOtherSignOuts(list)
+        return await finishOtherSignOuts(list, for: currentName)
     }
 
     /// Decision B9: signs out every other device without signing out this phone.
@@ -424,7 +434,7 @@ public final class AccountModel {
         await run {
             let list = await browsers?.load()
             try await service.signOutOtherDevices()
-            succeeded = await finishOtherSignOuts(list)
+            succeeded = await finishOtherSignOuts(list, for: currentName)
             if !succeeded {
                 notice = "Other account sessions ended, but some browser or Messages sign-outs couldn’t be confirmed. Try again."
             }

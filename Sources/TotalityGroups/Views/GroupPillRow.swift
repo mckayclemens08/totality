@@ -57,7 +57,7 @@ public struct GroupPillRow: View {
             Task { await opened.open(url.absoluteString) }
         }
         // An invitation that a link asked for is one they already said yes to.
-        .task(id: model.invites) { await model.joinAskedFor() }
+        .task(id: model.askedFor) { await model.joinAskedFor() }
         .onChange(of: model.groupToOpen, initial: true) { _, room in
             guard let room else { return }
             model.groupToOpen = nil

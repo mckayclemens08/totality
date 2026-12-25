@@ -120,6 +120,10 @@ struct BackupView: View {
             if model.isKeyHere {
                 StepCard("Your key isn’t backed up yet", detail: "Totality keeps trying. Save a copy now.", systemImage: "exclamationmark.triangle", tint: Theme.current.danger.color)
                 keyCard
+            } else if model.isBackupMissing {
+                StepCard("Your backup is missing", detail: "Open Totality on a device that already has your things. It puts the backup back.", systemImage: "exclamationmark.triangle", tint: Theme.current.danger.color) {
+                    HeaderPill("Check again", isProminent: true, expands: true) { Task { await model.load() } }
+                }
             } else {
                 StepCard("No recovery key", detail: "Your things stay on this device until you have one", systemImage: "key") {
                     HeaderPill("Make recovery key", isProminent: true, expands: true) { Task { await model.makeKey() } }

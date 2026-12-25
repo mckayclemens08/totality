@@ -7,8 +7,8 @@ export interface Deps {
   lookup: (username: string) => Promise<{ user: string; key: string } | null>;
   /** Takes a challenge, given as its hash, for good. False if it was used before or the key is no longer on file. */
   claim: (user: string, key: string, challenge: string) => Promise<boolean>;
-  /** The password wasn't taken, so the claim is over with nothing changed. */
-  refused: (user: string) => Promise<void>;
+  /** The password wasn't taken, so that claim is over with nothing changed. */
+  refused: (user: string, challenge: string) => Promise<void>;
   /** False when the account server calls the password too weak. As it changes, the database takes the key off file, ends
    *  every session, and stops the recovery key standing in for an authenticator, all at once. */
   setPassword: (user: string, password: string) => Promise<boolean>;
@@ -77,9 +77,10 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     const held = await deps.lookup(username);
     // No account, no key on file and a wrong key all look the same.
     if (!held || !await signed(held.key, signature, await signedMessage(username, given, password))) return reply(403);
-    if (!await deps.claim(held.user, held.key, hex(await crypto.subtle.digest("SHA-256", text.encode(given))))) return reply(403);
+    const used = hex(await crypto.subtle.digest("SHA-256", text.encode(given)));
+    if (!await deps.claim(held.user, held.key, used)) return reply(403);
     if (!await deps.setPassword(held.user, password)) {
-      await deps.refused(held.user).catch(() => {});
+      await deps.refused(held.user, used).catch(() => {});
       return reply(422);
     }
     return reply(204);
