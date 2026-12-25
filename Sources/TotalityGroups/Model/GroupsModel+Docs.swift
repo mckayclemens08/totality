@@ -293,7 +293,7 @@ extension GroupsModel {
         guard let raised = uncheckedRaises[doc.room] else { return true }
         let inside = try await rooms.freshMembers(of: doc.room)
         guard try await allowedDocLevels(doc, in: shown) != nil else { return false }
-        var tookBack = false
+        var tookBack = false, left: [String: Int] = [:]
         for person in inside {
             let handle = person.username.lowercased()
             guard let given = raised[handle], person.level == given else { continue }
@@ -302,10 +302,11 @@ extension GroupsModel {
             let level = allowed[handle] ?? 0
             guard given > level else { continue }
             guard !isWorking, workCount == started, !closed else { return false }
-            try await rooms.setLevel(level, for: person.username, in: doc.room)
+            // One that fails is kept for next time and doesn't stop the others.
+            do { try await rooms.setLevel(level, for: person.username, in: doc.room) } catch { left[handle] = given }
             tookBack = true
         }
-        uncheckedRaises[doc.room] = nil
+        uncheckedRaises[doc.room] = left.isEmpty ? nil : left
         return !tookBack
     }
 

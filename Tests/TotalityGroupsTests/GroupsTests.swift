@@ -47,6 +47,8 @@ final class FakeRooms: GroupRooms {
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
     var failLevelFor: Set<String> = []
+    /// Refuses a change to someone's level, then goes offline so nothing can be read back.
+    var refuseLevelThenGoOffline = false
     var afterSetLevel: ((String) -> Void)?
     var failRotate: Set<String> = []
     var rotatedRooms: [String] = []
@@ -170,6 +172,10 @@ final class FakeRooms: GroupRooms {
     }
 
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
+        if refuseLevelThenGoOffline {
+            offline = true
+            throw SharedRoomError.notAllowed
+        }
         guard !failLevel.contains(room), !failLevelFor.contains(username.lowercased()) else { throw SharedRoomError.failed("Level failed.") }
         // A doc's levels take its maker, as on the server. Any other room's take an admin.
         guard var r = rooms[room], power(me, in: r) >= (r.kind == .doc ? 100 : 75), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
