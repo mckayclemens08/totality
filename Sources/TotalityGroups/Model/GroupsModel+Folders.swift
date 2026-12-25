@@ -231,6 +231,8 @@ extension GroupsModel {
 
     /// How many tries a file gets, and how many may fail one after another before it's the group and not them.
     private static let triesPerFile = 3, refusedInARow = 5
+    /// A file that isn't on this phone gets about a quarter of an hour to become reachable.
+    private static let mostCopyWaits = 60
 
     func addFolderFiles(_ id: UUID, to group: Group) async {
         var failures = 0, waits = 0, inARow = 0
@@ -247,6 +249,15 @@ extension GroupsModel {
                 copy = try await file.copy()
             } catch {
                 guard isAdding(id, to: group) else { return }
+                // It's in Google Drive or iCloud, and there's no way to it just now.
+                if Self.isConnection(error) || (error as? CocoaError)?.code == .ubiquitousFileUnavailable, waits < Self.mostCopyWaits {
+                    folderUploads[group.room]?.isWaiting = true
+                    try? await Task.sleep(for: folderPause * (1 << min(waits, 4)))
+                    waits += 1
+                    continue
+                }
+                waits = 0
+                folderUploads[group.room]?.isWaiting = false
                 // One that's gone, changed or can't be copied doesn't hold up the others.
                 folderUploads[group.room]?.left.removeFirst()
                 folderUploads[group.room]?.unread.append(file.name)

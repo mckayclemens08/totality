@@ -310,8 +310,12 @@ final class FakeRooms: GroupRooms {
     func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState? {
         guard let r = rooms[room], let name = mxid.dropFirst().split(separator: ":").first.map(String.init) else { return nil }
         let membership = r.joined.contains(name) ? "join" : r.invited.contains(name) ? "invite" : "leave"
-        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r))
+        return GroupRoomMemberState(membership: membership, sender: nil, eventId: nil, powerLevel: power(name, in: r),
+                                    previousEventId: acceptedInvites[room + " " + name])
     }
+
+    /// The invitation someone joined with, by room and name.
+    var acceptedInvites: [String: String] = [:]
 
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
         await beforeLevel?(room, username)

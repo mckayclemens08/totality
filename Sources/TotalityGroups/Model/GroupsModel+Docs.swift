@@ -1747,6 +1747,8 @@ extension GroupsModel {
                 }
             }.value
             defer { draft.cleanup() }
+            // Sealed now, so a plain copy made for this has done its job. Nothing else is touched.
+            ReaderCopies.remove(sourceURL)
 
             try Task.checkCancellation()
 

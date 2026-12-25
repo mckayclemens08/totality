@@ -297,7 +297,7 @@ struct InviteLinkTests {
         let room = try #require(made)
         try await rooms.invite("priya", level: 0, to: room)
         first.inviteKeychain?.saveLinkInvitees([LinkInvitee(
-            requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com", inviteEventId: nil, invitedAt: .now
+            requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com", inviteEventId: "$link", invitedAt: .now
         )], account: account)
 
         // After a restart it still knows, and says what they'll be.
@@ -311,12 +311,31 @@ struct InviteLinkTests {
         rooms.me = "priya"
         try await rooms.join(room)
         rooms.me = "mckay"
+        rooms.acceptedInvites[room + " priya"] = "$link"
         await owner.load()
         #expect(rooms.rooms[room]?.levels["priya"] == GroupRole.member.rawValue)
         #expect(owner.linkInvitees.isEmpty)
         for channel in owner.group(room)?.channels ?? [] where channel.kind != .adminWiki {
             #expect(rooms.rooms[channel.room]?.invited.contains("priya") == true)
         }
+    }
+
+    /// Another admin's later invitation says what they are, however late this phone hears of it.
+    @Test func joiningWithAnotherInvitationKeepsWhatThatOneGave() async throws {
+        let rooms = FakeRooms(), account = UUID()
+        let owner = GroupsModel(rooms: rooms, accountID: account, inviteService: RecordingInviteService(), inviteSigner: FixedSigner(),
+                                inviteKeyStore: LinkKeys())
+        let made = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(made)
+        try await rooms.invite("priya", level: 0, to: room)
+        owner.linkInvitees = [LinkInvitee(requestId: "request", room: room, handle: "priya", mxid: "@priya:usetotality.com",
+                                          inviteEventId: "$link", invitedAt: .now)]
+        rooms.me = "priya"
+        try await rooms.join(room)
+        rooms.me = "mckay"
+        rooms.acceptedInvites[room + " priya"] = "$other"
+        await owner.load()
+        #expect(rooms.rooms[room]?.levels["priya"] == 0 && owner.linkInvitees.isEmpty)
     }
 
     @Test func aRoleGivenByHandIsNotRaisedByTheLink() async throws {

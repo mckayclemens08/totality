@@ -472,7 +472,15 @@ struct GroupDocsView: View {
         guard model.docChanges[room] != nil, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
         while !Task.isCancelled, let opened = openedDoc, opened.doc.room == room {
             let sent = postsSent
-            guard let live = try? await model.openDocState(opened.doc, in: model.group(group.room) ?? group), !Task.isCancelled else { return }
+            let live: (state: GroupDocRoomState, accessLevel: Int)
+            do {
+                live = try await model.openDocState(opened.doc, in: model.group(group.room) ?? group)
+            } catch SharedRoomError.notAllowed {
+                // Taken away from this person, so it closes here.
+                if !Task.isCancelled, openedDoc?.doc.room == room { openedDoc = nil }
+                return
+            } catch { return }
+            guard !Task.isCancelled else { return }
             if sent == postsSent, postsUnderway == 0 {
                 guard openedDoc?.doc.room == room else { return }
                 openedDoc = OpenedGroupDoc(doc: opened.doc, replay: live.state.replay, accessLevel: live.accessLevel)
@@ -500,7 +508,6 @@ struct GroupDocsView: View {
         }
     }
 
-    @ViewBuilder
     @ViewBuilder
     private func openedMenu(_ opened: OpenedGroupDoc) -> some View {
         if let link = model.link(to: opened.doc, in: group) {

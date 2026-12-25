@@ -59,6 +59,20 @@ public final class AppRefresh {
     public var beforeBackground: (@MainActor () async -> Void)?
     /// Runs when a background refresh ends, cut short or not, before iOS suspends the app again.
     public var afterBackground: (@MainActor () async -> Void)?
+    /// Background work going on now. A push can arrive during a refresh, and the first to end mustn't close the
+    /// message store under the other.
+    private var holds = 0
+    public var isWorkingInBackground: Bool { holds > 0 }
+
+    public func beginBackgroundWork() async {
+        holds += 1
+        await beforeBackground?()
+    }
+
+    public func endBackgroundWork() async {
+        holds = max(0, holds - 1)
+        if holds == 0 { await afterBackground?() }
+    }
     private static let log = Logger(subsystem: "app.totality.client", category: "refresh")
 
     public init() {}
@@ -114,9 +128,9 @@ public final class AppRefresh {
     /// Alerts are collected first, so a window iOS cuts short has still posted what's new.
     public func runInBackground() async {
         scheduleBackground()
-        await beforeBackground?()
+        await beginBackgroundWork()
         if let notify = extras["notifications"] { await notify() }
         await refresh()
-        await afterBackground?()
+        await endBackgroundWork()
     }
 }

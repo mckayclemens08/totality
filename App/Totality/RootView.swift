@@ -2118,7 +2118,8 @@ struct RootView: View {
                 if task != .invalid { application.endBackgroundTask(task) }
                 return
             }
-            await messages.pauseSync()
+            // Something else in the background still needs them, and pauses them when it's done.
+            if !AppRefresh.shared.isWorkingInBackground { await messages.pauseSync() }
             // Back already, so the return to the app found the sync still running and left it alone.
             if application.applicationState == .active { await messages.wakeSync() }
             if task != .invalid { application.endBackgroundTask(task) }

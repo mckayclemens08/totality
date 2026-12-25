@@ -152,7 +152,8 @@ public enum GroupDocAttachmentCrypto {
     }
 
     /// The chat server refuses anything over about 24 MB at once, so a bigger sealed file goes up in pieces.
-    public static let partSize = 16 * 1024 * 1024
+    /// Just under what the server takes, so a file that fits goes whole and older versions of Totality can open it.
+    public static let partSize = 20_000_000
     /// More pieces than any real file has, since whoever wrote the attachment could have put anything in it.
     static let mostParts = 4096
 

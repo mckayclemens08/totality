@@ -1014,7 +1014,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         var userLevels: [String: Int] = [:]
         var membership: String?
         var memberSender: String?
-        var memberEventId: String?
+        var memberEventId: String?, previousEventId: String?
 
         for event in events {
             guard let type = event["type"] as? String else { continue }
@@ -1035,6 +1035,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 membership = content["membership"] as? String
                 memberSender = event["sender"] as? String
                 memberEventId = event["event_id"] as? String
+                previousEventId = (event["unsigned"] as? [String: Any])?["replaces_state"] as? String
             default:
                 break
             }
@@ -1048,7 +1049,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             membership: membership,
             sender: memberSender,
             eventId: memberEventId,
-            powerLevel: level
+            powerLevel: level,
+            previousEventId: previousEventId
         )
     }
 
@@ -1092,7 +1094,9 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
 
         let (data, response) = try await session.upload(for: request, fromFile: file, delegate: delegate)
         if let status = (response as? HTTPURLResponse)?.statusCode, status == 429 || status >= 500 {
-            throw SharedRoomError.unavailable("Totality’s server is busy. Try again in a moment.")
+            let busy = "Totality’s server is busy. Try again in a moment."
+            // Asked to slow down, it waits like a lost connection. An error could be the file's fault, so that's counted.
+            throw status == 429 ? SharedRoomError.unavailable(busy) : SharedRoomError.failed(busy)
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

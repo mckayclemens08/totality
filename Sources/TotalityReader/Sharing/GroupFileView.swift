@@ -117,6 +117,7 @@ struct GroupFileView<Actions: View>: View {
                 id: attachment.id, kind: .file, title: title, collection: nil, mime: ReadableText.mime(forFilename: attachment.filename),
                 byteCount: file.count, createdAt: Date(), updatedAt: Date(), listenPosition: 0
             )
+            model.borrowed.insert(item.id)
             try await model.vault.hold(item, file: file)
             guard !Task.isCancelled else { return }
             phase = .ready(item, file)

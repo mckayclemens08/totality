@@ -100,6 +100,11 @@ extension GroupsModel {
                     forgetLinkInvitee(invitee.handle, in: invitee.room)
                 }
             case "join":
+                // They accepted some other invitation, such as one another admin sent since, so what that one gave stands.
+                guard let sent = invitee.inviteEventId, state?.previousEventId == sent else {
+                    forgetLinkInvitee(invitee.handle, in: invitee.room)
+                    continue
+                }
                 guard unchecked(in: group).isEmpty, await rooms.isRoomEncrypted(group.room) else { continue }
                 if !invitee.isMember, !linkMembersMade.contains(invitee.requestId) {
                     guard await makeLinkMember(invitee.handle, mxid: invitee.mxid, in: group.room) != nil else { continue }
@@ -769,10 +774,11 @@ extension GroupsModel {
             } catch GroupInviteServiceError.unusableCode, GroupInviteServiceError.forbidden,
                     GroupInviteServiceError.staleLease, GroupInviteServiceError.terminalOutcome {
                 // Link was revoked/expired or our lease was superseded while sending; withdraw if still pending.
+                // Joining before that is noticed doesn't make them a Member either.
+                forgetLinkInvitee(applicantHandle, in: liveGroup.room)
                 if let currentState = try? await rooms.roomMemberState(for: req.applicantMxid, in: liveGroup.room),
                    currentState.membership == "invite",
                    currentState.sender == ownIdentity.mxid {
-                    forgetLinkInvitee(applicantHandle, in: liveGroup.room)
                     _ = await removeAndCheck(applicantHandle, from: liveGroup.room)
                 }
             } catch {

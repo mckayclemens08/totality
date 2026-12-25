@@ -57,6 +57,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var callsHolding = 0
     /// The message store is closed, so iOS can suspend the app. It has to be opened again before anything else.
     private var isPaused = false
+    /// Closing was tried, whether or not it worked, so it has to be opened again.
+    private var needsResume = false
     private var lastTurn: Task<Void, Never>?
 
     private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
@@ -407,10 +409,18 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     /// Opens the store if it was closed, and starts the sync unless it's running.
     func startSync() async {
         await inTurn { [self] in
-            if lock.withLock({ isPaused }) {
+            if lock.withLock({ needsResume }) {
                 // Left as paused if it can't be opened, so the next time tries again.
-                do { try await client.resume() } catch { return }
-                lock.withLock { isPaused = false }
+                do {
+                    do { try await client.resume() } catch {
+                        try await Task.sleep(for: .milliseconds(300))
+                        try await client.resume()
+                    }
+                } catch { return }
+                lock.withLock {
+                    isPaused = false
+                    needsResume = false
+                }
             } else if lock.withLock({ isOnline }) {
                 return
             }
@@ -436,10 +446,14 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             // A call began while it stopped.
             guard lock.withLock({ callsHolding == 0 }) else { return await sync.start() }
             lock.withLock {
-                isPaused = true
+                needsResume = true
                 isOnline = false
             }
-            try? await client.pause()
+            // Only a store that did close counts, so the next time it's asked for tries again.
+            do {
+                try await client.pause()
+                lock.withLock { isPaused = true }
+            } catch {}
         }
     }
 
