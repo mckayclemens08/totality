@@ -303,6 +303,9 @@ extension GroupsModel {
             guard let allowed = try await allowedDocLevels(doc, in: shown) else { return false }
             let level = allowed[handle] ?? 0
             guard given > level else { continue }
+            // Looked at again right before, since someone else may have changed it while the others were being settled.
+            let now = try await rooms.freshMembers(of: doc.room).first { $0.username.lowercased() == handle }
+            guard now?.level == given else { return false }
             guard !isWorking, !settlingRoles, workCount == started, !closed else { return false }
             // One that fails is kept for next time and doesn't stop the others.
             do { try await rooms.setLevel(level, for: person.username, in: doc.room) } catch { left[handle] = given }
