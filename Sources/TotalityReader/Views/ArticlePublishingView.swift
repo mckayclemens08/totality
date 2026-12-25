@@ -232,6 +232,7 @@ struct ArticlePublishingView: View {
         try? await save(draft)
     }
 
+    @ViewBuilder
     private func banner(_ trouble: Trouble) -> some View {
         switch trouble {
         case .failed(let detail):

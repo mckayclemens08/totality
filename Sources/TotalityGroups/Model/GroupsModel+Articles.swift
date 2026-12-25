@@ -54,10 +54,10 @@ extension GroupsModel {
                 articlePages[group.room] = GroupArticles(phase: .off)
                 return
             }
-            async let published = groupPages.articles(of: page)
-            async let publishers = status.isOwner ? try await groupPages.publishers(of: page) : []
-            articlePages[group.room] = try await GroupArticles(
-                phase: .on, status: status, publishers: Set(publishers.map { $0.lowercased() }), published: published)
+            let published = try await groupPages.articles(of: page)
+            var publishers = Set<String>()
+            if status.isOwner { publishers = Set(try await groupPages.publishers(of: page).map { $0.lowercased() }) }
+            articlePages[group.room] = GroupArticles(phase: .on, status: status, publishers: publishers, published: published)
         } catch is CancellationError {
             return
         } catch {

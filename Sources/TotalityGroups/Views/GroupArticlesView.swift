@@ -21,7 +21,7 @@ struct GroupArticlesView: View {
     private var state: GroupArticles { model.articlePages[group.room] ?? GroupArticles() }
 
     var body: some View {
-        let state = state
+        let state = self.state
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if let notice = model.notice {

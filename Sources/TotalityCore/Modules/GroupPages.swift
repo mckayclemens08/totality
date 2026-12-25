@@ -272,7 +272,9 @@ public final class RestGroupPages: GroupPageService {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
-        } catch is URLError {
+        } catch let error as URLError {
+            // A screen that closed isn't a phone without a connection.
+            if error.code == .cancelled { throw CancellationError() }
             throw GroupPageError.offline
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
