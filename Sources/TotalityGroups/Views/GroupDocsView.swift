@@ -109,7 +109,7 @@ struct GroupDocsView: View {
         }
         .task(id: listedDocChanges) {
             // Several posts at once, as when a long doc arrives, make one read.
-            guard listedDocChanges > 0, (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+            guard (try? await Task.sleep(for: .milliseconds(600))) != nil, model.docsLoadState[group.room]?.isRead == true else { return }
             await model.loadChangedDocs(in: group)
         }
         .task(id: model.privateMessageRevision) {
@@ -460,9 +460,9 @@ struct GroupDocsView: View {
         .halfSheet()
     }
 
-    /// How much others have posted in this group's docs since the app opened.
-    private var listedDocChanges: Int {
-        (model.group(group.room) ?? group).docs.reduce(0) { $0 + (model.docChanges[$1.room] ?? 0) }
+    /// The docs here, and how much others have posted in each since the app opened.
+    private var listedDocChanges: [String: Int] {
+        Dictionary(model.docs(of: model.group(group.room) ?? group).map { ($0.room, model.docChanges[$0.room] ?? 0) }, uniquingKeysWith: max)
     }
 
     /// Reads the open doc again after someone else posts in it. A read that overlaps a post from here could

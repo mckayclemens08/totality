@@ -1410,20 +1410,26 @@ extension GroupsModel {
             if left.count < rows.count { docsLoadState[shown.room] = left.isEmpty ? .empty : .ready(left) }
         }
         let own = await resolvedOwnUsername()
-        for doc in docs(of: live) where doc.room == added || docChanges[doc.room] != docChangesRead[doc.room] {
-            docChangesRead[doc.room] = docChanges[doc.room]
-            let before = docRowChanges[doc.room]
+        for doc in docs(of: live) where doc.room == added || docChangesRead[doc.room] != docChanges[doc.room, default: 0] {
+            docChangesRead[doc.room] = docChanges[doc.room, default: 0]
+            // Counted before reading, so of two reads at once only the later one is shown.
+            docRowChanges[doc.room, default: 0] += 1
+            let mine = docRowChanges[doc.room]
             do {
                 let row = try await docRow(doc, own: own, in: live)
                 guard !closed, let state = docsLoadState[shown.room], state.isRead else { return }
-                guard docRowChanges[doc.room] == before, docs(of: group(shown.room) ?? live).contains(where: { $0.room == doc.room }) else { continue }
-                docRowChanges[doc.room, default: 0] += 1
+                guard !Task.isCancelled else {
+                    docChangesRead[doc.room] = nil
+                    return
+                }
+                guard docRowChanges[doc.room] == mine, docs(of: group(shown.room) ?? live).contains(where: { $0.room == doc.room }) else { continue }
                 var rows: [GroupDocRowItem] = if case .ready(let rows) = state { rows } else { [] }
                 rows.removeAll { $0.doc.room == doc.room }
                 if let row { rows.insert(row, at: rows.firstIndex { ($0.doc.order, $0.doc.room) > (doc.order, doc.room) } ?? rows.endIndex) }
                 docsLoadState[shown.room] = rows.isEmpty ? .empty : .ready(rows)
             } catch {
                 docChangesRead[doc.room] = nil
+                guard docRowChanges[doc.room] == mine, !Task.isCancelled else { return }
                 docsLoadState[shown.room] = .error(Self.describe(error))
                 return
             }
@@ -1455,6 +1461,9 @@ extension GroupsModel {
             let history = ordered.isEmpty ? nil : try? await rooms.historyForAccessCheck(of: shown.room)
             let checked = history.flatMap { readGroup($0, room: shown.room) }
             var items: [GroupDocRowItem] = [], left = ordered[...], changes: [String: Int?] = [:]
+            func listed() -> Set<String> { Set(docs(of: self.group(shown.room) ?? liveGroup).map(\.room)) }
+            // Rows changed, added or taken away by themselves since these were read are the newer ones.
+            func isCurrent(_ room: String) -> Bool { changes[room].map { $0 == docRowChanges[room] } ?? false }
             while !left.isEmpty {
                 let some = Array(left.prefix(8))
                 left = left.dropFirst(8)
@@ -1462,7 +1471,7 @@ extension GroupsModel {
                 // Several at once, since each takes the server a moment.
                 let reads = some.map { doc -> Task<Result<GroupDocRoomState, any Error>, Never>? in
                     guard doc.docKind?.isCompanion != true else { return nil }
-                    docChangesRead[doc.room] = docChanges[doc.room]
+                    docChangesRead[doc.room] = docChanges[doc.room, default: 0]
                     return Task {
                         do { return .success(try await readDoc(doc, in: liveGroup, checked: checked)) } catch { return .failure(error) }
                     }
@@ -1470,18 +1479,19 @@ extension GroupsModel {
                 for (index, doc) in some.enumerated() {
                     if let row = try await docRow(doc, read: await reads[index]?.value, own: own, in: liveGroup) { items.append(row) }
                 }
-                if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items }
+                if hadRows == nil, !left.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
             }
             guard !closed, number > (docLoads[shown.room]?.shown ?? 0) else { return }
             docLoads[shown.room]?.shown = number
-            // Rows changed, added or taken away by themselves since these were read are the newer ones.
-            let listed = Set(docs(of: self.group(shown.room) ?? liveGroup).map(\.room))
-            let isCurrent = { (room: String) in changes[room].map { $0 == self.docRowChanges[room] } ?? false }
+            let here = listed()
             items.removeAll { !isCurrent($0.doc.room) }
             if case .ready(let now) = docsLoadState[shown.room] { items += now.filter { !isCurrent($0.doc.room) } }
-            items = items.filter { listed.contains($0.doc.room) }.sorted { ($0.doc.order, $0.doc.room) < ($1.doc.order, $1.doc.room) }
+            items = items.filter { here.contains($0.doc.room) }.sorted { ($0.doc.order, $0.doc.room) < ($1.doc.order, $1.doc.room) }
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
+            // Any that came to the group in the meantime.
+            if !here.isSubset(of: ordered.map(\.room)) { await loadChangedDocs(in: shown) }
         } catch {
+            guard number > (docLoads[shown.room]?.shown ?? 0) else { return }
             docsLoadState[shown.room] = .error(Self.describe(error))
         }
     }

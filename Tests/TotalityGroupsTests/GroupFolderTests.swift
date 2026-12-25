@@ -184,6 +184,29 @@ struct GroupFolderTests {
         #expect(owner.docsArriving.isEmpty)
     }
 
+    /// A doc someone else adds shows without reading the others again, and one that's gone doesn't come back.
+    @Test func onlyWhatChangedIsReadAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let before = try await rows(owner, room)
+        #expect(before.count == 5)
+        rooms.historyReads = []
+        await owner.loadChangedDocs(in: try #require(owner.group(room)))
+        #expect(rooms.historyReads.isEmpty)
+
+        owner.posted(in: before[1].doc.room)
+        await owner.loadChangedDocs(in: try #require(owner.group(room)))
+        #expect(Set(rooms.historyReads).isDisjoint(with: Set(before.map(\.doc.room)).subtracting([before[1].doc.room])))
+        #expect(rooms.historyReads.contains(before[1].doc.room))
+        #expect(owner.docsLoadState[room] == .ready(before))
+
+        // Taken away while the whole list is being read.
+        rooms.rooms[before[2].doc.room]?.joined.remove("mckay")
+        await owner.loadDocs(in: try #require(owner.group(room)))
+        #expect(owner.docsLoadState[room] == .ready(before.filter { $0.id != before[2].id }))
+    }
+
     /// A file that's in two of the folders is one document.
     @Test func aFileInTwoFoldersIsAddedOnce() async throws {
         let file = Shelf.file("Permit.pdf")
