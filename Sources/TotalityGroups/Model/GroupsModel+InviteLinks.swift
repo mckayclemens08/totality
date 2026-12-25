@@ -796,7 +796,9 @@ extension GroupsModel {
             forgetLinkInvitee(handle, in: room)
             if let now = try? await rooms.roomMemberState(for: req.applicantMxid, in: room),
                now.membership == "invite",
-               now.sender == own {
+               now.sender == own,
+               // Never a newer invitation this person sent them by hand.
+               now.eventId == nil || now.eventId == event {
                 _ = await removeAndCheck(handle, from: room)
             }
         } catch {
