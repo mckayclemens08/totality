@@ -246,6 +246,26 @@ struct GroupSettingsView: View {
                             .itemCard()
                         }
                         .buttonStyle(SoftPress())
+                        if model.groupPages != nil {
+                            NavigationLink {
+                                GroupArticlesView(model: model, group: live)
+                            } label: {
+                                HStack(spacing: Space.s2) {
+                                    Text("Articles")
+                                        .font(Typeface.body)
+                                        .foregroundStyle(theme.textPrimary.color)
+                                    Spacer(minLength: 0)
+                                    if let value = model.articlesValue(for: live) {
+                                        Text(value)
+                                            .font(Typeface.callout)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
+                                    Chevron()
+                                }
+                                .itemCard()
+                            }
+                            .buttonStyle(SoftPress())
+                        }
                     }
                     if let notice = model.notice, !defaultFailed {
                         StateBanner(notice, systemImage: "exclamationmark.circle")
@@ -265,6 +285,7 @@ struct GroupSettingsView: View {
                 }
                 .disabled(model.isWorking || GroupNames.group(name) == nil)
             }
+            .task { if model.groupPages != nil, model.articlePages[group.room] == nil { await model.loadArticles(in: live) } }
         }
     }
 }

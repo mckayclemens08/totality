@@ -148,7 +148,7 @@ public struct GroupView: View {
         .confirmationDialog("Delete \(group.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete group", role: .destructive) { sheet = .deleting }
         } message: {
-            Text("Everyone loses access to the group and its channels. This can't be undone. Saved copies may remain.")
+            Text("Everyone loses access to the group and its channels.\(group.articlesPage == nil ? "" : " Its articles are taken down.") This can't be undone. Saved copies may remain.")
         }
         .sheet(item: Binding(
             get: { model.linkedDoc?.group == group.room ? model.linkedDoc : nil },

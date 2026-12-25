@@ -104,6 +104,16 @@ public final class GroupsModel {
     }
     /// Set by the app: carry on with handing groups over after each load.
     @ObservationIgnored public var movesGroups = false
+    /// The groups' public pages, for articles. Nil when this build has no server.
+    @ObservationIgnored public var groupPages: (any GroupPageService)?
+    /// Set by the app: keep the pages in step with their groups after each load.
+    @ObservationIgnored public var settlesPages = false
+    /// Someone's first name as this phone shows it, for saying who can turn a group's articles on.
+    @ObservationIgnored public var shownFirstName: ((String) -> String?)?
+    @ObservationIgnored var settlingPages = false
+    /// What each page was last brought in line with, and when, so a load every minute doesn't ask the server each time.
+    @ObservationIgnored var settledPages: [UUID: (seen: Int, at: Date)] = [:]
+    var articlePages: [String: GroupArticles] = [:]
     @ObservationIgnored var movingGroups = false
     /// How far this phone has got with a move, by the old group's room.
     var handoverWork: [String: GroupHandoverWork] = [:]
@@ -516,6 +526,7 @@ public final class GroupsModel {
         scheduleDocLevels()
         if settlesRoles, !settlingRoles { Task { await settleRoles() } }
         if movesGroups, !movingGroups { Task { await moveGroups() } }
+        if settlesPages, !settlingPages { Task { await settlePages() } }
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.

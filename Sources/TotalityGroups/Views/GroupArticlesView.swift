@@ -1,0 +1,208 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// A group's articles (approved mockup 2026-12-24). The owner turns them on and says which admins may publish. Admins
+/// see what's published.
+struct GroupArticlesView: View {
+    let model: GroupsModel
+    let group: Group
+    @State private var turningOff = false
+    @State private var isTurningOn = false
+    @Environment(\.peopleFaces) private var faces
+    @Environment(\.openURL) private var openURL
+
+    /// Has to stay literally true (docs/group-articles-design.md).
+    static let disclosure =
+        "Totality’s server keeps the group’s name, who can publish, and the articles. These aren’t encrypted. Chats and docs stay encrypted."
+
+    private var live: Group { model.group(group.room) ?? group }
+    private var isOwner: Bool { model.ownRole(in: live) == .owner }
+    private var state: GroupArticles { model.articlePages[group.room] ?? GroupArticles() }
+
+    var body: some View {
+        let state = state
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if let notice = model.notice {
+                    StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
+                }
+                switch state.phase {
+                case .loading: loading
+                case .failed(let detail):
+                    ProblemCard("Couldn’t load articles", systemImage: "exclamationmark.triangle", detail: detail) {
+                        HeaderPill("Try again", isProminent: true, expands: true) { Task { await reload() } }
+                    }
+                case .off:
+                    if isOwner { ownerSwitch(isOn: false) } else { published(state) }
+                case .on:
+                    if isOwner {
+                        ownerSwitch(isOn: true)
+                        whoCanPublish(state)
+                    }
+                    published(state)
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .pushedHeader("Articles")
+        .task { await model.loadArticles(in: live) }
+        .refreshable { await reload() }
+        .onAppear { model.appeared() }
+        .onDisappear {
+            model.disappeared()
+            model.notice = nil
+        }
+        .confirmationDialog("Stop publishing as \(live.name)?", isPresented: $turningOff, titleVisibility: .visible) {
+            Button("Stop and take down", role: .destructive) { Task { await model.turnOffArticles(in: live) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.consequence(of: state.published.count))
+        }
+    }
+
+    static func consequence(of count: Int) -> String {
+        let kept = "Copies readers saved stay. The drafts stay with whoever wrote them."
+        return switch count {
+        case 0: "No one can publish as this group until you turn it on again."
+        case 1: "1 published article is taken down for everyone. \(kept)"
+        default: "\(count) published articles are taken down for everyone. \(kept)"
+        }
+    }
+
+    private func reload() async {
+        model.notice = nil
+        if state.phase != .on { model.articlePages[group.room] = GroupArticles() }
+        await model.loadArticles(in: live)
+    }
+
+    // MARK: The owner's part
+
+    @ViewBuilder
+    private func ownerSwitch(isOn: Bool) -> some View {
+        Toggle("Publish articles as \(live.name)", isOn: Binding(
+            get: { isOn || isTurningOn },
+            set: { wanted in
+                if !wanted {
+                    turningOff = true
+                } else if !isOn {
+                    isTurningOn = true
+                    Task {
+                        await model.turnOnArticles(in: live)
+                        isTurningOn = false
+                    }
+                }
+            }
+        ))
+        .font(Typeface.body)
+        .toggleStyle(GlassToggleStyle())
+        .disabled(model.isWorking)
+        .itemCard()
+        Text(Self.disclosure)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func whoCanPublish(_ state: GroupArticles) -> some View {
+        SectionLabel("Who can publish")
+        VStack(spacing: Space.s4) {
+            if let owner = live.owner {
+                person(owner, detail: "You · Owner") {
+                    Text("Always").font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            ForEach(model.possiblePublishers(in: live)) { member in
+                person(member.username, detail: member.roleName) {
+                    Toggle("\(firstName(member.username, faces)) can publish", isOn: Binding(
+                        get: { state.publishers.contains(member.username.lowercased()) },
+                        set: { may in Task { await model.setMayPublish(member, may, in: live) } }
+                    ))
+                    .toggleStyle(GlassToggleStyle(showsLabel: false))
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+        .itemCard()
+    }
+
+    private func person(_ username: String, detail: String, @ViewBuilder trailing: () -> some View) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            MemberFace(username)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(faces?.shownName(of: username) ?? "@\(username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: Space.s2)
+            trailing()
+        }
+    }
+
+    // MARK: What's published
+
+    @ViewBuilder
+    private func published(_ state: GroupArticles) -> some View {
+        SectionLabel("Published")
+        if state.published.isEmpty {
+            EmptyCard("No articles yet", systemImage: "newspaper")
+        } else {
+            VStack(spacing: Space.s4) {
+                ForEach(state.published) { article in row(article, mayTakeDown: state.mayTakeDown) }
+            }
+            .itemCard()
+        }
+    }
+
+    private func row(_ article: GroupPageArticle, mayTakeDown: Bool) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(article.title)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .multilineTextAlignment(.leading)
+                Text("@\(article.handle) · \(article.publishedAt.formatted(.dateTime.month(.abbreviated).day()))")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Space.s2)
+            HeaderMenu("More for \(article.title)", systemImage: "ellipsis") {
+                if let url = article.url {
+                    Button("Open", systemImage: "eye") { openURL(url) }
+                    Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }
+                }
+                if mayTakeDown {
+                    Button("Unpublish", systemImage: "trash", role: .destructive) {
+                        Task { await model.takeDown(article, in: live) }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Loading
+
+    private var loading: some View {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            PlaceholderRow(first: 0.70, second: 0.45).itemCard()
+            VStack(spacing: Space.s4) {
+                PlaceholderRow(first: 0.50, second: 0.35)
+                PlaceholderRow(first: 0.60, second: 0.35)
+                PlaceholderRow(first: 0.40, second: 0.35)
+            }
+            .itemCard()
+            VStack(spacing: Space.s4) {
+                PlaceholderRow(first: 0.75, second: 0.40)
+                PlaceholderRow(first: 0.85, second: 0.40)
+            }
+            .itemCard()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Opening articles")
+    }
+}

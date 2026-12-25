@@ -448,6 +448,9 @@ extension GroupsModel {
             writeDown(lent, for: id, in: room)
             // The server is told who accepted, or it would count everyone's invitations against the limit.
             (group, now) = try await live()
+            // Offered now, while this phone is needed anyway, so the new owner never waits for it later. The page stays
+            // this owner's until then. A server that doesn't answer doesn't hold the move up: it's tried at each load.
+            if let page = group.articlesPage { await offerPage(page, to: heir) }
             for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) {
                 try await rooms.allowMove(by: heir, handover: id, until: .now + GroupHandover.moveTime, in: place)
             }
@@ -1153,6 +1156,8 @@ extension GroupsModel {
         group.adminTags = old.adminTags
         group.isPublic = old.isPublic
         group.summary = old.summary
+        // The same page: the new owner takes it over once it's offered to them (`settlePages`).
+        group.articlesPage = old.articlesPage
         group.roles = old.roles.moved(to: handover.moved, people: Set(old.members.map { $0.username.lowercased() }))
         return group
     }

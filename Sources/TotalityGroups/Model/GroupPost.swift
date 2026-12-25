@@ -56,6 +56,9 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case memberRemoved
         /// An admin's phone is about to invite the person asked for, with the role they get.
         case memberAdded
+        /// The group's page on the server, which its articles go out under, or none. Counts only from the owner. Apps
+        /// from before groups could publish skip it.
+        case articles
     }
 
     /// One channel in a snapshot.
@@ -134,6 +137,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     var before: String?
     var revision: Int?
     var settled: [String]?
+    /// The ID of the group's page. The server makes it and it's in this room so members' phones know it.
+    var articlesPage: UUID?
 
     public static let summaryLimit = 280
 
@@ -181,7 +186,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
             // Left out when this phone doesn't have all of it, so nobody takes a part for the whole, and in a
             // group where nobody has opened the roles page.
             roles: group.roles.isIncomplete || !(group.roles.everExisted || group.roles.ask != nil) ? nil : group.roles.forSnapshot(),
-            rolesUnknown: group.roles.isIncomplete ? true : nil
+            rolesUnknown: group.roles.isIncomplete ? true : nil,
+            articlesPage: group.articlesPage
         )
     }
 
@@ -209,6 +215,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     static func memberAdded(_ username: String, joinAs: RoleJoin, before: String?) -> GroupPost {
         GroupPost(kind: .memberAdded, username: username.lowercased(), joinAs: joinAs, before: before)
     }
+
+    static func articles(_ page: UUID?) -> GroupPost { GroupPost(kind: .articles, articlesPage: page) }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .binding, room: group, channelKind: kind)
@@ -283,6 +291,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
             guard post.requestID != nil, let name = post.name, GroupNames.channel(name) == name else { return nil }
         case .channelRequestDone:
             guard post.requestID != nil else { return nil }
+        case .articles:
+            break
         }
         return post
     }

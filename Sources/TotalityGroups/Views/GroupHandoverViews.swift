@@ -3,7 +3,7 @@ import TotalityCore
 import TotalityUI
 
 @MainActor
-private func firstName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
+func firstName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
     guard let name = faces?.shownName(of: username), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }
     return name.split(separator: " ").first.map(String.init) ?? name
 }
