@@ -95,6 +95,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// the server's binding shows it was made for this group (`GroupsModel.place`).
     public var articles: GroupPageRef?
     public var articlesPage: UUID? { articles?.page }
+    /// Everyone who was in the group when the owner said so.
+    var articlesHeard: Set<String> = []
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -211,6 +213,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         var knowsHandover = Set<String>()
         var articles: GroupPageRef?
         var ownerSaidPage = false
+        var articlesHeard: Set<String> = []
         // Deleted posts, put back in their place by date.
         var removals = history.removals[...]
         func missed(until date: Date) {
@@ -315,7 +318,9 @@ public struct Group: Hashable, Sendable, Identifiable {
                     }
                 case .articles:
                     guard (levels[sender] ?? 0) >= GroupRole.owner.rawValue else { continue }
+                    if articles != post.articles { articlesHeard = [] }
                     articles = post.articles
+                    articlesHeard.formUnion((post.heard ?? []).map { $0.lowercased() })
                     ownerSaidPage = true
                 case .binding, .role, .roleRemoved, .roleException, .roleAssigned, .memberLowered, .rolesAsked, .supports, .rolesSettled,
                      .channelRequest, .channelRequestDone, .memberInvited, .memberRemoved, .memberAdded:
@@ -329,6 +334,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     // An admin's snapshot says nothing about the page: only the owner can. One without it, such as an
                     // older app's, doesn't mean there is none.
                     if fromOwner, !ownerSaidPage || unreadable, let ref = post.articles, ref.isValid {
+                        if articles != ref { articlesHeard = [] }
                         articles = ref
                         ownerSaidPage = true
                     }
@@ -408,6 +414,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.handover = handover
         group.knowsHandover = knowsHandover
         group.articles = articles
+        group.articlesHeard = articlesHeard
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

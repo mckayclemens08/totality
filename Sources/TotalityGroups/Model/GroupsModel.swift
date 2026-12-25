@@ -114,6 +114,8 @@ public final class GroupsModel {
     /// What each group's page was last brought in line with, by the group's room, and when, so a load every minute
     /// doesn't ask the server each time.
     @ObservationIgnored var settledPages: [String: (seen: Int, at: Date)] = [:]
+    /// Whom this phone has told about each group's page, by the group's room, until its history shows it.
+    @ObservationIgnored var toldOfPage: [String: (ref: GroupPageRef, people: Set<String>)] = [:]
     var articlePages: [String: GroupArticles] = [:]
     @ObservationIgnored var movingGroups = false
     /// How far this phone has got with a move, by the old group's room.

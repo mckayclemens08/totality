@@ -192,6 +192,14 @@ struct GroupArticlesReplayTests {
         #expect(try group([("mckay", .articles(page)), ("mckay", .snapshot(of: known))]).articles == page)
     }
 
+    @Test func whoHasHeardAddsUpForOnePageAndStartsAgainForAnother() throws {
+        let first = ("mckay", GroupPost.articles(page, heard: ["dana"])), second = ("mckay", GroupPost.articles(page, heard: ["sam"]))
+        #expect(try group([first, second]).articlesHeard == ["dana", "sam"])
+        #expect(try group([first, ("dana", .articles(page, heard: ["sam"]))]).articlesHeard == ["dana"], "only the owner says")
+        #expect(try group([first, ("mckay", .articles(other, heard: ["sam"]))]).articlesHeard == ["sam"])
+        #expect(try group([first, ("mckay", .articles(nil))]).articlesHeard.isEmpty)
+    }
+
     @Test func thePostSurvivesTheTripAndHoldsNoRoom() throws {
         let body = try GroupPost.articles(page).encoded()
         #expect(GroupPost.decode(body)?.articles == page)
@@ -458,6 +466,66 @@ struct GroupArticlesTests {
         #expect(await dana.turnOnArticles(in: try #require(dana.group(theirs))))
         #expect(await server.pages.count == 2)
         #expect(dana.group(theirs)?.articlesPage != page)
+    }
+
+    // MARK: People who join later
+
+    @Test func someoneWithAnOldStyleInvitationIsToldOnceTheOwnersPhoneOpens() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        crew.rooms.hidesEarlierPosts = true
+        let page = try await crew.startPublishing(server)
+        await crew.visit("mckay", server)
+        func said() -> Int { crew.kinds().filter { $0 == .articles }.count }
+        #expect(said() == 1, "everyone here heard when it was turned on")
+        // Priya's invitation comes from an app that knows nothing of articles: its snapshot has no page in it.
+        let owner = crew.phone("mckay")
+        var old = try crew.group("mckay")
+        old.articles = nil
+        try await crew.rooms.inviteOnly("priya", to: crew.room)
+        crew.rooms.rooms[crew.room]?.levels["priya"] = GroupRole.member.rawValue
+        try crew.say(.snapshot(of: old), as: "mckay")
+        await crew.visit("mckay", server)
+        #expect(said() == 1, "nobody new until Priya has joined")
+        let priya = await crew.visit("priya", server)
+        await priya.accept(try #require(priya.invites.first))
+        await crew.visit("priya", server)
+        #expect(try crew.group("priya").articles == nil)
+
+        await server.forget()
+        await crew.visit("mckay", server)
+        #expect(said() == 2)
+        await crew.visit("priya", server)
+        #expect(try crew.group("priya").articlesPage == page)
+        await priya.loadArticles(in: try crew.group("priya"))
+        #expect(priya.articlePages[crew.room]?.phase == .on)
+        // The same page, and it isn't said again, on this phone or after it forgets what it posted.
+        #expect(await server.changes.isEmpty)
+        await crew.visit("mckay", server)
+        owner.settledPages = [:]
+        owner.toldOfPage = [:]
+        await crew.visit("mckay", server)
+        // Somebody leaving isn't news either.
+        crew.rooms.rooms[crew.room]?.joined.remove("leo")
+        await crew.visit("mckay", server)
+        #expect(said() == 2)
+    }
+
+    @Test func anAnnouncementThatDidntGoOutIsTriedAgain() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        crew.rooms.hidesEarlierPosts = true
+        let page = try await crew.startPublishing(server)
+        // An admin's invitation doesn't count for the page, whatever it says.
+        #expect(await crew.visit("dana", server).invite("priya", as: .member, to: try crew.group("dana")))
+        let priya = await crew.visit("priya", server)
+        await priya.accept(try #require(priya.invites.first))
+        crew.rooms.failPostTo = [crew.room]
+        await crew.visit("mckay", server)
+        crew.rooms.failPostTo = []
+        await crew.visit("priya", server)
+        #expect(try crew.group("priya").articles == nil)
+        await crew.visit("mckay", server)
+        await crew.visit("priya", server)
+        #expect(try crew.group("priya").articlesPage == page)
     }
 
     // MARK: Deleting the group

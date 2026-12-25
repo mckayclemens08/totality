@@ -139,6 +139,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     var settled: [String]?
     /// The group's page and the key that shows it's this group's. Only the owner's word counts, in a snapshot too.
     var articles: GroupPageRef?
+    /// Who was in the group and hadn't been told about the page before this post.
+    var heard: [String]?
 
     public static let summaryLimit = 280
 
@@ -216,7 +218,10 @@ public struct GroupPost: Codable, Equatable, Sendable {
         GroupPost(kind: .memberAdded, username: username.lowercased(), joinAs: joinAs, before: before)
     }
 
-    static func articles(_ ref: GroupPageRef?) -> GroupPost { GroupPost(kind: .articles, articles: ref) }
+    /// `heard` is who this tells for the first time, so the owner's phone knows whom it still has to tell.
+    static func articles(_ ref: GroupPageRef?, heard: [String] = []) -> GroupPost {
+        GroupPost(kind: .articles, articles: ref, heard: heard.isEmpty ? nil : heard)
+    }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .binding, room: group, channelKind: kind)

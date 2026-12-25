@@ -114,7 +114,7 @@ extension GroupsModel {
             let key = GroupPageRef.newKey()
             let page = try await service.create(name: group.name, binding: GroupPageRef.binding(key: key, to: group.room))
             do {
-                try await self.rooms.post(GroupPost.articles(GroupPageRef(page: page, key: key)).encoded(), to: group.room)
+                try await self.rooms.post(GroupPost.articles(GroupPageRef(page: page, key: key), heard: Self.joined(in: group).sorted()).encoded(), to: group.room)
             } catch {
                 try? await service.turnOff(page)
                 throw error
@@ -265,7 +265,9 @@ extension GroupsModel {
         var hasher = Hasher()
         hasher.combine(group.articles)
         hasher.combine(group.name)
+        hasher.combine(joined(in: group))
         hasher.combine(Set(group.members.filter { $0.role == .admin && !$0.isInvited }.map { $0.username.lowercased() }))
+        hasher.combine(group.handover?.phase == .moving)
         return hasher.finalize()
     }
 
@@ -286,8 +288,28 @@ extension GroupsModel {
         for person in try await service.publishers(of: status.id) where !admins.contains(person.lowercased()) {
             try await service.setPublisher(person, false, on: status.id)
         }
+        try await announce(ref, in: group)
         if articlePages[group.room] != nil { await loadArticles(in: group) }
         return true
+    }
+
+    /// Everyone in the group but its owner.
+    private static func joined(in group: Group) -> Set<String> {
+        Set(group.members.filter { !$0.isInvited }.map { $0.username.lowercased() }).subtracting([group.owner?.lowercased() ?? ""])
+    }
+
+    /// Tells the group's encrypted room about the page again when someone has joined since. They can't read what was
+    /// posted before they were invited, and an invitation from an admin, or from an older app, doesn't tell them. It's
+    /// the same page, so nothing else changes, and nothing is posted when everyone has heard.
+    private func announce(_ ref: GroupPageRef, in group: Group) async throws {
+        // While the group moves its new owner is copying this room.
+        guard group.handover?.phase != .moving else { return }
+        var heard = group.articlesHeard
+        if let told = toldOfPage[group.room], told.ref == ref { heard.formUnion(told.people) }
+        let new = Self.joined(in: group).subtracting(heard)
+        guard !new.isEmpty else { return }
+        try await rooms.post(GroupPost.articles(ref, heard: new.sorted()).encoded(), to: group.room)
+        toldOfPage[group.room] = (ref, heard.union(new))
     }
 
     // MARK: Deleting the group

@@ -68,7 +68,7 @@ public struct GroupPageRef: Codable, Sendable, Equatable, Hashable {
     public let page: UUID
     public let key: Data
 
-    public init(page: UUID, key: Data = Self.newKey()) {
+    public init(page: UUID, key: Data = GroupPageRef.newKey()) {
         self.page = page
         self.key = key
     }
