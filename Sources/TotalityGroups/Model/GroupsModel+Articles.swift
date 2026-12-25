@@ -330,7 +330,13 @@ extension GroupsModel {
             }
             var found = place(of: status, for: group)
             // This phone may not have kept the handover. The room itself says which one it follows.
-            if found == .elsewhere, let before = await rooms.predecessor(of: group.room), ref.binding(to: before) == status.binding {
+            if found == .elsewhere, let before = await rooms.predecessor(of: group.room) {
+                // Handed over more than once, or named by an owner before who had no right to. Nothing of another group's
+                // is touched, and nothing confirms that this one's are down.
+                guard ref.binding(to: before) == status.binding else {
+                    notice = "Totality can’t tell whether \(group.name)’s articles are down, so it wasn’t deleted. Turn Articles on in its settings, then try again."
+                    return false
+                }
                 found = .earlier
             }
             // Made for another group, so what's up there isn't this one's.

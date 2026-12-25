@@ -570,4 +570,18 @@ struct GroupArticlesTests {
         #expect(await dana.deleteGroup(try #require(dana.group(crew.room))))
         #expect(await server.pages[page]?.articles.isEmpty == true)
     }
+
+    @Test func deletingAGroupThatNamesAnothersPageLeavesThatPageAlone() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        let page = try await crew.startPublishing(server)
+        try await server.publish("Three days in the Uintas", as: page, by: "mckay")
+        let ref = try #require(try crew.group("mckay").articles)
+        // Dana may take this page's articles down, and says it's their own group's too.
+        let dana = await crew.visit("dana", server)
+        let theirs = try #require(await dana.create(name: "Wasatch Skiers", template: .empty, showStatus: false))
+        crew.rooms.post(try GroupPost.articles(ref).encoded(), to: theirs, as: "dana")
+        await crew.visit("dana", server)
+        #expect(await dana.deleteGroup(try #require(dana.group(theirs))))
+        #expect(await server.pages[page]?.articles.count == 1)
+    }
 }
