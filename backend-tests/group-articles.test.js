@@ -24,7 +24,10 @@ const q = (u, sql, params = []) => as(db, u, (run) => run(sql, params))
 const bind = (room = '!crew:totality', key = randomBytes(32)) => createHmac('sha256', key).update(room).digest('hex')
 const create = (u, name = 'Trail Crew', binding = bind()) => q(u, 'select public.group_page_create($1, $2) as id', [name, binding]).then((r) => r[0].id)
 const offer = (u, page, person, binding = bind()) => q(u, 'select public.group_page_offer($1, $2, $3)', [page, person?.handle ?? null, binding])
-const accept = (u, page) => q(u, 'select public.group_page_accept($1)', [page])
+// With the binding the server has now, unless a test says which one the phone checked.
+const accept = async (u, page, binding) => q(u, 'select public.group_page_accept($1, $2)', [page, binding
+  ?? (await db.query('select coalesce(next_binding, binding) as b from public.group_pages where id = $1', [page])).rows[0]?.b])
+const close = async (u, page, binding) => (await q(u, 'select public.group_page_close($1, $2) as done', [page, binding ?? await bindingOf(page)]))[0].done
 const may = (u, page, person, on = true) => q(u, 'select public.group_page_set_publisher($1, $2, $3)', [page, person.handle, on])
 const publish = (u, page, title = 'Nine miles above the fog') => q(u,
   `insert into public.social_posts (title, body, tags, article_subtitle, group_page_id)
@@ -289,6 +292,54 @@ describe('articles from a group', () => {
     await accept(dana, page)
     const now = await status(dana, page)
     assert.deepEqual([now.binding, now.offered_binding, now.next_owner], [next, null, null])
+  })
+
+  test('accepting takes only the offer the phone checked, and no more pages than an account may have', async () => {
+    const { mckay, dana, page } = await people()
+    const [checked, other] = [bind('!crew2:totality'), bind('!skiers:totality')]
+    await offer(mckay, page, dana, checked)
+    await offer(mckay, page, dana, other) // changed after Dana's phone looked
+    for (const wrong of [checked, '']) await assert.rejects(accept(dana, page, wrong), /not offered/)
+    await assert.rejects(q(dana, 'select public.group_page_accept($1, null)', [page]), /not offered/)
+    assert.equal((await status(mckay, page)).is_owner, true)
+
+    const theirs = []
+    for (let i = 0; i < 20; i += 1) theirs.push(await create(dana, `Group ${i}`))
+    await assert.rejects(accept(dana, page, other), /too many/)
+    assert.equal((await status(mckay, page)).is_owner, true)
+    assert.deepEqual(await list(mckay, page), [dana.handle], 'nothing changed')
+    await q(dana, 'select public.group_page_turn_off($1)', [theirs[0]])
+    await accept(dana, page, other)
+    await accept(dana, page, other) // a repeat isn't one more
+    assert.equal((await status(dana, page)).binding, other)
+    await assert.rejects(accept(dana, page, checked), /not offered/, 'theirs, but not for that group')
+  })
+
+  test('closing a page before its group is deleted says yes only when everything is down', async () => {
+    const { mckay, dana, priya, page } = await people()
+    await may(mckay, page, priya)
+    const posts = [await publish(mckay, page), await publish(dana, page), await publish(priya, page)]
+    const up = () => Promise.all(posts.map(live))
+    // Dana can't read Priya's now.
+    await q(priya, 'select public.block_contact($1)', [dana.id])
+    // Taken off the list after their phone looked: refused, not an empty list.
+    await may(mckay, page, dana, false)
+    await assert.rejects(close(dana, page), refused)
+    await may(mckay, page, dana)
+    // Nor for a group the page isn't for.
+    await assert.rejects(close(dana, page, bind()), /moved/)
+    await assert.rejects(close(mckay, page, bind()), /moved/)
+    assert.deepEqual(await up(), [true, true, true])
+
+    assert.equal(await close(dana, page), true)
+    assert.deepEqual(await up(), [false, false, false], 'a private or blocking writer’s too')
+    assert.equal((await status(mckay, page)).is_owner, true, 'only its owner’s closing ends the page')
+    const binding = await bindingOf(page)
+    const more = await publish(dana, page)
+    assert.equal(await close(mckay, page, binding), true)
+    assert.equal(await live(more), false)
+    assert.equal(await status(mckay, page), undefined)
+    assert.equal(await close(mckay, page, binding), true, 'already gone')
   })
 
   test('the owner leaving Totality leaves other people’s articles up as their own', async () => {

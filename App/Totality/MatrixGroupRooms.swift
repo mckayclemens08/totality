@@ -154,9 +154,15 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
-    func predecessor(of id: String) async -> String? {
-        guard let room = try? await room(id), room.membership() == .joined else { return nil }
-        return room.predecessorRoom()?.roomId
+    func predecessor(of id: String) async throws -> String? {
+        let room = try await room(id)
+        guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+        if let from = room.predecessorRoom()?.roomId { return from }
+        // Until the event that made the room is here, "none" would only mean it hasn't arrived.
+        guard try await room.stateEvents(eventType: .roomCreate).contains(where: { $0.stateKey.isEmpty }) else {
+            throw SharedRoomError.failed("That group isn't on this device yet. Pull down to try again.")
+        }
+        return nil
     }
 
     func successor(_ id: String) async -> GroupSuccessor? {

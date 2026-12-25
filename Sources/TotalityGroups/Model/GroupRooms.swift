@@ -35,7 +35,8 @@ public protocol GroupRooms: AnyObject {
     /// This device's own ID, which no other device has.
     var deviceID: String? { get async }
     /// The old room a joined room says it follows. Whoever made the room says so, which proves nothing by itself.
-    func predecessor(of room: String) async -> String?
+    /// Nil only when the room is known to follow none. Throws when this phone can't tell yet.
+    func predecessor(of room: String) async throws -> String?
     /// Rooms this account made, and is in, to follow one of these.
     func successors(of old: Set<String>) async throws -> [String: [String]]
     /// Invites someone from an old room to the one following it, and tells a refusal from a limit.

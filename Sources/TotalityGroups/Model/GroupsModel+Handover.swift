@@ -203,7 +203,7 @@ extension GroupsModel {
         let shown = Set(read.map(\.room))
         for room in missed {
             // The new owner's own phone is in the new rooms long before there's a group in them.
-            guard let from = await rooms.predecessor(of: room), shown.contains(from),
+            guard let from = try? await rooms.predecessor(of: room), shown.contains(from),
                   let old = read.first(where: { $0.room == from }), old.handover?.phase != .finished || old.handover?.moved[from] != room
             else { continue }
             result.hidden.insert(room)

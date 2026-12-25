@@ -238,6 +238,29 @@ begin
   delete from public.group_pages g where g.id = p_page;
 end $$;
 
+-- Before a group is deleted: takes down everything under its page, and says true only when nothing is left. The owner's
+-- page goes too. Whether the caller may, and which group the page is for (as their phone checked it), are settled
+-- under the same lock as the articles, so nothing can change in between. True for a page that's already gone.
+create function public.group_page_close(p_page uuid, p_binding text) returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare page public.group_pages;
+begin
+  if auth.uid() is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  select * into page from public.group_pages g where g.id = p_page for update;
+  if not found then return true; end if;
+  if not private.may_publish_as(p_page, auth.uid()) then
+    raise exception 'group page: not a publisher' using errcode = '42501';
+  end if;
+  if page.binding is distinct from p_binding then raise exception 'group page: moved' using errcode = '42501'; end if;
+  update public.social_posts s set article_unpublished_at = now()
+    where s.group_page_id = p_page and s.article_unpublished_at is null;
+  if exists (select 1 from public.social_posts s where s.group_page_id = p_page and s.article_unpublished_at is null) then
+    return false;
+  end if;
+  if page.owner_id = auth.uid() then delete from public.group_pages g where g.id = p_page; end if;
+  return true;
+end $$;
+
 -- Handing over, in two halves so the page always has an owner: the owner names who may take it and the group's new
 -- room as a binding (or nobody, with null), and it stays theirs until that person does. Whoever is named can take it at
 -- once, so a phone calls this only when the group's handover is finished and can't be called off any more.
@@ -255,16 +278,23 @@ begin
     where g.id = p_page;
 end $$;
 
--- The person before keeps publishing until the new owner's list says otherwise. Safe to repeat.
-create function public.group_page_accept(p_page uuid) returns void
+-- The person before keeps publishing until the new owner's list says otherwise. `p_binding` is the offer the phone
+-- checked against its own group: one that changed since is refused. Safe to repeat.
+create function public.group_page_accept(p_page uuid, p_binding text) returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   page public.group_pages;
 begin
+  if auth.uid() is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  -- The same lock and limit as making one.
+  perform pg_advisory_xact_lock(hashtextextended('group_pages:' || auth.uid()::text, 0));
   select * into page from public.group_pages g where g.id = p_page for update;
-  if auth.uid() is not null and page.owner_id = auth.uid() then return; end if;
-  if auth.uid() is null or page.next_owner_id is distinct from auth.uid() or page.next_binding is null then
+  if page.owner_id = auth.uid() and page.binding = p_binding then return; end if;
+  if page.next_owner_id is distinct from auth.uid() or page.next_binding is null or page.next_binding is distinct from p_binding then
     raise exception 'group page: not offered' using errcode = '42501';
+  end if;
+  if (select count(*) from public.group_pages g where g.owner_id = auth.uid()) >= 20 then
+    raise exception 'group page: too many' using errcode = '23514';
   end if;
   delete from public.group_page_publishers m where m.page_id = p_page and m.publisher_id = auth.uid();
   update public.group_pages g set owner_id = auth.uid(), binding = page.next_binding,
@@ -278,11 +308,11 @@ end $$;
 revoke all on function public.group_page_create(text, text), public.group_page_rename(uuid, text),
   public.group_page_set_publisher(uuid, text, boolean), public.group_page_people(uuid), public.group_page_status(uuid[]),
   public.group_page_articles(uuid), public.group_page_take_down(uuid, uuid), public.group_page_turn_off(uuid),
-  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid) from public, anon;
+  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid, text), public.group_page_close(uuid, text) from public, anon;
 grant execute on function public.group_page_create(text, text), public.group_page_rename(uuid, text),
   public.group_page_set_publisher(uuid, text, boolean), public.group_page_people(uuid), public.group_page_status(uuid[]),
   public.group_page_articles(uuid), public.group_page_take_down(uuid, uuid), public.group_page_turn_off(uuid),
-  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid) to authenticated;
+  public.group_page_offer(uuid, text, text), public.group_page_accept(uuid, text), public.group_page_close(uuid, text) to authenticated;
 
 -- The byline, wherever an article is read. The name comes from the page, so renaming reaches every article. Added
 -- last, so apps that don't know it read what they always did.

@@ -183,8 +183,11 @@ public protocol GroupPageService: Sendable {
     /// Lets someone take the page over, for the group's new room. They can do it at once, so this is only for a group
     /// whose handover is finished.
     func offer(_ page: UUID, to handle: String, binding: String) async throws
-    /// Safe to repeat.
-    func accept(_ page: UUID) async throws
+    /// Takes the offer only while it's the one with this binding. Safe to repeat.
+    func accept(_ page: UUID, binding: String) async throws
+    /// Before a group is deleted: takes down everything under its page, and the page too if it's yours. True only when
+    /// the server says nothing is left. It checks who may, and the binding, in the same step.
+    func close(_ page: UUID, binding: String) async throws -> Bool
     /// Your own article, or nil if the server has none of yours with that ID.
     func standing(of article: UUID) async throws -> ArticleStanding?
 }
@@ -281,8 +284,12 @@ public final class RestGroupPages: GroupPageService {
         _ = try await call("group_page_offer", ["p_page": Self.text(page), "p_handle": handle.lowercased(), "p_binding": binding])
     }
 
-    public func accept(_ page: UUID) async throws {
-        _ = try await call("group_page_accept", ["p_page": Self.text(page)])
+    public func accept(_ page: UUID, binding: String) async throws {
+        _ = try await call("group_page_accept", ["p_page": Self.text(page), "p_binding": binding])
+    }
+
+    public func close(_ page: UUID, binding: String) async throws -> Bool {
+        try decode(Bool.self, try await call("group_page_close", ["p_page": Self.text(page), "p_binding": binding]))
     }
 
     public func standing(of article: UUID) async throws -> ArticleStanding? {

@@ -14,7 +14,8 @@ drop function public.group_page_articles(uuid);
 drop function public.group_page_take_down(uuid, uuid);
 drop function public.group_page_turn_off(uuid);
 drop function public.group_page_offer(uuid, text, text);
-drop function public.group_page_accept(uuid);
+drop function public.group_page_accept(uuid, text);
+drop function public.group_page_close(uuid, text);
 drop function private.own_group_page(uuid);
 drop function private.group_page_person(text);
 

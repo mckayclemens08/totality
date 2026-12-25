@@ -214,7 +214,12 @@ final class FakeRooms: GroupRooms {
         return made
     }
 
-    func predecessor(of room: String) async -> String? { membership(in: room) == .joined ? follows[room] : nil }
+    /// The room's own first event hasn't reached this phone.
+    var hidesPredecessor = false
+    func predecessor(of room: String) async throws -> String? {
+        guard !hidesPredecessor, membership(in: room) == .joined else { throw SharedRoomError.unavailable("Not here yet") }
+        return follows[room]
+    }
 
     func successors(of old: Set<String>) async throws -> [String: [String]] {
         var found: [String: [String]] = [:]
