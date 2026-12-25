@@ -278,7 +278,7 @@ struct HandoverLinks {
 /// A group this phone followed to its new owner's rooms.
 struct GroupFollow: Codable, Equatable, Sendable {
     /// What's still to be brought along.
-    enum Chore: String, Codable, Sendable, CaseIterable { case mutes, answers, oldLinks, newLink, allowance }
+    enum Chore: String, Codable, Sendable, CaseIterable { case mutes, answers, oldLinks, newLink, allowance, articles }
 
     /// Someone the new owner's phone couldn't bring along, and the level they had.
     struct Missing: Codable, Equatable, Sendable { let username: String, level: Int }

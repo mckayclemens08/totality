@@ -8,8 +8,10 @@ actor FakePagesServer {
     struct Page {
         var name: String
         var owner: String
+        var binding: String
         var publishers: Set<String> = []
         var next: String?
+        var nextBinding: String?
         var articles: [GroupPageArticle] = []
     }
 
@@ -27,10 +29,10 @@ actor FakePagesServer {
         return found
     }
 
-    func create(_ name: String, _ me: String) throws -> UUID {
+    func create(_ name: String, _ binding: String, _ me: String) throws -> UUID {
         if offline { throw GroupPageError.offline }
         let id = UUID()
-        pages[id] = Page(name: name, owner: me)
+        pages[id] = Page(name: name, owner: me, binding: binding)
         changes.append("create")
         return id
     }
@@ -49,7 +51,9 @@ actor FakePagesServer {
             guard let page = pages[id] else { continue }
             out[id] = GroupPageStatus(id: id, name: page.name, isOwner: page.owner == me,
                                       mayPublish: page.owner == me || page.publishers.contains(me),
-                                      nextOwner: page.owner == me ? page.next : nil, isOfferedToMe: page.next == me)
+                                      nextOwner: page.owner == me ? page.next : nil, isOfferedToMe: page.next == me,
+                                      binding: page.binding,
+                                      offeredBinding: page.owner == me || page.next == me ? page.nextBinding : nil)
         }
         return out
     }
@@ -81,11 +85,11 @@ actor FakePagesServer {
 
     func accept(_ page: UUID, _ me: String) throws {
         if offline { throw GroupPageError.offline }
-        guard var found = pages[page], found.owner == me || found.next == me else { throw GroupPageError.notAllowed }
+        guard var found = pages[page], found.owner == me || (found.next == me && found.nextBinding != nil) else { throw GroupPageError.notAllowed }
         guard found.owner != me else { return }
         found.publishers.insert(found.owner)
         found.publishers.remove(me)
-        (found.owner, found.next) = (me, nil)
+        (found.owner, found.binding, found.next, found.nextBinding) = (me, found.nextBinding ?? "", nil, nil)
         pages[page] = found
         changes.append("accept")
     }
@@ -96,7 +100,7 @@ struct FakePages: GroupPageService {
     let server: FakePagesServer
     let me: String
 
-    func create(name: String) async throws -> UUID { try await server.create(name, me) }
+    func create(name: String, binding: String) async throws -> UUID { try await server.create(name, binding, me) }
     func rename(_ page: UUID, to name: String) async throws {
         try await server.change(page, me, "rename") { $0.name = GroupPageName.clean(name) }
     }
@@ -110,8 +114,8 @@ struct FakePages: GroupPageService {
     func articles(of page: UUID) async throws -> [GroupPageArticle] { try await server.articles(page) }
     func takeDown(_ article: UUID, from page: UUID) async throws { try await server.takeDown(article, page, me) }
     func turnOff(_ page: UUID) async throws { try await server.turnOff(page, me) }
-    func offer(_ page: UUID, to handle: String?) async throws {
-        try await server.change(page, me, "offer \(handle ?? "nobody")") { $0.next = handle }
+    func offer(_ page: UUID, to handle: String, binding: String) async throws {
+        try await server.change(page, me, "offer \(handle)") { ($0.next, $0.nextBinding) = (handle, binding) }
     }
     func accept(_ page: UUID) async throws { try await server.accept(page, me) }
     func standing(of article: UUID) async throws -> ArticleStanding? { nil }
@@ -147,7 +151,7 @@ private extension Crew {
 
 @Suite("Which page is a group's")
 struct GroupArticlesReplayTests {
-    private let page = UUID(), other = UUID()
+    private let page = GroupPageRef(page: UUID()), other = GroupPageRef(page: UUID())
     private let room = "!crew:totality"
 
     private func group(_ posts: [(String, GroupPost)]) throws -> Group {
@@ -164,30 +168,36 @@ struct GroupArticlesReplayTests {
     }
 
     @Test func theOwnerSaysWhichAndCanSayNone() throws {
-        #expect(try group([]).articlesPage == nil)
-        #expect(try group([("mckay", .articles(page))]).articlesPage == page)
-        #expect(try group([("mckay", .articles(page)), ("mckay", .articles(nil))]).articlesPage == nil)
+        #expect(try group([]).articles == nil)
+        #expect(try group([("mckay", .articles(page))]).articles == page)
+        #expect(try group([("mckay", .articles(page)), ("mckay", .articles(nil))]).articles == nil)
     }
 
     @Test func nobodyElseCan() throws {
-        #expect(try group([("dana", .articles(other)), ("sam", .articles(other))]).articlesPage == nil)
-        #expect(try group([("mckay", .articles(page)), ("dana", .articles(other)), ("sam", .articles(nil))]).articlesPage == page)
+        #expect(try group([("dana", .articles(other)), ("sam", .articles(other))]).articles == nil)
+        #expect(try group([("mckay", .articles(page)), ("dana", .articles(other)), ("sam", .articles(nil))]).articles == page)
     }
 
     @Test func aSnapshotCarriesItAndAnAdminsNeverReplacesTheOwners() throws {
         var known = try group([("mckay", .articles(page))])
-        #expect(GroupPost.snapshot(of: known).articlesPage == page)
-        #expect(try group([("mckay", .snapshot(of: known))]).articlesPage == page)
-        known.articlesPage = other
-        #expect(try group([("mckay", .articles(page)), ("dana", .snapshot(of: known))]).articlesPage == page)
-        #expect(try group([("mckay", .articles(nil)), ("dana", .snapshot(of: known))]).articlesPage == nil)
+        #expect(GroupPost.snapshot(of: known).articles == page)
+        #expect(try group([("mckay", .snapshot(of: known))]).articles == page)
+        known.articles = other
+        #expect(try group([("mckay", .articles(page)), ("dana", .snapshot(of: known))]).articles == page)
+        #expect(try group([("mckay", .articles(nil)), ("dana", .snapshot(of: known))]).articles == nil)
+        // Not even when the owner has said nothing.
+        #expect(try group([("dana", .snapshot(of: known))]).articles == nil)
+        // One from before groups could publish leaves it out, which doesn't mean there is none.
+        known.articles = nil
+        #expect(try group([("mckay", .articles(page)), ("mckay", .snapshot(of: known))]).articles == page)
     }
 
     @Test func thePostSurvivesTheTripAndHoldsNoRoom() throws {
         let body = try GroupPost.articles(page).encoded()
-        #expect(GroupPost.decode(body)?.articlesPage == page)
+        #expect(GroupPost.decode(body)?.articles == page)
         #expect(GroupPost.decode(body)?.kind == .articles)
         #expect(!body.contains(room))
+        #expect(GroupPost.decode(try GroupPost.articles(GroupPageRef(page: UUID(), key: Data([1]))).encoded()) == nil)
     }
 }
 
@@ -343,16 +353,23 @@ struct GroupArticlesTests {
 
     // MARK: Handing the group over
 
+    /// Offers the group from `owner` to `heir` and has it accepted. Nothing has moved yet.
+    private func startHandover(_ crew: Crew, from owner: String, to heir: String, _ server: FakePagesServer) async throws {
+        crew.rooms.hidesRedacted = true
+        crew.rooms.hidesEarlierPosts = true
+        #expect(await crew.visit(owner, server).handOver(try crew.group(owner), to: try crew.member(heir, on: owner)))
+        #expect(await crew.visit(heir, server).answerHandover(true, in: try crew.group(heir)))
+    }
+
     @Test func handingTheGroupOverMovesThePage() async throws {
         let crew = try await Crew(), server = FakePagesServer()
         let page = try await crew.startPublishing(server)
+        let first = try #require(await server.pages[page]).binding
         try await server.publish("Three days in the Uintas", as: page, by: "dana")
-        crew.rooms.hidesRedacted = true
-        crew.rooms.hidesEarlierPosts = true
-        #expect(await crew.visit("mckay", server).handOver(try crew.group("mckay"), to: try crew.member("dana", on: "mckay")))
-        #expect(await server.pages[page]?.next == nil)
-        #expect(await crew.visit("dana", server).answerHandover(true, in: try crew.group("dana")))
+        try await startHandover(crew, from: "mckay", to: "dana", server)
         for name in ["mckay", "dana", "mckay", "dana", "sam", "leo", "dana", "mckay", "dana"] {
+            let isFinished = crew.phones["mckay"]?.follows.isEmpty == false
+            if !isFinished { #expect(await server.pages[page]?.next == nil, "nothing to accept while it can be called off") }
             await crew.visit(name, server)
             let now = await server.pages[page]
             #expect(now?.owner == "mckay" || now?.owner == "dana", "somebody always owns it")
@@ -361,24 +378,86 @@ struct GroupArticlesTests {
         #expect(new.owner == "dana" && new.articlesPage == page)
         let now = try #require(await server.pages[page])
         #expect(now.owner == "dana" && now.next == nil)
+        #expect(now.binding != first && now.binding == new.articles?.binding(to: new.room), "it's the new room's now")
         // The old owner is an admin of the new group, so they can still publish until the new owner says otherwise.
         #expect(now.publishers == ["mckay"])
         #expect(now.articles.count == 1)
         #expect(await server.changes.count(where: { $0 == "accept" }) == 1)
+        #expect(await server.changes.count(where: { $0 == "offer dana" }) == 1)
+        #expect(crew.phones["mckay"]?.follows[new.room]?.chores.contains(.articles) == false)
     }
 
-    @Test func aHandoverThatIsCalledOffKeepsThePage() async throws {
+    @Test func untilTheOldOwnersPhoneOffersItTheNewOwnerSeesItIsWaiting() async throws {
         let crew = try await Crew(), server = FakePagesServer()
         let page = try await crew.startPublishing(server)
-        #expect(await crew.visit("mckay", server).handOver(try crew.group("mckay"), to: try crew.member("dana", on: "mckay")))
-        #expect(await crew.visit("dana", server).answerHandover(true, in: try crew.group("dana")))
+        try await startHandover(crew, from: "mckay", to: "dana", server)
+        await crew.visit("mckay", server)
+        for _ in 0..<3 { await crew.visit("dana", server) }
+        let dana = crew.phone("dana"), new = try #require(dana.group(crew.room))
+        try #require(new.owner == "dana")
+        #expect(await server.pages[page]?.owner == "mckay")
+        await dana.loadArticles(in: new)
+        #expect(dana.articlePages[new.room]?.phase == .on && dana.articlePages[new.room]?.waitsFor == "mckay")
+        // No second page while the first is on its way.
+        #expect(await dana.turnOnArticles(in: new) == false)
+        #expect(await server.pages.count == 1)
+        await crew.visit("mckay", server)
+        await crew.visit("dana", server)
+        #expect(await server.pages[page]?.owner == "dana")
+        #expect(dana.articlePages[new.room]?.waitsFor == nil)
+    }
+
+    @Test func aCancelledHandoverNeverGivesThePageAway() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        let page = try await crew.startPublishing(server)
+        try await startHandover(crew, from: "mckay", to: "dana", server)
         let owner = await crew.visit("mckay", server)
-        #expect(await server.pages[page]?.next == "dana")
+        let heir = FakePages(server: server, me: "dana")
+        // While it moves, whatever Dana's phone sends.
+        await #expect(throws: GroupPageError.notAllowed) { try await heir.accept(page) }
         #expect(await owner.turnOffArticles(in: try crew.group("mckay")) == false)
         #expect(await owner.cancelHandover(in: try crew.group("mckay")))
-        await crew.visit("mckay", server)
+        for name in ["dana", "mckay", "dana", "mckay"] { await crew.visit(name, server) }
+        await #expect(throws: GroupPageError.notAllowed) { try await heir.accept(page) }
         let now = try #require(await server.pages[page])
         #expect(now.owner == "mckay" && now.next == nil && now.publishers == ["dana"])
+        #expect(await !server.changes.contains { $0.hasPrefix("offer") })
+    }
+
+    // MARK: Another group's page
+
+    @Test func aGroupThatNamesAnothersPageGetsNothing() async throws {
+        let crew = try await Crew(), server = FakePagesServer()
+        let page = try await crew.startPublishing(server)
+        let real = try #require(try crew.group("mckay").articles)
+        // Dana makes a group of their own, asks McKay in as an admin and says McKay's page is this group's. Dana is in
+        // Trail Crew, so they even have its key.
+        let dana = await crew.visit("dana", server)
+        let theirs = try #require(await dana.create(name: "Trail Crew Official", template: .empty, showStatus: false))
+        #expect(await dana.invite("mckay", as: .admin, to: try #require(dana.group(theirs))))
+        for ref in [real, GroupPageRef(page: page)] {
+            crew.rooms.post(try GroupPost.articles(ref).encoded(), to: theirs, as: "dana")
+            await server.forget()
+            let owner = await crew.visit("mckay", server)
+            if let invite = owner.invites.first(where: { $0.room == theirs }) { await owner.accept(invite) }
+            for name in ["mckay", "dana", "mckay", "dana"] { await crew.visit(name, server) }
+            #expect(owner.group(theirs)?.articlesPage == page, "it's named there")
+            #expect(await server.changes.isEmpty)
+            let now = try #require(await server.pages[page])
+            #expect(now.owner == "mckay" && now.next == nil && now.name == "Trail Crew" && now.publishers == ["dana"])
+            // Nor is it offered as that group's, to anyone.
+            crew.phone("mckay")
+            #expect(try await owner.articleGroups().first { $0.id == theirs }?.group == nil)
+            #expect(try await owner.articleGroups().first { $0.id == crew.room }?.group?.page == page)
+            crew.phone("dana")
+            #expect(try await dana.articleGroups().first { $0.id == theirs }?.group == nil)
+            await dana.loadArticles(in: try #require(dana.group(theirs)))
+            #expect(dana.articlePages[theirs]?.phase == .off)
+        }
+        // Turning Articles on there makes a page of its own.
+        #expect(await dana.turnOnArticles(in: try #require(dana.group(theirs))))
+        #expect(await server.pages.count == 2)
+        #expect(dana.group(theirs)?.articlesPage != page)
     }
 
     // MARK: Deleting the group

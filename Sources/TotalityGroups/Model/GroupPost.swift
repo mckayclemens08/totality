@@ -137,8 +137,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
     var before: String?
     var revision: Int?
     var settled: [String]?
-    /// The ID of the group's page. The server makes it and it's in this room so members' phones know it.
-    var articlesPage: UUID?
+    /// The group's page and the key that shows it's this group's. Only the owner's word counts, in a snapshot too.
+    var articles: GroupPageRef?
 
     public static let summaryLimit = 280
 
@@ -187,7 +187,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
             // group where nobody has opened the roles page.
             roles: group.roles.isIncomplete || !(group.roles.everExisted || group.roles.ask != nil) ? nil : group.roles.forSnapshot(),
             rolesUnknown: group.roles.isIncomplete ? true : nil,
-            articlesPage: group.articlesPage
+            articles: group.articles
         )
     }
 
@@ -216,7 +216,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         GroupPost(kind: .memberAdded, username: username.lowercased(), joinAs: joinAs, before: before)
     }
 
-    static func articles(_ page: UUID?) -> GroupPost { GroupPost(kind: .articles, articlesPage: page) }
+    static func articles(_ ref: GroupPageRef?) -> GroupPost { GroupPost(kind: .articles, articles: ref) }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .binding, room: group, channelKind: kind)
@@ -292,7 +292,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case .channelRequestDone:
             guard post.requestID != nil else { return nil }
         case .articles:
-            break
+            guard post.articles?.isValid != false else { return nil }
         }
         return post
     }

@@ -36,7 +36,10 @@ struct GroupArticlesView: View {
                 case .off:
                     if isOwner { ownerSwitch(isOn: false) } else { published(state) }
                 case .on:
-                    if isOwner {
+                    if let before = state.waitsFor {
+                        StateBanner(before.isEmpty ? "Waiting for the owner before you" : "Waiting for \(firstName(before, faces))", systemImage: "clock",
+                                    detail: "Articles are yours to change once their phone has opened Totality.")
+                    } else if isOwner {
                         ownerSwitch(isOn: true)
                         whoCanPublish(state)
                     }

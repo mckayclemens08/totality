@@ -111,8 +111,9 @@ public final class GroupsModel {
     /// Someone's first name as this phone shows it, for saying who can turn a group's articles on.
     @ObservationIgnored public var shownFirstName: ((String) -> String?)?
     @ObservationIgnored var settlingPages = false
-    /// What each page was last brought in line with, and when, so a load every minute doesn't ask the server each time.
-    @ObservationIgnored var settledPages: [UUID: (seen: Int, at: Date)] = [:]
+    /// What each group's page was last brought in line with, by the group's room, and when, so a load every minute
+    /// doesn't ask the server each time.
+    @ObservationIgnored var settledPages: [String: (seen: Int, at: Date)] = [:]
     var articlePages: [String: GroupArticles] = [:]
     @ObservationIgnored var movingGroups = false
     /// How far this phone has got with a move, by the old group's room.

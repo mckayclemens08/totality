@@ -11,6 +11,8 @@ struct GroupArticles: Equatable {
     /// Who may publish besides the owner, for the owner alone.
     var publishers: Set<String> = []
     var published: [GroupPageArticle] = []
+    /// The group is this person's now, and its page is still with the owner before them.
+    var waitsFor: String?
 
     /// Whether this person may take any of the group's articles down.
     var mayTakeDown: Bool { status?.mayPublish == true }
@@ -37,27 +39,60 @@ extension GroupsModel {
         group.members.filter { $0.role == .admin && !$0.isInvited }
     }
 
+    // MARK: Whose page it is
+
+    enum PagePlace { case here, earlier, elsewhere }
+
+    /// Whether the page's owner made it for this group, or for the one this was handed over from. A group can name any
+    /// page it has heard of. One made for another group is never offered, renamed, listed or published to from here.
+    func place(of status: GroupPageStatus, for group: Group) -> PagePlace {
+        guard let ref = group.articles, ref.page == status.id else { return .elsewhere }
+        if ref.binding(to: group.room) == status.binding { return .here }
+        var room = group.room
+        for _ in 0..<follows.count {
+            guard let follow = follows[room], follow.isDone else { break }
+            room = follow.old
+            if ref.binding(to: room) == status.binding { return .earlier }
+        }
+        return .elsewhere
+    }
+
+    /// The group's page on the server, or nil if it has none.
+    private func page(of group: Group, _ service: any GroupPageService) async throws -> (status: GroupPageStatus, place: PagePlace)? {
+        guard let ref = group.articles, let status = try await service.status(of: [ref.page])[ref.page] else { return nil }
+        let found = place(of: status, for: group)
+        return found == .elsewhere ? nil : (status, found)
+    }
+
+    /// The same, where only its owner may go on.
+    private func ownPage(of group: Group, _ service: any GroupPageService) async throws -> UUID? {
+        guard let (status, place) = try await page(of: group, service) else { return nil }
+        guard place == .here, status.isOwner else {
+            throw SharedRoomError.failed("\(group.name)’s articles are still with its owner before you. Their phone has to open Totality first.")
+        }
+        return status.id
+    }
+
     // MARK: The page
 
     func loadArticles(in shown: Group) async {
-        let group = group(shown.room) ?? shown
+        let group = self.group(shown.room) ?? shown
         guard let groupPages else {
             articlePages[group.room] = GroupArticles(phase: .failed(GroupPageError.unavailable.localizedDescription))
             return
         }
-        guard let page = group.articlesPage else {
-            articlePages[group.room] = GroupArticles(phase: .off)
-            return
-        }
         do {
-            guard let status = try await groupPages.status(of: [page])[page] else {
+            guard let (status, place) = try await page(of: group, groupPages) else {
                 articlePages[group.room] = GroupArticles(phase: .off)
                 return
             }
-            let published = try await groupPages.articles(of: page)
+            let published = try await groupPages.articles(of: status.id)
             var publishers = Set<String>()
-            if status.isOwner { publishers = Set(try await groupPages.publishers(of: page).map { $0.lowercased() }) }
-            articlePages[group.room] = GroupArticles(phase: .on, status: status, publishers: publishers, published: published)
+            if status.isOwner { publishers = Set(try await groupPages.publishers(of: status.id).map { $0.lowercased() }) }
+            let waits = ownRole(in: group) == .owner && !(status.isOwner && place == .here)
+            articlePages[group.room] = GroupArticles(
+                phase: .on, status: status, publishers: publishers, published: published,
+                waitsFor: waits ? follows[group.room]?.oldOwner ?? "" : nil)
         } catch is CancellationError {
             return
         } catch {
@@ -75,10 +110,11 @@ extension GroupsModel {
     @discardableResult
     func turnOnArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            if let page = group.articlesPage, try await service.status(of: [page])[page] != nil { return }
-            let page = try await service.create(name: group.name)
+            if try await self.ownPage(of: group, service) != nil { return }
+            let key = GroupPageRef.newKey()
+            let page = try await service.create(name: group.name, binding: GroupPageRef.binding(key: key, to: group.room))
             do {
-                try await self.rooms.post(GroupPost.articles(page).encoded(), to: group.room)
+                try await self.rooms.post(GroupPost.articles(GroupPageRef(page: page, key: key)).encoded(), to: group.room)
             } catch {
                 try? await service.turnOff(page)
                 throw error
@@ -90,9 +126,8 @@ extension GroupsModel {
     @discardableResult
     func turnOffArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            guard let page = group.articlesPage else { return }
-            try await service.turnOff(page)
-            self.settledPages[page] = nil
+            if let page = try await self.ownPage(of: group, service) { try await service.turnOff(page) }
+            self.settledPages[group.room] = nil
             // The server having no such page is what counts. The room catches up when it can.
             try? await self.rooms.post(GroupPost.articles(nil).encoded(), to: group.room)
         }
@@ -102,7 +137,7 @@ extension GroupsModel {
     func setMayPublish(_ member: GroupMember, _ may: Bool, in shown: Group) async -> Bool {
         let name = member.username.lowercased()
         return await changePage(of: shown) { group, service in
-            guard let page = group.articlesPage else { return }
+            guard let page = try await self.ownPage(of: group, service) else { return }
             // They may have stopped being an admin since the screen was drawn.
             guard !may || self.possiblePublishers(in: group).contains(where: { $0.username.lowercased() == name }) else {
                 throw SharedRoomError.failed("Only an admin can publish as \(group.name).")
@@ -113,10 +148,11 @@ extension GroupsModel {
 
     @discardableResult
     func takeDown(_ article: GroupPageArticle, in shown: Group) async -> Bool {
-        guard let groupPages, let page = (group(shown.room) ?? shown).articlesPage else { return false }
+        guard let groupPages else { return false }
         notice = nil
         do {
-            try await groupPages.takeDown(article.id, from: page)
+            guard let (status, _) = try await page(of: group(shown.room) ?? shown, groupPages) else { throw GroupPageError.notAllowed }
+            try await groupPages.takeDown(article.id, from: status.id)
         } catch {
             notice = Self.describePage(error)
             return false
@@ -136,7 +172,7 @@ extension GroupsModel {
             return false
         }
         // The new owner's copy could miss it, and the page is on its way to them.
-        guard group.handover?.phase != .moving else {
+        guard group.handover?.phase != .moving, group.handover?.phase != .finished else {
             notice = "\(group.name) is moving to its new owner. Try again when it has."
             return false
         }
@@ -175,13 +211,16 @@ extension GroupsModel {
             let isOwner = ownRole(in: group) == .owner
             let role = isOwner ? "Owner" : "Admin"
             let owner = group.owner.map { shownFirstName?($0) ?? "@\($0)" } ?? "The owner"
-            guard let page = group.articlesPage, let status = status[page] else {
+            guard let page = group.articlesPage, let status = status[page], place(of: status, for: group) != .elsewhere else {
                 return ArticleGroupChoice(
                     id: group.room, name: group.name,
                     detail: isOwner ? "Articles are off. Turn them on in the group’s settings." : "Articles are off. \(owner) can turn them on.",
                     group: nil)
             }
             guard status.mayPublish else {
+                if isOwner {
+                    return ArticleGroupChoice(id: group.room, name: group.name, detail: "Articles are still with the owner before you.", group: nil)
+                }
                 return ArticleGroupChoice(id: group.room, name: group.name, detail: "\(owner) chooses who can publish.", group: nil)
             }
             // The name readers will see is the server's, which follows the group's.
@@ -197,23 +236,24 @@ extension GroupsModel {
 
     // MARK: Keeping the page in step
 
-    /// Runs after each load, on the phone of whoever owns a page or is to own it. Each step says how things should be, so
-    /// doing it again, or on two phones at once, changes nothing.
+    /// Runs after each load, on the phone of whoever owns a page or is offered one. Each step says how things should be,
+    /// so doing it again, or on two phones at once, changes nothing.
     func settlePages() async {
         guard !closed, phase == .ready, !settlingPages, let groupPages, let own = ownUsername?.lowercased() else { return }
         settlingPages = true
         defer { settlingPages = false }
         let due = groups.filter { group in
-            guard let page = group.articlesPage, !stale.contains(group.room), !group.listingIncomplete else { return false }
-            guard let last = settledPages[page], last.seen == Self.pageLook(of: group) else { return true }
+            guard group.articles != nil, group.owner?.lowercased() == own, group.handover?.phase != .finished,
+                  !stale.contains(group.room), !group.listingIncomplete else { return false }
+            guard let last = settledPages[group.room], last.seen == Self.pageLook(of: group) else { return true }
             return last.at.addingTimeInterval(Self.pageRest) < .now
         }
         guard !due.isEmpty, let status = try? await groupPages.status(of: due.compactMap(\.articlesPage)) else { return }
         for group in due {
             guard !closed, let page = group.articlesPage else { return }
             do {
-                if let status = status[page] { try await settle(status, for: group, own: own, groupPages) }
-                settledPages[page] = (Self.pageLook(of: group), .now)
+                if let status = status[page], try await !settle(status, for: group, groupPages) { continue }
+                settledPages[group.room] = (Self.pageLook(of: group), .now)
             } catch {
                 // Tried again at the next load.
             }
@@ -223,46 +263,73 @@ extension GroupsModel {
     /// Everything about a group that its page depends on.
     private static func pageLook(of group: Group) -> Int {
         var hasher = Hasher()
-        hasher.combine(group.room)
+        hasher.combine(group.articles)
         hasher.combine(group.name)
-        hasher.combine(group.owner)
-        hasher.combine(group.handover?.phase)
-        hasher.combine(group.handover?.heir)
         hasher.combine(Set(group.members.filter { $0.role == .admin && !$0.isInvited }.map { $0.username.lowercased() }))
         return hasher.finalize()
     }
 
-    private func settle(_ status: GroupPageStatus, for group: Group, own: String, _ service: any GroupPageService) async throws {
-        let owner = group.owner?.lowercased()
-        var isMine = status.isOwner
-        // The group is this person's now, which this phone shows only once the move is finished.
-        if !isMine, status.isOfferedToMe, owner == own {
+    /// Whether the page needs nothing more. It does while it's still with the owner before.
+    private func settle(_ status: GroupPageStatus, for group: Group, _ service: any GroupPageService) async throws -> Bool {
+        guard let ref = group.articles else { return true }
+        if !status.isOwner {
+            // Only for this very group, as the owner before it was handed over said.
+            guard status.isOfferedToMe, status.offeredBinding == ref.binding(to: group.room) else {
+                return place(of: status, for: group) != .earlier
+            }
             try await service.accept(status.id)
-            isMine = true
+        } else if place(of: status, for: group) != .here {
+            return true
         }
-        guard isMine else { return }
-        // Whose page it should be: the person the group is moving or has moved to, or whoever owns it. This phone may
-        // still show the old group for a while after the move is finished.
-        let hasLeft = group.handover?.phase == .moving || group.handover?.phase == .finished
-        let next = hasLeft ? group.handover?.heir?.lowercased() : owner
-        guard let next, next == own else {
-            if let next, status.nextOwner?.lowercased() != next { try await service.offer(status.id, to: next) }
-            return
-        }
-        // A handover that came to nothing.
-        if status.isOwner, status.nextOwner != nil { try await service.offer(status.id, to: nil) }
         if status.name != GroupPageName.clean(group.name) { try await service.rename(status.id, to: group.name) }
         let admins = Set(possiblePublishers(in: group).map { $0.username.lowercased() })
         for person in try await service.publishers(of: status.id) where !admins.contains(person.lowercased()) {
             try await service.setPublisher(person, false, on: status.id)
         }
         if articlePages[group.room] != nil { await loadArticles(in: group) }
+        return true
     }
 
-    /// Says on the server who may take the page over, as part of letting a new owner in. It's this owner's until they do.
-    func offerPage(_ page: UUID, to heir: String) async {
-        guard let groupPages, let status = try? await groupPages.status(of: [page])[page],
-              status.isOwner, status.nextOwner?.lowercased() != heir else { return }
-        try? await groupPages.offer(page, to: heir)
+    // MARK: Handing the group over
+
+    /// Gives the page to the group's new owner, on the old owner's phone. Whoever is offered a page can take it at once,
+    /// so this happens only when the old room itself says the handover is finished: until then it can be called off.
+    /// Returns whether nothing is left to do.
+    func movePage(_ follow: GroupFollow, to room: String) async -> Bool {
+        guard let own = ownUsername?.lowercased(),
+              let history = try? await rooms.historyForAccessCheck(of: follow.old), let old = readGroup(history, room: follow.old),
+              old.owner?.lowercased() == own, let handover = old.handover, handover.phase == .finished,
+              handover.moved[follow.old] == room, let heir = handover.heir, heir == follow.heir else { return false }
+        // Turned off before it was finished.
+        guard let ref = old.articles else { return true }
+        guard let groupPages else { return false }
+        let here = ref.binding(to: follow.old), next = ref.binding(to: room)
+        do {
+            guard var status = try await groupPages.status(of: [ref.page])[ref.page] else { return true }
+            // Handed on twice before the first owner's phone got to it: taken over first, then given on.
+            if !status.isOwner, status.isOfferedToMe, status.offeredBinding == here {
+                try await groupPages.accept(ref.page)
+                guard let now = try await groupPages.status(of: [ref.page])[ref.page] else { return true }
+                status = now
+            }
+            if status.isOwner {
+                // One made for another group stays where it is.
+                guard status.binding == here else { return true }
+                if status.nextOwner?.lowercased() != heir || status.offeredBinding != next {
+                    try await groupPages.offer(ref.page, to: heir, binding: next)
+                }
+                return true
+            }
+            // Taken already, perhaps handed on since.
+            var later: String? = room
+            for _ in 0...follows.count {
+                guard let at = later else { break }
+                if status.binding == ref.binding(to: at) { return true }
+                later = follows.first { $0.value.old == at && $0.value.isDone }?.key
+            }
+            return false
+        } catch {
+            return false
+        }
     }
 }

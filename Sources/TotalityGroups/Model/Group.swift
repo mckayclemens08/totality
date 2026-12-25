@@ -91,8 +91,10 @@ public struct Group: Hashable, Sendable, Identifiable {
     public var handover: GroupHandover?
     /// People whose app said it understands handovers.
     var knowsHandover: Set<String> = []
-    /// The page the group's articles go out under, as its owner last said. The server knows whether it's still there.
-    public var articlesPage: UUID?
+    /// The page the group's articles go out under, as its owner last said, never an admin. Nothing is done with it until
+    /// the server's binding shows it was made for this group (`GroupsModel.place`).
+    public var articles: GroupPageRef?
+    public var articlesPage: UUID? { articles?.page }
 
     public struct PublicSummary: Equatable, Sendable {
         public let name: String
@@ -207,7 +209,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         if !history.reachedStart { roles.sawGap() }
         var handover: GroupHandover?
         var knowsHandover = Set<String>()
-        var articlesPage: UUID?
+        var articles: GroupPageRef?
         var ownerSaidPage = false
         // Deleted posts, put back in their place by date.
         var removals = history.removals[...]
@@ -313,7 +315,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     }
                 case .articles:
                     guard (levels[sender] ?? 0) >= GroupRole.owner.rawValue else { continue }
-                    articlesPage = post.articlesPage
+                    articles = post.articles
                     ownerSaidPage = true
                 case .binding, .role, .roleRemoved, .roleException, .roleAssigned, .memberLowered, .rolesAsked, .supports, .rolesSettled,
                      .channelRequest, .channelRequestDone, .memberInvited, .memberRemoved, .memberAdded:
@@ -324,13 +326,11 @@ public struct Group: Hashable, Sendable, Identifiable {
                     // Snapshots come from an admin who could read the whole history, so after a gap
                     // this device couldn't read, the latest one stands in for everything before it.
                     let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
-                    // Someone who joined later learns the page from the snapshot sent with their invitation. An admin's
-                    // never stands in for what the owner said.
-                    if fromOwner, !ownerSaidPage || unreadable {
-                        articlesPage = post.articlesPage
+                    // An admin's snapshot says nothing about the page: only the owner can. One without it, such as an
+                    // older app's, doesn't mean there is none.
+                    if fromOwner, !ownerSaidPage || unreadable, let ref = post.articles, ref.isValid {
+                        articles = ref
                         ownerSaidPage = true
-                    } else if !ownerSaidPage {
-                        articlesPage = post.articlesPage
                     }
                     if unreadable {
                         channels.removeAll()
@@ -407,7 +407,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.roles = roles
         group.handover = handover
         group.knowsHandover = knowsHandover
-        group.articlesPage = articlesPage
+        group.articles = articles
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }

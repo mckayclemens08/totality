@@ -223,6 +223,7 @@ extension GroupsModel {
         follow.isDone = true
         follow.chores.formUnion([.mutes, .answers, .oldLinks])
         if own == handover.owner { follow.chores.insert(.allowance) }
+        if own == handover.owner, old.articles != nil { follow.chores.insert(.articles) }
         follow.asksToStay = own == handover.owner
         let ownLinks = inviteAccountID.flatMap { inviteKeychain?.createdLinks(account: $0, groupRoomId: old.room) } ?? []
         follow.hadLinks = !ownLinks.isEmpty
@@ -293,7 +294,14 @@ extension GroupsModel {
             await verifyEarlierRooms(of: room)
             guard let group = groups.first(where: { $0.room == room }) else {
                 // Out of the group is out of its earlier rooms too.
-                if rooms.membership(in: room) == .left { await leaveEarlierRooms(of: room) }
+                if rooms.membership(in: room) == .left {
+                    // Only this account can give the group's page to the new owner, and the old room says which it is.
+                    if follow.chores.contains(.articles) {
+                        guard await movePage(follow, to: room) else { continue }
+                        follows[room]?.chores.remove(.articles)
+                    }
+                    await leaveEarlierRooms(of: room)
+                }
                 continue
             }
             guard !stale.contains(room) else { continue }
@@ -304,6 +312,7 @@ extension GroupsModel {
                 case .oldLinks: await endOldLinks(follow)
                 case .newLink: (try? await createInviteLink(for: group)) != nil
                 case .allowance: await endAllowance(of: room)
+                case .articles: await movePage(follow, to: room)
                 }
                 if isDone { follows[room]?.chores.remove(chore) }
             }
@@ -448,9 +457,6 @@ extension GroupsModel {
             writeDown(lent, for: id, in: room)
             // The server is told who accepted, or it would count everyone's invitations against the limit.
             (group, now) = try await live()
-            // Offered now, while this phone is needed anyway, so the new owner never waits for it later. The page stays
-            // this owner's until then. A server that doesn't answer doesn't hold the move up: it's tried at each load.
-            if let page = group.articlesPage { await offerPage(page, to: heir) }
             for place in [room] + channels(of: group).map(\.room) + docs(of: group).map(\.room) {
                 try await rooms.allowMove(by: heir, handover: id, until: .now + GroupHandover.moveTime, in: place)
             }
@@ -1156,8 +1162,8 @@ extension GroupsModel {
         group.adminTags = old.adminTags
         group.isPublic = old.isPublic
         group.summary = old.summary
-        // The same page: the new owner takes it over once it's offered to them (`settlePages`).
-        group.articlesPage = old.articlesPage
+        // The same page. It stays the old owner's until this is finished (`movePage`).
+        group.articles = old.articles
         group.roles = old.roles.moved(to: handover.moved, people: Set(old.members.map { $0.username.lowercased() }))
         return group
     }
