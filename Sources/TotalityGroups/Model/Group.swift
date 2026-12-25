@@ -305,6 +305,8 @@ public struct Group: Hashable, Sendable, Identifiable {
                         } else if entry.retired || isExtra(entry.docKind, entry.docID, restricted: entry.restricted, room: id) {
                             continue
                         } else if docsByRoom[id] == nil {
+                            // Everyone made an admin is let into spare rooms, so one can't be a doc the owner restricted.
+                            if doc.pool, !fromOwner, lastRestricted.contains(id) { continue }
                             if !doc.pool { doc.restricted = isRestricted(id, listed: entry.restricted, byOwner: fromOwner) }
                             docsByRoom[id] = doc
                             if fromOwner { changedByAdmin.remove(id) } else if !doc.restricted { changedByAdmin.insert(id) }

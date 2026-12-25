@@ -319,6 +319,66 @@ struct GroupDocsTests {
         #expect(!owner.uncheckedRaises.isEmpty)
     }
 
+    /// A change the server refused isn't remembered as given, so the same access from another phone stays.
+    @Test func aRaiseThatFailedIsNotTakenBackLater() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        rooms.me = "mckay"
+        rooms.failLevel.insert(doc)
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
+        #expect(owner.uncheckedRaises.isEmpty)
+
+        rooms.failLevel.remove(doc)
+        try await rooms.setLevel(GroupRole.member.rawValue, for: "sam", in: doc)
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] == GroupRole.member.rawValue)
+    }
+
+    /// One still to be checked is looked at on the next load, even when nobody joined or left since.
+    @Test func aRaiseIsCheckedThoughTheGroupIsUnchanged() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        let made = await ana.createDoc(kind: .reader, initialPayloads: { [self] id in [try makeDocPayload(id: id)] }, in: try current(ana, room))
+        let doc = try #require(made)
+        rooms.me = "mckay"
+        let listed = try #require(ana.group(room)?.docs.first { $0.room == doc })
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(owner.uncheckedRaises.isEmpty)
+
+        let view = GroupDocGrantsPost(grants: GroupDocGrants(roleGrants: [.member: .view]))
+        rooms.post(try view.encoded(), to: doc, as: "mckay")
+        let post = GroupPost.doc(doc, docKind: .reader, restricted: true, order: listed.order, docID: listed.docID)
+        rooms.post(try post.encoded(), to: room, as: "mckay")
+        owner.uncheckedRaises = [doc: ["sam": GroupRole.member.rawValue]]
+        await owner.load()
+        await owner.docLevelsTask?.value
+        #expect(rooms.rooms[doc]?.levels["sam"] ?? 0 == 0)
+        #expect(owner.uncheckedRaises.isEmpty)
+    }
+
     /// After a post nobody could read, an admin's listing can't open a doc the owner restricted. The owner still can.
     @Test func aGapNeverLetsAnAdminOpenARestrictedDoc() throws {
         let id = "!doc:totality"
@@ -326,9 +386,9 @@ struct GroupDocsTests {
         func listing(_ restricted: Bool) throws -> String {
             try GroupPost.doc(id, docKind: .reader, restricted: restricted, order: 0, docID: docID).encoded()
         }
-        func snapshot(_ restricted: Bool) throws -> String {
+        func snapshot(_ restricted: Bool, pool: Bool = false) throws -> String {
             var post = GroupPost(kind: .snapshot, name: "Studio North", template: .empty, entries: [])
-            post.docs = [.init(room: id, docKind: .reader, restricted: restricted, pool: false, order: 0, docID: docID)]
+            post.docs = [.init(room: id, docKind: pool ? nil : .reader, restricted: restricted, pool: pool, order: 0, docID: pool ? nil : docID)]
             return try post.encoded()
         }
         func read(_ later: [(String, String)]) throws -> Group {
@@ -343,6 +403,7 @@ struct GroupDocsTests {
         #expect(try read([("ana", snapshot(false))]).docs.map(\.restricted) == [true])
         #expect(try read([("ana", listing(false))]).docs.map(\.restricted) == [true])
         #expect(try read([("ana", snapshot(false)), ("ana", listing(false))]).docs.map(\.restricted) == [true])
+        #expect(try read([("ana", snapshot(false, pool: true))]).docs.isEmpty)
         #expect(try read([("mckay", snapshot(false))]).docs.map(\.restricted) == [false])
         #expect(try read([("ana", snapshot(false)), ("mckay", listing(false))]).docs.map(\.restricted) == [false])
     }
