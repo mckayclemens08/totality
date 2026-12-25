@@ -256,7 +256,8 @@ actor FakeContentKeys: ContentKeyAccess {
         await model.settle()
         #expect(model.phase == ready)
         #expect(await model.savedKey() == first)
-        #expect(try #require(await service.stored).opens(with: first))
+        let upfirst = try #require(await service.stored)
+        #expect(upfirst.opens(with: first))
         #expect(try keychain.names().count == 1)
     }
 
@@ -402,7 +403,8 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(model.savedKey(username: "mckayclemens") == key)
         await service.set(stored: nil)
         await model.load()
-        #expect(try #require(await service.stored).opens(with: key))
+        let upkey = try #require(await service.stored)
+        #expect(upkey.opens(with: key))
     }
 
     @Test("Signing out in the middle leaves nothing of the first account's under the next")
@@ -425,7 +427,8 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(model.phase == ready)
         #expect(await content.owner == "user-2")
         let first = try #require(model.savedKey(username: "mckayclemens"))
-        #expect(try #require(await service.stored).opens(with: first))
+        let upfirst = try #require(await service.stored)
+        #expect(upfirst.opens(with: first))
     }
 
     @Test("A Matrix copy that didn't get there is tried again after a relaunch")
@@ -463,7 +466,8 @@ actor FakeContentKeys: ContentKeyAccess {
         await model.load()
         #expect(model.phase == ready)
         #expect(await model.savedKey() == key)
-        #expect(try #require(await service.stored).opens(with: key))
+        let upkey = try #require(await service.stored)
+        #expect(upkey.opens(with: key))
     }
 
     @Test("The reminder to keep a copy goes for good, and never follows someone else in")
