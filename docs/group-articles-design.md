@@ -14,6 +14,8 @@ A page's ID isn't a secret, and any group's owner can post one in their own room
 - A phone works the binding out for the group that names the page. If it doesn't fit, Articles are off there, and the page is never offered, accepted, renamed, listed, taken down or published to from that group (`GroupsModel.place`).
 - In the room, only the owner's word counts: their `.articles` post, or the page in a snapshot they sent. An admin's snapshot never sets it, even when the owner has said nothing.
 
+**After a handover** the page still fits the room before until it's taken over. A phone finds that room from the handover it checked, or, if it has nothing kept, from what the new room says it follows. Anyone can write that in a room they make, so it counts only for the group's owner, whose own account made the room. While a phone can't tell, for example because the room hasn't fully arrived, nothing is turned on, changed, published or deleted, and it says so.
+
 A page owned by someone other than the group's owner is never taken as a sign that it should move.
 
 ## Tables (`20261224000001_group_articles.sql`)
@@ -40,7 +42,7 @@ Both tables have `owner_id`, `visibility`, RLS on and policies that refuse direc
 - An account set to private can't publish as a group, or "Anyone can read it" would be false.
 - Someone taken off the list can't publish or change anything as the group. What they published stays up until the owner, someone on the list or they themselves take it down.
 - **Turning off** takes every article down and deletes the page. Turning on again makes a new page, and nothing comes back by itself. Drafts stay with whoever wrote them.
-- **Limits:** one page a group (the phone keeps to that), 20 pages an account and 20 publishers besides the owner. The limits on posts still count against the person.
+- **Limits:** one page a group (the phone keeps to that), 20 pages an account, made or taken over, and 20 publishers besides the owner. The limits on posts still count against the person.
 
 ## Keeping it in step (`GroupsModel+Articles.swift`)
 After a load, the phone of whoever owns a page renames it if the group's name changed, and takes off everyone who is no longer an admin. A page that needed nothing is left alone for ten minutes unless its group changes. Each step says how things should be, so repeating one changes nothing.
@@ -50,11 +52,11 @@ After a load, the phone of whoever owns a page renames it if the group's name ch
 **Handing the group over.** Whoever is offered a page can take it at once, so nothing is offered until the handover is finished and can't be called off. Then:
 1. The old owner's phone reads the old room afresh. It has to say the handover finished, with this new owner and this new room, and the page has to be bound to the old room.
 2. It offers the page to the new owner with the new room's binding (`group_page_offer`). This is kept as one of the handover's remaining steps, so it's tried until it's done, also if the old owner leaves the new group.
-3. The new owner's phone takes it (`group_page_accept`) only if the binding offered fits their room. The page then has that binding.
+3. The new owner's phone takes it (`group_page_accept`) only if the binding offered fits their room. It sends the binding it checked, and the server refuses if the offer has changed since. The page then has that binding.
 
 The page always has an owner. Until the new one has it, their Articles page says who it's waiting for. The old owner stays on the list, since they're an admin there. While a handover is under way the page's settings can't be changed.
 
-**Deleting the group** takes the articles down first and goes on only when the server confirms it: the page is gone, or nothing is listed under it. If the server can't be reached, isn't there, refuses, or the page is still with the owner before and this person isn't on its list, the deletion stops and says so.
+**Deleting the group** closes its page first (`group_page_close`). In one step, under one lock, the server checks that the caller may take articles down and that the page is for this group, takes everything down, and says yes only if nothing is left. The group is deleted only on that yes. If the server can't be reached, isn't there or refuses, or the page is still with the owner before and this person isn't on its list, the deletion stops and says so. A page made for another group is left alone.
 
 **Deleting an account.** If it's the page's owner, the page goes and other people's articles stay up as their own, without the group's name. If someone was named to take it over, the offer goes with their account.
 
@@ -70,6 +72,8 @@ The group's name, its owner, who may publish, who is named to take it over, and 
 - Two groups can have the same name, or a well-known one. The username is what tells readers who wrote it.
 - After a handover the page waits for the old owner's phone to open Totality. If it never does, the page stays theirs until their account goes. A block between the two also makes the server refuse the offer. The new owner can publish meanwhile only if they were on the list.
 - In that time a new owner who isn't on the list can't delete the group.
+- A new owner who already has 20 pages can't take another until they turn one off. The page waits with the owner before.
+- After more than one handover, a phone that kept nothing about them and has left the old rooms may never be able to tell whose page it is. Articles can't be changed and the group can't be deleted from that phone until the page has moved.
 - The server can't check that a handover is finished. The old owner's phone does, so an altered app could give away its own page early, but nobody else's.
 - Someone who joins learns the page when the owner's phone next opens Totality. Until then theirs says Articles are off.
 - Someone allowed to take articles down can tell that there are some they can't see, and how many.
