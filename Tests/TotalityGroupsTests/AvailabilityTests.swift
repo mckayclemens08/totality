@@ -51,6 +51,8 @@ struct AvailabilityTests {
                          GroupPost(kind: .snapshot, name: "Studio North", template: .empty, entries: []).encoded()] {
             #expect(SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: post))
         }
+        #expect(SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: #"{"kind":"contentSnapshot"}"#))
+        #expect(!SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: #"{"kind":"topic"}"#))
         // Only a chat or a group's channel can alert.
         for marker in SharedRoomMarker.all {
             #expect(SharedRoomMarker.hasNoMessages(name: marker.name, topic: nil) == (marker != SharedRoomMarker.groupChannel))

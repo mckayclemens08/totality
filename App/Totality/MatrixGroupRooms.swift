@@ -714,7 +714,16 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         var counts: [String: Int] = [:]
         for id in ids {
             guard let room = try? await room(id), let info = try? await room.roomInfo() else { continue }
-            counts[id] = Int(info.numUnreadMessages) + (info.isMarkedUnread ? 1 : 0)
+            var unread = Int(info.numUnreadMessages)
+            // Inviting someone posts to every channel, and that's nothing to read.
+            if unread > 0, let service = try? await groupRooms.service() {
+                var latest: Date?
+                if case .remote(let timestamp, _, _, _, _) = await room.latestEvent() {
+                    latest = Date(timeIntervalSince1970: TimeInterval(timestamp) / 1000)
+                }
+                unread -= await service.quietUnread(in: room, unread: unread, latest: latest)
+            }
+            counts[id] = max(unread, 0) + (info.isMarkedUnread ? 1 : 0)
         }
         return counts
     }

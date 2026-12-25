@@ -185,8 +185,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
-    /// Turns off alerts for rooms that never hold a chat message. The homeserver can't read their posts, so each one
-    /// would arrive as "New message" with nothing to open, and the phone can't take an alert back.
+    /// Turns off alerts for posts in rooms that never hold a chat message. The homeserver can't read them, so each one
+    /// would arrive as "New message" with nothing to open, and the phone can't take an alert back. Only encrypted posts
+    /// are covered, so being invited to one of these rooms again still alerts.
     private func quietRoomsWithoutMessages(_ rooms: Set<String>) async {
         let new = lock.withLock { () -> Set<String> in
             let new = rooms.subtracting(quietedRooms)
@@ -194,15 +195,37 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             return new
         }
         guard !new.isEmpty else { return }
-        let notifications = await client.getNotificationSettings()
-        for room in new {
-            do {
-                if try await notifications.getUserDefinedRoomNotificationMode(roomId: room) == .mute { continue }
-                try await notifications.setRoomNotificationMode(roomId: room, mode: .mute)
-            } catch {
-                // Tried again the next time the rooms are read.
-                lock.withLock { _ = quietedRooms.remove(room) }
+        var left = new
+        // Tried again the next time the rooms are read.
+        defer { lock.withLock { quietedRooms.subtract(left) } }
+        struct Rules: Decodable {
+            struct Rule: Decodable { let rule_id: String }
+            let override: [Rule]
+        }
+        struct Condition: Encodable { var kind = "event_match"; let key: String; let pattern: String }
+        struct NewRule: Encodable { let conditions: [Condition]; let actions: [String] }
+        do {
+            guard let all = Self.clientURL(path: "/pushrules/global/") else { return }
+            let (data, response) = try await URLSession.shared.data(for: Self.freshRead(all, client: client))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let known = Set(try JSONDecoder().decode(Rules.self, from: data).override.map(\.rule_id))
+            for room in new {
+                let rule = "app.totality.quiet.\(room)"
+                if !known.contains(rule) {
+                    guard let url = Self.clientURL(path: "/pushrules/global/override/\(rule)") else { continue }
+                    var request = try Self.freshRead(url, client: client)
+                    request.httpMethod = "PUT"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = try JSONEncoder().encode(NewRule(conditions: [
+                        Condition(key: "room_id", pattern: room), Condition(key: "type", pattern: "m.room.encrypted"),
+                    ], actions: []))
+                    let (_, answer) = try await URLSession.shared.data(for: request)
+                    guard let status = (answer as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { continue }
+                }
+                left.remove(room)
             }
+        } catch {
+            return
         }
     }
 
@@ -590,9 +613,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
-    /// How many of the unread messages are only hidden notes. The server counts "Opened" like any message, and
-    /// a chat with nothing new to read shouldn't have a number on it.
-    private func quietUnread(in room: Room, unread: Int, latest: Date?) async -> Int {
+    /// How many of the unread messages are only hidden notes, or posts that keep a group in step. The server counts
+    /// them like any message, and a chat with nothing new to read shouldn't have a number on it.
+    func quietUnread(in room: Room, unread: Int, latest: Date?) async -> Int {
         guard unread > 0 else { return 0 }
         let id = room.id()
         if let known = lock.withLock({ quietCounts[id] }), known.unread == unread, known.latest == latest { return known.quiet }
@@ -608,6 +631,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let notes: [Bool] = items.compactMap { item in
             guard let event = item.asEvent(), !event.isOwn, case .msgLike(let like) = event.content else { return nil }
             guard case .message(let message) = like.kind else { return false }
+            if case .other(let type, let body) = message.msgType,
+               ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) { return true }
             return message.msgType.quietNote != nil
         }
         let quiet = QuietNote.quietUnread(notes, unread: unread)
