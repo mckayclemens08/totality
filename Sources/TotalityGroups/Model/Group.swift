@@ -184,7 +184,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     var maxHistoricalLevels: [String: Int] = [:]
     /// The default access the owner set last. An admin's post repeats it but can't change what the owner's phone hands out.
     var ownerDocDefault: GroupDocAccess?
-    /// Docs whose access an admin's post changed after they were listed. The owner's phone raises nobody in these.
+    /// Docs whose access an admin's post changed after they were listed, or that only an admin's listing says are open.
+    /// The owner's phone raises nobody in these, and nobody new is let into an open one.
     var docsChangedByAdmin: Set<String> = []
 
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
@@ -230,6 +231,13 @@ public struct Group: Hashable, Sendable, Identifiable {
             guard kind?.isCompanion == true else { return false }
             return !restricted || docID == nil
                 || docsByRoom.values.contains { $0.room != room && $0.docKind == kind && $0.docID == docID }
+        }
+        // Docs last known to be restricted. Kept when a gap clears the listing, so nothing an admin posts after one can
+        // open a doc the owner restricted. Only the owner can.
+        var lastRestricted = Set<String>()
+        func isRestricted(_ room: String, listed: Bool, byOwner: Bool) -> Bool {
+            if listed { lastRestricted.insert(room) } else if byOwner { lastRestricted.remove(room) }
+            return lastRestricted.contains(room)
         }
         for (index, event) in history.events.enumerated() {
             switch event {
@@ -282,11 +290,12 @@ public struct Group: Hashable, Sendable, Identifiable {
                         docsByRoom[docRoom] = GroupDoc(room: docRoom, docKind: nil, restricted: false, pool: true, order: order)
                     } else if let docKind = post.docKind, let restricted = post.restricted {
                         guard !isExtra(docKind, post.docID, restricted: restricted, room: docRoom) else { continue }
+                        let byOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
                         if let existing = docsByRoom[docRoom], !existing.pool {
                             // First claim in timeline order wins; only restricted toggles with matching identity count.
                             guard existing.docKind == docKind,
                                   (existing.docID == nil && post.docID == nil) || existing.docID == post.docID else { continue }
-                            if (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
+                            if byOwner {
                                 changedByAdmin.remove(docRoom)
                             } else if existing.restricted, !restricted {
                                 // Only the owner opens a restricted doc to the group. The app offers it to nobody else.
@@ -295,12 +304,14 @@ public struct Group: Hashable, Sendable, Identifiable {
                                 changedByAdmin.insert(docRoom)
                             }
                             docsByRoom[docRoom] = GroupDoc(
-                                room: docRoom, docKind: docKind, restricted: restricted, pool: false,
+                                room: docRoom, docKind: docKind,
+                                restricted: isRestricted(docRoom, listed: restricted, byOwner: byOwner), pool: false,
                                 order: order, docID: existing.docID ?? post.docID
                             )
                         } else {
                             docsByRoom[docRoom] = GroupDoc(
-                                room: docRoom, docKind: docKind, restricted: restricted, pool: false,
+                                room: docRoom, docKind: docKind,
+                                restricted: isRestricted(docRoom, listed: restricted, byOwner: byOwner), pool: false,
                                 order: order, docID: post.docID
                             )
                         }
@@ -360,7 +371,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     }
                     for entry in post.docs ?? [] {
                         let id = entry.room
-                        let doc = GroupDoc(
+                        var doc = GroupDoc(
                             room: id, docKind: entry.docKind, restricted: entry.restricted,
                             pool: entry.pool, order: entry.order, docID: entry.docID
                         )
@@ -370,6 +381,9 @@ public struct Group: Hashable, Sendable, Identifiable {
                         } else if entry.retired || isExtra(entry.docKind, entry.docID, restricted: entry.restricted, room: id) {
                             continue
                         } else if docsByRoom[id] == nil {
+                            // Everyone made an admin is let into spare rooms, so one can't be a doc the owner restricted.
+                            if doc.pool, !fromOwner, lastRestricted.contains(id) { continue }
+                            if !doc.pool { doc.restricted = isRestricted(id, listed: entry.restricted, byOwner: fromOwner) }
                             docsByRoom[id] = doc
                             if fromOwner { changedByAdmin.remove(id) } else if !doc.restricted { changedByAdmin.insert(id) }
                         }

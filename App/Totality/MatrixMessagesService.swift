@@ -23,6 +23,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     let sharedPosts = SharedPostCache()
     private let edits: MatrixEditStore
     private var needsSuppression = true
+    /// Rooms with no chat messages whose alerts this phone has turned off, or is turning off.
+    private var quietedRooms: Set<String> = []
     private var cleaning = false
     private var watchedRooms = Set<String>()
     /// Who a chat of two was with, once nobody else is in it.
@@ -244,6 +246,50 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             try await notifications.setRoomNotificationMode(roomId: chat, mode: .mute)
         } else {
             try await notifications.unmuteRoom(roomId: chat, isEncrypted: true, isOneToOne: isOneToOne)
+        }
+    }
+
+    /// Turns off alerts for posts in rooms that never hold a chat message. The homeserver can't read them, so each one
+    /// would arrive as "New message" with nothing to open, and the phone can't take an alert back. Only encrypted posts
+    /// are covered, so being invited to one of these rooms again still alerts.
+    private func quietRoomsWithoutMessages(_ rooms: Set<String>) async {
+        let new = lock.withLock { () -> Set<String> in
+            let new = rooms.subtracting(quietedRooms)
+            quietedRooms.formUnion(new)
+            return new
+        }
+        guard !new.isEmpty else { return }
+        var left = new
+        // Tried again the next time the rooms are read.
+        defer { lock.withLock { quietedRooms.subtract(left) } }
+        struct Rules: Decodable {
+            struct Rule: Decodable { let rule_id: String }
+            let override: [Rule]
+        }
+        struct Condition: Encodable { var kind = "event_match"; let key: String; let pattern: String }
+        struct NewRule: Encodable { let conditions: [Condition]; let actions: [String] }
+        do {
+            guard let all = Self.clientURL(path: "/pushrules/global/") else { return }
+            let (data, response) = try await URLSession.shared.data(for: Self.freshRead(all, client: client))
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let known = Set(try JSONDecoder().decode(Rules.self, from: data).override.map(\.rule_id))
+            for room in new {
+                let rule = "app.totality.quiet.\(room)"
+                if !known.contains(rule) {
+                    guard let url = Self.clientURL(path: "/pushrules/global/override/\(rule)") else { continue }
+                    var request = try Self.freshRead(url, client: client)
+                    request.httpMethod = "PUT"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = try JSONEncoder().encode(NewRule(conditions: [
+                        Condition(key: "room_id", pattern: room), Condition(key: "type", pattern: "m.room.encrypted"),
+                    ], actions: []))
+                    let (_, answer) = try await URLSession.shared.data(for: request)
+                    guard let status = (answer as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { continue }
+                }
+                left.remove(room)
+            }
+        } catch {
+            return
         }
     }
 
@@ -491,18 +537,23 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
             // Membership protects live cards even when their rooms aren't on this page of chat summaries.
             var sharedRooms: Set<String> = []
+            var withoutMessages: Set<String> = []
             var people: [String: RoomPeople] = [:]
             for room in client.rooms() where room.membership() == .joined || room.membership() == .invited {
                 guard let info = try? await room.roomInfo(),
                       SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) else { continue }
                 if info.membership == .joined {
                     sharedRooms.insert(info.id)
+                    // By topic alone: anyone can name a chat "Totality group", and its alerts must stay.
+                    if SharedRoomMarker.hasNoMessages(name: nil, topic: info.topic) { withoutMessages.insert(info.id) }
                     people[info.id] = RoomPeople(joined: info.joinedMembersCount, invited: info.invitedMembersCount,
                                                  levels: info.powerLevels?.userPowerLevels() ?? [:])
                 } else if info.membership == .invited {
                     people[info.id] = RoomPeople()
                 }
             }
+            let quiet = withoutMessages
+            Task { await self.quietRoomsWithoutMessages(quiet) }
             let membershipChanged = lock.withLock { () -> (@Sendable () -> Void)? in
                 guard round == summaryRound, joinedSharedRooms != sharedRooms || sharedRoomPeople != people else { return nil }
                 joinedSharedRooms = sharedRooms

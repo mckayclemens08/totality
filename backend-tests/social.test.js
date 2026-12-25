@@ -27,6 +27,27 @@ const rpc = (u, sql, params = []) => as(db, u, (q) => q(sql, params))
 const forYou = (u, tag = null) => rpc(u, 'select * from public.social_for_you(30, $1)', [tag])
 const following = (u) => rpc(u, 'select * from public.social_following_feed()')
 
+describe('editing an article', () => {
+  const edit = (user, id, media) => rpc(user,
+    `update public.social_posts set title = 'Morning light', article_subtitle = 'Revised', body = 'Revised text.', tags = '{}', media = $2
+     where id = $1 returning media`, [id, JSON.stringify(media)])
+  const photo = (user) => ({ kind: 'photo', path: `${user.id}/00000000-0000-4000-8000-000000000001`, size: 1000 })
+
+  test('the writer can save changes with pictures, as the app sends them', async () => {
+    const [maya] = await pair()
+    const article = await post(maya, { title: 'Morning light' })
+    assert.deepEqual(await edit(maya, article.id, []), [{ media: [] }])
+    assert.deepEqual(await edit(maya, article.id, [photo(maya)]), [{ media: [photo(maya)] }])
+  })
+
+  test('nobody can use another person\'s files, or edit another person\'s article', async () => {
+    const [maya, jonah] = await pair()
+    const article = await post(maya, { title: 'Morning light' })
+    await assert.rejects(edit(maya, article.id, [photo(jonah)]), /check/)
+    assert.deepEqual(await edit(jonah, article.id, []), [])
+  })
+})
+
 describe('schema', () => {
   test('the Social tables pass the invariant check', async () => {
     assert.deepEqual((await db.query(check)).rows, [])
