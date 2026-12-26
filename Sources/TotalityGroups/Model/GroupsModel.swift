@@ -189,6 +189,8 @@ public final class GroupsModel {
     public var linkedDoc: GroupDocLink?
     /// A doc the Docs tab should open as soon as it appears, from a link that turned out readable.
     public var openingDoc: String?
+    /// The link it came from, which may name one file of a folder.
+    @ObservationIgnored var openingFile: GroupDocLink?
     var linkedReply: UUID?
 
     /// A link opens only a forum this account already belongs to.
@@ -277,8 +279,17 @@ public final class GroupsModel {
     @ObservationIgnored var docLoads: [String: (started: Int, shown: Int)] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
+    @ObservationIgnored var joinPause = Duration.seconds(1)
     /// How long who can open a doc still counts once Totality has been left.
     @ObservationIgnored var accessLasts = Duration.seconds(30)
+    /// What's being taken out of each group's Docs, oldest first.
+    var docRemovals: [String: [GroupDocRemoval]] = [:]
+    @ObservationIgnored var docRemovalTasks: [String: Task<Void, Never>] = [:]
+    /// How many seconds there are to undo one.
+    @ObservationIgnored var docRemovalWait: TimeInterval = 5
+    /// Work on a folder that Totality being left shouldn't cut off partway: a copy being made, a piece being sent.
+    @ObservationIgnored var folderSteps = 0
+    @ObservationIgnored var folderTasks: [String: Task<Void, Never>] = [:]
     /// Whether the last file that didn't make it failed for want of a connection.
     @ObservationIgnored var uploadLostConnection = false
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.
@@ -2033,11 +2044,15 @@ public final class GroupsModel {
     // MARK: Invites to you
 
     public func accept(_ invite: SharedRoomInvite) async {
-        guard !isWorking, invites.contains(invite) else { return }
+        guard !isWorking, joining == nil, invites.contains(invite) else { return }
         failedDecline = nil
         isWorking = true
         joining = invite
-        defer { joining = nil; isWorking = false }
+        var isDone = false
+        defer {
+            joining = nil
+            if !isDone { isWorking = false }
+        }
         if pendingChannels.contains(invite) {
             await load()
             return
@@ -2071,6 +2086,14 @@ public final class GroupsModel {
         }
         partialJoins[invite.room] = (invite, role, link)
         await load()
+        // What's in the group gets here a moment after joining it, so that isn't called a failure yet. An admin's phone
+        // adds the channels after a link, which can take any time. Nothing else has to wait for it.
+        isWorking = false
+        isDone = true
+        for wait in 0..<3 where partialJoins[invite.room] != nil && !waitsForAdmin(invite) && !closed {
+            try? await Task.sleep(for: joinPause * (1 << wait))
+            await load()
+        }
     }
 
     public func decline(_ invite: SharedRoomInvite) async {

@@ -47,6 +47,8 @@ public struct UndoBar: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
+        // Frosted, so a row under it blurs instead of showing through its words.
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }

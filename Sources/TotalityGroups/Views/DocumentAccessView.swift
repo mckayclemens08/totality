@@ -8,6 +8,8 @@ struct DocumentAccessView: View {
     let model: GroupsModel
     let group: Group
     let doc: GroupDoc
+    /// The doc is a whole folder, and every file in it is opened by the same people.
+    var isFolder = false
 
     @State private var phase: Phase = .loading
     @State private var saveFailed = false
@@ -47,7 +49,7 @@ struct DocumentAccessView: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .pushedHeader("Doc access")
+        .pushedHeader(isFolder ? "Folder access" : "Doc access")
         .task(id: model.privateMessageRevision) { await load() }
         .confirmationDialog("Use the group’s access?", isPresented: $confirmingRestore, titleVisibility: .visible) {
             Button("Restore group access") { Task { await restoreGroup() } }
@@ -84,7 +86,7 @@ struct DocumentAccessView: View {
             .foregroundStyle(theme.textPrimary.color)
             if !failed.isEmpty {
                 Text((failed.count == 1 ? "1 change did not apply." : "\(failed.count) changes did not apply.")
-                    + " Former readers may still hold earlier versions of this doc.")
+                    + " Former readers may still hold earlier versions of this \(isFolder ? "folder" : "doc").")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.danger.color)
                 HStack(spacing: Space.s2) {
@@ -156,7 +158,7 @@ struct DocumentAccessView: View {
         VStack(spacing: Space.s2) {
             ForEach(GroupDocAccessSnapshot.roles) { role in
                 NavigationLink {
-                    RoleAccessView(snapshot: snapshot, role: role, isWorking: model.isWorking) { grants in
+                    RoleAccessView(snapshot: snapshot, role: role, isFolder: isFolder, isWorking: model.isWorking) { grants in
                         await save(grants, snapshot)
                     }
                 } label: {
@@ -171,7 +173,7 @@ struct DocumentAccessView: View {
             }
             ForEach(snapshot.customRoles) { role in
                 NavigationLink {
-                    CustomRoleAccessView(snapshot: snapshot, role: role, isWorking: model.isWorking) { await save($0, for: role, snapshot) }
+                    CustomRoleAccessView(snapshot: snapshot, role: role, isFolder: isFolder, isWorking: model.isWorking) { await save($0, for: role, snapshot) }
                 } label: {
                     AccessRow(
                         title: role.name,
@@ -306,12 +308,14 @@ struct DocumentAccessView: View {
 private struct RoleAccessView: View {
     let snapshot: GroupDocAccessSnapshot
     let role: GroupRole
+    let isFolder: Bool
     let isWorking: Bool
     let save: (GroupDocGrants) async -> Bool
     @State private var level: GroupDocAccess
     @Environment(\.dismiss) private var dismiss
 
-    init(snapshot: GroupDocAccessSnapshot, role: GroupRole, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
+    init(snapshot: GroupDocAccessSnapshot, role: GroupRole, isFolder: Bool, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
+        self.isFolder = isFolder
         self.snapshot = snapshot
         self.role = role
         self.isWorking = isWorking
@@ -321,7 +325,7 @@ private struct RoleAccessView: View {
 
     var body: some View {
         AccessScreen(title: role.pluralName) {
-            AccessLabel("\(role.pluralName) · This doc")
+            AccessLabel("\(role.pluralName) · \(isFolder ? "This folder" : "This doc")")
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
             AccessButton("Save role access", warning: snapshot.warning(role, from: snapshot.access(for: role), to: level), disabled: isWorking || level == snapshot.access(for: role)) {
                 _ = await save(snapshot.setting(level, for: role)); dismiss()
@@ -334,12 +338,14 @@ private struct RoleAccessView: View {
 private struct CustomRoleAccessView: View {
     let snapshot: GroupDocAccessSnapshot
     let role: GroupCustomRole
+    let isFolder: Bool
     let isWorking: Bool
     let save: (GroupDocAccess) async -> Void
     @State private var level: GroupDocAccess
     @Environment(\.dismiss) private var dismiss
 
-    init(snapshot: GroupDocAccessSnapshot, role: GroupCustomRole, isWorking: Bool, save: @escaping (GroupDocAccess) async -> Void) {
+    init(snapshot: GroupDocAccessSnapshot, role: GroupCustomRole, isFolder: Bool, isWorking: Bool, save: @escaping (GroupDocAccess) async -> Void) {
+        self.isFolder = isFolder
         self.snapshot = snapshot
         self.role = role
         self.isWorking = isWorking
@@ -349,7 +355,7 @@ private struct CustomRoleAccessView: View {
 
     var body: some View {
         AccessScreen(title: role.name) {
-            AccessLabel("\(role.name) · This doc")
+            AccessLabel("\(role.name) · \(isFolder ? "This folder" : "This doc")")
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
             AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
                 await save(level); dismiss()
@@ -575,7 +581,7 @@ private extension GroupDocAccessSnapshot {
     }
 
     private func warning(_ who: String, from old: GroupDocAccess, to new: GroupDocAccess, losing: String) -> AccessWarning? {
-        let earlier = "Earlier versions stay readable to people who could open this doc before."
+        let earlier = "Earlier versions stay readable to people who could open it before."
         if doc.docKind == .database, old == .edit, new != .edit {
             let level = switch new {
             case .edit: "can edit"

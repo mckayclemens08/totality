@@ -247,16 +247,27 @@ struct GroupPageRow: View {
     let title: String
     let systemImage: String
     let note: String?
+    /// Whether it's ticked, while choosing. Nil when it opens instead.
+    let isChosen: Bool?
 
-    init(_ title: String, systemImage: String, note: String? = nil) {
+    init(_ title: String, systemImage: String, note: String? = nil, isChosen: Bool? = nil) {
         self.title = title
         self.systemImage = systemImage
         self.note = note
+        self.isChosen = isChosen
     }
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
+            if let isChosen {
+                Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.callout)
+                    .foregroundStyle(isChosen ? theme.accent.color : theme.textSecondary.color)
+                    .fixedIcon()
+                    .frame(width: Space.s5)
+                    .accessibilityHidden(true)
+            }
             Image(systemName: systemImage)
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
@@ -276,10 +287,12 @@ struct GroupPageRow: View {
                     .padding(.vertical, Space.s1)
                     .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
             }
-            Image(systemName: "chevron.right")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textTertiary.color)
-                .accessibilityHidden(true)
+            if isChosen == nil {
+                Image(systemName: "chevron.right")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textTertiary.color)
+                    .accessibilityHidden(true)
+            }
         }
         .itemCard()
     }
