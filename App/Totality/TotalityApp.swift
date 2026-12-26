@@ -22,6 +22,10 @@ struct TotalityApp: App {
     #endif
 
     init() {
+        AppTiming.shared.begin("launch")
+        #if os(iOS)
+        NetworkMonitor.shared.start()
+        #endif
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
         MessagesStorePaths.sweepVideoStaging()
