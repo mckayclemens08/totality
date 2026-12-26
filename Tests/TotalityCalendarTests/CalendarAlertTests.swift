@@ -112,7 +112,7 @@ import TotalityCore
             for: [], now: now, display: display, device: [google, apple], deviceAlerts: ["google-abc": [1_440, 10], "ek-1": [10]]
         )
         #expect(plan.map(\.fireDate) == [Dates.date(2026, 10, 15, 15), Dates.date(2026, 10, 16, 14, 50)])
-        #expect(plan.allSatisfy { $0.title == "Lunch" && ($0.openItem?.hasPrefix("google-abc-") == true) })
+        #expect(plan.allSatisfy { $0.title == "Lunch" && ($0.openItem?.hasPrefix("device-google-abc-") == true) })
     }
 }
 

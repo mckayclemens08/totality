@@ -307,4 +307,41 @@ struct Stage1FoundationTests {
         hub.resetAccount(clearDeliveredAlerts: false)
         #expect(hub.pendingOpens.isEmpty)
     }
+
+    @Test("PushRegistration binds raw pushes by random UUID and never bypasses queue head")
+    @MainActor
+    func pushRegistrationAndQueueHead() throws {
+        final class StubSource: NotificationSource {
+            let module: ModuleID
+            let kinds: [NotificationKind] = []
+            init(_ module: ModuleID) { self.module = module }
+            func newNotifications() async -> [AppNotification] { [] }
+            func prepareToOpen(_ target: NotificationTarget) {}
+        }
+
+        let regA = UUID()
+        let regB = UUID()
+        let payload: [AnyHashable: Any] = ["room_id": "!r:server", "event_id": "$e1", "recipient": regA.uuidString.lowercased()]
+        let ok = NotificationTarget.fromRawPush(userInfo: payload, owner: "u1", registration: regA)
+        #expect(ok?.item == "!r:server")
+        #expect(ok?.owner == "u1")
+        #expect(NotificationTarget.fromRawPush(userInfo: payload, owner: "u1", registration: regB) == nil)
+        #expect(NotificationTarget.fromRawPush(userInfo: ["room_id": "!r:server", "event_id": "$e1"], owner: "u1", registration: regA) == nil)
+
+        // Queue head ordering: when the first tap's source isn't registered yet, the second tap must NOT jump ahead.
+        let hub = NotificationHub(clearDelivered: {})
+        hub.activate(owner: "u1")
+        hub.register(StubSource(.social))
+        let id1 = hub.enqueueOpen(NotificationTarget(module: .messages, kind: "chat", item: "!m1", owner: "u1"))
+        let id2 = hub.enqueueOpen(NotificationTarget(module: .social, kind: "post", item: "p1", owner: "u1"))
+        #expect(hub.peekOpenRequest() == nil)
+        hub.dismissOpen(id1)
+        #expect(hub.peekOpenRequest()?.id == id2)
+
+        hub.recordDeferredCount(prefix: "calendar.", count: 4)
+        hub.recordDeferredCount(prefix: "tasks.", count: 2)
+        #expect(hub.deferredAlertsCount == 6)
+        hub.recordDeferredCount(prefix: "calendar.", count: 0)
+        #expect(hub.deferredAlertsCount == 2)
+    }
 }

@@ -581,7 +581,30 @@ describe('alerts to the owner', () => {
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 200)
     assert.deepEqual(sent.map((one) => one.token), [phone(1)])
     assert.equal(JSON.parse(sent[0].body).aps.alert.title, 'Mail is down')
+    assert.equal(JSON.parse(sent[0].body)['totality.open'], 'activity')
     assert.equal(sent[0].headers['apns-push-type'], 'alert')
+  })
+
+  test('ordinary push device registration echoes its random UUID as recipient in Matrix alerts', async () => {
+    const pushGate = 'g'.repeat(32)
+    const { gate, sent } = await newGate({ pushGate })
+    const reg = randomUUID()
+    assert.equal((await call(gate, '/push/device', { body: { token: phone(3), sandbox: false, visible: true, registration: reg } })).status, 204)
+    const room = '!abc123:usetotality.com'
+    const event = '$evt123:usetotality.com'
+    const reply = await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: {
+        notification: {
+          room_id: room,
+          event_id: event,
+          devices: [{ app_id: 'app.totality.ios', pushkey: phone(3), data: { totality_gate: pushGate } }],
+        },
+      },
+    })
+    assert.equal(reply.status, 200)
+    assert.equal(sent.length, 1)
+    assert.equal(JSON.parse(sent[0].body).recipient, reg)
   })
 
   test('it says so when nothing could be sent', async () => {
