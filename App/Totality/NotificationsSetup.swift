@@ -70,7 +70,7 @@ enum NotificationsSetup {
     }
 
     /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
-    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel) {
+    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel, health: HealthModel? = nil) {
         let hub = NotificationHub.shared
         // Alerts already planned are changed with the switches, not at each module's next refresh.
         hub.preferencesChanged["tasks"] = { [weak tasks] in tasks?.alertSwitchesChanged() }
@@ -94,8 +94,10 @@ enum NotificationsSetup {
         hub.register(LocalNotificationRoute(module: .ai) { [weak ai] target in
             if target.kind == "schedule" { ai?.openReminder(target.item) }
         })
-        // Health opens on demand, on its own first screen, where the goals are.
-        hub.register(LocalNotificationRoute(module: .health) { _ in })
+        // Health routes each goal nudge (calories, protein, steps, workout) to its matching screen.
+        hub.register(LocalNotificationRoute(module: .health) { [weak health] target in
+            health?.requestGoal(target.kind)
+        })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
             weather.requestedAlert = target.item

@@ -55,6 +55,7 @@ public struct ClockHomeView: View {
         .onAppear(perform: takeRequest)
         .onChange(of: model.requestedTab) { takeRequest() }
         .onChange(of: model.requestedRow) { takeRequest() }
+        .onChange(of: model.requestedSection) { takeRequest() }
         .onChange(of: model.phase) { takeRequest() }
         .onChange(of: tab) { if row?.tab != tab { row = nil } }
         .onChange(of: scenePhase) { _, phase in
@@ -84,6 +85,15 @@ public struct ClockHomeView: View {
             tab = requested
             row = nil
             model.requestedTab = nil
+        }
+        if model.phase == .ready, let section = model.takeRequestedSection() {
+            if section == "bedtime" {
+                tab = .alarms
+                row = nil
+            } else if section == "focus" {
+                tab = nil
+                row = nil
+            }
         }
         if model.phase == .ready, let requested = model.requestedRow {
             tab = requested.tab

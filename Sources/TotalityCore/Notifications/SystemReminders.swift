@@ -361,7 +361,12 @@ public struct SystemReminders: ReminderScheduler {
         }
         guard stillOwner, allowedNow else { return }
         let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
-        let selected = Self.eligible(reminders, prefix: prefix, room: available, now: now())
+        let allocation = PendingAlertBudget.allocate(
+            Self.eligible(reminders, prefix: prefix, room: max(available, reminders.count), now: now()),
+            limit: available
+        )
+        let selected = allocation.scheduled
+        await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: allocation.deferredCount) }
         await PendingAlertBudget.makeRoom(for: selected.count, prefix: prefix, backend: backend)
         for reminder in selected {
             let preAddAllowed = await MainActor.run {

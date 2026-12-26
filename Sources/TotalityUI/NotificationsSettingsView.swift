@@ -38,6 +38,10 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
+                if hub.deferredAlertsCount > 0 {
+                    note("\(hub.deferredAlertsCount) reminders are waiting for earlier alerts to fire.")
+                }
+
                 // REM-02: keep the working SnoozedView live here until Tasks → Upcoming embeds it.
                 SnoozedView { target in
                     Task { await hub.respond(to: target, action: nil, text: nil) }
@@ -383,6 +387,7 @@ public struct NotificationsSettingsView: View {
             }
         }
         .tint(theme.accent.color)
+        .onChange(of: isOn.wrappedValue) { _, _ in Haptics.play(.toggle) }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
         .frame(minHeight: Metric.headerButton)

@@ -759,6 +759,13 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             fetchMissed(in: room, info: info, latest: previewResult.time)
             unread -= await quietUnread(in: room, unread: unread, latest: previewResult.time)
             if info.isMarkedUnread { unread += 1 }
+            // Capture the latest local event ID so local alert collection targets the exact message.
+            let latestEventID: String?
+            if unread > 0, let timeline = try? await room.timeline() {
+                latestEventID = await timeline.latestEventId()
+            } else {
+                latestEventID = nil
+            }
             // A group's photo is shown once you've joined, never on a request: fetching it would tell
             // the server, and so whoever invited you, that the request was looked at.
             return ChatSummary(
@@ -768,7 +775,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 isChannel: Self.channelAccess(of: room, info: info) != nil,
                 lastOnce: previewResult.lastOnce, mentions: Int(info.numUnreadMentions),
                 isEmptied: info.isDirect && info.joinedMembersCount + info.invitedMembersCount <= 1,
-                isCrowded: info.isDirect && info.joinedMembersCount + info.invitedMembersCount > 2
+                isCrowded: info.isDirect && info.joinedMembersCount + info.invitedMembersCount > 2,
+                lastEventID: latestEventID
             )
         default:
             return nil

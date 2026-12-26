@@ -104,30 +104,37 @@ struct PostDetailView: View {
     private func page(_ post: SocialPost?, sharedIsReady: Bool) -> some View {
         let theme = Theme.current
         if let post {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if post.isArticle {
-                        article(post)
-                    } else {
-                        authorLink(post, forArticle: false)
-                        if !post.media.isEmpty { PostMediaView(model: model, post: post) }
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
-                            if !post.body.isEmpty {
-                                Text(linked(post.body, in: post)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                                    .tint(theme.accent.color).textSelection(.enabled)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) {
+                        if post.isArticle {
+                            article(post)
+                        } else {
+                            authorLink(post, forArticle: false)
+                            if !post.media.isEmpty { PostMediaView(model: model, post: post) }
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
+                                if !post.body.isEmpty {
+                                    Text(linked(post.body, in: post)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                        .tint(theme.accent.color).textSelection(.enabled)
+                                }
+                                postNotes(post)
                             }
-                            postNotes(post)
+                            .itemCard()
+                            .likesOnDoubleTap { Task { await model.like(post) } }
                         }
-                        .itemCard()
-                        .likesOnDoubleTap { Task { await model.like(post) } }
+                        actions(post)
+                        commentList(post)
                     }
-                    actions(post)
-                    commentList(post)
+                    .frame(maxWidth: post.isArticle ? 660 : .infinity)
+                    .padding(post.isArticle ? Space.s5 : Space.s4)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: post.isArticle ? 660 : .infinity)
-                .padding(post.isArticle ? Space.s5 : Space.s4)
-                .frame(maxWidth: .infinity)
+                .onChange(of: comments, initial: true) { _, loaded in
+                    guard let target = model.requestedComment, loaded.contains(where: { $0.id == target }) else { return }
+                    withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
+                    model.requestedComment = nil
+                }
             }
             .topScrollFade()
             .safeAreaInset(edge: .bottom) {
@@ -270,6 +277,7 @@ struct PostDetailView: View {
             Text(commentsProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
         }
         ForEach(comments) { comment in
+            let isRequested = model.requestedComment == comment.id
             HStack(alignment: .top, spacing: Space.s3) {
                 PersonFace(photo: model.photos[comment.author], name: comment.authorName ?? comment.author, diameter: Space.s5 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
@@ -290,6 +298,9 @@ struct PostDetailView: View {
                 }
             }
             .padding(.leading, comment.parent == nil ? 0 : Space.s6)
+            .padding(.vertical, isRequested ? Space.s1 : 0)
+            .selectionWash(isRequested, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .id(comment.id)
         }
     }
 
@@ -408,6 +419,10 @@ struct PostDetailView: View {
         .task(id: post.comments) { await loadComments(post) }
         .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
         .sheet(isPresented: $showingComments) { commentsSheet(post) }
+        .onChange(of: comments, initial: true) { _, loaded in
+            guard let target = model.requestedComment, loaded.contains(where: { $0.id == target }) else { return }
+            if Self.fillsScreen(post) { showingComments = true }
+        }
         .sheet(item: $reporting) { comment in
             ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
         }
@@ -456,15 +471,22 @@ struct PostDetailView: View {
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s5)
             .padding(.bottom, Space.s3)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if comments.isEmpty && commentsProblem == nil {
-                        Text("No comments yet.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) {
+                        if comments.isEmpty && commentsProblem == nil {
+                            Text("No comments yet.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                        }
+                        commentList(post)
                     }
-                    commentList(post)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.s4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s4)
+                .onChange(of: comments, initial: true) { _, loaded in
+                    guard let target = model.requestedComment, loaded.contains(where: { $0.id == target }) else { return }
+                    withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
+                    model.requestedComment = nil
+                }
             }
             if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
                 Text("\(post.displayName) has turned comments off for you.")

@@ -51,7 +51,23 @@ public final class HealthModel {
     /// A short line about something that went wrong, shown once.
     public var notice: String?
     public var tab = Tab.today
+    public private(set) var requestedGoal: String?
     private(set) var requestedWorkout: UUID?
+
+    public func requestGoal(_ kind: String) {
+        requestedGoal = kind
+        switch kind {
+        case "calories", "protein": tab = .food
+        case "workout": tab = .training
+        case "steps": tab = .today
+        default: break
+        }
+    }
+
+    public func takeRequestedGoal() -> String? {
+        defer { requestedGoal = nil }
+        return requestedGoal
+    }
 
     public func requestWorkout(_ ref: ContentRef) {
         guard ref.module == .health, ref.kind == .healthItem, ref.keyRef == .crk(objectID: ref.id) else { return }

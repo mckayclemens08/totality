@@ -77,6 +77,11 @@ public final class NotificationHub: NSObject {
     public private(set) var requestedTarget: NotificationTarget?
     /// Plain notice for the last alert that was confirmed unavailable (deleted, expired, or lost access).
     public var unavailableNotice: String?
+    /// Set when the person taps a monitoring alert, so the app opens Activity directly (cause 13).
+    public var requestedActivity = false
+    /// Deferred reminder counts per scheduler prefix when iOS's 64-alert limit is full (NOTE-08).
+    public private(set) var deferredByPrefix: [String: Int] = [:]
+    public var deferredAlertsCount: Int { deferredByPrefix.values.reduce(0, +) }
     public private(set) var routingRevision = UUID()
     public private(set) var owner: String?
     /// Whether Totality is on screen. Then the modules are already showing what's new, so nothing is posted.
@@ -215,9 +220,23 @@ public final class NotificationHub: NSObject {
         return request.id
     }
 
-    /// Returns the next eligible pending open request without removing it (HOME-18).
+    public func recordDeferredCount(prefix: String, count: Int) {
+        if count > 0 { deferredByPrefix[prefix] = count }
+        else { deferredByPrefix.removeValue(forKey: prefix) }
+    }
+
+    /// Returns the queue head when it belongs to the active account and its source is registered (HOME-18).
+    /// Never bypasses the queue head so taps always open strictly in order.
     public func peekOpenRequest() -> OpenRequest? {
-        pendingOpens.first { accepts($0.target) && sources[$0.target.module] != nil }
+        guard let head = pendingOpens.first, accepts(head.target), sources[head.target.module] != nil else { return nil }
+        return head
+    }
+
+    /// Drops an open request because the person explicitly closed "Still arriving".
+    public func dismissOpen(_ id: UUID) {
+        pendingOpens.removeAll { $0.id == id }
+        requestedTarget = pendingOpens.first?.target
+        routingRevision = UUID()
     }
 
     /// Marks an open request as waiting on sync ("Still arriving") so the UI can show progress and retry.
@@ -267,6 +286,8 @@ public final class NotificationHub: NSObject {
     public func discardOpenRequest() {
         pendingOpens.removeAll()
         requestedTarget = nil
+        requestedActivity = false
+        deferredByPrefix.removeAll()
     }
 
     private func deliverActions(for module: ModuleID) {
@@ -520,10 +541,24 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let content = response.notification.request.content
+        // Monitoring alerts carry no incident ID and open Activity directly (cause 13).
+        if (content.userInfo["totality.open"] as? String) == "activity" {
+            Task { @MainActor in
+                self.requestedActivity = true
+                self.routingRevision = UUID()
+                completionHandler()
+            }
+            return
+        }
         // Ask's reminders carry a target and no category, so they're the hub's too. Tasks' have their own.
+        let reg = PushRegistration.current()
         let decodedTarget = Self.handles(content.categoryIdentifier)
             ? (NotificationTarget(userInfo: content.userInfo)
-               ?? NotificationTarget.fromRawPush(userInfo: content.userInfo, owner: SharedContainer.account))
+               ?? NotificationTarget.fromRawPush(
+                userInfo: content.userInfo,
+                owner: SharedContainer.account,
+                registration: reg?.account == SharedContainer.account ? reg?.id : nil
+               ))
             : nil
         guard let target = decodedTarget else {
             let forwarded = NotificationResponseBox(center: center, response: response)

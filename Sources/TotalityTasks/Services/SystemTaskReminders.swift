@@ -84,7 +84,14 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         guard let preferences else { return false }
         // None at all while the Notifications page has Tasks' reminders switched off (issue 232).
         guard let owner, preferences.isOn(NotificationHub.reminderKinds[0]) else { return true }
-        let planned = notifications.prefix(PendingAlertBudget.available(replacing: prefix, pending: pending))
+        let available = PendingAlertBudget.available(replacing: prefix, pending: pending)
+        let candidates = notifications.map {
+            PlannedReminder(id: $0.id, fireDate: $0.fireDate, title: $0.title, body: $0.body, openItem: $0.taskID.uuidString)
+        }
+        let allocation = PendingAlertBudget.allocate(candidates, limit: available)
+        let allowedIDs = Set(allocation.scheduled.map(\.id))
+        let planned = notifications.filter { allowedIDs.contains($0.id) }
+        await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: allocation.deferredCount) }
         await PendingAlertBudget.makeRoom(for: planned.count, prefix: prefix, backend: backend)
         for item in planned {
             let alert = Self.request(

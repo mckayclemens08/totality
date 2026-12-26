@@ -12,39 +12,54 @@ struct AIUpcomingView: View {
         VStack(spacing: 0) {
             ModuleHeader("Upcoming", backTitle: "Close", onBack: onDone)
             .headerPageInsets()
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if !model.needsReview.isEmpty {
-                        Text("Needs review").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                        ForEach(model.needsReview) { message in
-                            if let proposal = message.proposal, let item = proposal.metadata["occurrence"] {
-                                Button {
-                                    model.openReminder(item)
-                                    onDone()
-                                } label: {
-                                    row(icon: "bell", title: proposal.recipientOrTarget ?? proposal.title,
-                                        detail: message.text + " · " + String(proposal.body.prefix(80)), cancel: nil)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        if !model.needsReview.isEmpty {
+                            Text("Needs review").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                            ForEach(model.needsReview) { message in
+                                if let proposal = message.proposal, let item = proposal.metadata["occurrence"] {
+                                    Button {
+                                        model.openReminder(item)
+                                        onDone()
+                                    } label: {
+                                        row(icon: "bell", title: proposal.recipientOrTarget ?? proposal.title,
+                                            detail: message.text + " · " + String(proposal.body.prefix(80)), cancel: nil)
+                                    }
+                                    .buttonStyle(SoftPress())
                                 }
-                                .buttonStyle(SoftPress())
                             }
                         }
+                        ForEach(model.schedules.reviews) { review in
+                            row(icon: "bubble.left", title: review.title,
+                                detail: reviewDetail(review), cancel: review.id)
+                        }
+                        ForEach(model.schedules.followUps.sorted { lhs, rhs in
+                            lhs.id == model.requestedFollowUp && rhs.id != model.requestedFollowUp
+                        }) { followUp in
+                            let isRequested = followUp.id == model.requestedFollowUp
+                            row(icon: "clock", title: "Check for \(followUp.senderName)’s reply",
+                                detail: followUpDetail(followUp), cancel: followUp.status == .watching ? followUp.id : nil)
+                                .overlay {
+                                    if isRequested {
+                                        RoundedRectangle(cornerRadius: Radius.tile)
+                                            .stroke(theme.accent.color, lineWidth: 2)
+                                    }
+                                }
+                                .id(followUp.id)
+                        }
+                        if model.needsReview.isEmpty && model.schedules.reviews.isEmpty && model.schedules.followUps.isEmpty {
+                            EmptyCard("Nothing scheduled", systemImage: "bell")
+                        }
                     }
-                    ForEach(model.schedules.reviews) { review in
-                        row(icon: "bubble.left", title: review.title,
-                            detail: reviewDetail(review), cancel: review.id)
-                    }
-                    ForEach(model.schedules.followUps.sorted { lhs, rhs in
-                        lhs.id == model.requestedFollowUp && rhs.id != model.requestedFollowUp
-                    }) { followUp in
-                        row(icon: "clock", title: "Check for \(followUp.senderName)’s reply",
-                            detail: followUpDetail(followUp), cancel: followUp.status == .watching ? followUp.id : nil)
-                    }
-                    if model.needsReview.isEmpty && model.schedules.reviews.isEmpty && model.schedules.followUps.isEmpty {
-                        EmptyCard("Nothing scheduled", systemImage: "bell")
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s4)
+                }
+                .onAppear {
+                    if let target = model.requestedFollowUp {
+                        withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
                     }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s4)
             }
             .topScrollFade()
             .onDisappear {

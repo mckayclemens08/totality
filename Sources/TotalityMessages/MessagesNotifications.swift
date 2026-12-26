@@ -185,6 +185,8 @@ public final class MessagesNotifications: NotificationSource {
         guard target.kind == "chat" || target.kind == "call", !target.item.isEmpty else { return }
         if let event = target.event, !event.isEmpty {
             model.searchTarget = (room: target.item, event: event, thread: target.thread)
+        } else if target.kind == "call", let call = target.call, !call.isEmpty {
+            model.searchTarget = (room: target.item, event: call, thread: target.thread)
         }
         model.requestedChat = target.item
     }

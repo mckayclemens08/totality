@@ -254,7 +254,12 @@ public final class MailModel {
 
     public func request(_ reference: MailMessageReference) {
         guard let message = messageForAsk(reference) else {
-            notice = "This message is no longer here."
+            // Keep pending across cache misses so the next refresh can resolve the exact message (cause 3).
+            if phase != .ready || isChecking || isOffline {
+                requestedMessage = reference
+            } else {
+                notice = "This message is no longer here."
+            }
             return
         }
         request(message.conversationID, in: .folder(message.marks.folder))
@@ -348,6 +353,11 @@ public final class MailModel {
             clock.mark("waiting changes")
             await downloadOutside()
             clock.mark("outside accounts")
+            // Resolve any message reference that arrived before sync finished.
+            if let pendingRef = requestedMessage, requestedConversation == nil, let found = messageForAsk(pendingRef) {
+                request(found.conversationID, in: .folder(found.marks.folder))
+                requestedMessage = pendingRef
+            }
         } catch MailStoreError.noKey {
             phase = .noKey
         } catch MailStoreError.noAccount {

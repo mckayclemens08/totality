@@ -87,21 +87,35 @@ struct FollowRequestsView: View {
                 EmptyFeed(systemImage: "person.crop.circle.badge.checkmark", title: "No requests")
             }
             PageScroll {
-                VStack(spacing: Space.s2) {
-                    ForEach(model.followRequests, id: \.self) { name in
-                        // A name too long for the row gets its own, with the answers under it.
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: Space.s3) {
-                                person(name).fixedSize()
-                                Spacer(minLength: 0)
-                                answers(name, expands: false)
+                ScrollViewReader { proxy in
+                    VStack(spacing: Space.s2) {
+                        ForEach(model.followRequests, id: \.self) { name in
+                            let isRequested = model.requestedFollowRequest == name
+                            // A name too long for the row gets its own, with the answers under it.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: Space.s3) {
+                                    person(name).fixedSize()
+                                    Spacer(minLength: 0)
+                                    answers(name, expands: false)
+                                }
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    person(name)
+                                    answers(name, expands: true)
+                                }
                             }
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                person(name)
-                                answers(name, expands: true)
+                            .itemCard()
+                            .overlay {
+                                if isRequested {
+                                    RoundedRectangle(cornerRadius: Radius.tile)
+                                        .stroke(Theme.current.accent.color, lineWidth: 2)
+                                }
                             }
+                            .id(name)
                         }
-                        .itemCard()
+                    }
+                    .onChange(of: model.followRequests, initial: true) { _, list in
+                        guard let target = model.requestedFollowRequest, list.contains(target) else { return }
+                        withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
                     }
                 }
             }
@@ -110,6 +124,7 @@ struct FollowRequestsView: View {
         .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
         .task { await model.loadFollowRequests() }
+        .onDisappear { model.requestedFollowRequest = nil }
     }
 
     private func person(_ name: String) -> some View {
