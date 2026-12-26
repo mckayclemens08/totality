@@ -157,6 +157,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 .threadsEnabled(enabled: true, threadSubscriptions: false)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path).key(key: storeKey))
                 .slidingSyncVersionBuilder(versionBuilder: .native)
+                // Something cut off as Totality is left is tried again within seconds of coming back. The library's own wait
+                // grows to a minute.
+                .requestConfig(config: RequestConfig(retryLimit: nil, timeout: nil, maxConcurrentRequests: nil, maxRetryTime: 5_000))
                 // This device gets its own cross-signing on first sign-in, and older messages are fetched
                 // from the backup when one can't be opened.
                 .autoEnableCrossSigning(autoEnableCrossSigning: true)

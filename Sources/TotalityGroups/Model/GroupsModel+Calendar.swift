@@ -146,6 +146,11 @@ extension GroupsModel: GroupEventSource {
         docsLoadState.removeAll()
         docUploadState.removeAll()
         folderUploads.removeAll()
+        for task in folderTasks.values { task.cancel() }
+        folderTasks.removeAll()
+        for task in docRemovalTasks.values { task.cancel() }
+        docRemovalTasks.removeAll()
+        docRemovals.removeAll()
         docsArriving.removeAll()
         readerUploads.removeAll()
         readerAdds.removeAll()

@@ -63,9 +63,11 @@ extension GroupsModel {
         guard let group = group(shown.room) else { return [] }
         var options: [AskSourceOption] = []
         if case .ready(let rows) = await loadedDocRows(in: group) {
-            for row in rows where row.problem == nil && row.accessLevel >= 0 {
+            // A folder is one source, whatever it holds.
+            var seen = Set<String>()
+            for row in rows where row.problem == nil && row.accessLevel >= 0 && seen.insert(row.doc.room).inserted {
                 options.append(AskSourceOption(
-                    kind: .doc(room: row.doc.room), title: row.title, detail: "\(group.name) · Doc",
+                    kind: .doc(room: row.doc.room), title: row.docTitle, detail: "\(group.name) · Doc",
                     onDeviceOnly: row.accessLevel == 0
                 ))
             }

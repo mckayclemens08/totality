@@ -428,7 +428,26 @@ private struct AddOfferKey: PreferenceKey {
     static func reduce(value: inout AddOffer?, nextValue: () -> AddOffer?) { value = value ?? nextValue() }
 }
 
+/// A bar a page inside another screen wants along the bottom, in place of the +.
+private struct BarOffer: Equatable {
+    /// Changes whenever what it shows does.
+    let id: String
+    let content: AnyView
+
+    static func == (a: BarOffer, b: BarOffer) -> Bool { a.id == b.id }
+}
+
+private struct BarOfferKey: PreferenceKey {
+    static var defaultValue: BarOffer? { nil }
+    static func reduce(value: inout BarOffer?, nextValue: () -> BarOffer?) { value = value ?? nextValue() }
+}
+
 extension View {
+    /// Asks the screen around this page for a bar along the bottom, such as Undo. `id` says what it shows; nil is no bar.
+    public func offersBar(_ id: String?, @ViewBuilder content: () -> some View) -> some View {
+        preference(key: BarOfferKey.self, value: id.map { BarOffer(id: $0, content: AnyView(content())) })
+    }
+
     /// Asks the screen around this page for the round +, as `.addButton` places it on a screen of its own.
     public func offersAdd(_ title: String, isShown: Bool = true, action: @escaping () -> Void) -> some View {
         // The end of the page scrolls clear of the +.
@@ -436,9 +455,16 @@ extension View {
             .preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
     }
 
-    /// Shows the + the page inside asked for, this far above the bottom.
+    /// Shows the + or the bar the page inside asked for, this far above the bottom.
     public func placesOfferedAdd(above bottom: CGFloat) -> some View {
-        overlayPreferenceValue(AddOfferKey.self, alignment: .bottomTrailing) { offer in
+        overlayPreferenceValue(BarOfferKey.self, alignment: .bottom) { offer in
+            if let offer {
+                offer.content
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, bottom + Space.s4)
+            }
+        }
+        .overlayPreferenceValue(AddOfferKey.self, alignment: .bottomTrailing) { offer in
             if let offer {
                 AddButton(offer.title, action: offer.action)
                     .padding(.trailing, Space.s4)

@@ -1174,18 +1174,20 @@ extension GroupsModel {
     }
 
     private func updateDocAccessLevelInListState(_ docRoom: String, to level: Int, in groupRoom: String) {
-        if case .ready(var rows) = docsLoadState[groupRoom],
-           let idx = rows.firstIndex(where: { $0.doc.room == docRoom }) {
+        if case .ready(let rows) = docsLoadState[groupRoom], rows.contains(where: { $0.doc.room == docRoom }) {
             docRowChanges[docRoom, default: 0] += 1
-            let existing = rows[idx]
-            rows[idx] = GroupDocRowItem(
-                doc: existing.doc,
-                preview: existing.preview,
-                accessLevel: level,
-                problem: existing.problem,
-                canRetryIncomplete: existing.canRetryIncomplete
-            )
-            docsLoadState[groupRoom] = .ready(rows)
+            docsLoadState[groupRoom] = .ready(rows.map { row in
+                row.doc.room != docRoom ? row : GroupDocRowItem(
+                    doc: row.doc,
+                    preview: row.preview,
+                    accessLevel: level,
+                    problem: row.problem,
+                    canRetryIncomplete: row.canRetryIncomplete,
+                    file: row.file,
+                    folderName: row.folderName,
+                    place: row.place
+                )
+            })
         }
     }
 
@@ -1377,18 +1379,18 @@ extension GroupsModel {
         !poolDocs(of: group).isEmpty
     }
 
-    /// One doc's row in the list, or nil when it isn't shown there.
-    private func docRow(
+    /// A doc's rows in the list: one, or one for each file of a whole folder. None when it isn't shown there.
+    private func docRows(
         _ doc: GroupDoc, read: Result<GroupDocRoomState, any Error>? = nil, own: String?, in liveGroup: Group
-    ) async throws -> GroupDocRowItem? {
+    ) async throws -> [GroupDocRowItem] {
         // Never listed, whatever state it's in.
         if doc.docKind?.isCompanion == true {
             await settleEditorViews(doc, in: liveGroup)
-            return nil
+            return []
         }
         do {
             var state = if let read { try read.get() } else { try await readDoc(doc, in: liveGroup) }
-            guard !state.isClosed else { return nil }
+            guard !state.isClosed else { return [] }
             state = await settleDocCopy(doc, state: state, own: own, in: liveGroup)
             let memberLevel: Int?
             if let own {
@@ -1398,7 +1400,7 @@ extension GroupsModel {
             } else {
                 memberLevel = nil
             }
-            guard let level = memberLevel, level >= 0 else { return nil }
+            guard let level = memberLevel, level >= 0 else { return [] }
             if state.replay.isComplete {
                 pendingIncompleteDocs[doc.room] = nil
             }
@@ -1406,7 +1408,7 @@ extension GroupsModel {
             // still see sources here, so they can change who has access or close one.
             if let kind = doc.docKind, let host = docHosts[kind], host.syncedBlock(room: doc.room, replay: state.replay) != nil,
                !(own.flatMap { liveGroup.role(of: $0)?.manages } ?? false) {
-                return nil
+                return []
             }
             let preview: GroupDocPreview
             if let kind = doc.docKind, let host = docHosts[kind] {
@@ -1424,21 +1426,47 @@ extension GroupsModel {
                     hasUnreadable: state.replay.hasUnreadable
                 )
             }
+            if let host = doc.docKind.flatMap({ docHosts[$0] }), state.replay.isComplete,
+               let files = host.files(room: doc.room, replay: state.replay) {
+                let rows = files.map { file in
+                    let folder = GroupDocAttachment.shownFolder(file.attachment.folder)
+                    return GroupDocRowItem(
+                        doc: doc,
+                        preview: GroupDocPreview(
+                            docID: preview.docID, title: file.attachment.filename, excerpt: file.attachment.formattedSize,
+                            isComplete: preview.isComplete, isClosed: preview.isClosed, hasUnreadable: preview.hasUnreadable,
+                            folder: folder.isEmpty ? [preview.title] : folder
+                        ),
+                        accessLevel: level, file: file.id, folderName: preview.title, place: file.place
+                    )
+                }
+                guard host.hasMoreThanFiles(room: doc.room, replay: state.replay) else { return rows }
+                // Someone wrote in it with an older Totality. Their words get a row, or nobody would see them.
+                return rows + [GroupDocRowItem(
+                    doc: doc,
+                    preview: GroupDocPreview(
+                        docID: preview.docID, title: preview.title, excerpt: preview.excerpt, isComplete: preview.isComplete,
+                        isClosed: preview.isClosed, hasUnreadable: preview.hasUnreadable, folder: rows.first.map { Array($0.preview.folder.prefix(1)) } ?? []
+                    ),
+                    // With its files gone it's a doc like any other, which can be removed itself.
+                    accessLevel: level, folderName: rows.isEmpty ? nil : preview.title
+                )]
+            }
             let canRetryIncomplete = !preview.isComplete
                 && pendingIncompleteDocs[doc.room]?.creator.lowercased() == own?.lowercased()
-            return GroupDocRowItem(
+            return [GroupDocRowItem(
                 doc: doc,
                 preview: preview,
                 accessLevel: level,
                 canRetryIncomplete: canRetryIncomplete
-            )
+            )]
         } catch SharedRoomError.notAllowed {
             // Restricted doc this user cannot open, or removed: never appear in list.
-            return nil
+            return []
         } catch SharedRoomError.unavailable(let reason) {
             throw SharedRoomError.unavailable(reason)
         } catch {
-            if case .notAllowed = error as? SharedRoomError { return nil }
+            if case .notAllowed = error as? SharedRoomError { return [] }
             if case .unavailable = error as? SharedRoomError { throw error }
             let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
             let preview = GroupDocPreview(
@@ -1448,12 +1476,12 @@ extension GroupsModel {
                 isClosed: false,
                 hasUnreadable: true
             )
-            return GroupDocRowItem(
+            return [GroupDocRowItem(
                 doc: doc,
                 preview: preview,
                 accessLevel: 0,
                 problem: Self.describe(error)
-            )
+            )]
         }
     }
 
@@ -1478,14 +1506,14 @@ extension GroupsModel {
             docRowChanges[doc.room, default: 0] += 1
             let mine = docRowChanges[doc.room]
             do {
-                let row = try await docRow(doc, own: own, in: live)
+                let read = try await docRows(doc, own: own, in: live)
                 guard !closed, let state = docsLoadState[shown.room], state.isRead else { return }
                 guard !Task.isCancelled else { return }
                 guard docRowChanges[doc.room] == mine, docs(of: group(shown.room) ?? live).contains(where: { $0.room == doc.room }) else { continue }
                 docChangesRead[doc.room] = change
                 var rows: [GroupDocRowItem] = if case .ready(let rows) = state { rows } else { [] }
                 rows.removeAll { $0.doc.room == doc.room }
-                if let row { rows.insert(row, at: rows.firstIndex { ($0.doc.order, $0.doc.room) > (doc.order, doc.room) } ?? rows.endIndex) }
+                rows.insert(contentsOf: read, at: rows.firstIndex { ($0.doc.order, $0.doc.room) > (doc.order, doc.room) } ?? rows.endIndex)
                 docsLoadState[shown.room] = rows.isEmpty ? .empty : .ready(rows)
             } catch {
                 guard docRowChanges[doc.room] == mine, !Task.isCancelled else { return }
@@ -1538,7 +1566,7 @@ extension GroupsModel {
                     }
                 }
                 for (index, doc) in some.enumerated() {
-                    if let row = try await docRow(doc, read: await reads[index]?.value, own: own, in: liveGroup) { items.append(row) }
+                    items += try await docRows(doc, read: await reads[index]?.value, own: own, in: liveGroup)
                 }
                 if hadRows == nil, !rest.isEmpty { docsArriving[shown.room] = items.filter { listed().contains($0.doc.room) && isCurrent($0.doc.room) } }
             }
@@ -1547,7 +1575,10 @@ extension GroupsModel {
             let here = listed()
             items.removeAll { !isCurrent($0.doc.room) }
             if case .ready(let now) = docsLoadState[shown.room] { items += now.filter { !isCurrent($0.doc.room) } }
-            items = items.filter { here.contains($0.doc.room) }.sorted { ($0.doc.order, $0.doc.room) < ($1.doc.order, $1.doc.room) }
+            // A folder's files keep the order the doc has them in.
+            items = items.enumerated().filter { here.contains($0.element.doc.room) }
+                .sorted { ($0.element.doc.order, $0.element.doc.room, $0.offset) < ($1.element.doc.order, $1.element.doc.room, $1.offset) }
+                .map(\.element)
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
             for (room, change) in read where isCurrent(room) { docChangesRead[room] = here.contains(room) ? change : nil }
             // Whatever came or changed in the meantime.
@@ -1630,6 +1661,11 @@ extension GroupsModel {
 
     /// Posts an edit/snapshot mutation (`SharedRoomMarker.groupDoc`) after verifying `>= 50` live edit access.
     public func postDocMutation(_ body: String, in doc: GroupDoc, group shown: Group) async throws {
+        try await postDocMutation(body, in: doc, group: shown, atLeast: 0)
+    }
+
+    /// `atLeast` asks for more than editing takes, checked right before it's sent.
+    func postDocMutation(_ body: String, in doc: GroupDoc, group shown: Group, atLeast level: Int) async throws {
         try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)
         guard !state.isClosed, let own = (await resolvedOwnUsername()) else {
@@ -1645,7 +1681,7 @@ extension GroupsModel {
         }
         // A form response needs only comment access; every other change needs edit access. The replay checks
         // the same on every device.
-        let needed = Self.isFormResponse(body) ? 25 : 50
+        let needed = max(level, Self.isFormResponse(body) ? 25 : 50)
         guard member.level >= needed else {
             updateDocAccessLevelInListState(doc.room, to: member.level, in: shown.room)
             throw SharedRoomError.notAllowed
@@ -1828,26 +1864,7 @@ extension GroupsModel {
             try Task.checkCancellation()
 
             // Claim pool room ONLY after encryption and ciphertext upload have both completed.
-            let said = notice
-            var room: String?
-            // The file is up by now, so being left before it has a row costs another look at the group and no upload.
-            for attempt in 0..<2 {
-                room = await createDocImpl(
-                    kind: .reader,
-                    docID: initial.docID,
-                    restricted: false,
-                    grants: nil,
-                    initialPayloads: { _ in initial.payloads },
-                    isAnotherTry: attempt > 0,
-                    in: group(shown.room) ?? shown
-                )
-                if room == nil { room = await finishPartway(initial.docID, in: shown) }
-                if room != nil { putBack(said) }
-                guard room == nil, left != timesLeft, !closed, !isClaimed(initial.docID, in: shown) else { break }
-                await waitToBeInFront()
-                putBack(said)
-            }
-            guard let room else {
+            guard let room = await makeFileDoc(initial.docID, payloads: initial.payloads, left: left, in: shown) else {
                 docUploadTasks[shown.room] = nil
                 if pendingIncompleteDocs.values.contains(where: { $0.groupRoom == shown.room && $0.docID == initial.docID }) {
                     if case .uploading(let currentID, _, _) = docUploadState[shown.room], currentID == uploadID {
@@ -1900,6 +1917,29 @@ extension GroupsModel {
         }
     }
 
+    /// Gives what's on the server by now a doc. Being left before it has one costs another look at the group and no upload.
+    func makeFileDoc(_ docID: UUID, payloads: [String], left: Int, isAnotherTry: Bool = false, in shown: Group) async -> String? {
+        let said = notice
+        var room: String?
+        for attempt in 0..<2 {
+            room = await createDocImpl(
+                kind: .reader,
+                docID: docID,
+                restricted: false,
+                grants: nil,
+                initialPayloads: { _ in payloads },
+                isAnotherTry: isAnotherTry || attempt > 0,
+                in: group(shown.room) ?? shown
+            )
+            if room == nil { room = await finishPartway(docID, in: shown) }
+            if room != nil { putBack(said) }
+            guard room == nil, left != timesLeft, !closed, !isClaimed(docID, in: shown) else { break }
+            await waitToBeInFront()
+            putBack(said)
+        }
+        return room
+    }
+
     /// Being left or losing the connection can stop a file once it has its row. It's all on the server by then, so the
     /// rest is a few short steps. Nil leaves the row with its Try again.
     private func finishPartway(_ docID: UUID, in shown: Group) async -> String? {
@@ -1919,7 +1959,7 @@ extension GroupsModel {
         return nil
     }
 
-    private func isClaimed(_ docID: UUID, in shown: Group) -> Bool {
+    func isClaimed(_ docID: UUID, in shown: Group) -> Bool {
         pendingIncompleteDocs.values.contains { $0.groupRoom == shown.room && $0.docID == docID }
             || group(shown.room)?.docs.contains { $0.docID == docID } == true
     }
@@ -1976,14 +2016,25 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
     public let accessLevel: Int
     public let problem: String?
     public let canRetryIncomplete: Bool
+    /// Which file of the doc this is, and what the doc is called, when the doc is a whole folder.
+    public let file: UUID?
+    public let folderName: String?
+    /// Where the file goes among the doc's others.
+    public let place: Double
 
     public init(
         doc: GroupDoc,
         preview: GroupDocPreview,
         accessLevel: Int,
         problem: String? = nil,
-        canRetryIncomplete: Bool = false
+        canRetryIncomplete: Bool = false,
+        file: UUID? = nil,
+        folderName: String? = nil,
+        place: Double = 0
     ) {
+        self.file = file
+        self.place = place
+        self.folderName = folderName
         self.doc = doc
         self.preview = preview
         self.accessLevel = accessLevel
@@ -1991,9 +2042,11 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
         self.canRetryIncomplete = canRetryIncomplete
     }
 
-    public var id: String { doc.room }
+    public var id: String { file.map { "\(doc.room)/\($0.uuidString)" } ?? doc.room }
     public var kind: GroupDocKind { doc.docKind ?? .reader }
     public var title: String { preview.title }
+    /// What the doc it's in is called.
+    public var docTitle: String { folderName ?? title }
     public var restricted: Bool { doc.restricted }
 }
 

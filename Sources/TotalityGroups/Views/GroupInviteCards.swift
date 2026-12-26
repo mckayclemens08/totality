@@ -177,7 +177,7 @@ struct GroupInviteCard: View {
                 }
             }
         }
-        .disabled(model.isWorking || model.refreshing)
+        .disabled(model.isWorking || model.joining != nil || model.refreshing)
     }
 
     private func detail(link: PersistedJoinRequest?, partial: Bool, verified: Bool, waiting: Bool, isJoining: Bool) -> String {

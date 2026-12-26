@@ -8,6 +8,8 @@ public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
     @State private var joiningWithLink = false
+    /// Where they were when they pressed Join.
+    @State private var joinedFrom: String?
     @State private var explaining: String?
 
     public init(model: GroupsModel, selected: Binding<String?>) {
@@ -58,11 +60,13 @@ public struct GroupPillRow: View {
         }
         // An invitation that a link asked for is one they already said yes to.
         .task(id: model.askedFor) { await model.joinAskedFor() }
+        .onChange(of: model.joining) { _, joining in if joining != nil { joinedFrom = selected } }
         .onChange(of: model.groupToOpen, initial: true) { _, room in
             guard let room else { return }
             model.groupToOpen = nil
             if model.openedLink?.groupRoom == room { model.openedLink?.close() }
-            choose(room)
+            // Opens it, unless they went to another group in the meantime.
+            if selected == nil || selected == joinedFrom { choose(room) }
             // The first group is when alerts start to matter, so iOS asks here and not at launch.
             Task { await NotificationHub.shared.askPermission() }
         }

@@ -918,7 +918,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
         if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
         const access = ownAccess(st, e.ownLevel(d.room));
         if (access === "noAccess") continue;
-        if (d.docKind === "reader") { const r = readerDoc(st.replay.events); rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
+        if (d.docKind === "reader") { const r = readerDoc(st.replay.events); if (!r.emptied) rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
         else if (d.docKind === "database") { const b = readDatabase(st.replay.events, whole); rows.push({ doc: d, kind: "database", status: "open", title: b.title || "Database", access, database: b, comments }); }
         else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
         if (st.replay.unreadable) trouble = true;

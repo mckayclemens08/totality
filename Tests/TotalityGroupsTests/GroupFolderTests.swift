@@ -41,7 +41,11 @@ private actor Shelf: ReaderAttachmentSource {
 
 private actor Counter {
     private var count = 0
+    private(set) var now = 0
+    private(set) var most = 0
     func next() -> Int { count += 1; return count }
+    func enter() { now += 1; most = max(most, now) }
+    func leave() { now -= 1 }
 }
 
 @MainActor
@@ -125,7 +129,7 @@ struct GroupFolderTests {
             return "mxc://totality/\(number)"
         }
         owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
-        for _ in 0..<2_000 where owner.folderUploads[room]?.isWaiting != true { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isWaiting != true || owner.folderUploads[room]?.done != 2 { try await Task.sleep(for: .milliseconds(5)) }
         #expect(owner.folderUploads[room]?.isWaiting == true)
         #expect(owner.folderUploads[room]?.isRunning == true)
         #expect(owner.folderUploads[room]?.problem == nil)
@@ -141,17 +145,23 @@ struct GroupFolderTests {
     @Test func aFileTheServerRefusesDoesntHoldUpTheRest() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
-        let sent = Counter()
-        rooms.uploadBlobHandler = { _, _ in
-            let number = await sent.next()
-            guard number > 3 else { throw SharedRoomError.failed("Couldn’t upload file.") }
-            return "mxc://totality/\(number)"
+        // Told apart by its size, since that's all the server can see of it.
+        let plain = try ReaderCopies.place(named: "Gear list.pdf")
+        try Data("Gear list.pdf".utf8).write(to: plain)
+        let draft = try GroupDocAttachmentCrypto.sealFile(plain, filename: "Gear list.pdf")
+        let size = try Data(contentsOf: draft.sealedFile).count
+        draft.cleanup()
+        ReaderCopies.remove(plain)
+        rooms.uploadBlobHandler = { file, _ in
+            guard try Data(contentsOf: file).count != size else { throw SharedRoomError.failed("Couldn’t upload file.") }
+            return "mxc://totality/\(UUID().uuidString.lowercased())"
         }
         try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
         #expect(owner.folderUploads[room]?.done == 4)
         #expect(owner.folderUploads[room]?.left.map(\.name) == ["Gear list.pdf"])
         #expect(owner.folderUploads[room]?.problem == "Couldn’t upload file.")
 
+        rooms.uploadBlobHandler = nil
         owner.retryFolder(in: try #require(owner.group(room)))
         for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(try await rows(owner, room).count == 5)
@@ -200,6 +210,253 @@ struct GroupFolderTests {
         #expect(rows.allSatisfy { $0.problem == nil && $0.preview.title.hasSuffix(".pdf") })
     }
 
+    /// 8 files took 20 minutes on 2026-12-25, when each had a room of its own.
+    @Test func aFolderIsOneDocAndSeveralFilesGoUpAtOnce() async throws {
+        let many = ReaderPlace(id: UUID(), title: "Scans")
+        let library = Shelf([many.id: ReaderPage(files: (1...40).map { Shelf.file("Scan \($0).pdf") })])
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let going = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            await going.enter()
+            try await Task.sleep(for: .milliseconds(10))
+            await going.leave()
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        try await add(try await GroupFolder.reading(many, from: library), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(await going.most == 4)
+        #expect(owner.group(room)?.docs.count == 1)
+        let rows = try await rows(owner, room)
+        #expect(rows.map(\.title) == (1...40).map { "Scan \($0).pdf" })
+        #expect(Set(rows.map(\.id)).count == 40)
+        #expect(rows.allSatisfy { $0.docTitle == "Scans" && $0.preview.folder == ["Scans"] })
+        // Ask is offered the folder once.
+        #expect(await owner.askSourceOptions(in: try #require(owner.group(room))).count { if case .doc = $0.kind { true } else { false } } == 1)
+    }
+
+    @Test func moreOfAFolderGoesInTheSameDocAfterTheRest() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf(missing: ["Permit.pdf"])), owner, room)
+        owner.stopFolder(in: try #require(owner.group(room)))
+        let again = owner.withoutKnown(try await GroupFolder.reading(trip, from: shelf()), in: try #require(owner.group(room)))
+        try await add(again, owner, room)
+        #expect(owner.group(room)?.docs.count == 1)
+        #expect(try await rows(owner, room).map(\.title) == ["Gear list.pdf", "Meals.pdf", "Highline.pdf", "Kings Peak.pdf", "Permit.pdf"])
+    }
+
+    /// An answer that never came may have been a yes, so it's sent again, and that never makes a second row.
+    @Test func filesSentTwiceAreThereOnce() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let row = try #require(try await rows(owner, room).first), host = StubGroupDocHost(docKind: .reader)
+        let opened = try await owner.openDocState(row.doc, in: try #require(owner.group(room)))
+        let files = try #require(host.files(room: row.doc.room, replay: opened.state.replay))
+        for post in try host.payloads(adding: files.map(\.attachment), places: files.indices.map(Double.init), to: try #require(row.doc.docID)) {
+            try await owner.postDocMutation(post, in: row.doc, group: try #require(owner.group(room)))
+        }
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    /// Cut off partway, the message store can take minutes to get over it.
+    @Test func leavingWaitsForWhatIsOnItsWay() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let going = Counter()
+        rooms.uploadBlobHandler = { _, _ in
+            await going.enter()
+            try await Task.sleep(for: .milliseconds(200))
+            await going.leave()
+            return "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        }
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        for _ in 0..<2_000 where await going.now == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        await owner.leave(within: .seconds(10))
+        #expect(await going.now == 0)
+        #expect(owner.folderSteps == 0 && owner.toppingUpPoolRooms.isEmpty)
+        owner.cameBack()
+        for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func aLinkCanNameOneFileOfAFolder() throws {
+        let file = UUID()
+        let link = try #require(GroupDocLink(group: "!g:usetotality.com", doc: "!d:usetotality.com", file: file))
+        #expect(GroupDocLink(link.url) == link)
+        #expect(link.url.absoluteString.contains(file.uuidString.lowercased()))
+        #expect(GroupDocLink(URL(string: "totality://groupdoc?group=!g:x&doc=!d:x&file=nope")!) == nil)
+        #expect(GroupDocLink(URL(string: "totality://groupdoc?group=!g:x&doc=!d:x&title=Permit")!) == nil)
+    }
+
+    // MARK: Taking docs out
+
+    private func shown(_ model: GroupsModel, _ room: String) throws -> [GroupDocRowItem] {
+        guard case .ready(let rows) = model.docsLoadState[room] else { return [] }
+        return model.shownRows(rows, in: try #require(model.group(room)))
+    }
+
+    private func finishRemoving(_ model: GroupsModel, _ room: String) async throws {
+        for _ in 0..<2_000 where model.docRemovals[room]?.contains(where: { $0.problem == nil }) == true { try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func oneFileGoesAndTheRestStay() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        owner.docRemovalWait = 0.05
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let permit = try #require(try await rows(owner, room).first { $0.title == "Permit.pdf" })
+        #expect(owner.removeDocs([permit], titled: "Permit.pdf", canUndo: true, in: try #require(owner.group(room))) == nil)
+        // Gone from the list right away.
+        #expect(try shown(owner, room).count == 4)
+        try await finishRemoving(owner, room)
+        #expect(owner.docRemovals[room] == nil)
+        #expect(try await rows(owner, room).map(\.title) == ["Gear list.pdf", "Meals.pdf", "Highline.pdf", "Kings Peak.pdf"])
+        #expect(await owner.remover(of: permit.doc, file: permit.file, in: try #require(owner.group(room))) == "mckay")
+        // It can be added again.
+        let again = owner.withoutKnown(try await GroupFolder.reading(trip, from: shelf()), in: try #require(owner.group(room)))
+        #expect(again.files.map(\.name) == ["Permit.pdf"])
+        try await add(again, owner, room)
+        #expect(try await rows(owner, room).count == 5)
+        #expect(owner.group(room)?.docs.count == 1)
+    }
+
+    @Test func undoPutsItBackAndNothingIsSent() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let group = try #require(owner.group(room)), all = try await rows(owner, room)
+        let posts = rooms.rooms[all[0].doc.room]?.timeline.count
+        owner.removeDocs([all[0]], titled: all[0].title, canUndo: true, in: group)
+        #expect(try shown(owner, room).count == 4)
+        owner.undoRemoval(try #require(owner.docRemovals[room]?.first?.id), in: group)
+        #expect(try shown(owner, room) == all)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(rooms.rooms[all[0].doc.room]?.timeline.count == posts)
+    }
+
+    @Test func aWholeFolderGoesAtOnceAndItsNameCanBeUsedAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let all = try await rows(owner, room)
+        owner.removeDocs(all, titled: "Uintas trip", canUndo: false, in: try #require(owner.group(room)))
+        try await finishRemoving(owner, room)
+        #expect(try await rows(owner, room).isEmpty)
+        #expect(await owner.remover(of: all[0].doc, file: all[0].file, in: try #require(owner.group(room))) == "mckay")
+        // The same folder starts over in a doc of its own.
+        _ = await owner.topUpDocPool(in: try #require(owner.group(room)))
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func whatSomeoneAddsAsTheLastFileGoesIsKept() async throws {
+        let rooms = FakeRooms(me: "mckay"), host = StubGroupDocHost(docKind: .reader)
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(maps, from: shelf()), owner, room)
+        let all = try await rows(owner, room), group = try #require(owner.group(room)), doc = all[0].doc
+        // Not in what this phone shows yet.
+        let file = GroupDocAttachment(
+            id: UUID(), filename: "Late.pdf", byteCount: 1, location: "mxc://usetotality.com/late", keyData: Data(repeating: 1, count: 32),
+            chunked: true, folder: ["Maps"], inFolderDoc: true
+        )
+        for post in try host.payloads(adding: [file], places: [9], to: try #require(doc.docID)) { try await owner.postDocMutation(post, in: doc, group: group) }
+        owner.removeDocs(all, titled: "Maps", canUndo: false, in: group)
+        try await finishRemoving(owner, room)
+        #expect(try await rows(owner, room).map(\.title) == ["Late.pdf"])
+    }
+
+    /// The doc counts as there with its first post, which has only some of the files.
+    @Test func filesLeftOutOfAHalfMadeDocAreSentAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        rooms.failDocPost = { _ in true }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room]?.problem != nil)
+        var failed = false
+        rooms.failDocPost = { body in
+            guard !failed, body.contains("\"kind\":\"blocks\"") else { return false }
+            failed = true
+            return true
+        }
+        owner.retryFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room] == nil)
+        #expect(try await rows(owner, room).count == 5)
+        #expect(owner.group(room)?.docs.count == 1)
+    }
+
+    /// The connection goes just as the group takes the folder, and stays away until every try is used up.
+    @Test func tryAgainAfterALostAnswerDoesntMakeASecondFolder() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        rooms.loseReceipt = [.doc]
+        rooms.beforeDocClaimPost = { [weak rooms] _, _ in rooms?.offline = true }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room]?.problem != nil)
+        rooms.beforeDocClaimPost = nil
+        rooms.offline = false
+        owner.retryFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room] == nil)
+        await owner.load()
+        #expect(owner.group(room)?.docs.count == 1)
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func aFolderWhoseDocWasClosedStartsOver() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let doc = try #require(try await rows(owner, room).first?.doc)
+        try await owner.postDocMutation(GroupsModel.closeBody, in: doc, group: try #require(owner.group(room)))
+        _ = await owner.topUpDocPool(in: try #require(owner.group(room)))
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room] == nil)
+        #expect(try await rows(owner, room).count == 5)
+    }
+
+    @Test func onlyAdminsCanRemove() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let row = try #require(try await rows(owner, room).first)
+        let editor = GroupDocRowItem(doc: row.doc, preview: row.preview, accessLevel: 50, file: row.file, folderName: row.folderName)
+        #expect(!GroupsModel.canRemove(editor))
+        #expect(owner.removeDocs([editor], titled: "x", canUndo: false, in: try #require(owner.group(room))) != nil)
+        #expect(owner.docRemovals[room] == nil)
+    }
+
+    @Test func oneThatDoesntWorkComesBackAndCanBeTriedAgain() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let all = try await rows(owner, room), group = try #require(owner.group(room))
+        rooms.failDocPost = { _ in true }
+        owner.removeDocs(all, titled: "Uintas trip", canUndo: false, in: group)
+        try await finishRemoving(owner, room)
+        #expect(owner.docRemovals[room]?.first?.problem != nil)
+        #expect(try shown(owner, room).count == 5)
+        rooms.failDocPost = nil
+        owner.retryRemoval(try #require(owner.docRemovals[room]?.first?.id), in: group)
+        try await finishRemoving(owner, room)
+        #expect(owner.docRemovals[room] == nil)
+        #expect(try await rows(owner, room).isEmpty)
+    }
+
+    @Test func leavingTotalityDoesntForgetOneThatCouldBeUndone() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        let all = try await rows(owner, room)
+        owner.removeDocs([all[0]], titled: all[0].title, canUndo: true, in: try #require(owner.group(room)))
+        await owner.leave(within: .seconds(10))
+        owner.cameBack()
+        try await finishRemoving(owner, room)
+        #expect(try await rows(owner, room).count == 4)
+    }
+
     /// Leaves with the message store shut, and comes back a little later.
     private func leaveBriefly(_ owner: GroupsModel, _ rooms: FakeRooms) async {
         rooms.isShut = true
@@ -239,7 +496,7 @@ struct GroupFolderTests {
         #expect(owner.folderUploads[room] == nil)
         #expect(await uploads.next() == 6)
         #expect(try await rows(owner, room).count == 5)
-        #expect(owner.group(room)?.docs.count == 5)
+        #expect(owner.group(room)?.docs.count == 1)
     }
 
     @Test func beingLeftAsTheRowIsMadeNeverMakesASecond() async throws {
@@ -261,7 +518,7 @@ struct GroupFolderTests {
         #expect(owner.notice == nil)
         let rows = try await rows(owner, room)
         #expect(rows.count == 5 && rows.allSatisfy { $0.problem == nil && !$0.canRetryIncomplete })
-        #expect(owner.group(room)?.docs.count == 5)
+        #expect(owner.group(room)?.docs.count == 1)
     }
 
     /// The chat server refuses anything over about 24 MB.
@@ -346,7 +603,10 @@ struct GroupFolderTests {
     @Test func onlyWhatChangedIsReadAgain() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
-        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        for name in ["Gear list.pdf", "Permit.pdf", "Meals.pdf", "Highline.pdf", "Kings Peak.pdf"] {
+            _ = await owner.topUpDocPool(in: try #require(owner.group(room)))
+            #expect(await owner.addFromReader(Shelf.file(name), source: shelf(), in: try #require(owner.group(room))) != nil)
+        }
         let before = try await rows(owner, room)
         #expect(before.count == 5)
         rooms.historyReads = []

@@ -1,26 +1,31 @@
 import Foundation
 import TotalityCore
 
-/// A private link to one group doc: the group's room and the doc's room, nothing else. It carries no title,
+/// A private link to one group doc: the group's room, the doc's room and, in a folder, which file, nothing else. It carries no title,
 /// key or invitation, so it opens only for someone already in the group, and the doc itself only for someone
 /// the doc lets in.
 public struct GroupDocLink: Hashable, Sendable, Identifiable {
     public static let host = "groupdoc"
     public let group: String
     public let doc: String
+    /// Which file of a doc that's a whole folder.
+    public let file: UUID?
 
-    public init?(group: String, doc: String) {
+    public init?(group: String, doc: String, file: UUID? = nil) {
         guard GroupNames.isRoomID(group), GroupNames.isRoomID(doc), group != doc else { return nil }
         self.group = group
         self.doc = doc
+        self.file = file
     }
 
     public init?(_ url: URL) {
         guard url.scheme == "totality", url.host == Self.host, url.path.isEmpty || url.path == "/",
-              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, items.count == 2,
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, (2...3).contains(items.count),
               let group = items.first(where: { $0.name == "group" })?.value,
               let doc = items.first(where: { $0.name == "doc" })?.value else { return nil }
-        self.init(group: group, doc: doc)
+        let file = items.first { $0.name == "file" }?.value.flatMap(UUID.init(uuidString:))
+        guard items.count == 2 || file != nil else { return nil }
+        self.init(group: group, doc: doc, file: file)
     }
 
     public var id: String { group + " " + doc }
@@ -30,6 +35,7 @@ public struct GroupDocLink: Hashable, Sendable, Identifiable {
         parts.scheme = "totality"
         parts.host = Self.host
         parts.queryItems = [URLQueryItem(name: "group", value: group), URLQueryItem(name: "doc", value: doc)]
+        if let file { parts.queryItems?.append(URLQueryItem(name: "file", value: file.uuidString.lowercased())) }
         return parts.url!
     }
 }
@@ -165,8 +171,8 @@ extension GroupsModel {
     // MARK: - Links
 
     /// A copyable link to a doc. It works only for people in the group whom the doc lets in.
-    public func link(to doc: GroupDoc, in group: Group) -> URL? {
-        GroupDocLink(group: group.room, doc: doc.room)?.url
+    public func link(to doc: GroupDoc, file: UUID? = nil, in group: Group) -> URL? {
+        GroupDocLink(group: group.room, doc: doc.room, file: file)?.url
     }
 
     /// Opens a private doc link in a group this account already belongs to. Returns the group's room.
@@ -175,10 +181,11 @@ extension GroupsModel {
         guard var link = GroupDocLink(url) else { return nil }
         if group(link.group) == nil { await load() }
         // A link from before the group was handed over opens the doc that follows.
-        link = GroupDocLink(group: latestRoom(link.group), doc: latestRoom(link.doc)) ?? link
+        link = GroupDocLink(group: latestRoom(link.group), doc: latestRoom(link.doc), file: link.file) ?? link
         guard let group = group(link.group), ownRole(in: group) != nil,
               group.docs.contains(where: { $0.room == link.doc && !$0.pool && $0.docKind?.isCompanion != true }) else { return nil }
         linkedDoc = link
+        openingFile = link
         return group.room
     }
 
