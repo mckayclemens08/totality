@@ -86,6 +86,20 @@ public final class ActivityLog {
         prune()
     }
 
+    /// Loads the account's list off the main thread so opening Activity doesn't block the UI.
+    public func activateAsync(owner: String) async {
+        guard self.owner != owner else { return }
+        self.owner = owner
+        let url = file(owner)
+        let loaded: [Entry] = await Task.detached(priority: .userInitiated) {
+            guard let url, let data = try? Data(contentsOf: url) else { return [] }
+            return (try? JSONDecoder().decode([Entry].self, from: data)) ?? []
+        }.value
+        guard self.owner == owner else { return }
+        entries = loaded
+        prune()
+    }
+
     public func reset() {
         owner = nil
         entries = []
@@ -122,10 +136,24 @@ public final class ActivityLog {
         save()
     }
 
-    public func markAllRead(module: ModuleID? = nil) {
-        var changed = false
+    /// Marks all entries (or those in one module) read and returns the IDs that changed, for Undo (ACT-03).
+    @discardableResult
+    public func markAllRead(module: ModuleID? = nil) -> Set<String> {
+        var changed: Set<String> = []
         for index in entries.indices where !entries[index].read && (module == nil || entries[index].module == module) {
             entries[index].read = true
+            changed.insert(entries[index].id)
+        }
+        if !changed.isEmpty { save() }
+        return changed
+    }
+
+    /// Restores the unread dot on entries previously marked read (ACT-03 Undo).
+    public func restoreUnread(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        var changed = false
+        for index in entries.indices where ids.contains(entries[index].id) && entries[index].read {
+            entries[index].read = false
             changed = true
         }
         if changed { save() }

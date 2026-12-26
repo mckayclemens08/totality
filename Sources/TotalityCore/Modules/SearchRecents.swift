@@ -66,6 +66,36 @@ public final class SearchRecents {
         save()
     }
 
+    /// Signs in: loads this account's list off the main thread. A file that can't be read starts an empty list.
+    public func openAsync(owner: String) async {
+        guard self.owner != owner else { return }
+        self.owner = owner
+        let url = file(for: owner)
+        let loaded: [SearchRecent] = await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([SearchRecent].self, from: data) else { return [] }
+            return Array(decoded.prefix(Self.limit))
+        }.value
+        guard self.owner == owner else { return }
+        items = loaded
+    }
+
+    /// Restores a previously removed item for Undo (FIND-03).
+    public func restore(_ recent: SearchRecent, at index: Int = 0) {
+        guard owner != nil, !items.contains(where: { $0.id == recent.id }) else { return }
+        let safeIndex = min(max(0, index), items.count)
+        items.insert(recent, at: safeIndex)
+        items = Array(items.prefix(Self.limit))
+        save()
+    }
+
+    /// Restores a cleared list for Undo (FIND-03).
+    public func restoreAll(_ previous: [SearchRecent]) {
+        guard owner != nil else { return }
+        items = Array(previous.prefix(Self.limit))
+        save()
+    }
+
     /// Forgets one, for a result that no longer opens.
     public func remove(_ id: SearchRecent.ID) {
         guard items.contains(where: { $0.id == id }) else { return }

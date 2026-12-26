@@ -108,6 +108,9 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// One synced Health item (kind `health_item`): a workout, routine, day of food, saved food or exercise,
     /// or the goals (issue 304).
     case healthItem = "health-item"
+    /// Sealed on-device snapshot of a module's last-shown content so it opens instantly offline (Ruling A1).
+    /// Never synced; wiped on sign-out or when a role revokes access.
+    case moduleSnapshot = "module-snapshot"
 }
 
 /// The root of a user's private content. Lives on devices and in the key backup, never on a server.

@@ -94,6 +94,10 @@ public final class Outbox {
     /// Items still to send, for "3 waiting to send".
     public var waitingCount: Int { items.filter { $0.state != .needsReview }.count }
 
+    /// Items that actually need the person's attention (failed or needs review).
+    /// Ordinary offline waiting shows a small clock on the item itself, never a banner (OUT-01).
+    public var needsAttentionCount: Int { items.filter { $0.state != .waiting }.count }
+
     public func retry(_ item: OutboxItem) async { await sources[item.module]?.retryOutbox(item.id) }
     public func cancel(_ item: OutboxItem) async { await sources[item.module]?.cancelOutbox(item.id) }
 

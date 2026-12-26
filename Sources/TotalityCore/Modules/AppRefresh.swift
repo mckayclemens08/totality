@@ -43,7 +43,21 @@ public final class AppRefresh {
     /// Things kept fresh on the same beat that aren't modules, like settings' storage bars. They run after
     /// the modules, which may have just stored or removed something.
     public var extras: [String: @MainActor () async -> Void] = [:]
-    /// Modules the person removed from Home. They don't fetch in the background until they're added back.
+    /// The order modules are warmed and refreshed in: most-used first (Ruling A5, GAP-67).
+    /// Every module appears here so one file decides the warm-up order.
+    public static let moduleOrder: [ModuleID] = [
+        .messages, .mail, .reader, .calendar, .tasks, .social, .groups,
+        .weather, .photos, .player, .contacts, .clock, .hiking, .health,
+        .news, .web, .ai, .calls, .money
+    ]
+
+    /// Priority rank for a module during warm-up and refresh.
+    public static func priority(for module: ModuleID) -> Int {
+        moduleOrder.firstIndex(of: module) ?? moduleOrder.count
+    }
+
+    /// Modules the person removed from Home. Kept only for backwards compatibility during the transition
+    /// to the fixed Home (HOME-01, GAP-67): empty by default so every module is prepared.
     public var removed: Set<ModuleID> = []
     private var running: Task<Void, Never>?
     private var lastRefreshed: [ModuleID: ContinuousClock.Instant] = [:]
@@ -86,11 +100,13 @@ public final class AppRefresh {
         }
         // Counted from when a refresh starts, so a slow one doesn't push the next one back.
         let now = ContinuousClock.now
-        let refreshers = (registry?.refreshers ?? []).filter { refresher in
-            guard !removed.contains(refresher.module) else { return false }
-            if force { return true }
-            return Self.isDue(last: lastRefreshed[refresher.module], now: now, every: Self.interval(for: refresher.module))
-        }
+        let refreshers = (registry?.refreshers ?? [])
+            .filter { refresher in
+                guard !removed.contains(refresher.module) else { return false }
+                if force { return true }
+                return Self.isDue(last: lastRefreshed[refresher.module], now: now, every: Self.interval(for: refresher.module))
+            }
+            .sorted { Self.priority(for: $0.module) < Self.priority(for: $1.module) }
         let extras = extras.sorted { $0.key < $1.key }.map(\.value)
         let opened = opened
         let task = Task { @MainActor in
