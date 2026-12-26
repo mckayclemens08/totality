@@ -371,18 +371,3 @@ public struct SocialSettings: Equatable, Sendable {
         self.hideLikeCounts = hideLikeCounts
     }
 }
-
-/// Why someone reported a post, a comment or a person. Reports go to Totality's moderator, who is the
-/// owner for now (issue 149, 2026-11-17).
-public enum ReportReason: String, CaseIterable, Identifiable, Sendable {
-    case spam = "Spam"
-    case harassment = "Harassment or bullying"
-    case hate = "Hate"
-    case violence = "Violence or threats"
-    case nudity = "Nudity or sexual content"
-    case selfHarm = "Self-harm"
-    case falseInfo = "False information"
-    case other = "Something else"
-
-    public var id: String { rawValue }
-}

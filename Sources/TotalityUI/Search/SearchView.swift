@@ -25,6 +25,9 @@ public struct SearchView: View {
     private let onClose: () -> Void
     private let create: SearchCreate?
     private let recents: SearchRecents?
+    @State private var notice: ToastNotice?
+    @State private var undoRecent: (item: SearchRecent, index: Int)?
+    @State private var undoCleared: [SearchRecent]?
 
     public init(
         search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
@@ -49,6 +52,15 @@ public struct SearchView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Backdrop())
+        .toastNotice($notice, onUndo: {
+            if let undoRecent {
+                recents?.restore(undoRecent.item, at: undoRecent.index)
+                self.undoRecent = nil
+            } else if let undoCleared {
+                recents?.restoreAll(undoCleared)
+                self.undoCleared = nil
+            }
+        })
         #if os(macOS)
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif
@@ -99,7 +111,21 @@ public struct SearchView: View {
         if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    SectionLabel("Recent")
+                    HStack {
+                        SectionLabel("Recent")
+                        Spacer(minLength: 0)
+                        Button("Clear all") {
+                            guard let recents else { return }
+                            undoRecent = nil
+                            undoCleared = recents.items
+                            recents.clear()
+                            Haptics.play(.toggle)
+                            notice = ToastNotice(message: "Cleared recent searches", hasUndo: true)
+                        }
+                        .font(Typeface.caption.weight(.medium))
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .buttonStyle(TextPress())
+                    }
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(recent) { item in recentRow(item) }
                     }
@@ -122,8 +148,9 @@ public struct SearchView: View {
             .statePage(top: 0)
         } else if results.groups.isEmpty {
             if model.phase == .searching {
-                ProgressView()
-                    .accessibilityLabel("Searching")
+                SkeletonList(rows: 4)
+                    .padding(.horizontal, Space.s4)
+                    .frame(maxHeight: .infinity, alignment: .top)
             } else if results.failed.isEmpty {
                 EmptyCard(
                     "No matching items", systemImage: "magnifyingglass"
@@ -235,9 +262,23 @@ public struct SearchView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button("Remove from Recent", systemImage: "xmark") { recents?.remove(item.id) }
-        }
+        .standardRowActions(
+            trailing: [
+                RowAction("Remove", systemImage: "xmark", role: .destructive) {
+                    removeRecent(item)
+                }
+            ]
+        )
+    }
+
+    private func removeRecent(_ item: SearchRecent) {
+        guard let recents else { return }
+        let idx = recents.items.firstIndex(where: { $0.id == item.id }) ?? 0
+        undoCleared = nil
+        undoRecent = (item, idx)
+        recents.remove(item.id)
+        Haptics.play(.drop)
+        notice = ToastNotice(message: "Removed from Recent", hasUndo: true)
     }
 
     /// "Today", "Yesterday", a weekday within the week, then a short date.

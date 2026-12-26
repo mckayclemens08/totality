@@ -78,13 +78,14 @@ struct ChatInfoView: View {
             Text([permissions.leaveWarning, "It goes from your list, and you won't get new messages from it unless someone adds you again."]
                 .compactMap { $0 }.joined(separator: " "))
         }
-        .confirmationDialog("Report this \(isChannel ? "channel" : "group")?", isPresented: $reporting, titleVisibility: .visible) {
-            ForEach(ReportReason.allCases) { reason in
-                Button(reason.label) { Task { await send(report: reason) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ChatInfoLabels.reportDetail)
+        .sheet(isPresented: $reporting) {
+            UnifiedReportSheet(
+                target: .chat(name: chat.title),
+                onReport: { reason in
+                    await send(report: reason)
+                },
+                onClose: { reporting = false }
+            )
         }
         .confirmationDialog(
             "Disappearing messages: \(pendingSetting?.label.lowercased() ?? "")?",
@@ -329,34 +330,15 @@ struct ChatInfoView: View {
         }
     }
 
-    private func send(report reason: ReportReason) async {
+    private func send(report reason: ReportReason) async -> Bool {
         if await chat.report(reason.sentence) {
             reported = true
             problem = nil
+            return true
         } else {
             problem = chat.notice
             chat.notice = nil
-        }
-    }
-}
-
-/// Why someone reports a chat. The server's admins read the sentence, nothing else.
-enum ReportReason: CaseIterable, Identifiable {
-    case spam, abuse, other
-
-    var id: Self { self }
-    var label: String {
-        switch self {
-        case .spam: "Spam"
-        case .abuse: "Abuse or harassment"
-        case .other: "Something else"
-        }
-    }
-    var sentence: String {
-        switch self {
-        case .spam: "Reported as spam"
-        case .abuse: "Reported for abuse or harassment"
-        case .other: "Reported by a member"
+            return false
         }
     }
 }

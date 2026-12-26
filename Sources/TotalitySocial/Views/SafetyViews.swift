@@ -7,7 +7,7 @@ enum LikeCountsPreference {
     static let key = "social.hideLikeCounts"
 }
 
-/// Reporting a person, a post or a comment. Nothing is sent until a reason is pressed.
+/// Reporting a person, a post or a comment. Uses the shared `UnifiedReportSheet` (Ruling C5, GAP-60).
 struct ReportSheet: View {
     let model: SocialModel
     let username: String
@@ -15,53 +15,26 @@ struct ReportSheet: View {
     let comment: SocialComment?
     var backgroundKey: String? = nil
     let onClose: () -> Void
-    @State private var sending = false
+
+    private var target: ReportTargetKind {
+        let handle = Handle.display(username)
+        if comment != nil {
+            return .comment(handle: handle, isEncrypted: post?.audience.isEncrypted == true)
+        }
+        if let post {
+            return .post(handle: handle, isEncrypted: post.audience.isEncrypted)
+        }
+        return .person(handle: handle)
+    }
 
     var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            ModuleHeader(
-                comment != nil ? "Report comment" : post != nil ? "Report post" : "Report \(Handle.display(username))",
-                backTitle: "Close", onBack: onClose
-            )
-            Text(post.map { $0.audience.isEncrypted } == true
-                 ? "This post is end-to-end encrypted, so the moderator sees only who you reported and why, not the post."
-                 : "Reports go to Totality's moderator. \(Handle.display(username)) isn't told who reported them.")
-                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            PageScroll {
-                VStack(spacing: Space.s2) {
-                    if let backgroundKey {
-                        Button {
-                            Task {
-                                sending = true
-                                if await model.reportBackground(username, key: backgroundKey) { onClose() }
-                                sending = false
-                            }
-                        } label: {
-                            Text("Background image").font(Typeface.body).foregroundStyle(theme.textPrimary.color).itemCard()
-                        }
-                        .buttonStyle(SoftPress())
-                        .disabled(sending)
-                    }
-                    ForEach(ReportReason.allCases) { reason in
-                        Button {
-                            Task {
-                                sending = true
-                                if await model.report(username, post: post, comment: comment, reason: reason) { onClose() }
-                                sending = false
-                            }
-                        } label: {
-                            Text(reason.rawValue).font(Typeface.body).foregroundStyle(theme.textPrimary.color).itemCard()
-                        }
-                        .buttonStyle(SoftPress())
-                        .disabled(sending)
-                    }
-                }
-            }
-            .topScrollFade()
-        }
-        .headerPageInsets()
-        .background(Backdrop().ignoresSafeArea())
+        UnifiedReportSheet(
+            target: target,
+            onReport: { reason in
+                await model.report(username, post: post, comment: comment, reason: reason)
+            },
+            onClose: onClose
+        )
     }
 }
 

@@ -63,7 +63,7 @@ public struct Theme: Sendable, Equatable {
     public static let light = Theme(
         bg: .init(0xECECED), surface: .init(0xFAFAFA), surfaceSunken: .init(0xE2E2E4),
         shadowLight: .init(0xFFFFFF, opacity: 0.95), shadowDark: .init(0x000000, opacity: 0.08),
-        textPrimary: .init(0x111111), textSecondary: .init(0x55555A), textTertiary: .init(0x6B6B70),
+        textPrimary: .init(0x111111), textSecondary: .init(0x55555A), textTertiary: .init(0x66666B),
         accent: .init(0x111111), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
         highlight: .init(0xDCDCDF), highlightStrong: .init(0xC6C6CB)
     )
@@ -73,10 +73,28 @@ public struct Theme: Sendable, Equatable {
     public static let dark = Theme(
         bg: .init(0x0E0E0F), surface: .init(0x1B1B1D), surfaceSunken: .init(0x161618),
         shadowLight: .init(0xFFFFFF, opacity: 0.08), shadowDark: .init(0x000000, opacity: 0.18),
-        textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x8E8E93),
+        textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x98989D),
         accent: .init(0xF5F5F5), accentOn: .init(0x111111), danger: .init(0xFF8A80), success: .init(0x7FD1A6),
         highlight: .init(0x2C2C30), highlightStrong: .init(0x3E3E44)
     )
+
+    // MARK: Approved mockup palette (2026-12-26 app.css)
+
+    public var clay: ColorToken { self == .dark ? .init(0xEC8F6B) : .init(0xB9583A) }
+    public var teal: ColorToken { self == .dark ? .init(0x62BDB2) : .init(0x23766F) }
+    public var plum: ColorToken { self == .dark ? .init(0xC394CA) : .init(0x7A4A80) }
+    public var gold: ColorToken { self == .dark ? .init(0xE0B05C) : .init(0x96650F) }
+    public var pine: ColorToken { self == .dark ? .init(0x79BD9B) : .init(0x2F6B54) }
+    public var blue: ColorToken { self == .dark ? .init(0x83B7E2) : .init(0x2F6794) }
+    public var eventFill: ColorToken { self == .dark ? .init(0x46341F) : .init(0xFCECD8) }
+    public var eventDetail: ColorToken { self == .dark ? .init(0xF5F5F5) : .init(0x4A4A4D) }
+    public var highlightYellow: ColorToken { self == .dark ? .init(0x6B5712) : .init(0xFFE27A) }
+    public var highlightBlue: ColorToken { self == .dark ? .init(0x1F4A72) : .init(0xB9DCFF) }
+    public var highlightPink: ColorToken { self == .dark ? .init(0x6E2F45) : .init(0xFFC7D8) }
+    public var highlightGreen: ColorToken { self == .dark ? .init(0x2F5A2A) : .init(0xBFE8B4) }
+    public var paper: ColorToken { self == .dark ? .init(0x1B1B1E) : .init(0xFFFFFF) }
+    public var line: ColorToken { self == .dark ? .init(0xFFFFFF, opacity: 0.10) : .init(0x111113, opacity: 0.10) }
+    public var chip: ColorToken { self == .dark ? .init(0xFFFFFF, opacity: 0.10) : .init(0x111113, opacity: 0.07) }
 }
 
 /// How the app looks: always light, always dark, or following the iPhone. The owner kept only light and

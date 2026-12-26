@@ -12,6 +12,8 @@ public struct ActivityView: View {
     private let onClose: () -> Void
     @State private var filter: Filter = .all
     @State private var refreshing = false
+    @State private var undoIDs: Set<String> = []
+    @State private var notice: ToastNotice?
 
     public enum Filter: Hashable, Sendable {
         case all, mentions, module(ModuleID)
@@ -61,7 +63,13 @@ public struct ActivityView: View {
             VStack(spacing: Space.s3) {
                 ModuleHeader(title, backTitle: "Close", onBack: onClose) {
                     if log.unreadCount(module: module) > 0 {
-                        HeaderPill("Mark all read") { withMotion(Motion.snappy) { log.markAllRead(module: module) } }
+                        HeaderPill("Mark all read") {
+                            let changed = withMotion(Motion.snappy) { log.markAllRead(module: module) }
+                            guard !changed.isEmpty else { return }
+                            undoIDs = changed
+                            Haptics.play(.done)
+                            notice = ToastNotice(message: "Marked all read", hasUndo: true)
+                        }
                     }
                 }
                 .padding(.horizontal, Space.s4)
@@ -76,7 +84,7 @@ public struct ActivityView: View {
                     LazyVStack(alignment: .leading, spacing: Space.s3) {
                         if shown.isEmpty {
                             if refreshing && scoped.isEmpty {
-                                LoadingCard("Activity", status: "Checking")
+                                SkeletonList(rows: 4)
                             } else {
                                 EmptyCard(
                                     filter == .all ? "All caught up" : "Nothing here",
@@ -110,6 +118,10 @@ public struct ActivityView: View {
             refreshing = false
         }
         .onChange(of: filters) { if !filters.contains(filter) { filter = .all } }
+        .toastNotice($notice, onUndo: {
+            withMotion(Motion.snappy) { log.restoreUnread(undoIDs) }
+            undoIDs = []
+        })
     }
 
     /// Asks every module what's new, but gives up waiting after a few seconds. A slow module (a Matrix
