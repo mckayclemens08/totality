@@ -36,6 +36,8 @@ revoke all on private.password_reset_uses from public, anon, authenticated, serv
 create function private.forget_password_reset() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
+  -- Taken by `set_password_reset_key` too, so a key can't slip in between a new password and the end of its sessions.
+  perform pg_advisory_xact_lock(hashtextextended('password_reset:' || new.id::text, 0));
   delete from private.password_resets where owner_id = new.id;
   if exists (select 1 from private.password_reset_uses u
              where u.owner_id = new.id and u.counts and u.created_at > now() - interval '10 minutes') then
@@ -59,6 +61,8 @@ create function public.set_password_reset_key(p_owner uuid, p_key text) returns 
 language plpgsql security definer set search_path = '' as $$
 declare me uuid := auth.uid();
 begin
+  -- First, so the session is checked after any new password that was on its way.
+  perform pg_advisory_xact_lock(hashtextextended('password_reset:' || coalesce(me::text, ''), 0));
   if me is null or not gate.session_ok() then raise exception 'not signed in' using errcode = '42501'; end if;
   if p_owner is distinct from me then raise exception 'not yours' using errcode = '42501'; end if;
   if p_key is null or p_key !~ '^[0-9a-f]{64}$' then raise exception 'bad key' using errcode = '22023'; end if;

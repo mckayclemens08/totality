@@ -21,6 +21,17 @@ public final class OpenedInviteLink {
 
     init(model: GroupsModel) { self.model = model }
 
+    static let usedUp = "You’ve already used this invitation. Ask for a new link."
+
+    /// `step`, unless the wait is over: they're in, maybe from another device, or an admin's phone turned them down.
+    var shown: Step? {
+        guard case .joining(let preview) = step else { return step }
+        if model.group(preview.serverLink.groupRoomId) != nil { return nil }
+        guard let request = model.pendingJoinRequests.first(where: { $0.linkId.lowercased() == preview.serverLink.id.lowercased() }),
+              request.status == "cancelled" || request.status == "expired" else { return step }
+        return .failed(Self.usedUp)
+    }
+
     var groupRoom: String? {
         if case .joining(let preview) = step { preview.serverLink.groupRoomId } else { nil }
     }
@@ -37,7 +48,18 @@ public final class OpenedInviteLink {
         do {
             let found = try await model.lookupInviteLink(from: link)
             guard turn == mine else { return }
-            step = found.isAsked ? .joining(found) : .ready(found)
+            let room = found.serverLink.groupRoomId
+            // Opened from outside, the app may not have listed its groups yet.
+            if found.isUsedUp, model.group(room) == nil { await model.load() }
+            guard turn == mine else { return }
+            if model.group(room) != nil {
+                close()
+                model.groupToOpen = room
+            } else if found.isUsedUp {
+                step = .failed(Self.usedUp)
+            } else {
+                step = found.isAsked ? .joining(found) : .ready(found)
+            }
         } catch {
             guard turn == mine else { return }
             step = .failed(GroupInviteServiceError.unusableCodeMessage)
@@ -70,12 +92,12 @@ public struct GroupInviteCards: View {
     public init(model: GroupsModel) { self.model = model }
 
     public static func shows(_ model: GroupsModel) -> Bool {
-        !model.invites.isEmpty || model.openedLink?.step != nil
+        !model.invites.isEmpty || model.openedLink?.shown != nil
     }
 
     public var body: some View {
         VStack(spacing: Space.s3) {
-            if let opened = model.openedLink, let step = opened.step, !isListed(opened) { card(opened, step) }
+            if let opened = model.openedLink, let step = opened.shown, !isListed(opened) { card(opened, step) }
             ForEach(model.invites) { GroupInviteCard(model: model, invite: $0) }
         }
     }
@@ -101,7 +123,9 @@ public struct GroupInviteCards: View {
                 HeaderPill("Decline", expands: true) { opened.close() }
             }
         case .joining(let preview):
-            InviteCard(name: preview.serverLink.creatorHandle, title: "Joining \(preview.preview.groupName)", detail: "It opens once an admin’s phone lets you in") {}
+            InviteCard(name: preview.serverLink.creatorHandle, title: "Joining \(preview.preview.groupName)", detail: "It opens once an admin’s phone lets you in") {
+                HeaderPill("Dismiss", expands: true) { opened.close() }
+            }
         case .failed(let message):
             InviteCard(name: nil, title: "That invitation didn’t open", detail: message) {
                 HeaderPill("Try again", isProminent: true, expands: true) { Task { await opened.check() } }

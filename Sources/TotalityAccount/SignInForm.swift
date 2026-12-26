@@ -22,6 +22,8 @@ struct SignInFlow: View {
     @State private var isOffline = false
     /// The key came from this device, so it goes again once nobody has used it for a while.
     @State private var isKeptKey = false
+    /// Its time ran out while it was being used, so it goes as soon as that's over.
+    @State private var isKeptKeyDue = false
     @Environment(\.scenePhase) private var scenePhase
 
     init(model: AccountModel, hasInvite: Bool = false, start: Screen = .welcome, onClose: (() -> Void)? = nil) {
@@ -132,6 +134,7 @@ struct SignInFlow: View {
                             guard answer == .passed else { return }
                             recoveryKey = kept.encoded
                             isKeptKey = true
+                            isKeptKeyDue = false
                         }
                     }
                     if let keyProblem { ProblemText(keyProblem).padding(.horizontal, Space.s4) }
@@ -147,7 +150,8 @@ struct SignInFlow: View {
 
     /// Not while it's being used.
     private func forgetKeptKey() {
-        guard isKeptKey, !model.isWorking else { return }
+        isKeptKeyDue = isKeptKey && model.isWorking
+        guard isKeptKey, !isKeptKeyDue else { return }
         recoveryKey = ""
         isKeptKey = false
     }
@@ -182,8 +186,9 @@ struct SignInFlow: View {
         case .create: await model.signUp(username: username, password: password)
         case .signIn: await model.signIn(username: username, password: password)
         case .newPassword:
-            guard await model.resetPassword(username: username, recoveryKey: recoveryKey, newPassword: password),
-                  model.signInStep == .password else { return }
+            let isReset = await model.resetPassword(username: username, recoveryKey: recoveryKey, newPassword: password)
+            if isKeptKeyDue { forgetKeptKey() }
+            guard isReset, model.signInStep == .password else { return }
             if case .signedIn = model.phase { return }
             // The password is new but signing in didn't finish, so only that is left to do.
             recoveryKey = ""

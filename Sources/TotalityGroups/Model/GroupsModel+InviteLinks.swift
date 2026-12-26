@@ -14,6 +14,9 @@ public struct LookedUpInvitePreview: Sendable, Equatable {
         existingRequest?.isSent == true || (serverLink.myRequest.map { $0.status != "cancelled" && $0.status != "expired" } ?? false)
     }
 
+    /// The server lets each person use a link once, whatever came of it.
+    var isUsedUp: Bool { serverLink.myRequest.map { ["completed", "cancelled", "expired"].contains($0.status) } ?? false }
+
     public init(
         parsedLink: InviteLink,
         serverLink: LookedUpInviteLink,

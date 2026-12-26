@@ -54,6 +54,8 @@ public struct GroupPillRow: View {
         .onChange(of: model.incomingInviteURL, initial: true) { _, url in
             guard let url else { return }
             model.incomingInviteURL = nil
+            // A group they're already in opens from wherever they were when they opened the link.
+            joinedFrom = selected
             let opened = model.openedLink ?? OpenedInviteLink(model: model)
             model.openedLink = opened
             Task { await opened.open(url.absoluteString) }

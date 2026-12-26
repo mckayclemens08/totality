@@ -333,6 +333,75 @@ struct InviteLinkTests {
         #expect(!GroupInviteCards.shows(model))
     }
 
+    /// A link to `room` as the server gives it back, with how this person's own request on it stands.
+    private static func looked(_ link: InviteLink, room: String, id: String, status: String?) throws -> LookedUpInviteLink {
+        let key = Curve25519.Signing.PrivateKey(), creator = "0B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B", mxid = "@mckay:usetotality.com"
+        let expires = Int64(Date().timeIntervalSince1970) + 3600
+        let (nonce, sealed) = try InviteLinkCrypto.sealPreview(
+            InvitePreviewPayload(groupName: "Studio North", inviterName: "mckay"), previewKey: link.previewKey, linkId: id, groupRoomId: room,
+            creatorId: creator, creatorMxid: mxid, role: "member", expiresAtSec: expires, maxUses: 25, authorityGeneration: 1
+        )
+        let fields = ImmutableLinkFields(
+            linkId: id, groupRoomId: room, creatorId: creator, creatorMxid: mxid, role: "member", expiresAtSec: expires, maxUses: 25,
+            authorityGeneration: 1, redemptionPub: link.redemptionPublicKey, previewNonce: nonce, sealedPreview: sealed
+        )
+        return LookedUpInviteLink(
+            id: id, groupRoomId: room, creatorId: creator, creatorHandle: "mckay", creatorMxid: mxid, role: "member",
+            maxUses: 25, usesCount: 3, authorityGeneration: 1, redemptionPub: link.redemptionPublicKey, creatorDevicePub: key.publicKey.rawRepresentation,
+            sealedPreview: sealed, previewNonce: nonce, creatorSignature: try key.signature(for: InviteLinkCrypto.creatorSignedMessage(fields)),
+            signedFieldsVersion: 1, expiresAt: "", expiresAtSec: expires, myRequest: status.map { InviteRequestSummary(id: "request", status: $0) }
+        )
+    }
+
+    @Test("A link that was already used opens the group, or says it's used up, and never waits for good", arguments: ["completed", "cancelled", "expired", "pending"])
+    func aUsedLinkDoesNotWait(_ status: String) async throws {
+        let rooms = FakeRooms(), service = RecordingInviteService(), link = InviteLink.generate(), id = UUID().uuidString.lowercased()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        let found = try Self.looked(link, room: room, id: id, status: status)
+        service.uses = { _ in found }
+        // The group's owner is in it, and hasn't listed their groups yet.
+        let member = GroupsModel(rooms: rooms, inviteService: service, inviteSigner: FixedSigner())
+        if status != "pending" {
+            let opened = OpenedInviteLink(model: member)
+            await opened.open(link.urlString)
+            #expect(member.groupToOpen == room)
+            #expect(opened.shown == nil)
+        }
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms, inviteService: service, inviteSigner: FixedSigner())
+        let opened = OpenedInviteLink(model: model)
+        await opened.open(link.urlString)
+        #expect(model.groupToOpen == nil)
+        if status == "pending" {
+            guard case .joining = opened.shown else { Issue.record("it should still be waiting"); return }
+            model.pendingJoinRequests = [PersistedJoinRequest(
+                id: "request", linkId: id, groupRoomId: room, code: Data(), authHash: Data(), challenge: "", proofDeadlineSec: 0,
+                status: "cancelled", receipt: nil, senderMxid: nil, groupInviteEventId: nil, groupName: "Studio North", creatorHandle: "mckay",
+                createdAt: .now, expiresAt: .distantFuture
+            )]
+        }
+        #expect(opened.shown == .failed(OpenedInviteLink.usedUp))
+    }
+
+    @Test("Joining from another device ends the wait on this one")
+    func joiningElsewhereEndsTheWait() async throws {
+        let rooms = FakeRooms(), service = RecordingInviteService(), link = InviteLink.generate(), id = UUID().uuidString.lowercased()
+        let room = try #require(await GroupsModel(rooms: rooms).create(name: "Studio North", template: .empty, showStatus: false))
+        let found = try Self.looked(link, room: room, id: id, status: "pending")
+        service.uses = { _ in found }
+        let me = rooms.me
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms, inviteService: service, inviteSigner: FixedSigner())
+        let opened = OpenedInviteLink(model: model)
+        await opened.open(link.urlString)
+        guard case .joining = opened.shown else { Issue.record("it should still be waiting"); return }
+        rooms.me = me
+        await model.load()
+        #expect(model.group(room) != nil)
+        #expect(opened.shown == nil)
+    }
+
     // MARK: Admin processing
 
     @Test func anExpiredOrForgedRequestIsCancelledAndNobodyIsInvited() async throws {
