@@ -8,6 +8,7 @@
 // one is kept. It logs nothing. The mail Worker also checks the server from outside, because this can't
 // say anything while the whole machine is off.
 
+import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 
 const MINUTE = 60_000
@@ -38,11 +39,19 @@ export const SIGNS = [
 ]
 const WINDOW = 10 * MINUTE
 
+async function backupStatus() {
+  try {
+    return JSON.parse(await readFile('/backup-status/status.json', 'utf8')) ?? {}
+  } catch (error) {
+    return error.code === 'ENOENT' ? undefined : {}
+  }
+}
+
 export class Watch {
   /** `check(url)` returns the health answer (an object, or null for plain text) and throws when a service
    *  isn't well. `tell({ title, body })` returns true once at least one way of sending worked. */
-  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now }) {
-    Object.assign(this, { services, signs, check, tell, clock })
+  constructor({ services = SERVICES, signs = SIGNS, check, tell, clock = Date.now, backup = backupStatus }) {
+    Object.assign(this, { services, signs, check, tell, clock, backup })
     this.down = new Map()
     this.told = new Map()
     this.seen = new Map()
@@ -60,6 +69,20 @@ export class Watch {
       await this.answered(name)
       for (const sign of this.signs) if (sign.service === name) await this.read(sign, sign.count(health))
     }))
+    await this.checkBackup()
+  }
+
+  async checkBackup() {
+    const status = await this.backup()
+    // Stay quiet until the first run. After that a missing file matters too.
+    if (status === undefined && !this.hadBackup) return
+    this.hadBackup = true
+    const age = this.clock() - Date.parse(status?.at)
+    if (status?.ok === true && age >= 0 && age <= 26 * 60 * MINUTE) {
+      if (this.backupTold && await this.say('Backups are back', 'The nightly backup succeeded.')) this.backupTold = false
+    } else if (!this.backupTold) {
+      this.backupTold = await this.say('Check backups', 'The nightly backup failed or is overdue.')
+    }
   }
 
   async missed(name) {

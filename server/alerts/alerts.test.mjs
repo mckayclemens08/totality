@@ -10,6 +10,7 @@ function setUp({ services = { Mail: 'mail' }, signs = [] } = {}) {
     services,
     signs,
     clock: () => world.now,
+    backup: async () => world.backup,
     check: async (url) => {
       if (world.broken.has(url)) throw new Error('down')
       return world.health
@@ -118,4 +119,37 @@ test('it sends an email from the reserved address and a push, and one working is
   assert.equal(calls[1].url, 'http://push:8080/push/alert')
   assert.equal(await teller([])({ title: 'x', body: 'y' }), false)
   assert.equal(Object.keys(SERVICES).length, 8)
+})
+
+test('a missing backup matters only after the first run, and recovery is reported once', async () => {
+  const world = setUp()
+  await world.minutes(3)
+  world.backup = { ok: true, at: new Date(world.now).toISOString() }
+  await world.minutes(2)
+  assert.deepEqual(world.told, [])
+  world.backup = undefined
+  await world.minutes(3)
+  world.backup = { ok: true, at: new Date(world.now).toISOString() }
+  await world.minutes(3)
+  assert.deepEqual(world.told.map((note) => note.title), ['Check backups', 'Backups are back'])
+})
+
+test('a failed backup retries delivery and never forwards details', async () => {
+  const world = setUp()
+  world.backup = { ok: false, why: 'private detail' }
+  world.works = false
+  await world.minutes(2)
+  world.works = true
+  await world.minutes(3)
+  assert.equal(world.told.length, 1)
+  assert.doesNotMatch(world.told[0].body, /private/)
+})
+
+test('a good backup becomes overdue after 26 hours', async () => {
+  const world = setUp()
+  world.backup = { ok: true, at: new Date(world.now - 26 * 60 * MINUTE).toISOString() }
+  await world.minutes(1)
+  assert.deepEqual(world.told, [])
+  await world.minutes(3)
+  assert.equal(world.told.length, 1)
 })
