@@ -1,0 +1,12 @@
+[Unit]
+Description=Back up Totality chat and server files
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/totality-backup
+TimeoutStartSec=2h
+Nice=15
+IOSchedulingClass=idle

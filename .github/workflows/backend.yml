@@ -128,6 +128,18 @@ jobs:
         with:
           node-version: 24
       - run: node --test push.test.mjs ../alerts/alerts.test.mjs ../send-worker/worker.test.mjs ../../supabase/functions/form-check/lib.test.ts ../../supabase/functions/two-factor-reset/lib.test.ts ../../web/invite/test/invite.test.mjs
+  backup-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server/backup
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test backup.test.mjs
+      - run: if command -v shellcheck >/dev/null; then shellcheck *.sh; fi
   matrix-guard-tests:
     runs-on: ubuntu-latest
     defaults:

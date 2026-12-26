@@ -20,6 +20,7 @@ services:
     volumes:
       - ./tuwunel.toml:/etc/tuwunel.toml:ro
       - ./data:/var/lib/tuwunel
+      - ./backups/matrix:/backups
 
   # Every Matrix client request passes through here on its way to Tuwunel, and anything that would invite
   # someone is checked against their "Who can message me" first (issue 149, step 8). It logs nothing.
@@ -326,6 +327,7 @@ services:
       driver: none
     volumes:
       - ./alerts/alerts.mjs:/app/alerts.mjs:ro
+      - ./backups/status:/backup-status:ro
 
   # The spam check. Its network has no way out, so nothing about a message can leave this server, and
   # everything it writes stays in memory. That means no blocklists, so it judges by content alone.
