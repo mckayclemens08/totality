@@ -218,7 +218,8 @@ enum ContentSetup {
     ) throws -> (
         reader: ReaderModel, calendar: CalendarModel, web: WebModel, tasks: TasksModel, areas: [any SyncArea],
         registry: ModuleRegistry, mail: MailContent, photos: PhotosContent, home: HomeChoicesBook, weather: WeatherModel, clock: ClockModel,
-        contacts: ContactsModel, hiking: HikingModel, ai: AIModel, music: MusicModel, news: NewsModel, health: HealthModel
+        contacts: ContactsModel, hiking: HikingModel, ai: AIModel, music: MusicModel, news: NewsModel, health: HealthModel,
+        snapshots: SavedSnapshotStore?
     ) {
         let stores = try stores()
         let rootKey = try keyRing().current()
@@ -423,7 +424,8 @@ enum ContentSetup {
             ai,
             music,
             news,
-            health
+            health,
+            notificationOwner.map { SavedSnapshotStore.encrypted(rootKey: rootKey, account: $0) }
         )
     }
 

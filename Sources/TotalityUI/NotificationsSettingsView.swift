@@ -38,6 +38,11 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
+                // REM-02: keep the working SnoozedView live here until Tasks → Upcoming embeds it.
+                SnoozedView { target in
+                    Task { await hub.respond(to: target, action: nil, text: nil) }
+                }
+
                 // Six top-level rows so the first screen fits without scrolling (NOTE-01).
                 VStack(alignment: .leading, spacing: Space.s3) {
                     SectionLabel("Alerts")
@@ -51,6 +56,14 @@ public struct NotificationsSettingsView: View {
                     }
                     .padding(.vertical, Space.s1)
                     .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                }
+
+                // NOTE-05: keep the working Calendar defaults editor accessible until Calendar settings hosts it.
+                if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        SectionLabel("Calendar reminder defaults")
+                        calendarDefaults
+                    }
                 }
 
                 group("Quiet hours") {
@@ -71,24 +84,6 @@ public struct NotificationsSettingsView: View {
                 group("On the lock screen") {
                     toggle("Show message text", detail: "For encrypted messages and Close-friends posts. Off shows only who it's from.",
                            isOn: $hub.preferences.showsPrivateText)
-                }
-
-                // REM-02: snoozed reminders moved to Tasks → Upcoming; link kept here.
-                group("Reminders") {
-                    let count = RemindMe.shared.upcoming.count
-                    HStack(spacing: Space.s3) {
-                        VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                            Text("Snoozed reminders")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Text(count == 0 ? "Managed in Tasks → Upcoming" : "\(count) upcoming · in Tasks → Upcoming")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
-                        Spacer()
-                    }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s2)
                 }
 
                 #if canImport(UIKit)

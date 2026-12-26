@@ -93,6 +93,10 @@ public final class SocialModel {
     public var requestsStoryComposer = false
     /// A post asked for from outside Social, such as a task's link back to where it came from.
     public var requestedPost: UUID?
+    /// Exact comment or reply to reveal inside `requestedPost` when opened from an alert.
+    public var requestedComment: UUID?
+    /// Exact requesting username to select when opening follow requests from an alert.
+    public var requestedFollowRequest: String?
     public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?
@@ -370,6 +374,8 @@ public final class SocialModel {
         photos = [:]
         requestedProfile = nil
         requestedPost = nil
+        requestedComment = nil
+        requestedFollowRequest = nil
         requestedPublicPost = nil
         requestedSearchPost = nil
         requestedSharedPost = nil

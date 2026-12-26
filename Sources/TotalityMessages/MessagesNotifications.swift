@@ -97,7 +97,8 @@ public final class MessagesNotifications: NotificationSource {
                 isMutedChannel: muted.contains(chat.id), isMuteEverything: mutedByGroup.contains(chat.id), isDirectMention: mentioned
             ) else { continue }
             let who = MessagesUsername.display(sender)
-            let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
+            let eventID = (mentioned && !lastMentions) ? (chat.mentionEventID ?? chat.lastEventID) : chat.lastEventID
+            let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id, event: eventID, thread: chat.lastThreadID)
             if mentioned, !lastMentions {
                 // The mention is further up, so the alert doesn't put the newest message's words to it.
                 notes.append(AppNotification(

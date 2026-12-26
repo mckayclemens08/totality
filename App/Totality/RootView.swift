@@ -200,6 +200,12 @@ struct RootView: View {
     @State private var activityTarget: NotificationTarget?
     @State private var moduleAfterAccount: ModuleID?
     @State private var showingSearch = false
+    /// Tile frames captured from the living Home grid so `ModuleOpenContainer` grows from the tapped tile.
+    @State private var tileFrames: [String: CGRect] = [:]
+    /// Encrypted per-account snapshot store created on content open and wiped on sign-out (Ruling A1).
+    @State private var snapshotStore: SavedSnapshotStore?
+    /// Currently presented alert open request awaiting visible destination acknowledgment (HOME-18).
+    @State private var activeOpenRequestID: UUID?
     /// Someone's profile, opened from their link.
     @State private var linkedProfile: LinkedProfile?
     /// A date mention that was tapped, waiting for "Remind me" or "Show in Calendar".
@@ -281,7 +287,9 @@ struct RootView: View {
         }
         .task {
             connectSharedContent()
-            contentKeys.willMove = { await closeContent() }
+            contentKeys.willMove = {
+                await closeContent(keepPendingForOwner: contentSession?.owner ?? followedAccount)
+            }
             contentKeys.didMove = { account?.sync?.resume() }
             watchAccountChanges()
             // A push or a background refresh can start Totality while the phone is locked, when the saved
@@ -996,20 +1004,47 @@ struct RootView: View {
     @ViewBuilder
     private var screens: some View {
         #if os(iOS)
-        rootSheets(withMiniPlayer(home, inside: nil), presenter: nil)
-            .fullScreenCover(
-                item: Binding(get: { open.map(OpenModule.init) }, set: { open = $0?.id }),
-                onDismiss: {
-                    coverIsUp = open != nil
-                    if let next = audioModuleAfterDismiss {
-                        audioModuleAfterDismiss = nil
-                        bringUp(next)
-                    }
+        ZStack {
+            rootSheets(withMiniPlayer(home, inside: nil), presenter: nil)
+                .onPreferenceChange(TileFramePreferenceKey.self) { frames in
+                    tileFrames = frames
                 }
-            ) { item in
-                rootSheets(withMiniPlayer(module(item.id), inside: item.id), presenter: item.id)
-                    .presentationBackground(Theme.current.bg.color)
+            if let openModule = open {
+                ModuleOpenContainer(
+                    sourceRect: tileFrames[openModule.rawValue],
+                    onDismiss: {
+                        open = nil
+                        coverIsUp = false
+                        if let pending = activeOpenRequestID {
+                            activeOpenRequestID = nil
+                            NotificationHub.shared.acknowledgeOpen(pending)
+                        }
+                        if let next = audioModuleAfterDismiss {
+                            audioModuleAfterDismiss = nil
+                            bringUp(next)
+                        }
+                    }
+                ) {
+                    rootSheets(withMiniPlayer(module(openModule), inside: openModule), presenter: openModule)
+                        .background(Theme.current.bg.color.ignoresSafeArea())
+                }
+                .id(openModule)
+                .zIndex(2)
             }
+        }
+        .onChange(of: open) { _, new in
+            coverIsUp = new != nil
+            if new == nil {
+                if let pending = activeOpenRequestID {
+                    activeOpenRequestID = nil
+                    NotificationHub.shared.acknowledgeOpen(pending)
+                }
+                if let next = audioModuleAfterDismiss {
+                    audioModuleAfterDismiss = nil
+                    bringUp(next)
+                }
+            }
+        }
         #else
         rootSheets(
             withMiniPlayer(
@@ -1488,7 +1523,8 @@ struct RootView: View {
             }
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
-                    SearchView(search: UniversalSearch(searchers: homeSearchers(registry)), isHitVisible: isHomeSearchHitVisible,
+                    // FIND-01: Search always covers every module regardless of legacy Home visibility.
+                    SearchView(search: UniversalSearch(searchers: allSearchers(registry)), isHitVisible: isHomeSearchHitVisible,
                                create: searchCreate, recents: .shared, onOpen: show) {
                         showingSearch = false
                     }
@@ -1810,19 +1846,21 @@ struct RootView: View {
         guard !launching, let session = contentSession else { return }
         let hub = NotificationHub.shared
         hub.activate(owner: session.owner)
-        guard let target = hub.requestedTarget else { return }
+        guard let request = hub.peekOpenRequest() ?? hub.pendingOpens.first(where: { $0.target.owner == nil || $0.target.owner == session.owner }) else { return }
+        let target = request.target
         if target.module == .messages, target.kind == "chat", checkedAlert != hub.routingRevision {
             // Not every room is a chat: an invitation to a group, or a shared list, is answered where it belongs.
             let revision = hub.routingRevision
-            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
+            let pendingID = request.id
             guard checkingAlert != revision else { return }
             checkingAlert = revision
             Task {
                 let place = await messages.placeElsewhere(of: target.item)
-                guard contentSession == session, hub.routingRevision == revision, hub.requestedTarget == target else { return }
+                guard contentSession == session, hub.routingRevision == revision, hub.pendingOpens.first?.id == pendingID else { return }
                 if let place {
-                    if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
-                    openRoom(target.item, place)
+                    hub.markArriving(pendingID)
+                    activeOpenRequestID = pendingID
+                    openRoom(target.item, place, eventID: target.event)
                 } else {
                     checkedAlert = revision
                     openRequestedNotificationIfReady()
@@ -1838,19 +1876,25 @@ struct RootView: View {
         case .messages:
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
         case .groups:
-            // Invitations are answered on Home, where the groups are.
-            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
-            if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
+            // Dispatch strictly by target.kind so group/channel updates never open the invite sheet.
+            let place: RoomPlace = switch target.kind {
+            case "invite": .groupInvite
+            case "part": .groupChannel
+            default: .group
+            }
+            hub.markArriving(request.id)
+            activeOpenRequestID = request.id
             prepareContent()
-            openRoom(target.item, .groupInvite)
+            openRoom(target.item, place, eventID: target.event)
             return
         default:
-            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
-            if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
+            hub.failOpen(request.id, reason: "That notification destination isn't available.")
             return
         }
-        guard let module = hub.takeOpenRequest() else { return }
-        bringUp(module)
+        // Keep the request in `pendingOpens` until the destination is visibly presented and acknowledged (HOME-18).
+        guard let prepared = hub.prepareNextOpen() else { return }
+        activeOpenRequestID = prepared.id
+        bringUp(prepared.target.module)
     }
     #endif
 
@@ -1904,6 +1948,7 @@ struct RootView: View {
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
             )
             groupModel?.transcript = content.registry.groupTranscript
+            snapshotStore = content.snapshots
             reader = content.reader
             content.reader.publishArticle = { submission in
                 if social == nil { social = makeSocial() }
@@ -2401,14 +2446,15 @@ struct RootView: View {
     }
 
     /// Closes every module's content, for a key change or an account leaving. Nothing is deleted.
-    private func closeContent(clearDeliveredAlerts: Bool = false) async {
+    private func closeContent(clearDeliveredAlerts: Bool = false, keepPendingForOwner: String? = nil) async {
         closingContent = true
         defer { closingContent = false }
         clearContentPresentations()
         social?.forgetBlueskyAccount()
         social = nil
+        snapshotStore = nil
         #if os(iOS)
-        NotificationsSetup.disconnect(clearDeliveredAlerts: clearDeliveredAlerts)
+        NotificationsSetup.disconnect(clearDeliveredAlerts: clearDeliveredAlerts, keepPendingForOwner: keepPendingForOwner)
         #endif
         messages.requestedChat = nil
         mail.people = nil
@@ -2492,7 +2538,10 @@ struct RootView: View {
         let now = await AccountSetup.accountID?()
         guard now != followedAccount || (now != nil && SignedInAccount.shared.id == nil) else { return }
         if reader != nil || registry != nil || groups != nil {
-            await closeContent(clearDeliveredAlerts: now != followedAccount)
+            await closeContent(
+                clearDeliveredAlerts: now != followedAccount,
+                keepPendingForOwner: now == followedAccount ? now : nil
+            )
             account?.sync?.resume()
         } else {
             #if os(iOS)
@@ -2503,6 +2552,7 @@ struct RootView: View {
             clearGroupSearch(for: previous)
             // Recent goes with the account, like group search.
             SearchRecents.shared.erase(owner: previous)
+            SavedSnapshotStore.erase(account: previous)
             DatabaseAutomations.shared.erase(owner: previous)
             GroupsModel.discardNames(for: id)
         }
@@ -2929,18 +2979,22 @@ struct RootView: View {
     }
 
     /// An alert or link named a room that isn't a chat, so the app goes to where it is.
-    private func openRoom(_ room: String, _ place: RoomPlace) {
+    private func openRoom(_ room: String, _ place: RoomPlace, eventID: String? = nil) {
         guard let session = contentSession else { return }
         if groups == nil { groups = makeGroups() }
         guard let groups else { return }
         open = nil
         let request = UUID(), group = homeGroup
         roomRequest = request
+        let pendingOpenID = activeOpenRequestID
         #if os(iOS)
-        let isCurrent = { session == contentSession && open == nil && roomRequest == request && homeGroup == group && NotificationHub.shared.requestedTarget == nil }
+        let isCurrent = { session == contentSession && open == nil && roomRequest == request && homeGroup == group }
         #else
         let isCurrent = { session == contentSession && open == nil && roomRequest == request && homeGroup == group }
         #endif
+        if let eventID, !eventID.isEmpty {
+            messages.searchTarget = (room: room, event: eventID, thread: nil)
+        }
         switch place {
         case .module(let module):
             prepareContent()
@@ -2958,18 +3012,32 @@ struct RootView: View {
                         try? await Task.sleep(for: .milliseconds(50))
                         continue
                     }
-                    if showRoom(room, in: groups) { return }
+                    if showRoom(room, in: groups) {
+                        #if os(iOS)
+                        if let pendingOpenID {
+                            NotificationHub.shared.acknowledgeOpen(pendingOpenID)
+                            if activeOpenRequestID == pendingOpenID { activeOpenRequestID = nil }
+                        }
+                        #endif
+                        return
+                    }
                     // A channel or doc of a group that hasn't been answered yet isn't listed until it is. Only once
                     // everything has been looked at again, so it's never someone else's invitation from before.
                     if place == .groupInvite, lookedUp == request, groups.phase == .ready, !groups.invites.isEmpty {
                         homeGroup = nil
                         groups.answeringInvites = true
+                        #if os(iOS)
+                        if let pendingOpenID {
+                            NotificationHub.shared.acknowledgeOpen(pendingOpenID)
+                            if activeOpenRequestID == pendingOpenID { activeOpenRequestID = nil }
+                        }
+                        #endif
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
                 guard isCurrent() else { return }
-                homeChatNotice = "That isn't on this iPhone yet. Pull down to check again."
+                homeChatNotice = "Still arriving. Pull down to check again."
             }
         case .chat, .request, .missing:
             break
@@ -3541,9 +3609,9 @@ struct RootView: View {
         }
     }
 
-    /// Every module the home search looks in. Each reads only what's already open on this device.
+    /// Every module the home search looks in. Always covers all searchers (FIND-01).
     private func homeSearchers(_ registry: ModuleRegistry) -> [any ModuleSearcher] {
-        allSearchers(registry).onHome(removed: homeChoices.removed)
+        allSearchers(registry)
     }
 
     /// Every module's searcher, including ones hidden from Home, for Add link.

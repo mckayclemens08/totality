@@ -111,10 +111,11 @@ enum NotificationsSetup {
         }
     }
 
-    /// Everything leaves with the account.
-    static func disconnect(clearDeliveredAlerts: Bool = true) {
+    /// Everything leaves with the account. On a same-account key transition, pass `keepPendingForOwner`
+    /// so queued alert taps survive while the account re-opens.
+    static func disconnect(clearDeliveredAlerts: Bool = true, keepPendingForOwner: String? = nil) {
         let hub = NotificationHub.shared
-        hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
+        hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts, keepPendingForOwner: keepPendingForOwner)
         if clearDeliveredAlerts { HealthReminders.cancelPending() }
         SystemTaskReminders.shared.onAction = nil
         Outbox.shared.reset()
@@ -187,7 +188,10 @@ final class MailNotifications: NotificationSource {
             AppNotification(
                 id: "mail." + note.id.uuidString.lowercased(), kind: Self.newMail, title: note.title, subtitle: note.subtitle,
                 body: note.body, isPrivate: true, thread: note.account.uuidString.lowercased(),
-                target: NotificationTarget(module: .mail, kind: "conversation", item: note.conversationID.uuidString),
+                target: NotificationTarget(
+                    module: .mail, kind: "conversation", item: note.conversationID.uuidString,
+                    event: note.id.uuidString, mailbox: note.account.uuidString
+                ),
                 actions: [.markRead], date: Date()
             )
         }
@@ -199,7 +203,7 @@ final class MailNotifications: NotificationSource {
 
     func prepareToOpen(_ target: NotificationTarget) {
         if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
-            mail.current.requestFromSearch(uuid)
+            mail.current.request(MailMessageReference(id: uuid))
             return
         }
         guard target.kind == "conversation", let id = UUID(uuidString: target.item) else { return }

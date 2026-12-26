@@ -180,10 +180,12 @@ public final class SocialNotifications: NotificationSource {
         switch target.kind {
         case "post":
             guard let id = UUID(uuidString: target.item) else { return }
+            model.requestedComment = target.comment.flatMap(UUID.init(uuidString:))
             model.requestedPost = id
         case "profile":
             model.requestedProfile = target.item
         case "request":
+            model.requestedFollowRequest = target.item
             model.homeRequest = .followRequests
         default:
             break

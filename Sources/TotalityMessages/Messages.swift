@@ -35,12 +35,17 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let isEmptied: Bool
     /// A chat of two that someone else was added to. It never stands for the person it was with.
     public let isCrowded: Bool
+    /// Exact event/thread IDs for the latest message and unread mention, so alerts open the exact source.
+    public let lastEventID: String?
+    public let lastThreadID: String?
+    public let mentionEventID: String?
 
     public init(
         id: String, title: String, isRequest: Bool = false, from: String? = nil,
         lastMessage: String? = nil, lastActivity: Date? = nil, unread: Int = 0, isGroup: Bool = false,
         photo: String? = nil, otherPerson: String? = nil, lastSender: String? = nil, isChannel: Bool = false,
-        lastOnce: LastOncePreview? = nil, mentions: Int = 0, isEmptied: Bool = false, isCrowded: Bool = false
+        lastOnce: LastOncePreview? = nil, mentions: Int = 0, isEmptied: Bool = false, isCrowded: Bool = false,
+        lastEventID: String? = nil, lastThreadID: String? = nil, mentionEventID: String? = nil
     ) {
         self.isEmptied = isEmptied
         self.isCrowded = isCrowded
@@ -58,6 +63,9 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         self.lastActivity = lastActivity
         self.unread = unread
         self.lastOnce = lastOnce
+        self.lastEventID = lastEventID
+        self.lastThreadID = lastThreadID
+        self.mentionEventID = mentionEventID
     }
 
     public var canLinkCalendarCall: Bool {
@@ -70,7 +78,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
             id: id, title: title, isRequest: isRequest, from: from, lastMessage: lastMessage,
             lastActivity: lastActivity, unread: unread, isGroup: isGroup, photo: photo,
             otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel, lastOnce: lastOnce,
-            mentions: mentions, isEmptied: isEmptied, isCrowded: isCrowded
+            mentions: mentions, isEmptied: isEmptied, isCrowded: isCrowded,
+            lastEventID: lastEventID, lastThreadID: lastThreadID, mentionEventID: mentionEventID
         )
     }
 

@@ -407,6 +407,7 @@ struct TileLabel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipShape(tileShape)
         .contentShape(tileShape)
+        .reportTileFrame(id: module.id.rawValue)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(([module.name] + (content == nil && lines.isEmpty ? ["No data yet"] : lines))
             .joined(separator: ", "))
