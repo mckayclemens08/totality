@@ -203,8 +203,16 @@ struct TwoFactorModelTests {
         #expect(await parts.backups.stored == stored)
     }
 
-    @Test func withoutARecoveryKeyItAsksForOneAndMakesNothing() async throws {
+    @Test func withoutARecoveryKeyItMakesOneAndGoesOn() async throws {
         let parts = try await made(hasBackup: false)
+        await parts.model.turnOn()
+        guard case .scan = parts.model.step else { Issue.record("Not on the authenticator's key"); return }
+        #expect(await parts.backups.stored != nil)
+    }
+
+    @Test func whenNoRecoveryKeyCanBeMadeItAsksForOneAndTurnsNothingOn() async throws {
+        let parts = try await made(hasBackup: false)
+        await parts.backups.fail(save: .offline)
         await parts.model.turnOn()
         #expect(parts.model.step == .makeRecoveryKey)
         #expect(await parts.server.made == 0)

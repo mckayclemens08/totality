@@ -383,7 +383,7 @@ actor FakeContentKeys: ContentKeyAccess {
         let content = FakeContentKeys(key: try ContentRootKey.generate())
         let new = device(service, content, keychain)
         await new.load()
-        #expect(new.phase == .notSetUp && new.notice != nil)
+        #expect(new.phase == .notSetUp && new.isBackupMissing)
         await new.makeKey()
         #expect(await service.stored == nil)
         #expect(await service.saves == 1)

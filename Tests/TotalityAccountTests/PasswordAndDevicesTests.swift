@@ -58,6 +58,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         model.revokeOtherMatrixSessions = { _ in true }
 
         // Rejects empty current, short new, and mismatched confirmation before calling backend.
@@ -76,6 +77,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         model.revokeOtherMatrixSessions = { _ in true }
         #expect(await model.signOutOtherDevices())
         #expect(await service.calls == ["signOutOthers"])
@@ -101,6 +103,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         var attempts = 0
         model.revokeOtherMatrixSessions = { _ in attempts += 1; return true }
         await service.pair(failDevice: true)
@@ -116,6 +119,7 @@ struct PasswordAndDevicesTests {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)
         model.browsers = BrowsersModel(service: service)
+        await model.load()
         await service.pair()
         model.revokeOtherMatrixSessions = { _ in false }
         #expect(await model.changePassword(current: "oldpassword12", new: "longenough12", confirmation: "longenough12") == false)
