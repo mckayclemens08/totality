@@ -2044,11 +2044,15 @@ public final class GroupsModel {
     // MARK: Invites to you
 
     public func accept(_ invite: SharedRoomInvite) async {
-        guard !isWorking, invites.contains(invite) else { return }
+        guard !isWorking, joining == nil, invites.contains(invite) else { return }
         failedDecline = nil
         isWorking = true
         joining = invite
-        defer { joining = nil; isWorking = false }
+        var isDone = false
+        defer {
+            joining = nil
+            if !isDone { isWorking = false }
+        }
         if pendingChannels.contains(invite) {
             await load()
             return
@@ -2083,7 +2087,9 @@ public final class GroupsModel {
         partialJoins[invite.room] = (invite, role, link)
         await load()
         // What's in the group gets here a moment after joining it, so that isn't called a failure yet. An admin's phone
-        // adds the channels after a link, which can take any time.
+        // adds the channels after a link, which can take any time. Nothing else has to wait for it.
+        isWorking = false
+        isDone = true
         for wait in 0..<3 where partialJoins[invite.room] != nil && !waitsForAdmin(invite) && !closed {
             try? await Task.sleep(for: joinPause * (1 << wait))
             await load()

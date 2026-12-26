@@ -135,6 +135,9 @@ struct GroupFolderUpload: Identifiable, Sendable {
     var waiting: Set<UUID> = []
     /// The doc they go in, once it's there.
     var room: String?
+    /// That doc before it's known to be there, under one ID however many tries it takes, Try again included: the group
+    /// may have it when the answer was lost.
+    var begun: (docID: UUID, payloads: [String])?
     /// Why it's waiting for Try again.
     var problem: String?
 
@@ -479,13 +482,15 @@ extension GroupsModel {
             guard let host = docHosts[.reader] else { return nothing("Reader isn’t ready right now.") }
             let name = upload.name
             var room = upload.room
-            /// The new doc, under one ID however many tries it takes: the group may have it when the answer was lost.
-            var initial: (docID: UUID, payloads: [String])?
+            var initial = upload.begun
             /// Goes on in a new doc, once it's sure the one it was going in is gone.
             @MainActor func startOver() {
                 room = nil
                 initial = nil
-                if folderUploads[group.room]?.id == id { folderUploads[group.room]?.room = nil }
+                if folderUploads[group.room]?.id == id {
+                    folderUploads[group.room]?.room = nil
+                    folderUploads[group.room]?.begun = nil
+                }
             }
             /// Which of these the doc has. A doc that takes several posts can be made with only the first of them there.
             @MainActor func missing(from known: String) async throws -> Set<UUID> {
@@ -546,6 +551,7 @@ extension GroupsModel {
                         let isAnotherTry = initial != nil
                         let new = try initial ?? host.initialPayloads(folder: name, files: attachments, places: places)
                         initial = new
+                        if folderUploads[group.room]?.id == id { folderUploads[group.room]?.begun = new }
                         let made = await step { await makeFileDoc(new.docID, payloads: new.payloads, left: left, isAnotherTry: isAnotherTry, in: group) }
                         // One that's there but not finished has its row, with Try again.
                         room = made ?? self.group(group.room)?.docs.first { $0.docID == new.docID }?.room

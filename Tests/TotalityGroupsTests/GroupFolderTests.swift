@@ -387,6 +387,24 @@ struct GroupFolderTests {
         #expect(owner.group(room)?.docs.count == 1)
     }
 
+    /// The connection goes just as the group takes the folder, and stays away until every try is used up.
+    @Test func tryAgainAfterALostAnswerDoesntMakeASecondFolder() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        rooms.loseReceipt = [.doc]
+        rooms.beforeDocClaimPost = { [weak rooms] _, _ in rooms?.offline = true }
+        try await add(try await GroupFolder.reading(trip, from: shelf()), owner, room)
+        #expect(owner.folderUploads[room]?.problem != nil)
+        rooms.beforeDocClaimPost = nil
+        rooms.offline = false
+        owner.retryFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room] == nil)
+        await owner.load()
+        #expect(owner.group(room)?.docs.count == 1)
+        #expect(try await rows(owner, room).count == 5)
+    }
+
     @Test func aFolderWhoseDocWasClosedStartsOver() async throws {
         let rooms = FakeRooms(me: "mckay")
         let (owner, room) = try await start(rooms)
