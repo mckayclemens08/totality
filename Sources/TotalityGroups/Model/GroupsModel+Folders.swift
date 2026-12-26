@@ -286,10 +286,11 @@ extension GroupsModel {
 
     /// Whether this is about reaching the server and not about what was sent.
     static func isConnection(_ error: any Error) -> Bool {
-        // Anything else, such as a certificate that isn't right, doesn't get better by waiting.
+        // Anything else, such as a certificate that isn't right, doesn't get better by waiting. A secure connection that
+        // couldn't be made does: it's what a connection dropped partway looks like.
         if let error = error as? URLError {
             return [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
-                    .dataNotAllowed, .internationalRoamingOff, .callIsActive].contains(error.code)
+                    .dataNotAllowed, .internationalRoamingOff, .callIsActive, .secureConnectionFailed].contains(error.code)
         }
         if case .unavailable = error as? SharedRoomError { return true }
         return false
@@ -478,9 +479,12 @@ extension GroupsModel {
             guard let host = docHosts[.reader] else { return nothing("Reader isn’t ready right now.") }
             let name = upload.name
             var room = upload.room
+            /// The new doc, under one ID however many tries it takes: the group may have it when the answer was lost.
+            var initial: (docID: UUID, payloads: [String])?
             /// Goes on in a new doc, once it's sure the one it was going in is gone.
             @MainActor func startOver() {
                 room = nil
+                initial = nil
                 if folderUploads[group.room]?.id == id { folderUploads[group.room]?.room = nil }
             }
             /// Which of these the doc has. A doc that takes several posts can be made with only the first of them there.
@@ -539,10 +543,12 @@ extension GroupsModel {
                         return nothing(isAdding(id, to: group) ? Self.poolEmptyMessage : nil)
                     }
                     do {
-                        let initial = try host.initialPayloads(folder: name, files: attachments, places: places)
-                        let made = await step { await makeFileDoc(initial.docID, payloads: initial.payloads, left: left, in: group) }
+                        let isAnotherTry = initial != nil
+                        let new = try initial ?? host.initialPayloads(folder: name, files: attachments, places: places)
+                        initial = new
+                        let made = await step { await makeFileDoc(new.docID, payloads: new.payloads, left: left, isAnotherTry: isAnotherTry, in: group) }
                         // One that's there but not finished has its row, with Try again.
-                        room = made ?? self.group(group.room)?.docs.first { $0.docID == initial.docID }?.room
+                        room = made ?? self.group(group.room)?.docs.first { $0.docID == new.docID }?.room
                         if folderUploads[group.room]?.id == id { folderUploads[group.room]?.room = room }
                         if let made, try await !missing(from: made).isEmpty {
                             // The rest go the way more files would.

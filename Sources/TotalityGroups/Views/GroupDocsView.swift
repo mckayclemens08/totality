@@ -47,6 +47,8 @@ struct GroupDocsView: View {
 
     private struct Removal {
         let rows: [GroupDocRowItem]
+        /// The folder, or how many.
+        let name: String
         let title: String
         let detail: String
         let button: String
@@ -125,7 +127,7 @@ struct GroupDocsView: View {
         .offersBar(barID) { bar }
         .confirmsPermanentDelete($toRemove, title: \.title, detail: { $0.detail }, button: toRemove?.button ?? "Remove") { removal in
             chosen = nil
-            openError = model.removeDocs(removal.rows, titled: removal.title, canUndo: false, in: group)
+            openError = model.removeDocs(removal.rows, titled: removal.name, canUndo: false, in: group)
         }
         .sheet(item: $folderAccess) { doc in
             NavigationStack {
@@ -400,13 +402,13 @@ struct GroupDocsView: View {
         let count = Self.count(rows)
         if let folder {
             toRemove = Removal(
-                rows: rows, title: "Remove \(folder)?",
+                rows: rows, name: folder, title: "Remove \(folder)?",
                 detail: "\(rows.count == 1 ? "The 1 file in it is" : "All \(count) in it are") removed for everyone in \(group.name). \(Self.keptCopies)",
                 button: "Remove \(count)"
             )
         } else {
             toRemove = Removal(
-                rows: rows, title: "Remove \(count)?",
+                rows: rows, name: count, title: "Remove \(count)?",
                 detail: "\(rows.count == 1 ? "It’s" : "They’re") removed for everyone in \(group.name). \(Self.keptCopies)", button: "Remove"
             )
         }
@@ -438,35 +440,11 @@ struct GroupDocsView: View {
 
     /// A row while choosing. A folder stands for everything in it.
     private func choice(_ title: String, systemImage: String, note: String?, of rows: [GroupDocRowItem]) -> some View {
-        let theme = Theme.current
         let ids = Set(rows.map(\.id)), isOn = !ids.isEmpty && ids.isSubset(of: chosen ?? []), isAllowed = rows.allSatisfy(GroupsModel.canRemove)
         return Button {
             if isOn { chosen?.subtract(ids) } else { chosen?.formUnion(ids) }
         } label: {
-            HStack(spacing: Space.s3) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                    .font(Typeface.title)
-                    .foregroundStyle(isOn ? theme.accent.color : theme.textSecondary.color)
-                    .fixedIcon()
-                    .accessibilityHidden(true)
-                Image(systemName: systemImage)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .fixedIcon()
-                    .frame(width: Space.s6)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-                if let note {
-                    Text(note)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .itemCard()
+            GroupPageRow(title, systemImage: systemImage, note: note, isChosen: isOn)
         }
         .buttonStyle(SoftPress())
         .disabled(!isAllowed)
@@ -494,6 +472,7 @@ struct GroupDocsView: View {
                     ask(rows)
                 }
             }
+            .background(.regularMaterial, in: Capsule())
         } else if let removal = undoable {
             UndoBar("\(removal.title) removed", until: removal.until) { model.undoRemoval(removal.id, in: group) }
         }

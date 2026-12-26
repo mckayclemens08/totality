@@ -279,6 +279,7 @@ public final class GroupsModel {
     @ObservationIgnored var docLoads: [String: (started: Int, shown: Int)] = [:]
     /// How long to wait before looking again for a room to put the next file in.
     @ObservationIgnored var folderPause = Duration.seconds(2)
+    @ObservationIgnored var joinPause = Duration.seconds(1)
     /// How long who can open a doc still counts once Totality has been left.
     @ObservationIgnored var accessLasts = Duration.seconds(30)
     /// What's being taken out of each group's Docs, oldest first.
@@ -2081,6 +2082,12 @@ public final class GroupsModel {
         }
         partialJoins[invite.room] = (invite, role, link)
         await load()
+        // What's in the group gets here a moment after joining it, so that isn't called a failure yet. An admin's phone
+        // adds the channels after a link, which can take any time.
+        for wait in 0..<3 where partialJoins[invite.room] != nil && !waitsForAdmin(invite) && !closed {
+            try? await Task.sleep(for: joinPause * (1 << wait))
+            await load()
+        }
     }
 
     public func decline(_ invite: SharedRoomInvite) async {

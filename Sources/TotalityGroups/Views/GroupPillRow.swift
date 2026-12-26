@@ -140,7 +140,7 @@ public struct GroupPillRow: View {
             Text(explaining ?? "")
         }
         .sheet(isPresented: Binding(get: { model.answeringInvites }, set: { model.answeringInvites = $0 })) {
-            GroupInvitesView(model: model) { model.answeringInvites = false }
+            GroupInvitesView(model: model, onJoined: choose) { model.answeringInvites = false }
                 .halfSheet()
                 // Answering the last one closes the sheet.
                 .onChange(of: model.invites.isEmpty && model.joining == nil) { _, answered in
@@ -171,6 +171,8 @@ public struct GroupPillRow: View {
 /// Groups you've been invited to. Their names are encrypted, so until you join, only who asked shows.
 struct GroupInvitesView: View {
     let model: GroupsModel
+    /// Opens the group they just joined.
+    let onJoined: (String) -> Void
     let onDone: () -> Void
 
     var body: some View {
@@ -228,6 +230,7 @@ struct GroupInvitesView: View {
                                                 await model.load()
                                             } else {
                                                 await model.accept(invite)
+                                                if model.group(invite.room) != nil, !model.pendingChannels.contains(invite) { onJoined(invite.room) }
                                             }
                                         }
                                     }

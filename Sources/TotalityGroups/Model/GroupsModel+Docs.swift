@@ -1918,7 +1918,7 @@ extension GroupsModel {
     }
 
     /// Gives what's on the server by now a doc. Being left before it has one costs another look at the group and no upload.
-    func makeFileDoc(_ docID: UUID, payloads: [String], left: Int, in shown: Group) async -> String? {
+    func makeFileDoc(_ docID: UUID, payloads: [String], left: Int, isAnotherTry: Bool = false, in shown: Group) async -> String? {
         let said = notice
         var room: String?
         for attempt in 0..<2 {
@@ -1928,7 +1928,7 @@ extension GroupsModel {
                 restricted: false,
                 grants: nil,
                 initialPayloads: { _ in payloads },
-                isAnotherTry: attempt > 0,
+                isAnotherTry: isAnotherTry || attempt > 0,
                 in: group(shown.room) ?? shown
             )
             if room == nil { room = await finishPartway(docID, in: shown) }

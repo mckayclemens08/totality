@@ -147,6 +147,35 @@ import TotalityCore
         #expect(model.inviteRoles[invite] == nil)
     }
 
+    /// Joining answers before the group's own posts get here, which once said it couldn't be finished.
+    @Test func whatArrivesJustAfterJoiningIsWaitedFor() async throws {
+        let rooms = FakeRooms()
+        rooms.tellsInviteRole = true
+        rooms.me = "mckay"
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        model.joinPause = .milliseconds(20)
+        await model.load()
+        let invite = try #require(model.invites.first)
+        let complete = try #require(rooms.rooms[room]?.timeline)
+        rooms.rooms[room]?.timeline = [.unreadable(id: "listing", sender: "mckay", date: .now)]
+        rooms.onAccept = { [weak rooms] id in
+            guard id == room else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                let since = rooms?.rooms[room]?.timeline.dropFirst() ?? []
+                rooms?.rooms[room]?.timeline = complete + since
+            }
+        }
+        await model.accept(invite)
+        #expect(model.pendingChannels.isEmpty)
+        #expect(model.invites.isEmpty)
+        #expect(model.group(room)?.name == "Studio")
+    }
+
     @Test func joinedGuestChannelsKeepSeparateInvitersAndRolesWhileBindingsAreUnreadable() async throws {
         let rooms = FakeRooms()
         rooms.tellsInviteRole = true
