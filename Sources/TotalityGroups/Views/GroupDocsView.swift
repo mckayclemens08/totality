@@ -355,7 +355,7 @@ struct GroupDocsView: View {
                     Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
                 }
                 if GroupsModel.canRemove(row) {
-                    Button("Select", systemImage: "checkmark.circle") { chosen = [row.id] }
+                    if isListed { Button("Select", systemImage: "checkmark.circle") { chosen = [row.id] } }
                     Button("Remove from group", systemImage: "minus.circle", role: .destructive) { remove([row]) }
                 }
             }
@@ -377,7 +377,7 @@ struct GroupDocsView: View {
             }
         }
         if !inside.isEmpty, inside.allSatisfy(GroupsModel.canRemove) {
-            Button("Select", systemImage: "checkmark.circle") { chosen = Set(inside.map(\.id)) }
+            if isListed { Button("Select", systemImage: "checkmark.circle") { chosen = Set(inside.map(\.id)) } }
             Button("Remove from group", systemImage: "minus.circle", role: .destructive) { ask(inside, folder: folder.name) }
         }
     }
@@ -413,7 +413,11 @@ struct GroupDocsView: View {
     }
 
     private func choosingHeader(_ shown: (folders: [GroupDocFolder], docs: [GroupDocRowItem])) -> some View {
-        let rows = listedRows.filter { $0.preview.folder.starts(with: path) && GroupsModel.canRemove($0) }
+        // What could be ticked here one by one, so a folder with something that has to stay isn't half chosen.
+        let rows = shown.docs.filter(GroupsModel.canRemove) + shown.folders.flatMap { folder in
+            let inside = listedRows.filter { $0.preview.folder.starts(with: folder.path) }
+            return inside.allSatisfy(GroupsModel.canRemove) ? inside : []
+        }
         return HStack(spacing: Space.s3) {
             HeaderPill("Cancel") { chosen = nil }
             Text("\(chosen?.count ?? 0) selected")
@@ -424,6 +428,9 @@ struct GroupDocsView: View {
             HeaderPill("All") { chosen = Set(rows.map(\.id)) }
         }
     }
+
+    /// All of them are here to choose from.
+    private var isListed: Bool { if case .ready = listState { true } else { false } }
 
     private var listedRows: [GroupDocRowItem] {
         if case .ready(let rows) = listState { model.shownRows(rows, in: group) } else { [] }

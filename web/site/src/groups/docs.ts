@@ -511,7 +511,7 @@ export function readerDoc(events: HistoryEvent[]): ReaderDoc {
         ? { ...sent, text: mergeWords(was, cur.text, sent.text), rev: Math.max(sent.rev, cur.rev) } : sent;
       if (cur) {
         const wins = strict ? b.rev > cur.rev : b.rev >= cur.rev;
-        if (!wins || (cur.order === b.order && cur.text === b.text && cur.rev === b.rev && cur.deleted === b.deleted)) continue;
+        if ((!wins && !(b.deleted && b.text === REMOVED_FILE)) || (cur.order === b.order && cur.text === b.text && cur.rev === b.rev && cur.deleted === b.deleted)) continue;
       }
       blocks.set(b.id, b);
     }

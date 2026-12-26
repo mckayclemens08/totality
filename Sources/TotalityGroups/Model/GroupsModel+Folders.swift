@@ -289,7 +289,7 @@ extension GroupsModel {
         // Anything else, such as a certificate that isn't right, doesn't get better by waiting.
         if let error = error as? URLError {
             return [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
-                    .dataNotAllowed, .internationalRoamingOff, .callIsActive, .resourceUnavailable, .badServerResponse].contains(error.code)
+                    .dataNotAllowed, .internationalRoamingOff, .callIsActive].contains(error.code)
         }
         if case .unavailable = error as? SharedRoomError { return true }
         return false
@@ -494,6 +494,8 @@ extension GroupsModel {
                 return Set(rows.filter { $0.doc.room == room }.compactMap(\.file)).isSuperset(of: attachments.map(\.id))
             }
             while !closed {
+                // Stopped between two tries. What's under way is finished, and nothing new begins.
+                guard isAdding(id, to: group) else { return nothing(nil) }
                 let left = timesLeft, said = notice
                 var why: String?, isOffline = false
                 if let known = room, let live = self.group(group.room), let doc = live.docs.first(where: { $0.room == known && !$0.pool }), let docID = doc.docID {
@@ -518,13 +520,19 @@ extension GroupsModel {
                         // An answer that was lost may have been a yes.
                         if case .deliveryUnknown = error as? SharedRoomError { isOffline = true }
                     }
-                } else if room != nil {
-                    // Taken out of the group, unless its list just couldn't be read in full.
-                    guard let live = self.group(group.room), !live.listingIncomplete, isAdding(id, to: group) else {
-                        return nothing("This folder couldn’t be found in the group. Try again.")
+                } else if let known = room {
+                    // Taken out of the group, or what this phone last read of the group is old.
+                    do {
+                        if try await isGone(known, from: group) {
+                            startOver()
+                            continue
+                        }
+                        why = "This folder couldn’t be found in the group. Try again."
+                        _ = await refresh(checking: nil)
+                    } catch {
+                        why = Self.describe(error)
+                        isOffline = Self.isConnection(error)
                     }
-                    startOver()
-                    continue
                 } else {
                     guard await hasRoomForFile(id, in: group) else {
                         if left != timesLeft, isAdding(id, to: group) { continue }
@@ -569,6 +577,12 @@ extension GroupsModel {
             }
             return .stopped
         }.value
+    }
+
+    /// Whether the group says a doc isn't in it any more, asked afresh.
+    private func isGone(_ doc: String, from group: Group) async throws -> Bool {
+        guard let live = readGroup(try await rooms.publicationHistory(of: group.room), room: group.room), !live.listingIncomplete else { return false }
+        return !live.docs.contains { $0.room == doc && !$0.pool }
     }
 
     /// A phone that locks itself stops the folder, so it stays on until that's done.

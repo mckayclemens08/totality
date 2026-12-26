@@ -47,7 +47,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             GroupDocAttachmentCrypto.parseBlock(block.text).flatMap { $0.inFolderDoc == true ? GroupDocFile(id: block.id, attachment: $0, place: block.order) : nil }
         }
         guard files.isEmpty else { return files }
-        return state.visibleBlocks.isEmpty && state.blocks.values.contains { $0.deleted && $0.text == GroupDocAttachmentCrypto.removedFile } ? [] : nil
+        return state.blocks.values.contains(where: \.isRemovedFile) ? [] : nil
     }
 
     public func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool {
@@ -143,7 +143,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             return []
         }
         let first = SharedDocPost(kind: .snapshot, docID: docID, title: state.title, titleRev: state.titleRev)
-        guard let posts = try SharedDocPost.chunked(state.visibleBlocks, first: first, rest: .snapshot) else {
+        guard let posts = try SharedDocPost.chunked(state.blocksToCopy, first: first, rest: .snapshot) else {
             throw SharedRoomError.failed("This doc is too big to snapshot.")
         }
         return posts

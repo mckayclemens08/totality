@@ -1448,7 +1448,8 @@ extension GroupsModel {
                         docID: preview.docID, title: preview.title, excerpt: preview.excerpt, isComplete: preview.isComplete,
                         isClosed: preview.isClosed, hasUnreadable: preview.hasUnreadable, folder: rows.first.map { Array($0.preview.folder.prefix(1)) } ?? []
                     ),
-                    accessLevel: level, folderName: preview.title
+                    // With its files gone it's a doc like any other, which can be removed itself.
+                    accessLevel: level, folderName: rows.isEmpty ? nil : preview.title
                 )]
             }
             let canRetryIncomplete = !preview.isComplete

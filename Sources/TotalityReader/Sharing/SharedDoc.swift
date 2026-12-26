@@ -274,10 +274,10 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
                 block.rev = max(block.rev, current.rev)
             }
             if let current = blocks[block.id] {
-                // A file someone was renaming as it was taken out stays out.
-                if current.deleted, current.text == GroupDocAttachmentCrypto.removedFile { continue }
+                // A file someone was renaming as it was taken out stays out, however often they did.
+                if current.isRemovedFile { continue }
                 let wins = strict ? block.rev > current.rev : block.rev >= current.rev
-                guard wins, block != current || !block.text.utf8.elementsEqual(current.text.utf8) else { continue }
+                guard wins || block.isRemovedFile, block != current || !block.text.utf8.elementsEqual(current.text.utf8) else { continue }
             }
             blocks[block.id] = block
             if !strict { editors[block.id] = (sender, date) }
@@ -293,6 +293,11 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         only.title = only.blocks[id].flatMap { GroupDocAttachmentCrypto.parseBlock($0.text)?.filename } ?? ""
         only.titleRev = only.blocks[id]?.rev ?? 0
         return only
+    }
+
+    /// The blocks that show, and which files were taken out, so a copy of the doc says that too.
+    var blocksToCopy: [SharedBlock] {
+        visibleBlocks + blocks.values.filter(\.isRemovedFile).sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
     /// The blocks that show, in order.
@@ -316,6 +321,11 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     public func lastEditor(of block: UUID) -> (username: String, date: Date)? {
         editors[block].map { ($0.0, $0.1) }
     }
+}
+
+extension SharedBlock {
+    /// What's left in a folder's doc of a file that was taken out.
+    var isRemovedFile: Bool { deleted && text == GroupDocAttachmentCrypto.removedFile }
 }
 
 /// How a doc's Markdown is split into blocks and put back. A block is the text between blank lines, and a

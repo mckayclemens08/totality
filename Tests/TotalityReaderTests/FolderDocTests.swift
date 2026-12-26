@@ -86,6 +86,13 @@ struct FolderDocTests {
         let renamed = SharedBlock(id: files[0].id, order: 1, text: try GroupDocAttachmentCrypto.blockText(for: files[0].renamed("Gear")), rev: 2)
         let late = try SharedDocPost(kind: .blocks, docID: docID, blocks: [renamed]).encoded()
         #expect(host.files(room: room, replay: replay(first + gone + [late], docID: docID))?.map(\.id) == [files[1].id])
+        // Twice, before it was taken out.
+        let twice = SharedBlock(id: files[0].id, order: 1, text: renamed.text, rev: 5)
+        let early = try SharedDocPost(kind: .blocks, docID: docID, blocks: [twice]).encoded()
+        #expect(host.files(room: room, replay: replay(first + [early] + gone, docID: docID))?.map(\.id) == [files[1].id])
+        // Someone who only has a copy of the doc knows it's gone too.
+        let copy = try host.snapshotPayloads(room: room, replay: after)
+        #expect(host.files(room: room, replay: replay(copy + [late], docID: docID))?.map(\.id) == [files[1].id])
         // With all of them gone it's an empty folder and not a blank doc, and what's added to it later shows.
         let rest = try host.payloads(removing: files.map(\.id), room: room, replay: replay(first, docID: docID))
         #expect(host.files(room: room, replay: replay(first + rest, docID: docID)) == [])
@@ -108,7 +115,14 @@ struct FolderDocTests {
         #expect(!host.hasMoreThanFiles(room: room, replay: replay(first, docID: docID)))
         let words = try SharedDocPost(kind: .blocks, docID: docID, blocks: [SharedBlock(order: 2, text: "Print two copies")]).encoded()
         #expect(host.hasMoreThanFiles(room: room, replay: replay(first + [words], docID: docID)))
-        #expect(host.files(room: room, replay: replay(first + [words], docID: docID))?.count == 1)
+        let all = replay(first + [words], docID: docID)
+        let files = try #require(host.files(room: room, replay: all))
+        #expect(files.count == 1)
+        // They're still there, and it's still a folder, once the file is gone.
+        let gone = try host.payloads(removing: files.map(\.id), room: room, replay: all)
+        let after = replay(first + [words] + gone, docID: docID)
+        #expect(host.files(room: room, replay: after) == [])
+        #expect(host.hasMoreThanFiles(room: room, replay: after))
     }
 
     /// A doc with a file in its words is a doc.
