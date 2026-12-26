@@ -201,7 +201,7 @@ Never upgrade the Oracle account to paid: that's the owner's decision under the 
 
 ## Decisions that are locked (do not relitigate)
 
-Name: Totality. Identity: username (the handle) + password, no email or phone (owner, 2026-10-30). v1 is a native iPhone app with a connected
+Name: Totality. Company name: **Vielheit**, the company that runs Totality (owner, 2026-12-17). It is Kant's category of plurality (Einheit, Vielheit, Allheit), which Hegel also uses: the many, made into a whole by Totality. In a self-search on 2026-12-17, the USPTO and TMview had no Vielheit marks. vielheit.com and vielheit.de are taken; vielheit.app showed no DNS records. Not yet legally cleared, incorporated or filed; the trademark filing and the domain cost money, so they wait for the owner. Identity: username (the handle) + password, no email or phone (owner, 2026-10-30). v1 is a native iPhone app with a connected
 website in place of a Mac app (owner, 2026-11-15: "i think I like that idea better than a mac app"). The website gets
 an architecture proposal, agreed before any code, covering keys in the browser, Matrix E2EE on the web, sign-in, and
 $0 hosting. Social follows the website and is iPhone-only at first; Articles follow Social. Groups are Discord-shaped; DMs are Snapchat-shaped minus the clutter. Social is ONE module
