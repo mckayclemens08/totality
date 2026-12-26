@@ -27,7 +27,7 @@ extension SocialModel {
         pendingStories = pendingStories.filter { id, story in
             !fetchedIDs.contains(id) && now.timeIntervalSince(story.date) < 120 && story.isLive(at: now)
         }
-        let combined = fetched + pendingStories.values
+        let combined = (fetched + pendingStories.values).sorted { $0.date < $1.date }
         stories = combined.filter { $0.isLive(at: now) }.map { story in
             var story = story
             if opened[story.id] != nil || story.author.lowercased() == me?.lowercased() { story.viewed = true }

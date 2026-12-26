@@ -140,9 +140,11 @@ struct GroupFolderUpload: Identifiable, Sendable {
     var begun: (docID: UUID, payloads: [String])?
     /// Why it's waiting for Try again.
     var problem: String?
+    /// Explicit active flag kept true until `addFolderFiles` exits its task group and finishes cleanup.
+    var isActive = true
 
     var done: Int { total - left.count - unread.count - refused.count }
-    var isRunning: Bool { problem == nil && !left.isEmpty }
+    var isRunning: Bool { problem == nil && isActive }
     var isWaiting: Bool { !waiting.isEmpty }
     /// How far along it all is, from 0 to 1.
     var progress: Double {
@@ -234,6 +236,7 @@ extension GroupsModel {
             return
         }
         folderUploads[group.room]?.problem = nil
+        folderUploads[group.room]?.isActive = true
         startFolder(now.id, in: group)
     }
 
@@ -371,6 +374,7 @@ extension GroupsModel {
             now.refused = []
             now.problem = problem
         }
+        now.isActive = false
         folderUploads[group.room] = now.problem == nil && now.unread.isEmpty ? nil : now
     }
 
