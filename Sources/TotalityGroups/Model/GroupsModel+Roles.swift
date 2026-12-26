@@ -905,7 +905,7 @@ extension GroupsModel {
     func roleDocs(in group: Group) -> [(doc: GroupDoc, title: String)] {
         let rows: [GroupDocRowItem] = if case .ready(let rows)? = docsLoadState[group.room] { rows } else { [] }
         return docs(of: group).filter { !$0.restricted }.map { doc in
-            (doc, rows.first { $0.doc.room == doc.room }?.preview.title ?? "Untitled")
+            (doc, rows.first { $0.doc.room == doc.room }?.docTitle ?? "Untitled")
         }
     }
 

@@ -189,6 +189,8 @@ public final class GroupsModel {
     public var linkedDoc: GroupDocLink?
     /// A doc the Docs tab should open as soon as it appears, from a link that turned out readable.
     public var openingDoc: String?
+    /// The link it came from, which may name one file of a folder.
+    @ObservationIgnored var openingFile: GroupDocLink?
     var linkedReply: UUID?
 
     /// A link opens only a forum this account already belongs to.
@@ -279,6 +281,14 @@ public final class GroupsModel {
     @ObservationIgnored var folderPause = Duration.seconds(2)
     /// How long who can open a doc still counts once Totality has been left.
     @ObservationIgnored var accessLasts = Duration.seconds(30)
+    /// What's being taken out of each group's Docs, oldest first.
+    var docRemovals: [String: [GroupDocRemoval]] = [:]
+    @ObservationIgnored var docRemovalTasks: [String: Task<Void, Never>] = [:]
+    /// How many seconds there are to undo one.
+    @ObservationIgnored var docRemovalWait: TimeInterval = 5
+    /// Work on a folder that Totality being left shouldn't cut off partway: a copy being made, a piece being sent.
+    @ObservationIgnored var folderSteps = 0
+    @ObservationIgnored var folderTasks: [String: Task<Void, Never>] = [:]
     /// Whether the last file that didn't make it failed for want of a connection.
     @ObservationIgnored var uploadLostConnection = false
     /// Whether Totality is open. With it closed the message store is too, so nothing new starts.

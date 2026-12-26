@@ -839,6 +839,41 @@ struct StubGroupDocHost: GroupDocHosting, Sendable {
         return (id, [String(decoding: try encoder.encode(env), as: UTF8.self)])
     }
 
+    func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]? {
+        var blocks: [UUID: Envelope.Block] = [:]
+        for case .post(_, _, _, let body) in replay.sanitizedHistory.events {
+            for block in (try? JSONDecoder().decode(Envelope.self, from: Data(body.utf8)))?.blocks ?? [] where block.rev >= blocks[block.id]?.rev ?? 0 {
+                blocks[block.id] = block
+            }
+        }
+        let files = blocks.values.filter { !$0.deleted }.sorted { $0.order < $1.order }.compactMap { block in
+            GroupDocAttachmentCrypto.parseBlock(block.text).flatMap { $0.inFolderDoc == true ? GroupDocFile(id: block.id, attachment: $0, place: block.order) : nil }
+        }
+        return files.isEmpty && !blocks.values.contains { $0.text == GroupDocAttachmentCrypto.removedFile } ? nil : files
+    }
+
+    private func blocks(_ files: [GroupDocAttachment], _ places: [Double]) throws -> [Envelope.Block] {
+        try zip(files, places).map { Envelope.Block(id: $0.id, order: $1, text: try GroupDocAttachmentCrypto.blockText(for: $0)) }
+    }
+
+    func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String]) {
+        let id = UUID()
+        // In two posts, as a big one is.
+        let env = Envelope(kind: "doc", docID: id, title: name, blocks: try blocks(Array(files.prefix(1)), places))
+        let rest = files.count > 1 ? try payloads(adding: Array(files.dropFirst()), places: Array(places.dropFirst()), to: id) : []
+        return (id, [String(decoding: try JSONEncoder().encode(env), as: UTF8.self)] + rest)
+    }
+
+    func payloads(adding files: [GroupDocAttachment], places: [Double], to docID: UUID) throws -> [String] {
+        let env = Envelope(kind: "blocks", docID: docID, blocks: try blocks(files, places))
+        return [String(decoding: try JSONEncoder().encode(env), as: UTF8.self)]
+    }
+
+    func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String] {
+        let env = Envelope(kind: "blocks", docID: replay.docID, blocks: files.map { Envelope.Block(id: $0, order: 0, text: GroupDocAttachmentCrypto.removedFile, rev: 9, deleted: true) })
+        return [String(decoding: try JSONEncoder().encode(env), as: UTF8.self)]
+    }
+
     @MainActor
     func view(
         room: String,

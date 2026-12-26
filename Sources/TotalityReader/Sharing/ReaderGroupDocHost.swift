@@ -29,8 +29,9 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     }
 
     /// The file a doc is, when it's nothing but one the Reader can show. A caption isn't something written about it.
-    static func soleFile(_ state: SharedDocState) -> GroupDocAttachment? {
-        guard state.isComplete, let first = state.visibleBlocks.first, let file = GroupDocAttachmentCrypto.parseBlock(first.text) else { return nil }
+    static func soleFile(_ state: SharedDocState, inFolder: Bool = false) -> GroupDocAttachment? {
+        guard state.isComplete, let first = state.visibleBlocks.first, let file = GroupDocAttachmentCrypto.parseBlock(first.text),
+              inFolder || file.inFolderDoc != true else { return nil }
         let words = state.visibleBlocks.dropFirst().map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         return words.isEmpty || words == file.caption?.trimmingCharacters(in: .whitespacesAndNewlines) ? file : nil
     }
@@ -39,6 +40,62 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     public func fillsPage(room: String, replay: GroupDocReplay) -> Bool {
         guard articles?() != nil, !replay.isVoided else { return false }
         return Self.soleFile(SharedDocState.build(room: room, history: replay.sanitizedHistory)) != nil
+    }
+
+    static func folderFiles(_ state: SharedDocState) -> [GroupDocFile]? {
+        let files = state.visibleBlocks.compactMap { block in
+            GroupDocAttachmentCrypto.parseBlock(block.text).flatMap { $0.inFolderDoc == true ? GroupDocFile(id: block.id, attachment: $0, place: block.order) : nil }
+        }
+        guard files.isEmpty else { return files }
+        return state.visibleBlocks.isEmpty && state.blocks.values.contains { $0.deleted && $0.text == GroupDocAttachmentCrypto.removedFile } ? [] : nil
+    }
+
+    public func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool {
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        return state.visibleBlocks.contains { GroupDocAttachmentCrypto.parseBlock($0.text)?.inFolderDoc != true }
+    }
+
+    public func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]? {
+        guard !replay.isVoided else { return nil }
+        return Self.folderFiles(SharedDocState.build(room: room, history: replay.sanitizedHistory))
+    }
+
+    private static func blocks(_ files: [GroupDocAttachment], places: [Double]) throws -> [SharedBlock] {
+        // Under the file's own ID, so sending it again after a lost answer never makes a second.
+        try zip(files, places).map { file, place in
+            var file = file
+            file.inFolderDoc = true
+            return SharedBlock(id: file.id, order: place, text: try GroupDocAttachmentCrypto.blockText(for: file))
+        }
+    }
+
+    public func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String]) {
+        let docID = UUID()
+        let cleanTitle = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
+        let first = SharedDocPost(kind: .doc, docID: docID, title: cleanTitle, titleRev: 1)
+        guard let posts = try SharedDocPost.chunked(try Self.blocks(files, places: places), first: first, rest: .blocks) else {
+            throw SharedRoomError.failed("A file’s name is too long to add.")
+        }
+        return (docID, posts)
+    }
+
+    public func payloads(adding files: [GroupDocAttachment], places: [Double], to docID: UUID) throws -> [String] {
+        guard !files.isEmpty else { return [] }
+        let first = SharedDocPost(kind: .blocks, docID: docID)
+        guard let posts = try SharedDocPost.chunked(try Self.blocks(files, places: places), first: first, rest: .blocks) else {
+            throw SharedRoomError.failed("A file’s name is too long to add.")
+        }
+        return posts
+    }
+
+    public func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String] {
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard let docID = state.docID ?? replay.docID else { throw SharedRoomError.notAllowed }
+        let gone = files.compactMap { state.blocks[$0] }.filter { !$0.deleted }.map {
+            SharedBlock(id: $0.id, order: $0.order, text: GroupDocAttachmentCrypto.removedFile, rev: $0.rev + 1, deleted: true)
+        }
+        guard !gone.isEmpty else { return [] }
+        return try SharedDocPost.chunked(gone, first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks) ?? []
     }
 
     /// Whether the doc was made as a synced-block source: its owner's opening post starts with the marker.
@@ -70,12 +127,12 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             docID: state.docID ?? replay.docID,
             title: state.displayTitle,
             excerpt: excerpt,
-            itemCount: nil,
+            itemCount: Self.folderFiles(state).flatMap { $0.isEmpty ? nil : $0.count },
             ref: nil,
             isComplete: state.isComplete && !replay.isVoided,
             isClosed: state.isClosed || replay.isClosed,
             hasUnreadable: replay.hasUnreadable || state.unreadable > 0,
-            folder: GroupDocAttachment.shownFolder(parts.attachments.first?.folder)
+            folder: parts.attachments.first?.inFolderDoc == true ? [] : GroupDocAttachment.shownFolder(parts.attachments.first?.folder)
         )
     }
 
@@ -231,10 +288,34 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             postComment: postComment
         ))
     }
+
+    @MainActor
+    public func view(
+        file: UUID,
+        room: String,
+        accessLevel: Int,
+        replay: GroupDocReplay,
+        postMutation: @escaping GroupDocEventPoster,
+        postComment: @escaping GroupDocCommentPoster
+    ) -> AnyView {
+        AnyView(ReaderGroupDocView(
+            room: room,
+            fileID: file,
+            blocks: nil,
+            publishing: nil,
+            articles: articles?(),
+            accessLevel: accessLevel,
+            replay: replay,
+            postMutation: postMutation,
+            postComment: postComment
+        ))
+    }
 }
 
 private struct ReaderGroupDocView: View {
     let room: String
+    /// The one file shown, when the doc is a whole folder.
+    let fileID: UUID?
     let blocks: SyncedBlockLookup?
     let publishing: PublishingContext?
     let articles: ReaderModel?
@@ -277,6 +358,7 @@ private struct ReaderGroupDocView: View {
 
     init(
         room: String,
+        fileID: UUID? = nil,
         blocks: SyncedBlockLookup?,
         publishing: PublishingContext?,
         articles: ReaderModel?,
@@ -286,6 +368,7 @@ private struct ReaderGroupDocView: View {
         postComment: @escaping GroupDocCommentPoster
     ) {
         self.room = room
+        self.fileID = fileID
         self.blocks = blocks
         self.publishing = publishing
         self.articles = articles
@@ -293,16 +376,28 @@ private struct ReaderGroupDocView: View {
         self.replay = replay
         self.postMutation = postMutation
         self.postComment = postComment
-        let built = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        let built = Self.read(replay, room: room, fileID: fileID)
         _docState = State(initialValue: built)
-        _comments = State(initialValue: replay.comments)
+        _comments = State(initialValue: Self.comments(replay, fileID: fileID))
         _isVoided = State(initialValue: replay.isVoided)
         _title = State(initialValue: built.title)
         _postedTitle = State(initialValue: built.title)
         _titleRev = State(initialValue: built.titleRev)
     }
 
-    private var canEdit: Bool {
+    private static func read(_ replay: GroupDocReplay, room: String, fileID: UUID?) -> SharedDocState {
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        return fileID.map(state.showing(file:)) ?? state
+    }
+
+    private static func comments(_ replay: GroupDocReplay, fileID: UUID?) -> [GroupDocComment] {
+        fileID.map { id in replay.comments.filter { $0.targetID == id } } ?? replay.comments
+    }
+
+    /// Whether its words can be changed here. A file has none.
+    private var canEdit: Bool { fileID == nil && canChange }
+
+    private var canChange: Bool {
         accessLevel >= 50 && !docState.isClosed && !isVoided && !accessLost
     }
 
@@ -418,7 +513,7 @@ private struct ReaderGroupDocView: View {
 
     /// The file this doc is, open on the Reader's pages.
     private var file: GroupDocAttachment? {
-        accessLost || isVoided || articles == nil ? nil : ReaderGroupDocHost.soleFile(docState)
+        accessLost || isVoided || articles == nil ? nil : ReaderGroupDocHost.soleFile(docState, inFolder: fileID != nil)
     }
 
     /// Its name as the Reader shows one: without the ending.
@@ -429,7 +524,7 @@ private struct ReaderGroupDocView: View {
 
     @ViewBuilder private var fileActions: some View {
         Button(comments.isEmpty ? "Comments" : "Comments (\(comments.count))", systemImage: "bubble.left") { showingComments = true }
-        if canEdit {
+        if canChange {
             Button("Rename…", systemImage: "pencil") { renaming = true }
         }
         if let groupMenu { groupMenu }
@@ -688,9 +783,9 @@ private struct ReaderGroupDocView: View {
     /// otherwise the next save sends only the paragraphs changed here.
     private func take(_ replay: GroupDocReplay) async {
         guard !accessLost else { return }
-        comments = replay.comments
+        comments = Self.comments(replay, fileID: fileID)
         isVoided = replay.isVoided
-        let built = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        let built = Self.read(replay, room: room, fileID: fileID)
         guard built != docState else { return }
         // A title typed here and not posted yet stays; otherwise the room's wins.
         if title == postedTitle { title = built.title }
@@ -732,22 +827,30 @@ private struct ReaderGroupDocView: View {
     }
 
     private func saveTitle() async {
-        guard canEdit, let docID = docState.docID else { return }
+        guard canChange, let docID = docState.docID else { return }
         let trimmed = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
         guard trimmed != postedTitle else { return }
         let nextRev = max(docState.titleRev, titleRev) + 1
         do {
             errorMessage = nil
-            let payload = try SharedDocPost(
-                kind: .title,
-                docID: docID,
-                title: trimmed,
-                titleRev: nextRev
-            ).encoded()
-            try await postMutation(payload)
+            var posted = trimmed
+            if let fileID {
+                // A folder's files have no titles of their own: the name is the file's.
+                guard !trimmed.isEmpty, var block = docState.blocks[fileID], let file = GroupDocAttachmentCrypto.parseBlock(block.text) else {
+                    title = postedTitle
+                    return
+                }
+                let renamed = file.renamed(trimmed)
+                posted = renamed.filename
+                block.text = try GroupDocAttachmentCrypto.blockText(for: renamed)
+                block.rev = nextRev
+                try await postMutation(try SharedDocPost(kind: .blocks, docID: docID, blocks: [block]).encoded())
+            } else {
+                try await postMutation(try SharedDocPost(kind: .title, docID: docID, title: trimmed, titleRev: nextRev).encoded())
+            }
             titleRev = nextRev
-            postedTitle = trimmed
-            title = trimmed
+            postedTitle = posted
+            title = posted
         } catch SharedRoomError.notAllowed {
             wipeLocalStateForAccessLoss()
         } catch {
@@ -819,11 +922,11 @@ private struct ReaderGroupDocView: View {
         defer { isPostingComment = false }
         do {
             errorMessage = nil
-            let body = try GroupDocCommentPost(targetID: nil, text: trimmed).encoded()
+            let body = try GroupDocCommentPost(targetID: fileID, text: trimmed).encoded()
             try await postComment(body)
             comments.append(GroupDocComment(
                 id: UUID().uuidString,
-                targetID: nil,
+                targetID: fileID,
                 author: "You",
                 date: Date(),
                 text: String(trimmed.prefix(GroupDocCommentPost.maxLength))

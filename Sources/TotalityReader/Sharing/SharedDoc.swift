@@ -274,6 +274,8 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
                 block.rev = max(block.rev, current.rev)
             }
             if let current = blocks[block.id] {
+                // A file someone was renaming as it was taken out stays out.
+                if current.deleted, current.text == GroupDocAttachmentCrypto.removedFile { continue }
                 let wins = strict ? block.rev > current.rev : block.rev >= current.rev
                 guard wins, block != current || !block.text.utf8.elementsEqual(current.text.utf8) else { continue }
             }
@@ -283,6 +285,15 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     }
 
     // MARK: Reading it
+
+    /// Just one file of a doc that is a whole folder, named as the file is.
+    func showing(file id: UUID) -> SharedDocState {
+        var only = self
+        only.blocks = blocks.filter { $0.key == id && !$0.value.deleted }
+        only.title = only.blocks[id].flatMap { GroupDocAttachmentCrypto.parseBlock($0.text)?.filename } ?? ""
+        only.titleRev = only.blocks[id]?.rev ?? 0
+        return only
+    }
 
     /// The blocks that show, in order.
     public var visibleBlocks: [SharedBlock] {

@@ -294,7 +294,10 @@ export function docRoomState(h: History, group: Group, doc: Doc, owner: string |
 // ---------- reading a doc ----------
 
 export interface Block { id: string; order: number; text: string; rev: number; deleted: boolean; was?: string }
-export interface ReaderDoc { docID: string | null; title: string; blocks: Block[]; complete: boolean; closed: boolean; unreadable: number }
+export interface ReaderDoc { docID: string | null; title: string; blocks: Block[]; complete: boolean; closed: boolean; unreadable: number; emptied: boolean }
+
+/** What a file taken out of a folder's doc leaves in its place. Nothing brings the file back. */
+const REMOVED_FILE = "totality-file-removed";
 
 const sharedRole = (level: number): "owner" | "editor" | "commenter" | "viewer" =>
   level >= 100 ? "owner" : level >= 50 ? "editor" : level >= 25 ? "commenter" : "viewer";
@@ -502,6 +505,7 @@ export function readerDoc(events: HistoryEvent[]): ReaderDoc {
   const take = (incoming: Block[], strict: boolean) => {
     for (const { was, ...sent } of incoming) {
       const cur = blocks.get(sent.id);
+      if (cur?.deleted && cur.text === REMOVED_FILE) continue;
       // Written without seeing the latest words: both changes stay.
       const b = !strict && was !== undefined && !sent.deleted && cur && !cur.deleted && cur.text !== was
         ? { ...sent, text: mergeWords(was, cur.text, sent.text), rev: Math.max(sent.rev, cur.rev) } : sent;
@@ -541,7 +545,8 @@ export function readerDoc(events: HistoryEvent[]): ReaderDoc {
     }
   }
   const visible = [...blocks.values()].filter((b) => !b.deleted).sort((a, b) => a.order - b.order || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return { docID, title, blocks: visible, complete, closed, unreadable };
+  const emptied = !visible.length && [...blocks.values()].some((b) => b.deleted && b.text === REMOVED_FILE);
+  return { docID, title, blocks: visible, complete, closed, unreadable, emptied };
 }
 export const docTitle = (d: { title: string }) => (d.title.trim() ? d.title : "Untitled");
 

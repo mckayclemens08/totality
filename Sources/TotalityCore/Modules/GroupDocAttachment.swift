@@ -28,6 +28,8 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
     /// The folders it came in, outermost first. It's inside the doc's own encrypted text and never in the group's list
     /// of docs, which people who can't open this one can read.
     public var folder: [String]?
+    /// It's one of the files of a doc that is a whole folder. Older versions show that doc as a list of files.
+    public var inFolderDoc: Bool?
 
     public init(
         id: UUID,
@@ -38,9 +40,11 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         chunked: Bool,
         caption: String? = nil,
         folder: [String]? = nil,
-        parts: [String]? = nil
+        parts: [String]? = nil,
+        inFolderDoc: Bool? = nil
     ) {
         self.parts = parts
+        self.inFolderDoc = inFolderDoc
         self.id = id
         self.filename = filename
         self.byteCount = byteCount
@@ -56,6 +60,16 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
         (folder ?? []).prefix(8).map { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)) }.filter { !$0.isEmpty }
     }
 
+    /// The same file under another name. It keeps its ending, which is how it's opened.
+    public func renamed(_ name: String) -> GroupDocAttachment {
+        let ending = (filename as NSString).pathExtension
+        let kept = ending.isEmpty || (name as NSString).pathExtension.lowercased() == ending.lowercased() ? name : "\(name).\(ending)"
+        return GroupDocAttachment(
+            id: id, filename: kept, byteCount: byteCount, location: location, keyData: keyData, chunked: chunked,
+            caption: caption, folder: folder, parts: parts, inFolderDoc: inFolderDoc
+        )
+    }
+
     public var formattedSize: String {
         ByteCountFormatter.string(fromByteCount: Int64(max(0, byteCount)), countStyle: .file)
     }
@@ -69,6 +83,9 @@ public struct GroupDocAttachment: Codable, Sendable, Equatable, Identifiable {
 /// with `ChunkedCipher` / `ContentCipher`, plus fenced block encoding inside `SharedBlock` text.
 public enum GroupDocAttachmentCrypto {
     public static let fenceLanguage = "totality-attachment"
+    /// What a file taken out of a folder's doc leaves in its place. Nothing brings the file back: adding it again gives it
+    /// a new ID.
+    public static let removedFile = "totality-file-removed"
 
     public struct SealedDraft: Sendable {
         public let id: UUID
@@ -79,7 +96,7 @@ public enum GroupDocAttachmentCrypto {
         public let caption: String?
         public let sealedFile: URL
 
-        public func attachment(locations: [String], folder: [String] = []) -> GroupDocAttachment {
+        public func attachment(locations: [String], folder: [String] = [], inFolderDoc: Bool = false) -> GroupDocAttachment {
             GroupDocAttachment(
                 id: id,
                 filename: filename,
@@ -89,7 +106,8 @@ public enum GroupDocAttachmentCrypto {
                 chunked: chunked,
                 caption: caption,
                 folder: folder.isEmpty ? nil : GroupDocAttachment.shownFolder(folder),
-                parts: locations.count > 1 ? locations : nil
+                parts: locations.count > 1 ? locations : nil,
+                inFolderDoc: inFolderDoc ? true : nil
             )
         }
 

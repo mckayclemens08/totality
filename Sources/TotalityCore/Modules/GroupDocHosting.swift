@@ -262,6 +262,21 @@ public struct GroupDocCommentPost: Codable, Equatable, Sendable {
 public typealias GroupDocCommentPoster = @MainActor @Sendable (String) async throws -> Void
 public typealias GroupDocEventPoster = @MainActor @Sendable (String) async throws -> Void
 
+/// One file of a doc that is a whole folder.
+public struct GroupDocFile: Equatable, Sendable, Identifiable {
+    /// Its place in the doc, which stays when it's renamed.
+    public let id: UUID
+    public let attachment: GroupDocAttachment
+    /// Where it goes among the others.
+    public let place: Double
+
+    public init(id: UUID, attachment: GroupDocAttachment, place: Double) {
+        self.id = id
+        self.attachment = attachment
+        self.place = place
+    }
+}
+
 /// Bridge implemented by `TotalityReader` and `TotalityTasks` and registered on `ModuleRegistry`
 /// so `TotalityGroups` can host group docs and task lists without importing either module.
 public protocol GroupDocHosting: Sendable {
@@ -286,6 +301,21 @@ public protocol GroupDocHosting: Sendable {
     /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
+    /// The files of a doc that is a whole folder, in order, or none once all of them were taken out. Nil for any other doc.
+    func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]?
+
+    /// Whether such a doc holds anything besides its files, such as words someone wrote with an older Totality.
+    func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool
+
+    /// The first posts of a doc that is a whole folder. `places` says where each file goes.
+    func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String])
+
+    /// Posts that add files to such a doc. The same file posted twice is there once.
+    func payloads(adding files: [GroupDocAttachment], places: [Double], to docID: UUID) throws -> [String]
+
+    /// Posts that take files out of such a doc.
+    func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String]
+
     /// The doc's readable content for a decrypted export, or nil if it can't be read in full.
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport?
 
@@ -304,6 +334,17 @@ public protocol GroupDocHosting: Sendable {
     /// Whether the doc's page brings its own header, as a file open on the Reader's pages does.
     @MainActor
     func fillsPage(room: String, replay: GroupDocReplay) -> Bool
+
+    /// The page for one file of a doc that is a whole folder. `accessLevel` is the doc's.
+    @MainActor
+    func view(
+        file: UUID,
+        room: String,
+        accessLevel: Int,
+        replay: GroupDocReplay,
+        postMutation: @escaping GroupDocEventPoster,
+        postComment: @escaping GroupDocCommentPoster
+    ) -> AnyView
 
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
@@ -331,6 +372,30 @@ public extension GroupDocHosting {
     }
 
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport? { nil }
+
+    func files(room: String, replay: GroupDocReplay) -> [GroupDocFile]? { nil }
+
+    func hasMoreThanFiles(room: String, replay: GroupDocReplay) -> Bool { false }
+
+    func initialPayloads(folder name: String, files: [GroupDocAttachment], places: [Double]) throws -> (docID: UUID, payloads: [String]) {
+        throw SharedRoomError.failed("Folders aren’t ready right now.")
+    }
+
+    func payloads(adding files: [GroupDocAttachment], places: [Double], to docID: UUID) throws -> [String] {
+        throw SharedRoomError.failed("Folders aren’t ready right now.")
+    }
+
+    func payloads(removing files: [UUID], room: String, replay: GroupDocReplay) throws -> [String] {
+        throw SharedRoomError.failed("Folders aren’t ready right now.")
+    }
+
+    @MainActor
+    func view(
+        file: UUID, room: String, accessLevel: Int, replay: GroupDocReplay,
+        postMutation: @escaping GroupDocEventPoster, postComment: @escaping GroupDocCommentPoster
+    ) -> AnyView {
+        view(room: room, accessLevel: accessLevel, replay: replay, postMutation: postMutation, postComment: postComment)
+    }
 
     func syncedBlock(room: String, replay: GroupDocReplay) -> SyncedBlockContent? { nil }
 
