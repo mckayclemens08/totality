@@ -20,6 +20,19 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let info = request.content.userInfo
         let room = info["room_id"] as? String
         let event = info["event_id"] as? String
+        let recipient = info["recipient"] as? String
+        // Reject enrichment if the push carries a recipient binding that doesn't match this phone's registration.
+        if let recipient, let account = SharedContainer.account {
+            let reg = PushRegistration.current()
+            if let pushID = UUID(uuidString: recipient), reg?.isFor(pushID, account: account) != true {
+                let quiet = UNMutableNotificationContent()
+                quiet.title = "Totality"
+                quiet.body = "New message"
+                quiet.interruptionLevel = .passive
+                handler(quiet)
+                return
+            }
+        }
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
         let original = ContentBox(Self.fallback(from: request.content, room: room, event: event))
         // Something shows for this message whatever happens next, so the app leaves it alone.
@@ -28,7 +41,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             self.original = original.content
             deliver = handler
             work = Task {
-                let filled = await Self.fill(room: room, event: event)
+                let filled = await Self.fill(room: room, event: event, recipient: recipient)
                 self.finish(filled ?? original.content)
             }
         }
@@ -52,15 +65,16 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     /// hours. Made once, before anything else runs, and never changed after.
     private static func fallback(from content: UNNotificationContent, room: String?, event: String?) -> UNNotificationContent {
         let copy = (content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
-        // Only attach a target when the push carries a recipient binding matching the signed-in account.
-        // Unbound raw pushes must never be stamped with whoever happens to be signed in now.
-        if let room, let account = SharedContainer.account,
-           let payloadOwner = (content.userInfo["totality.owner"] as? String) ?? (content.userInfo["recipient"] as? String),
-           payloadOwner == account {
-            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: payloadOwner, event: event)
-            copy.userInfo.merge(target.userInfo) { _, new in new }
-            copy.categoryIdentifier = PlannedAlert.category(for: [])
-            copy.threadIdentifier = room
+        // Only attach a target when the push carries a matching random registration ID (or owner for local notes).
+        // Unbound or mismatched raw pushes must never be stamped with whoever happens to be signed in now.
+        if let room, let account = SharedContainer.account {
+            let reg = PushRegistration.current()
+            let activeReg = (reg?.account == account) ? reg?.id : nil
+            if let target = NotificationTarget.fromRawPush(userInfo: content.userInfo, owner: account, registration: activeReg) {
+                copy.userInfo.merge(target.userInfo) { _, new in new }
+                copy.categoryIdentifier = PlannedAlert.category(for: [])
+                copy.threadIdentifier = room
+            }
         }
         let preferences = NotificationSettingsStore.shared.current
         if preferences.isOn(MessagesNotifications.message), !preferences.isQuiet(at: Date(), in: .autoupdatingCurrent) {
@@ -74,9 +88,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     // MARK: Words
 
-    private static func fill(room: String?, event: String?) async -> UNNotificationContent? {
-        guard let room, let event, let account = SharedContainer.account,
-              let item = await fetch(room: room, event: event, account: account),
+    private static func fill(room: String?, event: String?, recipient: String? = nil) async -> UNNotificationContent? {
+        guard let room, let event, let account = SharedContainer.account else { return nil }
+        if let recipient, let pushID = UUID(uuidString: recipient) {
+            guard PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
+        }
+        guard let item = await fetch(room: room, event: event, account: account),
               !Task.isCancelled,
               // Signed out or switched account while this was being fetched: show nothing of theirs.
               SharedContainer.account == account else { return nil }

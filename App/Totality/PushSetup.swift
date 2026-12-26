@@ -59,7 +59,8 @@ final class PushSetup {
         }
         #endif
         guard let token = AccountSetup.searchToken else { return }
-        if (try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)) != nil {
+        let registration = await AccountSetup.accountID?().map { PushRegistration.ensure(account: $0, token: device).id }
+        if (try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox, registration: registration)) != nil {
             SharedContainer.showsVisibleAlerts = true
         }
     }
@@ -67,7 +68,8 @@ final class PushSetup {
     func registerMatrixDevice(_ device: Data, for account: String) async throws {
         guard let token = AccountSetup.searchToken, await AccountSetup.accountID?() == account,
               Self.device == device else { throw CancellationError() }
-        try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
+        let registration = PushRegistration.ensure(account: account, token: device).id
+        try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox, registration: registration)
         guard await AccountSetup.accountID?() == account, Self.device == device else { throw CancellationError() }
         SharedContainer.showsVisibleAlerts = true
     }
@@ -79,6 +81,7 @@ final class PushSetup {
         SharedContainer.account = nil
         SharedContainer.showsVisibleAlerts = false
         SharedContainer.matrixPusherActive = false
+        PushRegistration.clear()
         UIApplication.shared.unregisterForRemoteNotifications()
         var jobs: [@MainActor () async -> Void] = []
         #if canImport(MatrixRustSDK) && canImport(WebRTC)

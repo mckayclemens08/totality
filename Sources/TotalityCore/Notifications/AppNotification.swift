@@ -121,18 +121,31 @@ public struct NotificationTarget: Hashable, Codable, Sendable {
 
     /// Recovers a safe account-bound Messages target from a raw push payload when the notification
     /// service extension timed out or was bypassed (alerts-check.md cause 4).
-    /// Requires a matching opaque recipient binding (`totality.owner` or `recipient`); unbound or
-    /// mismatched pushes are rejected so they can never open under the wrong account.
-    public static func fromRawPush(userInfo: [AnyHashable: Any], owner: String?) -> NotificationTarget? {
+    /// Requires either a matching random push `registration` UUID (`recipient`) or a matching local
+    /// `totality.owner`. Unbound or mismatched pushes are rejected so they never open under the wrong account.
+    public static func fromRawPush(
+        userInfo: [AnyHashable: Any], owner: String?, registration: UUID? = nil
+    ) -> NotificationTarget? {
         guard let owner, !owner.isEmpty,
               let room = userInfo["room_id"] as? String, !room.isEmpty else { return nil }
-        let payloadOwner = (userInfo["totality.owner"] as? String) ?? (userInfo["recipient"] as? String)
-        guard let payloadOwner, !payloadOwner.isEmpty, payloadOwner == owner else { return nil }
+        let matched: Bool
+        if let recipient = userInfo["recipient"] as? String, !recipient.isEmpty {
+            if let registration, let pushID = UUID(uuidString: recipient) {
+                matched = pushID == registration
+            } else {
+                matched = recipient == owner
+            }
+        } else if let payloadOwner = userInfo["totality.owner"] as? String, !payloadOwner.isEmpty {
+            matched = payloadOwner == owner
+        } else {
+            matched = false
+        }
+        guard matched else { return nil }
         let event = (userInfo["event_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let thread = (userInfo["thread_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return NotificationTarget(
             module: .messages, kind: "chat", item: room,
-            owner: payloadOwner, event: event, thread: thread
+            owner: owner, event: event, thread: thread
         )
     }
 }

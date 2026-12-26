@@ -522,7 +522,8 @@ export class PushGate {
     if (path === '/push/device') {
       if (typeof request.sandbox !== 'boolean') return empty(400)
       if (request.visible !== undefined && typeof request.visible !== 'boolean') return empty(400)
-      await this.store.addDevice(account.id, device, request.sandbox, account.name, request.visible === true)
+      if (request.registration !== undefined && (typeof request.registration !== 'string' || !ID.test(request.registration))) return empty(400)
+      await this.store.addDevice(account.id, device, request.sandbox, account.name, request.visible === true, 'devices', request.registration ?? null)
       return empty(204)
     }
     await this.store.removeDevice(account.id, device)
@@ -602,9 +603,7 @@ export class PushGate {
     // Only for a phone that asked for visible alerts, and only IDs of the right shape.
     const roomId = request.notification.room_id
     const eventId = request.notification.event_id
-    const alert = typeof roomId === 'string' && ROOM_ID.test(roomId) && typeof eventId === 'string' && EVENT_ID.test(eventId)
-      ? messageAlert(roomId, eventId)
-      : null
+    const validIDs = typeof roomId === 'string' && ROOM_ID.test(roomId) && typeof eventId === 'string' && EVENT_ID.test(eventId)
     this.matrixStats.received += devices.length
     const rejected = []
     const waking = []
@@ -641,7 +640,8 @@ export class PushGate {
       this.matrixStats.woken += 1
       // Every message is its own alert, so these aren't held back; silent wakes still are.
       // Only for a note the homeserver stamped, so nobody else can make a phone show alerts, and only so
-      // many a minute.
+      // many a minute. Each device gets its own random registration UUID as `recipient` (never a username).
+      const alert = validIDs ? messageAlert(roomId, eventId, device.registration ?? null) : null
       if (device.visible && alert && stamped && this.allowVisible(token)) waking.push(this.wakeDevices([device], true, alert))
       else waking.push(this.coalesce(`d:${token}`, () => this.wakeDevices([device], true)))
     }
@@ -702,7 +702,10 @@ export class PushGate {
     if (![username, title, words].every((value) => typeof value === 'string' && value)) return empty(400)
     const account = await this.store.accountNamed(username)
     if (!account || !this.apns) return empty(503)
-    const alert = Buffer.from(JSON.stringify({ aps: { alert: { title: title.slice(0, 80), body: words.slice(0, 200) }, sound: 'default' } }))
+    const alert = Buffer.from(JSON.stringify({
+      aps: { alert: { title: title.slice(0, 80), body: words.slice(0, 200) }, sound: 'default' },
+      'totality.open': 'activity',
+    }))
     return await this.wakeDevices(await this.store.devices(account), false, alert) ? json(200, { sent: true }) : empty(503)
   }
 
