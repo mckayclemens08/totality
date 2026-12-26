@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalitySocial
 
 @Suite("Stage 1 social alerts")
@@ -16,5 +17,22 @@ struct Stage1AlertsTests {
         let alert = SocialNotifications.note(item)
         #expect(alert.target.item == postID.uuidString)
         #expect(alert.target.comment == commentID.uuidString)
+    }
+
+    @Test("SocialNotifications.prepareToOpen wires requestedComment and requestedFollowRequest (Codex #9)")
+    @MainActor
+    func prepareToOpenSetsExactSelection() {
+        let world = FakeSocialWorld()
+        let model = SocialModel(server: world.person("maya"))
+        let source = SocialNotifications(model: model, owner: "u1")
+        let postID = UUID()
+        let commentID = UUID()
+        source.prepareToOpen(NotificationTarget(module: .social, kind: "post", item: postID.uuidString, comment: commentID.uuidString))
+        #expect(model.requestedPost == postID)
+        #expect(model.requestedComment == commentID)
+
+        source.prepareToOpen(NotificationTarget(module: .social, kind: "request", item: "alice"))
+        #expect(model.requestedFollowRequest == "alice")
+        #expect(model.homeRequest == .followRequests)
     }
 }

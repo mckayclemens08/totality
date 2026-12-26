@@ -56,13 +56,13 @@ struct Stage1FoundationTests {
         #expect(await storeA.load(Sample.self, key: "social.feed") == nil)
     }
 
-    @Test("AlertBudget orders Clock > Calendar > Tasks > Remind me > Health > Weather (NOTE-08, BG-05)")
+    @Test("AlertBudget shares canonical AlertPriority ordering with PendingAlertBudget (NOTE-08, BG-05)")
     func alertBudgetPrioritizes() {
         let now = Date(timeIntervalSince1970: 1_700_000_000)
         let entries = [
             AlertBudget.Entry(id: "w1", module: .weather, fireDate: now),
             AlertBudget.Entry(id: "h1", module: .health, fireDate: now),
-            AlertBudget.Entry(id: "r1", module: .reader, fireDate: now),
+            AlertBudget.Entry(id: "r1", module: .reader, fireDate: now.addingTimeInterval(60)),
             AlertBudget.Entry(id: "t1", module: .tasks, fireDate: now),
             AlertBudget.Entry(id: "c1", module: .calendar, fireDate: now),
             AlertBudget.Entry(id: "a1", module: .clock, fireDate: now),
@@ -173,21 +173,107 @@ struct Stage1FoundationTests {
         #expect(outbox.needsAttentionCount == 1)
     }
 
-    @Test("NotificationTarget carries exact event/thread/comment/call/mailbox IDs and decodes raw pushes safely (HOME-18)")
+    @Test("NotificationTarget carries exact event/thread/comment/call/mailbox IDs and rejects unbound raw pushes (HOME-18, Codex #1)")
     func targetExactFieldsAndRawPush() {
         let full = NotificationTarget(
             module: .messages, kind: "chat", item: "!r:server", owner: "u1",
             event: "$ev1", thread: "$root", comment: "c1", call: "call1", mailbox: "inbox"
         )
         #expect(NotificationTarget(userInfo: full.userInfo) == full)
+        #expect(full.withOwner("u2").event == "$ev1")
+        #expect(full.withOwner("u2").mailbox == "inbox")
 
-        let raw: [AnyHashable: Any] = ["room_id": "!r:server", "event_id": "$ev2", "totality.owner": "u1"]
-        let recovered = NotificationTarget.fromRawPush(userInfo: raw, owner: "u1")
+        // Bound push using `totality.owner` or `recipient` succeeds for matching account only.
+        let bound: [AnyHashable: Any] = ["room_id": "!r:server", "event_id": "$ev2", "recipient": "u1"]
+        let recovered = NotificationTarget.fromRawPush(userInfo: bound, owner: "u1")
         #expect(recovered?.item == "!r:server")
         #expect(recovered?.event == "$ev2")
         #expect(recovered?.owner == "u1")
 
-        #expect(NotificationTarget.fromRawPush(userInfo: raw, owner: "u2") == nil)
+        // Rejects push for a different account.
+        #expect(NotificationTarget.fromRawPush(userInfo: bound, owner: "u2") == nil)
+
+        // Rejects UNBOUND raw push (no owner/recipient) even when someone is signed in.
+        let unbound: [AnyHashable: Any] = ["room_id": "!r:server", "event_id": "$ev3"]
+        #expect(NotificationTarget.fromRawPush(userInfo: unbound, owner: "u1") == nil)
+        #expect(NotificationTarget.fromRawPush(userInfo: unbound, owner: "u2") == nil)
+    }
+
+    @Test("NotificationHub prepareNextOpen retains request until acknowledged, and takeOpenRequest bumps routingRevision (Codex #2)")
+    @MainActor
+    func hubPrepareAndAdvanceRevision() {
+        final class StubSource: NotificationSource {
+            let module = ModuleID.messages
+            let kinds: [NotificationKind] = []
+            var prepared: [NotificationTarget] = []
+            func newNotifications() async -> [AppNotification] { [] }
+            func prepareToOpen(_ target: NotificationTarget) { prepared.append(target) }
+        }
+        let hub = NotificationHub(clearDelivered: {})
+        hub.activate(owner: "u1")
+        let source = StubSource()
+        hub.register(source)
+        let t1 = NotificationTarget(module: .messages, kind: "chat", item: "!a", owner: "u1", event: "$1")
+        let t2 = NotificationTarget(module: .messages, kind: "chat", item: "!b", owner: "u1", event: "$2")
+        let id1 = hub.enqueueOpen(t1)
+        _ = hub.enqueueOpen(t2)
+
+        // prepareNextOpen keeps the request in `pendingOpens` as `.arriving`.
+        let next = hub.prepareNextOpen()
+        #expect(next?.id == id1)
+        #expect(hub.pendingOpens.count == 2)
+        #expect(hub.pendingOpens.first?.status == .arriving)
+
+        // Only acknowledgeOpen removes it.
+        hub.acknowledgeOpen(id1)
+        #expect(hub.pendingOpens.count == 1)
+        #expect(hub.requestedTarget == t2)
+
+        // takeOpenRequest bumps routingRevision so follow-up taps aren't stranded.
+        let revBefore = hub.routingRevision
+        #expect(hub.takeOpenRequest() == .messages)
+        #expect(hub.routingRevision != revBefore)
+    }
+
+    @Test("RemindMe preserves all exact target fields when stamping owner (Codex #6)")
+    @MainActor
+    func remindMePreservesExactTarget() throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("rm-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        final class NoopAlerts: RemindMeAlerts {
+            func replace(with items: [RemindMeItem], owner: String?) async {}
+        }
+        let remind = RemindMe(folder: temp, alerts: NoopAlerts())
+        remind.open(owner: "u1")
+        let target = NotificationTarget(
+            module: .messages, kind: "chat", item: "!room",
+            event: "$evt9", thread: "$root", comment: "c2", call: "k3", mailbox: "archive"
+        )
+        try remind.add(RemindMeItem(target: target, title: "Reply", source: "Messages", fireDate: Date().addingTimeInterval(3600)))
+        let saved = try #require(remind.items.first)
+        #expect(saved.target.owner == "u1")
+        #expect(saved.target.event == "$evt9")
+        #expect(saved.target.thread == "$root")
+        #expect(saved.target.comment == "c2")
+        #expect(saved.target.call == "k3")
+        #expect(saved.target.mailbox == "archive")
+    }
+
+    @Test("PendingAlertBudget production allocator exposes deferredCount and delegates canonical priority (Codex #12)")
+    func pendingAlertBudgetProductionPath() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let reminders = [
+            PlannedReminder(id: "health.steps", fireDate: now, title: "Steps", body: "", openItem: nil),
+            PlannedReminder(id: "tasks.t1", fireDate: now, title: "Task", body: "", openItem: nil),
+            PlannedReminder(id: "calendar.c1", fireDate: now, title: "Event", body: "", openItem: nil),
+            PlannedReminder(id: "clock.alarm1", fireDate: now, title: "Alarm", body: "", openItem: nil),
+        ]
+        let allocation = PendingAlertBudget.allocate(reminders, limit: 2)
+        #expect(allocation.scheduled.map(\.id) == ["clock.alarm1", "calendar.c1"])
+        #expect(allocation.deferred.map(\.id) == ["tasks.t1", "health.steps"])
+        #expect(allocation.deferredCount == 2)
+        #expect(AlertBudget.priority(for: .clock) == AlertPriority.clockAlarm.rawValue)
+        #expect(AlertBudget.priority(for: .calendar) == AlertPriority.calendar.rawValue)
     }
 
     @Test("NotificationHub queues multiple opens, deduplicates, preserves same-account across key transitions, and purges on sign-out")
