@@ -171,8 +171,8 @@ public final class RemindMe {
         guard phase == .ready, let owner else { throw RemindMeError.unavailable }
         guard item.fireDate > now() else { throw RemindMeError.past }
         var item = item
-        // Taps are checked against the account that set the reminder.
-        item.target = NotificationTarget(module: item.target.module, kind: item.target.kind, item: item.target.item, owner: owner)
+        // Taps are checked against the account that set the reminder; keep every exact destination field.
+        item.target = item.target.withOwner(owner)
         var next = items.filter { $0.id != item.id && $0.fireDate > now() }
         guard next.count < Self.limit else { throw RemindMeError.full }
         next.append(item)

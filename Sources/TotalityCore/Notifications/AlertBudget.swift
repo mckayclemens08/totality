@@ -7,17 +7,9 @@ public enum AlertBudget {
     /// iOS keeps at most 64 pending local notifications per app.
     public static let systemLimit = 64
 
-    /// Priority rank; lower number wins when space is tight.
+    /// Priority rank; delegates to `AlertPriority.forModule` so there is one canonical order across the app.
     public static func priority(for module: ModuleID) -> Int {
-        switch module {
-        case .clock: 0
-        case .calendar: 1
-        case .tasks: 2
-        case .reader, .messages, .mail, .social: 3 // Remind me & item reminders
-        case .health: 4
-        case .weather: 5
-        default: 6
-        }
+        AlertPriority.forModule(module).rawValue
     }
 
     public struct Entry: Equatable, Sendable {

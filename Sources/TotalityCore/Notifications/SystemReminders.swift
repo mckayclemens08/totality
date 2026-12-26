@@ -26,6 +26,7 @@ public protocol ReminderScheduler: Sendable {
 }
 
 /// Decision B6: priority order when iOS's 64 pending-alert limit is full.
+/// Canonical single source of truth shared by `PendingAlertBudget` and `AlertBudget` (NOTE-08, BG-05).
 public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
     case clockAlarm = 0
     case calendar = 1
@@ -48,10 +49,29 @@ public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
         if identifier.hasPrefix("ask.") || identifier.hasPrefix("ai.") { return .askReminder }
         return .other
     }
+
+    /// Maps a module directly to its B6 alert priority.
+    public static func forModule(_ module: ModuleID) -> Self {
+        switch module {
+        case .clock: .clockAlarm
+        case .calendar: .calendar
+        case .tasks, .reader, .messages, .mail, .social: .tasks
+        case .health: .health
+        case .ai: .askReminder
+        default: .other
+        }
+    }
 }
 
 public enum PendingAlertBudget {
     public static let systemLimit = 64
+
+    /// Allocation result exposing both scheduled reminders and how many had to wait (NOTE-08).
+    public struct Allocation: Equatable, Sendable {
+        public let scheduled: [PlannedReminder]
+        public let deferred: [PlannedReminder]
+        public var deferredCount: Int { deferred.count }
+    }
 
     public static func available(replacing prefix: String, pending: [String]) -> Int {
         guard !prefix.isEmpty else { return 0 }
@@ -87,15 +107,24 @@ public enum PendingAlertBudget {
         backend.removePending(identifiers: evictions(for: count, prefix: prefix, pending: await backend.pendingRequests()))
     }
 
-    /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
-    public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
-        guard limit > 0 else { return [] }
-        return reminders.sorted { lhs, rhs in
+    /// Allocates reminders by B6 priority first, then earliest fireDate, returning both scheduled and deferred lists.
+    public static func allocate(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> Allocation {
+        let cap = max(0, limit)
+        let sorted = reminders.sorted { lhs, rhs in
             let lp = AlertPriority.forIdentifier(lhs.id)
             let rp = AlertPriority.forIdentifier(rhs.id)
             if lp != rp { return lp < rp }
             return lhs.fireDate < rhs.fireDate
-        }.prefix(limit).map { $0 }
+        }
+        return Allocation(
+            scheduled: Array(sorted.prefix(cap)),
+            deferred: Array(sorted.dropFirst(cap))
+        )
+    }
+
+    /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
+    public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
+        allocate(reminders, limit: limit).scheduled
     }
 }
 

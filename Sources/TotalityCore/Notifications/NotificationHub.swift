@@ -242,11 +242,24 @@ public final class NotificationHub: NSObject {
         routingRevision = UUID()
     }
 
+    /// Peeks the next eligible open request, prepares the destination, and marks it `.arriving`
+    /// WITHOUT removing it from the queue. Only `acknowledgeOpen(_:)` or `failOpen(_:reason:)` removes it (HOME-18).
+    public func prepareNextOpen() -> OpenRequest? {
+        guard let request = peekOpenRequest(), let source = sources[request.target.module] else { return nil }
+        if request.status == .pending, let index = pendingOpens.firstIndex(where: { $0.id == request.id }) {
+            pendingOpens[index].status = .arriving
+        }
+        source.prepareToOpen(request.target)
+        return pendingOpens.first { $0.id == request.id } ?? request
+    }
+
     /// Prepares the exact item and consumes the request in the same main-actor turn.
+    /// Advances `routingRevision` so any queued follow-up tap is never stranded.
     public func takeOpenRequest() -> ModuleID? {
         guard let target = requestedTarget, accepts(target), let source = sources[target.module] else { return nil }
         pendingOpens.removeAll { $0.target == target }
         requestedTarget = pendingOpens.first?.target
+        routingRevision = UUID()
         source.prepareToOpen(target)
         return target.module
     }

@@ -52,9 +52,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     /// hours. Made once, before anything else runs, and never changed after.
     private static func fallback(from content: UNNotificationContent, room: String?, event: String?) -> UNNotificationContent {
         let copy = (content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
-        // A tap opens the chat (and exact event when present), and only for the account the push came to.
-        if let room, let account = SharedContainer.account {
-            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account, event: event)
+        // Only attach a target when the push carries a recipient binding matching the signed-in account.
+        // Unbound raw pushes must never be stamped with whoever happens to be signed in now.
+        if let room, let account = SharedContainer.account,
+           let payloadOwner = (content.userInfo["totality.owner"] as? String) ?? (content.userInfo["recipient"] as? String),
+           payloadOwner == account {
+            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: payloadOwner, event: event)
             copy.userInfo.merge(target.userInfo) { _, new in new }
             copy.categoryIdentifier = PlannedAlert.category(for: [])
             copy.threadIdentifier = room

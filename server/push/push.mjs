@@ -279,14 +279,17 @@ const ROOM_ID = /^!(?:[A-Za-z0-9._=\-\/+]{1,200}:[A-Za-z0-9.\-]{1,100}|[A-Za-z0-
 const EVENT_ID = /^\$[A-Za-z0-9._=\-\/+]{1,200}(:[A-Za-z0-9.\-]{1,100})?$/
 
 /** A Messages alert for a phone with the notification extension: generic words, which the phone replaces
- *  with the message's own once it has decrypted it, and the two IDs it needs to find it. */
-export function messageAlert(roomId, eventId) {
-  return Buffer.from(JSON.stringify({
+ *  with the message's own once it has decrypted it, the two IDs it needs to find it, and an optional
+ *  opaque recipient binding so raw pushes never route under the wrong account. */
+export function messageAlert(roomId, eventId, recipient) {
+  const payload = {
     // No sound here: the phone adds one only if Messages alerts are on and it isn't quiet hours.
     aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1 },
     room_id: roomId,
     event_id: eventId,
-  }))
+  }
+  if (recipient) payload.recipient = recipient
+  return Buffer.from(JSON.stringify(payload))
 }
 
 /** What makes a phone ring: where the call is, its random ID, when it was made, and the random ID the phone made

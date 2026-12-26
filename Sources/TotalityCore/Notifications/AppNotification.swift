@@ -111,17 +111,28 @@ public struct NotificationTarget: Hashable, Codable, Sendable {
         )
     }
 
+    /// Returns a copy bound to `owner` while preserving every exact destination field.
+    public func withOwner(_ owner: String) -> NotificationTarget {
+        NotificationTarget(
+            module: module, kind: kind, item: item, owner: owner,
+            event: event, thread: thread, comment: comment, call: call, mailbox: mailbox
+        )
+    }
+
     /// Recovers a safe account-bound Messages target from a raw push payload when the notification
     /// service extension timed out or was bypassed (alerts-check.md cause 4).
+    /// Requires a matching opaque recipient binding (`totality.owner` or `recipient`); unbound or
+    /// mismatched pushes are rejected so they can never open under the wrong account.
     public static func fromRawPush(userInfo: [AnyHashable: Any], owner: String?) -> NotificationTarget? {
-        guard let room = userInfo["room_id"] as? String, !room.isEmpty else { return nil }
-        let payloadOwner = userInfo["totality.owner"] as? String
-        if let payloadOwner, let owner, payloadOwner != owner { return nil }
+        guard let owner, !owner.isEmpty,
+              let room = userInfo["room_id"] as? String, !room.isEmpty else { return nil }
+        let payloadOwner = (userInfo["totality.owner"] as? String) ?? (userInfo["recipient"] as? String)
+        guard let payloadOwner, !payloadOwner.isEmpty, payloadOwner == owner else { return nil }
         let event = (userInfo["event_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let thread = (userInfo["thread_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return NotificationTarget(
             module: .messages, kind: "chat", item: room,
-            owner: payloadOwner ?? owner, event: event, thread: thread
+            owner: payloadOwner, event: event, thread: thread
         )
     }
 }
