@@ -21,7 +21,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let room = info["room_id"] as? String
         let event = info["event_id"] as? String
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
-        let original = ContentBox(Self.fallback(from: request.content, room: room))
+        let original = ContentBox(Self.fallback(from: request.content, room: room, event: event))
         // Something shows for this message whatever happens next, so the app leaves it alone.
         if let room { PushShownAlerts.shared.record(room: room, date: Date()) }
         lock.withLock {
@@ -50,11 +50,11 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     /// The push's own "New message", with a sound only if Messages alerts are on and it isn't quiet
     /// hours. Made once, before anything else runs, and never changed after.
-    private static func fallback(from content: UNNotificationContent, room: String?) -> UNNotificationContent {
+    private static func fallback(from content: UNNotificationContent, room: String?, event: String?) -> UNNotificationContent {
         let copy = (content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
-        // A tap opens the chat, and only for the account the push came to.
+        // A tap opens the chat (and exact event when present), and only for the account the push came to.
         if let room, let account = SharedContainer.account {
-            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account)
+            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account, event: event)
             copy.userInfo.merge(target.userInfo) { _, new in new }
             copy.categoryIdentifier = PlannedAlert.category(for: [])
             copy.threadIdentifier = room
@@ -79,11 +79,19 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               SharedContainer.account == account else { return nil }
         if item.replacement {
             // Never fall through to the audible fallback. iOS shows the push's own "New message" when it's handed
-            // nothing to say, so this says what happened, without a sound.
+            // nothing to say, so this says what happened, without a sound, while preserving the target.
             let quiet = UNMutableNotificationContent()
             quiet.title = "Totality"
             quiet.body = item.isGroupUpdate ? "A group was updated" : "A chat was updated"
             quiet.threadIdentifier = room
+            quiet.categoryIdentifier = PlannedAlert.category(for: [])
+            quiet.userInfo = NotificationTarget(
+                module: item.isGroupUpdate ? .groups : .messages,
+                kind: item.isGroupUpdate ? "group" : "chat",
+                item: room,
+                owner: account,
+                event: event
+            ).userInfo
             quiet.interruptionLevel = .passive
             return quiet
         }
@@ -94,21 +102,23 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let note = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
             isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date,
-            asMention: preferences.isOn(MessagesNotifications.message), channel: channel
+            asMention: preferences.isOn(MessagesNotifications.message), channel: channel, eventID: event
         )
         // Turned off since the push was sent: the plain, quiet "New message" shows instead.
         let asMessage = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
-            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false, channel: channel
+            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false, channel: channel, eventID: event
         )
         guard let alert = PlannedAlert.plan(note, preferences: preferences, now: Date(), owner: account)
             ?? PlannedAlert.plan(asMessage, preferences: preferences, now: Date(), owner: account) else {
-            // iOS always shows something for a push. With this kind off, that's a plain line with no sound.
+            // iOS always shows something for a push. With this kind off, that's a plain line with no sound, preserving target.
             let quiet = UNMutableNotificationContent()
             quiet.title = "Totality"
             quiet.body = "New message"
             quiet.interruptionLevel = .passive
             quiet.threadIdentifier = room
+            quiet.categoryIdentifier = PlannedAlert.category(for: [])
+            quiet.userInfo = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account, event: event).userInfo
             return quiet
         }
         let content = UNMutableNotificationContent()

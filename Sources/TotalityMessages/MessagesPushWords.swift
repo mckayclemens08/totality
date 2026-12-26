@@ -31,10 +31,11 @@ public enum MessagesPushWords {
     /// ID; `senderName` the name the room knows them by, if any.
     public static func note(
         _ message: PushedMessage, sender: String, senderName: String?, roomID: String, roomName: String,
-        isDirect: Bool, ownUserID: String?, date: Date, asMention: Bool = true, channel: ShareChannel? = nil
+        isDirect: Bool, ownUserID: String?, date: Date, asMention: Bool = true, channel: ShareChannel? = nil,
+        eventID: String? = nil, threadID: String? = nil
     ) -> AppNotification {
         let who = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? MessagesUsername.display(sender)
-        let target = NotificationTarget(module: .messages, kind: "chat", item: roomID)
+        let target = NotificationTarget(module: .messages, kind: "chat", item: roomID, event: eventID, thread: threadID)
         // Being asked into a group brings an invitation for the group and one for each channel and doc. The group's is
         // the one to answer; the rest come with it, so they never ring.
         if message == .invite, [SharedRoomMarker.group, SharedRoomMarker.groupChannel, SharedRoomMarker.groupDoc].contains(where: { $0.name == roomName }),
@@ -58,7 +59,7 @@ public enum MessagesPushWords {
                 body: "Open Messages to accept or decline.", thread: roomID, target: target, date: date
             )
         }
-        if message == .call { return call(from: who, room: roomID, body: "Voice call", id: "\(Int(date.timeIntervalSince1970 * 1000))", date: date) }
+        if message == .call { return call(from: who, room: roomID, body: "Voice call", id: eventID ?? "\(Int(date.timeIntervalSince1970 * 1000))", date: date) }
         let mentioned = asMention && mentions(ownUserID, in: message)
         // A group's rooms carry a plain marker for a name; the real one is encrypted inside the group.
         let isMarked = SharedRoomMarker.all.contains { $0.name == roomName }
@@ -78,11 +79,11 @@ public enum MessagesPushWords {
         self.call(from: name, room: room, body: "Missed voice call", id: call.uuidString.lowercased(), date: date)
     }
 
-    /// Its target is a call and not a chat, so reading the chat's messages doesn't clear it. A tap opens the chat.
+    /// Its target is a call and not a chat, so reading the chat's messages doesn't clear it. A tap opens the call or its history entry.
     private static func call(from name: String, room: String, body: String, id: String, date: Date) -> AppNotification {
         AppNotification(
             id: "messages.call.\(id)", kind: MessagesNotifications.message, title: name, subtitle: "", body: body, thread: room,
-            target: NotificationTarget(module: .messages, kind: "call", item: room), date: date
+            target: NotificationTarget(module: .messages, kind: "call", item: room, call: id), date: date
         )
     }
 

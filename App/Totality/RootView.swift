@@ -597,7 +597,8 @@ struct RootView: View {
             refreshers[.photos] = photos.refresher
         }
         .onChange(of: homeChoices.removed, initial: true) { old, removed in
-            AppRefresh.shared.removed = removed
+            // Fixed Home (A5, GAP-67): AppRefresh keeps every module ready instead of skipping removed ones.
+            AppRefresh.shared.removed = []
             // Calendar coming off Home clears the reminders already waiting.
             if removed.contains(.calendar), !old.contains(.calendar) || old == removed {
                 let owner = NotificationHub.shared.owner
@@ -1813,13 +1814,14 @@ struct RootView: View {
         if target.module == .messages, target.kind == "chat", checkedAlert != hub.routingRevision {
             // Not every room is a chat: an invitation to a group, or a shared list, is answered where it belongs.
             let revision = hub.routingRevision
+            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
             guard checkingAlert != revision else { return }
             checkingAlert = revision
             Task {
                 let place = await messages.placeElsewhere(of: target.item)
                 guard contentSession == session, hub.routingRevision == revision, hub.requestedTarget == target else { return }
                 if let place {
-                    hub.discardOpenRequest()
+                    if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
                     openRoom(target.item, place)
                 } else {
                     checkedAlert = revision
@@ -1837,12 +1839,14 @@ struct RootView: View {
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
         case .groups:
             // Invitations are answered on Home, where the groups are.
-            hub.discardOpenRequest()
+            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
+            if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
             prepareContent()
             openRoom(target.item, .groupInvite)
             return
         default:
-            hub.discardOpenRequest()
+            let pendingID = hub.pendingOpens.first { $0.target == target }?.id
+            if let pendingID { hub.acknowledgeOpen(pendingID) } else { hub.discardOpenRequest() }
             return
         }
         guard let module = hub.takeOpenRequest() else { return }
@@ -1865,6 +1869,7 @@ struct RootView: View {
     }
 
     private func bringUp(_ module: ModuleID) {
+        AppTiming.shared.begin(module: module)
         recentModule = module
         if showingSearch {
             pendingOpen = module

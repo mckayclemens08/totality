@@ -52,8 +52,31 @@ public final class NotificationHub: NSObject {
             for watcher in preferencesChanged.values { watcher() }
         }
     }
+    /// A pending alert tap retained until the destination acknowledges it or confirms it unavailable (HOME-18).
+    public struct OpenRequest: Equatable, Identifiable, Sendable {
+        public enum Status: Equatable, Sendable {
+            case pending
+            case arriving
+            case unavailable(String)
+        }
+
+        public let id: UUID
+        public let target: NotificationTarget
+        public var status: Status
+
+        public init(id: UUID = UUID(), target: NotificationTarget, status: Status = .pending) {
+            self.id = id
+            self.target = target
+            self.status = status
+        }
+    }
+
+    /// Queued taps waiting for account activation, registration, sync, and visible acknowledgment.
+    public private(set) var pendingOpens: [OpenRequest] = []
     /// The most recent tap waits here until its account and its module's adapter are ready.
     public private(set) var requestedTarget: NotificationTarget?
+    /// Plain notice for the last alert that was confirmed unavailable (deleted, expired, or lost access).
+    public var unavailableNotice: String?
     public private(set) var routingRevision = UUID()
     public private(set) var owner: String?
     /// Whether Totality is on screen. Then the modules are already showing what's new, so nothing is posted.
@@ -112,7 +135,9 @@ public final class NotificationHub: NSObject {
         if self.owner != nil { resetAccount() }
         self.owner = owner
         activity.activate(owner: owner)
-        if let target = requestedTarget, !accepts(target) { requestedTarget = nil }
+        pendingOpens = pendingOpens.filter { accepts($0.target) }
+        if let target = requestedTarget, !accepts(target) { requestedTarget = pendingOpens.first?.target }
+        else if requestedTarget == nil { requestedTarget = pendingOpens.first?.target }
         pendingActions = pendingActions.filter { accepts($0.0) }
         routingRevision = UUID()
         for module in Array(sources.keys) { deliverActions(for: module) }
@@ -128,7 +153,7 @@ public final class NotificationHub: NSObject {
         }
     }
 
-    public func resetAccount(clearDeliveredAlerts: Bool = true) {
+    public func resetAccount(clearDeliveredAlerts: Bool = true, keepPendingForOwner: String? = nil) {
         if clearDeliveredAlerts { clearDelivered() }
         collecting?.cancel()
         collecting = nil
@@ -139,7 +164,13 @@ public final class NotificationHub: NSObject {
         SharedContainer.account = nil
         PushShownAlerts.shared.clear()
         ShareHandoff.shared?.clearDirectory()
-        requestedTarget = nil
+        if let keepPendingForOwner {
+            pendingOpens = pendingOpens.filter { $0.target.owner == keepPendingForOwner }
+            requestedTarget = pendingOpens.first?.target
+        } else {
+            pendingOpens.removeAll()
+            requestedTarget = nil
+        }
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
         sources.removeAll()
@@ -170,15 +201,60 @@ public final class NotificationHub: NSObject {
         return acceptsLegacyResponses ? target.owner : nil
     }
 
+    /// Enqueues an open request for the current or future matching account, deduplicating redeliveries.
+    @discardableResult
+    public func enqueueOpen(_ target: NotificationTarget) -> UUID {
+        if let existing = pendingOpens.first(where: { $0.target == target }) {
+            requestedTarget = pendingOpens.first?.target
+            return existing.id
+        }
+        let request = OpenRequest(target: target)
+        pendingOpens.append(request)
+        requestedTarget = pendingOpens.first?.target
+        routingRevision = UUID()
+        return request.id
+    }
+
+    /// Returns the next eligible pending open request without removing it (HOME-18).
+    public func peekOpenRequest() -> OpenRequest? {
+        pendingOpens.first { accepts($0.target) && sources[$0.target.module] != nil }
+    }
+
+    /// Marks an open request as waiting on sync ("Still arriving") so the UI can show progress and retry.
+    public func markArriving(_ id: UUID) {
+        guard let index = pendingOpens.firstIndex(where: { $0.id == id }) else { return }
+        pendingOpens[index].status = .arriving
+        routingRevision = UUID()
+    }
+
+    /// Confirms the exact destination is visibly open and removes the request.
+    public func acknowledgeOpen(_ id: UUID) {
+        pendingOpens.removeAll { $0.id == id }
+        requestedTarget = pendingOpens.first?.target
+        routingRevision = UUID()
+    }
+
+    /// Ends the wait when the item is confirmed deleted, expired, or no longer accessible.
+    public func failOpen(_ id: UUID, reason: String) {
+        pendingOpens.removeAll { $0.id == id }
+        requestedTarget = pendingOpens.first?.target
+        unavailableNotice = reason
+        routingRevision = UUID()
+    }
+
     /// Prepares the exact item and consumes the request in the same main-actor turn.
     public func takeOpenRequest() -> ModuleID? {
         guard let target = requestedTarget, accepts(target), let source = sources[target.module] else { return nil }
-        requestedTarget = nil
+        pendingOpens.removeAll { $0.target == target }
+        requestedTarget = pendingOpens.first?.target
         source.prepareToOpen(target)
         return target.module
     }
 
-    public func discardOpenRequest() { requestedTarget = nil }
+    public func discardOpenRequest() {
+        pendingOpens.removeAll()
+        requestedTarget = nil
+    }
 
     private func deliverActions(for module: ModuleID) {
         guard let source = sources[module], owner != nil else { return }
@@ -341,8 +417,7 @@ public final class NotificationHub: NSObject {
                 pendingActions.append((target, action, text))
             }
         } else {
-            requestedTarget = target
-            routingRevision = UUID()
+            enqueueOpen(target)
         }
     }
 
@@ -433,7 +508,11 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
     ) {
         let content = response.notification.request.content
         // Ask's reminders carry a target and no category, so they're the hub's too. Tasks' have their own.
-        guard Self.handles(content.categoryIdentifier), let target = NotificationTarget(userInfo: content.userInfo) else {
+        let decodedTarget = Self.handles(content.categoryIdentifier)
+            ? (NotificationTarget(userInfo: content.userInfo)
+               ?? NotificationTarget.fromRawPush(userInfo: content.userInfo, owner: SharedContainer.account))
+            : nil
+        guard let target = decodedTarget else {
             let forwarded = NotificationResponseBox(center: center, response: response)
             Task { @MainActor in
                 let selector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))

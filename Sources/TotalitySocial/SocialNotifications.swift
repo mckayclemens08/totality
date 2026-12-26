@@ -147,13 +147,14 @@ public final class SocialNotifications: NotificationSource {
         let profile = NotificationTarget(module: .social, kind: "profile", item: item.username)
         let post = item.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString) }
         let quoted = item.postSnippet.map { "\u{201C}\($0)\u{201D}" } ?? ""
+        let commentTarget = item.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString, comment: item.id.uuidString) }
         let (kind, title, body, target, actions): (NotificationKind, String, String, NotificationTarget, [NotificationAction]) = switch item.kind {
         case .follower: (follower, "\(who) followed you", "", profile, [])
         case .request: (request, "\(who) asked to follow you", "", NotificationTarget(module: .social, kind: "request", item: item.username), [.approve])
         case .like: (like, "\(who) liked your post", quoted, post ?? profile, [])
         case .repost: (repost, "\(who) reposted your post", quoted, post ?? profile, [])
-        case .comment: (comment, "\(who) commented on your post", item.snippet ?? quoted, post ?? profile, [])
-        case .reply: (comment, "\(who) replied to your comment", item.snippet ?? quoted, post ?? profile, [])
+        case .comment: (comment, "\(who) commented on your post", item.snippet ?? quoted, commentTarget ?? profile, [])
+        case .reply: (comment, "\(who) replied to your comment", item.snippet ?? quoted, commentTarget ?? profile, [])
         }
         return AppNotification(
             id: "social.\(item.kind.rawValue).\(item.id.uuidString.lowercased())", kind: kind, title: title, body: body, isPrivate: encrypted,

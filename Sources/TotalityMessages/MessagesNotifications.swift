@@ -182,6 +182,9 @@ public final class MessagesNotifications: NotificationSource {
 
     public func prepareToOpen(_ target: NotificationTarget) {
         guard target.kind == "chat" || target.kind == "call", !target.item.isEmpty else { return }
+        if let event = target.event, !event.isEmpty {
+            model.searchTarget = (room: target.item, event: event, thread: target.thread)
+        }
         model.requestedChat = target.item
     }
 

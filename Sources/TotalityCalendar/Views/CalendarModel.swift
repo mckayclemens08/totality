@@ -912,10 +912,18 @@ public final class CalendarModel {
         await syncReminders()
     }
 
-    /// A tap on an alert: opens the event it was for, through the same check a search result gets.
+    /// A tap on an alert: opens the exact event it was for, normalizing legacy bare `UUID-timestamp` IDs
+    /// to canonical `own-UUID-timestamp` IDs (alerts-check.md cause 5).
     public func requestAlertTarget(_ item: String) {
         guard let cut = item.lastIndex(of: "-"), let seconds = Double(item[item.index(after: cut)...]) else { return }
-        requestedHit = SearchHit(module: .calendar, itemID: item, title: "", date: Date(timeIntervalSince1970: seconds))
+        let normalized: String
+        if !item.hasPrefix("own-"), !item.hasPrefix("group:"), !item.hasPrefix("google:"),
+           UUID(uuidString: String(item[..<cut])) != nil {
+            normalized = "own-" + item
+        } else {
+            normalized = item
+        }
+        requestedHit = SearchHit(module: .calendar, itemID: normalized, title: "", date: Date(timeIntervalSince1970: seconds))
     }
 
     public func draft(for occurrence: EventOccurrence) -> EventDraft {

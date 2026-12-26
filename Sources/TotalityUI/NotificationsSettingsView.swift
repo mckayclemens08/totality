@@ -12,17 +12,18 @@ public struct NotificationsSettingsView: View {
     @Bindable private var calls = CallSettings.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
+    @State private var selectedGroup: NotificationPreferences.TopGroup?
 
     public init(hub: NotificationHub = .shared) {
         self.hub = hub
     }
 
     private static let names: [ModuleID: String] = [
-        .social: "Social", .messages: "Messages", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar", .clock: "Clock", .weather: "Weather",
+        .social: "Social", .messages: "Messages", .calls: "Calls", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar", .health: "Health", .clock: "Clock", .weather: "Weather",
     ]
     private static let icons: [ModuleID: String] = [
-        .social: "person.2", .messages: "bubble.left.and.bubble.right", .mail: "envelope", .tasks: "checklist",
-        .calendar: "calendar", .clock: "alarm", .weather: "cloud.bolt",
+        .social: "person.2", .messages: "bubble.left.and.bubble.right", .calls: "phone", .mail: "envelope", .tasks: "checklist",
+        .calendar: "calendar", .health: "heart", .clock: "alarm", .weather: "cloud.bolt",
     ]
 
     public var body: some View {
@@ -37,32 +38,19 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
-                SnoozedView { target in
-                    Task { await hub.respond(to: target, action: nil, text: nil) }
-                }
-
-                if calls.isAvailable {
-                    group("Calls") {
-                        toggle("Ring like a phone call", detail: nil, isOn: $calls.ringsLikePhone)
-                        if calls.ringsLikePhone {
-                            toggle("Show in the Phone app’s Recents", detail: "Recents can sync through your iCloud account",
-                                   isOn: $calls.showsInRecents)
+                // Six top-level rows so the first screen fits without scrolling (NOTE-01).
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    SectionLabel("Alerts")
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(NotificationPreferences.TopGroup.allCases.enumerated()), id: \.element.id) { index, topGroup in
+                            if index > 0 {
+                                Divider().overlay(theme.line.color).padding(.horizontal, Space.s4)
+                            }
+                            topGroupRow(topGroup)
                         }
                     }
-                }
-
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    SectionLabel("Alerts by module")
-                    ForEach(modules, id: \.self) { module in
-                        moduleCard(module)
-                    }
-                }
-
-                if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        SectionLabel("Calendar reminder defaults")
-                        calendarDefaults
-                    }
+                    .padding(.vertical, Space.s1)
+                    .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 }
 
                 group("Quiet hours") {
@@ -74,23 +62,33 @@ public struct NotificationsSettingsView: View {
                         }
                         .padding(.horizontal, Space.s4)
                         .padding(.bottom, Space.s2)
-                        note("Alerts still arrive, quietly in Notification Centre, with no sound or banner. Task reminders ring as usual. Calendar alerts arrive quietly.")
+                        note(NotificationPreferences.quietHoursNote)
                         toggle("Close friends break through", detail: "Their messages and posts ring even in quiet hours",
                                isOn: $hub.preferences.closeFriendsBreakThrough)
                     }
                 }
 
                 group("On the lock screen") {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Group alerts")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                        FilterPills(NotificationPreferences.Grouping.allCases, selection: $hub.preferences.grouping, wraps: true) { $0.name }
-                    }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s3)
                     toggle("Show message text", detail: "For encrypted messages and Close-friends posts. Off shows only who it's from.",
                            isOn: $hub.preferences.showsPrivateText)
+                }
+
+                // REM-02: snoozed reminders moved to Tasks → Upcoming; link kept here.
+                group("Reminders") {
+                    let count = RemindMe.shared.upcoming.count
+                    HStack(spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                            Text("Snoozed reminders")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                            Text(count == 0 ? "Managed in Tasks → Upcoming" : "\(count) upcoming · in Tasks → Upcoming")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
                 }
 
                 #if canImport(UIKit)
@@ -105,12 +103,81 @@ public struct NotificationsSettingsView: View {
         }
         .background(Backdrop())
         .pushedHeader("Notifications")
+        .sheet(item: $selectedGroup) { topGroup in
+            topGroupSheet(topGroup)
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             await hub.updateBadge()
         }
         .onChange(of: hub.preferences) { Task { await hub.updateBadge() } }
+    }
+
+    private func isGroupOn(_ topGroup: NotificationPreferences.TopGroup) -> Bool {
+        topGroup.modules.contains { hub.preferences.isOn($0) }
+    }
+
+    private func topGroupRow(_ topGroup: NotificationPreferences.TopGroup) -> some View {
+        let theme = Theme.current
+        let on = isGroupOn(topGroup)
+        return Button {
+            selectedGroup = topGroup
+        } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: topGroup.systemImage)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedIcon()
+                    .frame(width: Space.s5)
+                    .accessibilityHidden(true)
+                Text(topGroup.name)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(on ? "On" : "Off")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                Image(systemName: "chevron.right")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textTertiary.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s3)
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel("\(topGroup.name), \(on ? "On" : "Off")")
+    }
+
+    private func topGroupSheet(_ topGroup: NotificationPreferences.TopGroup) -> some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s3) {
+            ModuleHeader(topGroup.name, backTitle: "Done", onBack: { selectedGroup = nil }) { EmptyView() }
+                .padding(.bottom, Space.s1)
+            PageScroll {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if topGroup == .messages && calls.isAvailable {
+                        group("Calls") {
+                            toggle("Ring like a phone call", detail: nil, isOn: $calls.ringsLikePhone)
+                            if calls.ringsLikePhone {
+                                toggle("Show in the Phone app’s Recents", detail: "Recents can sync through your iCloud account",
+                                       isOn: $calls.showsInRecents)
+                            }
+                        }
+                    }
+                    ForEach(topGroup.modules.filter { $0 != .calls }, id: \.self) { module in
+                        moduleCard(module)
+                    }
+                }
+            }
+        }
+        .headerPageInsets()
+        .foregroundStyle(theme.textPrimary.color)
+        .tint(theme.accent.color)
+        .background(Backdrop().ignoresSafeArea())
     }
 
     private var modules: [ModuleID] {

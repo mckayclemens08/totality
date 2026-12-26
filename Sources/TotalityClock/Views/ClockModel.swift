@@ -53,12 +53,21 @@ public final class ClockModel {
         let revision = UUID()
     }
 
+    /// Non-row destinations requested by an alert (e.g. "bedtime", "focus") (alerts-check.md cause 10).
+    public private(set) var requestedSection: String?
+
     private(set) var requestedRow: RowRequest?
 
     public func requestRow(_ item: String) {
         requestedRow = nil
+        requestedSection = nil
         let parts = item.split(separator: ":", maxSplits: 1)
-        guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { return }
+        guard parts.count == 2 else { return }
+        if parts[0] == "bedtime" || parts[0] == "focus" {
+            requestedSection = String(parts[0])
+            return
+        }
+        guard let id = UUID(uuidString: String(parts[1])) else { return }
         let tab: Tab
         switch parts[0] {
         case "city": tab = .world
@@ -67,6 +76,11 @@ public final class ClockModel {
         default: return
         }
         requestedRow = RowRequest(tab: tab, row: id)
+    }
+
+    public func takeRequestedSection() -> String? {
+        defer { requestedSection = nil }
+        return requestedSection
     }
 
     func takeRequestedRow() -> RowRequest? {

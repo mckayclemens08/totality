@@ -152,7 +152,15 @@ final class CalendarNotifications: NotificationSource {
     func newNotifications() async -> [AppNotification] { [] }
 
     func prepareToOpen(_ target: NotificationTarget) {
-        if target.kind == "event" { model.requestAlertTarget(target.item) }
+        if target.kind == "event", !target.item.isEmpty {
+            model.requestAlertTarget(target.item)
+        } else if target.kind == "day" {
+            if let seconds = Double(target.item) {
+                model.request(.day(CalendarDay(Date(timeIntervalSince1970: seconds), in: model.display)))
+            } else if !target.item.isEmpty {
+                model.requestAlertTarget(target.item)
+            }
+        }
     }
 }
 
@@ -190,6 +198,10 @@ final class MailNotifications: NotificationSource {
     }
 
     func prepareToOpen(_ target: NotificationTarget) {
+        if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
+            mail.current.requestFromSearch(uuid)
+            return
+        }
         guard target.kind == "conversation", let id = UUID(uuidString: target.item) else { return }
         mail.current.requestFromSearch(id)
     }

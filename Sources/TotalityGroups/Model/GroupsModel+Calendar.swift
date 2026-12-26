@@ -195,8 +195,11 @@ extension GroupsModel: GroupEventSource {
                     : start
                 let fire = base.addingTimeInterval(-Double(offset) * 60)
                 guard fire > .now else { continue }
-                plan.append(PlannedReminder(id: "groupCalendar.\(layer.id).\(item.id)", fireDate: fire,
-                                            title: layer.name, body: title, openItem: nil))
+                plan.append(PlannedReminder(
+                    id: "groupCalendar.\(layer.id).\(item.id)", fireDate: fire,
+                    title: layer.name, body: title,
+                    openItem: "group:\(layer.id):\(item.id)-\(Int(start.timeIntervalSince1970))"
+                ))
             }
         }
         plan.sort { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }

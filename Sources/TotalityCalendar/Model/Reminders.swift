@@ -56,7 +56,8 @@ enum ReminderPlanner {
 
         for event in events where !event.alerts.isEmpty {
             for occurrence in event.occurrences(from: first, through: last, in: display) {
-                add(event.id.uuidString, openItem: occurrence.id, title: event.displayTitle, start: occurrence.start,
+                // Canonical `own-` prefix matches CalendarEntry.id (alerts-check.md cause 5).
+                add(event.id.uuidString, openItem: "own-" + occurrence.id, title: event.displayTitle, start: occurrence.start,
                     day: event.isAllDay ? CalendarDay(occurrence.start, in: event.ownCalendar) : nil, minutes: event.alerts)
             }
         }
@@ -65,7 +66,7 @@ enum ReminderPlanner {
         gmt.timeZone = .gmt
         for event in device {
             guard case .google = event.origin, let list = deviceAlerts[event.id], !list.isEmpty else { continue }
-            add(event.id, openItem: nil, title: event.title.isEmpty ? "Untitled event" : event.title, start: event.start,
+            add(event.id, openItem: "\(event.id)-\(Int(event.start.timeIntervalSince1970))", title: event.title.isEmpty ? "Untitled event" : event.title, start: event.start,
                 day: event.isAllDay ? CalendarDay(event.start, in: gmt) : nil, minutes: list)
         }
         let sorted = planned.sorted { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }
