@@ -51,10 +51,9 @@ struct NotificationPreferencesTests {
         prefs.quietHoursOn = true
         prefs.showsPrivateText = false
         let quiet = try #require(PlannedAlert.plan(note("a", isPrivate: true), preferences: prefs, now: at(23), calendar: utc))
-        #expect(quiet.isQuiet && quiet.body.isEmpty && quiet.thread == "social")
+        #expect(quiet.isQuiet && quiet.body.isEmpty && quiet.thread == "social.p1")
         #expect(quiet.userInfo["totality.item"] == "p1" && quiet.category == "totality.open")
         prefs.closeFriendsBreakThrough = true
-        prefs.grouping = .thread
         let loud = try #require(PlannedAlert.plan(note("b", closeFriend: true), preferences: prefs, now: at(23), calendar: utc))
         #expect(!loud.isQuiet && loud.body == "First frost" && loud.thread == "social.p1")
         prefs.set(like, on: false)
@@ -219,7 +218,7 @@ struct NotificationHubTests {
         #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder", "health.calories", "health.protein", "health.steps", "health.workout", "clock.alarm", "clock.timer", "weather.warning", "weather.advisory"])
     }
 
-    @Test func coldLaunchWaitsForAccountAndAdapterThenOpensLatestTarget() async {
+    @Test func coldLaunchWaitsForAccountAndAdapterThenOpensQueuedTargetsInOrder() async {
         let defaults = UserDefaults(suiteName: "hub.cold." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
         let first = NotificationTarget(module: .social, kind: "post", item: "first", owner: "account-a")
@@ -228,10 +227,13 @@ struct NotificationHubTests {
         await hub.respond(to: latest, action: nil, text: nil)
         #expect(hub.takeOpenRequest() == nil)
         hub.activate(owner: "account-a")
-        #expect(hub.requestedTarget == latest && hub.takeOpenRequest() == nil)
+        // Both distinct taps are preserved in order instead of the second overwriting the first (alerts-check cause 9).
+        #expect(hub.requestedTarget == first && hub.takeOpenRequest() == nil)
         let source = FakeSource()
         hub.register(source)
         #expect(source.opened == nil)
+        #expect(hub.takeOpenRequest() == .social)
+        #expect(source.opened == first)
         #expect(hub.takeOpenRequest() == .social)
         #expect(source.opened == latest)
     }
