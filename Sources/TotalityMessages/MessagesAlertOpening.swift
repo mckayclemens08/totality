@@ -5,9 +5,10 @@ extension MessagesModel: AlertOpening {
     nonisolated public var module: ModuleID { .messages }
 
     /// Single alert opener for Messages (HOME-18, AlertRouter).
-    /// - Selects exact message/thread/call when known.
+    /// - When `target.event` or `target.call` is present, stays `.notHere` until that exact item exists
+    ///   in the loaded chat timeline or chat summary (never finishing before the message arrives).
     /// - If the exact message ID is missing, opens the chat at its first unread (never guesses latest).
-    /// - Returns `.notHere` while still syncing, `.gone` only when explicitly removed/left.
+    /// - Returns `.gone` only when explicitly removed/left.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
         let room = target.item
         guard !room.isEmpty else { return .gone("This message is no longer available.") }
@@ -31,12 +32,14 @@ extension MessagesModel: AlertOpening {
         guard known else { return .notHere }
 
         if let call = target.call, !call.isEmpty {
+            guard hasLoadedEvent(room: room, event: call) else { return .notHere }
             searchTarget = (room: room, event: call, thread: nil)
             openAtFirstUnreadChat = nil
             requestedChat = room
             return .opened
         }
         if let event = target.event, !event.isEmpty {
+            guard hasLoadedEvent(room: room, event: event) else { return .notHere }
             searchTarget = (room: room, event: event, thread: target.thread)
             openAtFirstUnreadChat = nil
             requestedChat = room

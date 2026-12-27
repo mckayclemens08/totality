@@ -79,6 +79,11 @@ struct ChatScreen: View {
                 problem = MessagesModel.describe(error)
             }
         }
+        .onChange(of: messages.searchTarget?.event) {
+            guard let target = messages.searchTarget, target.room == chatID else { return }
+            searchEvent = target.event
+            searchThread = target.thread
+        }
         .onDisappear { chat?.close() }
     }
 
@@ -265,6 +270,9 @@ struct ChatView: View {
             .onOwnScroll { settlesUntil = nil }
             .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
             .bottomScrollFade()
+            .onChange(of: searchEvent) {
+                jumped = false
+            }
             .task(id: "\(model.loaded)-\(searchEvent ?? "")-\(model.messages.count)") {
                 guard model.loaded, !jumped, let searchEvent else { return }
                 if let searchThread {

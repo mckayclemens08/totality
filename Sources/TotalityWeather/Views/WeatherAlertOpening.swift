@@ -5,7 +5,7 @@ extension WeatherModel: AlertOpening {
     nonisolated public var module: ModuleID { .weather }
 
     /// Single alert opener for Weather (HOME-18, AlertRouter).
-    /// Returns `.notHere` when cached forecast isn't ready yet; `.gone` when refreshed forecast confirms alert ended.
+    /// Never publishes `requestedAlert` on `.notHere` so Close cancels cleanly.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
         guard target.kind == "alert", !target.item.isEmpty else {
             return .gone("This weather alert has ended.")
@@ -17,7 +17,6 @@ extension WeatherModel: AlertOpening {
         let placeKey = parts[0]
         let alertMark = parts[1]
         guard phase == .ready, let cached = forecasts[placeKey] else {
-            requestedAlert = target.item
             return .notHere
         }
         guard shown.contains(where: { $0.key == placeKey }) else {
@@ -28,12 +27,9 @@ extension WeatherModel: AlertOpening {
             selected = placeKey
             return .opened
         }
-        // Only declare ended when we have a fresh forecast after fetching.
         if now().timeIntervalSince(cached.forecast.fetchedAt) < 3600 {
-            requestedAlert = nil
             return .gone("This weather alert has ended.")
         }
-        requestedAlert = target.item
         return .notHere
     }
 }

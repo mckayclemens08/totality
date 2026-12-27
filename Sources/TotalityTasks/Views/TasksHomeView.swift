@@ -184,6 +184,7 @@ public struct TasksHomeView: View {
             }
         }
         .onChange(of: model.requestedTask) { takeRequests() }
+        .onChange(of: model.requestedSharedRoom) { takeRequests() }
         .onChange(of: model.tasks.map(\.id)) { takeRequests() }
         .onChange(of: shared?.requestedLinkedRoom, initial: true) {
             guard let room = shared?.requestedLinkedRoom else { return }
@@ -253,6 +254,13 @@ public struct TasksHomeView: View {
             showsWaiting = false
             openShared = nil
             openTask = id
+        }
+        if let room = model.requestedSharedRoom {
+            model.requestedSharedRoom = nil
+            showsLists = false
+            openList = nil
+            showsWaiting = false
+            openShared = SharedOpen(room: room, task: nil)
         }
         if model.requestedQuickAdd {
             model.requestedQuickAdd = false

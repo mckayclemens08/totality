@@ -97,6 +97,10 @@ public final class SocialModel {
     public var requestedComment: UUID?
     /// Exact requesting username to select when opening follow requests from an alert.
     public var requestedFollowRequest: String?
+    /// Exact shared feed room to open when a Messages alert turns out to be a Social share.
+    public var requestedSharedRoom: String?
+    /// Optional lookup injected by the app to check whether a shared feed room exists locally.
+    @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
     public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?

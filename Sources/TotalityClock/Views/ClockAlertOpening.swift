@@ -5,14 +5,9 @@ extension ClockModel: AlertOpening {
     nonisolated public var module: ModuleID { .clock }
 
     /// Single alert opener for Clock (HOME-18, AlertRouter).
-    /// Handles alarms, timers, bedtime, and focus sessions.
+    /// Never publishes `requestedRow` / `requestedSection` on `.notHere` so Close cancels cleanly.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-        guard phase == .ready else {
-            if ["alarm", "timer", "bedtime", "focus"].contains(target.kind) {
-                requestRow(target.kind + ":" + target.item)
-            }
-            return .notHere
-        }
+        guard phase == .ready else { return .notHere }
         switch target.kind {
         case "bedtime", "focus":
             requestRow(target.kind + ":" + target.item)

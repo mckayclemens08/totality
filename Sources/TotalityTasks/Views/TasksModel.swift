@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// Everything Tasks' screens and home tile show, and every change made on them. Tasks are opened here
 /// from the sealed vault and stay in memory on this device.
@@ -44,8 +45,12 @@ public final class TasksModel {
     public private(set) var completions = 0
     /// A problem to tell the person about, in their words.
     public var notice: String?
-    /// A task to open, asked for by home search or an alert. Retained across cache misses until found or dismissed.
+    /// A task to open, asked for by home search or an alert. Only published on confirmed resolution.
     public var requestedTask: UUID?
+    /// A shared list room requested by an alert.
+    public var requestedSharedRoom: String?
+    /// Optional lookup injected by the app/view to check whether a shared list room is currently loaded.
+    @ObservationIgnored public var sharedListsLookup: (@MainActor (String) -> Bool)?
     /// Set when `requestedTask` isn't in cached tasks yet so the UI shows "Still arriving" and retries.
     public internal(set) var requestedTaskStillArriving: UUID?
     /// Quick add, asked for by the home tile's +.
@@ -725,6 +730,7 @@ extension TasksModel {
             if following != nil { task.repeatRule = nil }
         }
         guard done else { return false }
+        Haptics.play(.done)
         if let following, !tasks.contains(where: { $0.id == following.id }) {
             _ = await save(following, over: nil)
         }

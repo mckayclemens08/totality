@@ -64,6 +64,9 @@ public final class AlertRouter {
 
     /// Invoked whenever a request needs its destination module brought onto screen (`.opened` or `.arriving`).
     @ObservationIgnored public var onPresent: (@MainActor (NotificationTarget) -> Void)?
+    /// Invoked when the active request is dropped by explicit Close or manual navigation so modules
+    /// clear any request-owned selection immediately.
+    @ObservationIgnored public var onCancel: (@MainActor (NotificationTarget) -> Void)?
     /// Reclassifies a Messages chat room into its real target (shared list, doc, feed, group, invite, or layer)
     /// before opening it through the owning module.
     @ObservationIgnored public var roomResolver: (@MainActor (NotificationTarget) async -> NotificationTarget?)?
@@ -153,16 +156,20 @@ public final class AlertRouter {
 
     /// Manual navigation (tapping a tile, Search, Home, etc.) drops any pending or arriving alert request.
     public func navigateManually() {
+        let cancelled = current?.target
         activeTask?.cancel()
         activeTask = nil
         current = nil
+        if let cancelled { onCancel?(cancelled) }
     }
 
     /// Explicit Close on the "Still arriving" banner drops the request.
     public func close() {
+        let cancelled = current?.target
         activeTask?.cancel()
         activeTask = nil
         current = nil
+        if let cancelled { onCancel?(cancelled) }
     }
 
     /// Consumes `goneNotice` once so it is never shown twice.

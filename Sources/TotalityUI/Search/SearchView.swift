@@ -109,8 +109,13 @@ public struct SearchView: View {
     @ViewBuilder private var content: some View {
         let results = model.results.filtering(isHitVisible)
         if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s2) {
+            List {
+                Section {
+                    ForEach(Array(recent.enumerated()), id: \.element.id) { index, item in
+                        recentRow(item)
+                            .glassGroupRow(GlassGroupPosition(index: index, count: recent.count))
+                    }
+                } header: {
                     HStack {
                         SectionLabel("Recent")
                         Spacer(minLength: 0)
@@ -126,19 +131,16 @@ public struct SearchView: View {
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .buttonStyle(TextPress())
                     }
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(recent) { item in recentRow(item) }
-                    }
-                    .padding(.vertical, Space.s2)
-                    .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    .textCase(nil)
+                } footer: {
                     Text("Linked Drive folders are searched at Google.")
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .padding(.top, Space.s2)
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s6)
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
         } else if model.phase == .waiting {
             EmptyCard(

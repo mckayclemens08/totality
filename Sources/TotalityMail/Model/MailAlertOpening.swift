@@ -6,6 +6,7 @@ extension MailModel: AlertOpening {
 
     /// Single alert opener for Mail (HOME-18, AlertRouter).
     /// Enforces exact mailbox identity on both cached and refreshed paths.
+    /// Never publishes `requestedMessage` / `requestedMailboxID` on `.notHere`.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
         guard phase == .ready else { return .notHere }
         let wantedMailbox = target.mailbox.flatMap(UUID.init(uuidString:))
@@ -13,13 +14,9 @@ extension MailModel: AlertOpening {
         if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
             let ref = MailMessageReference(id: uuid)
             guard let found = messageForAsk(ref) else {
-                requestedMailboxID = wantedMailbox
-                requestedMessage = ref
                 return .notHere
             }
             if let wantedMailbox, found.outsideAccount?.id != wantedMailbox {
-                requestedMailboxID = wantedMailbox
-                requestedMessage = ref
                 return .notHere
             }
             requestedMailboxID = nil
@@ -32,7 +29,6 @@ extension MailModel: AlertOpening {
             if let wantedMailbox {
                 guard let latest = mailbox.messages.last(where: { $0.conversationID == id }),
                       latest.outsideAccount?.id == wantedMailbox else {
-                    requestedMailboxID = wantedMailbox
                     return .notHere
                 }
             } else if !mailbox.messages.contains(where: { $0.conversationID == id }) {

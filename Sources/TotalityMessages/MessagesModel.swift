@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// The conversation list and requests for whoever is signed in. A different sign-in gets a fresh
 /// connection with its own stores, so one account never sees another's chats.
@@ -168,9 +169,14 @@ public final class MessagesModel {
             return
         }
         connectingTask?.cancel()
-        await disconnect()
+        let keepSaved = phase == .ready && !chats.isEmpty
+        await disconnect(keepSavedChats: keepSaved)
         guard let current else {
-            phase = .failed(MessagesError.notSignedIn.message)
+            if keepSaved {
+                refreshFailed = true
+            } else {
+                phase = .failed(MessagesError.notSignedIn.message)
+            }
             return
         }
         let task = Task { @MainActor [weak self] in
@@ -189,7 +195,8 @@ public final class MessagesModel {
     private func performConnect(account current: String, connector: MessagesConnector) async {
         generation += 1
         let mine = generation
-        phase = .loading
+        let keepSaved = phase == .ready && !chats.isEmpty
+        if !keepSaved { phase = .loading }
         loadedChatList = false
         VideoFiles.emptyFolder()
         do {
@@ -233,6 +240,7 @@ public final class MessagesModel {
                 }
             }
             if !Task.isCancelled, mine == generation {
+                refreshFailed = false
                 phase = .ready
                 await settleKeys()
                 await drainPosts()
@@ -240,7 +248,13 @@ public final class MessagesModel {
                 await loadPrivacy()
             }
         } catch {
-            if !Task.isCancelled, mine == generation { phase = .failed(Self.describe(error)) }
+            if !Task.isCancelled, mine == generation {
+                if phase == .ready && !chats.isEmpty {
+                    refreshFailed = true
+                } else {
+                    phase = .failed(Self.describe(error))
+                }
+            }
         }
     }
 
@@ -329,18 +343,21 @@ public final class MessagesModel {
         if await account() != service.account { await disconnect() }
     }
 
-    /// Stops syncing and forgets the lists. Revoke all draft writers before waiting for sync to stop.
-    public func disconnect() async {
+    /// Stops syncing and forgets the lists. Pass `keepSavedChats: true` during reconnect so saved rows
+    /// stay visible and tappable until live sync replaces them or fails inline.
+    public func disconnect(keepSavedChats: Bool = false) async {
         searchTarget = nil
         connectingTask?.cancel()
         connectingTask = nil
         connectingAccount = nil
         generation += 1
         muteStore = nil
-        mutedChats = []
+        if !keepSavedChats {
+            mutedChats = []
+            chats = []
+        }
         sendingMutes = []
         keys = .checking
-        chats = []
         loadedChatList = false
         requests = []
         messageRequests = []
@@ -366,7 +383,7 @@ public final class MessagesModel {
             catch { notice = "Couldn’t remove saved message drafts." }
             await service.stop()
         }
-        phase = .idle
+        if !keepSavedChats { phase = .idle }
     }
 
     public func accept(_ request: ChatSummary) async { await act { try await $0.accept(request.id) } }
@@ -849,6 +866,28 @@ public final class MessagesModel {
     public func markRoomRemoved(_ room: String) {
         removedRooms.insert(room)
         chats.removeAll { $0.id == room }
+    }
+
+    /// True when the exact message event or call ID is known locally (either in an open chat timeline
+    /// or as the chat summary's latest/mention event). Used by `AlertOpening` so alerts never complete
+    /// before the target message has actually arrived.
+    public func hasLoadedEvent(room: String, event: String) -> Bool {
+        if let chat = liveChats.compactMap(\.model).first(where: { $0.chatID == room }) {
+            for message in chat.messages where message.kind != .deleted {
+                if message.matrixEventID == event || message.id == event || message.id.contains(event) {
+                    return true
+                }
+            }
+        }
+        if let summary = chats.first(where: { $0.id == room }) {
+            if summary.lastEventID == event || summary.mentionEventID == event { return true }
+        }
+        return false
+    }
+
+    /// Changes whenever an open chat loads or receives messages so `AlertRouter` retries arriving taps.
+    public var openChatRevision: Int {
+        liveChats.compactMap(\.model).reduce(0) { $0 + $1.messages.count }
     }
     /// The chat on screen, so a link opened from it can come back to it.
     @ObservationIgnored public internal(set) var openedChat: String?
@@ -1617,6 +1656,7 @@ public final class ChatModel {
             if draft == original { draft = "" }
             if replyingTo?.id == reply?.id { replyingTo = nil }
             await draftChanged()
+            Haptics.play(.send)
             return true
         } catch {
             if draft == original {

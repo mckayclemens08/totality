@@ -6,6 +6,7 @@ extension CalendarModel: AlertOpening {
 
     /// Single alert opener for Calendar (HOME-18, AlertRouter).
     /// Resolves canonical `own-UUID-timestamp`, legacy bare UUID-timestamp, and `device-` Google events.
+    /// Never publishes `requestedHit` on `.notHere` so Close cancels cleanly.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
         guard phase == .ready else { return .notHere }
         if target.kind == "day", let seconds = Double(target.item) {
@@ -13,42 +14,56 @@ extension CalendarModel: AlertOpening {
             return .opened
         }
         guard !target.item.isEmpty else { return .gone("This event is no longer here.") }
-        requestAlertTarget(target.item)
-        guard let hit = requestedHit else { return .gone("This event is no longer here.") }
+        let normalized = Self.normalizeAlertID(target.item)
+        guard let cut = target.item.lastIndex(of: "-"),
+              let seconds = Double(target.item[target.item.index(after: cut)...]) else {
+            return .gone("This event is no longer here.")
+        }
+        let date = Date(timeIntervalSince1970: seconds)
+        let candidateHit = SearchHit(module: .calendar, itemID: normalized, title: "", date: date)
 
-        if hit.itemID.hasPrefix("own-") {
-            if let uuid = OccurrenceOrigin(entryID: hit.itemID)?.eventID,
+        if normalized.hasPrefix("own-") {
+            if let uuid = OccurrenceOrigin(entryID: normalized)?.eventID,
                deletedEventIDs.contains(uuid) {
-                requestedHit = nil
                 return .gone("This event was deleted.")
             }
-            if let entry = entryForAsk(hit.itemID), let date = entry.linkedDate(in: display) {
-                select(CalendarDay(date, in: display))
+            if let entry = entryForAsk(normalized), let entryDate = entry.linkedDate(in: display) {
+                requestedHit = candidateHit
+                select(CalendarDay(entryDate, in: display))
                 return .opened
             }
-            if let date = hit.date {
-                let day = CalendarDay(date, in: display)
+            let day = CalendarDay(date, in: display)
+            if entries(on: day).contains(where: { $0.id == normalized })
+                || ownConnection(normalized).entry != nil {
+                requestedHit = candidateHit
                 select(day)
-                if entries(on: day).contains(where: { $0.id == hit.itemID })
-                    || ownConnection(hit.itemID).entry != nil {
-                    return .opened
-                }
+                return .opened
             }
-            if unreadable == 0, ownConnection(hit.itemID).availability == .missing, !events.isEmpty {
-                requestedHit = nil
+            if unreadable == 0, ownConnection(normalized).availability == .missing, !events.isEmpty {
                 return .gone("This event was deleted.")
             }
             return .notHere
         }
 
-        if let entry = cachedGoogleConnection(hit.itemID).entry, let date = entry.linkedDate(in: display) {
-            select(CalendarDay(date, in: display))
+        if let entry = cachedGoogleConnection(normalized).entry, let entryDate = entry.linkedDate(in: display) {
+            requestedHit = candidateHit
+            select(CalendarDay(entryDate, in: display))
             return .opened
         }
-        if hit.itemID.hasPrefix("device-"), devices.access() == .denied {
-            requestedHit = nil
+        if normalized.hasPrefix("device-"), devices.access() == .denied {
             return .gone("Calendar access is turned off.")
         }
         return .notHere
+    }
+
+    private static func normalizeAlertID(_ item: String) -> String {
+        guard let cut = item.lastIndex(of: "-") else { return item }
+        let base = String(item[..<cut])
+        if item.hasPrefix("own-") { return item }
+        if item.hasPrefix("device-") { return base }
+        if item.hasPrefix("google:") { return "device-" + base }
+        if item.hasPrefix("group:") { return item }
+        if UUID(uuidString: base) != nil { return "own-" + item }
+        return "device-" + base
     }
 }

@@ -167,6 +167,12 @@ public final class GroupsModel {
     public var notice: String?
     /// Whether the invitations waiting for an answer are on screen, so a chat can open them too.
     public var answeringInvites = false
+    /// Exact invitation room selected from an alert.
+    public var requestedInviteRoom: String?
+    /// Exact group calendar event ID selected from an alert.
+    public var requestedCalendarEvent: (group: String, event: String)?
+    /// Exact channel message event ID selected from an alert.
+    public var requestedChannelEvent: (room: String, event: String)?
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
     /// Busy making, inviting or removing; buttons wait.
@@ -216,6 +222,7 @@ public final class GroupsModel {
     var wikis: [String: Wiki] = [:]
     var wikiFailures = Set<String>()
     var calendars: [String: GroupCalendar] = [:]
+    public var calendarItemsCount: Int { calendars.values.reduce(0) { $0 + $1.items.count } }
     var calendarFailures = Set<String>()
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]

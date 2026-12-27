@@ -10,8 +10,9 @@ extension HealthModel: AlertOpening {
         guard ["calories", "protein", "steps", "workout"].contains(target.kind) else {
             return .gone("This Health reminder is no longer available.")
         }
+        guard phase == .ready else { return .notHere }
         let date = Double(target.item).map(Date.init(timeIntervalSince1970:))
         requestGoal(target.kind, date: date)
-        return phase == .ready ? .opened : .notHere
+        return .opened
     }
 }

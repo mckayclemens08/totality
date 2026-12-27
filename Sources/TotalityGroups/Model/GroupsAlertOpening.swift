@@ -5,33 +5,53 @@ extension GroupsModel: AlertOpening {
     nonisolated public var module: ModuleID { .groups }
 
     /// Single alert opener for Groups (HOME-18, AlertRouter).
-    /// Handles invitations, groups, docs, channels (carrying event IDs), and group calendar reminders.
+    /// Selects the exact matching invitation, document, channel message, or calendar event —
+    /// never silently dropping an event ID or returning `.opened` for only the parent group.
     public func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
         let asked = target.item
         guard !asked.isEmpty else { return .gone("This group is no longer available.") }
         let room = latestRoom(asked)
 
-        if target.kind == "invite", let invite = invites.first(where: { $0.room == room || $0.room == asked }) {
+        if target.kind == "invite" {
+            guard let invite = invites.first(where: { $0.room == room || $0.room == asked }) else {
+                return .notHere
+            }
+            requestedInviteRoom = invite.room
             answeringInvites = true
-            _ = invite
             return .opened
         }
-        if let group = groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
-            if let doc = group.docs.first(where: { $0.room == room }),
-               let link = GroupDocLink(group: group.room, doc: doc.room) {
-                Task { _ = await openDocLink(link.url) }
+        if let group = groups.first(where: { $0.room == room }) {
+            if let event = target.event, !event.isEmpty {
+                let calItems = calendars[group.room]?.items.values
+                let match = calItems?.first { item in
+                    let id = item.id.uuidString
+                    return id == event || event.hasPrefix(id + "-")
+                }
+                guard let match else { return .notHere }
+                requestedCalendarEvent = (group: group.room, event: match.id.uuidString)
+                return .opened
             }
+            return .opened
+        }
+        if let group = groups.first(where: { $0.docs.contains { $0.room == room } }),
+           let doc = group.docs.first(where: { $0.room == room }),
+           let link = GroupDocLink(group: group.room, doc: doc.room) {
+            Task { _ = await openDocLink(link.url) }
             return .opened
         }
         for group in groups {
             if let channel = channels(of: group).first(where: { $0.room == room }) {
+                if let event = target.event, !event.isEmpty {
+                    requestedChannelEvent = (room: room, event: event)
+                }
                 if channel.kind == .text {
                     openChannel?(room, "#\(channel.name)")
                 }
                 return .opened
             }
         }
-        if invites.contains(where: { $0.room == room || $0.room == asked }) {
+        if let invite = invites.first(where: { $0.room == room || $0.room == asked }) {
+            requestedInviteRoom = invite.room
             answeringInvites = true
             return .opened
         }
