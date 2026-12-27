@@ -382,7 +382,7 @@ struct VersionHistorySheet: View {
                     ReaderMessage(
                         systemImage: "clock.arrow.circlepath",
                         title: "No earlier versions yet",
-                        detail: "Versions are sealed, and stay on this device."
+                        detail: "Versions are sealed and sync across your devices."
                     )
                 case .loaded(let versions):
                     List {
@@ -397,7 +397,7 @@ struct VersionHistorySheet: View {
                             }
                             .glassGroupRow(GlassGroupPosition(version, in: versions))
                         }
-                        ListNote("Versions are sealed and kept on this device. Recent ones are all here. Further back, fewer are kept.")
+                        ListNote("Versions are sealed and sync across your devices. Recent ones are all here. Further back, fewer are kept.")
                     }
                     .contentMargins(.top, Space.s4, for: .scrollContent)
                     .listStyle(.plain)
@@ -418,7 +418,10 @@ struct VersionHistorySheet: View {
 
     static func detail(_ version: DocVersion, current: ReaderItem) -> String {
         let words = version.words == 1 ? "1 word" : "\(version.words.formatted()) words"
-        return version.title == current.title || version.title.isEmpty ? words : "\(words) · titled \(version.title)"
+        var parts = [words]
+        if let author = version.author, !author.isEmpty { parts.append(author) }
+        if version.title != current.title && !version.title.isEmpty { parts.append("titled \(version.title)") }
+        return parts.joined(separator: " · ")
     }
 }
 

@@ -197,7 +197,10 @@ Quoting `[[The Tragic Hero in Macbeth]]` in a code span isn't a link either.
             #expect(ReaderVault.sealedPurposes.keys.contains { name.hasSuffix($0) }, "\(name)")
             #expect(!String(decoding: try #require(try store.read(name)), as: UTF8.self).contains("letter"))
         }
-        #expect(try await vault.sealedObjectIDs() == [item.id], "versions never sync")
+        // Stage 2 (WRITE-06): doc versions now sync as their own .docVersions list + .docVersion body rows.
+        let syncedIDs = try await vault.sealedObjectIDs()
+        #expect(syncedIDs.contains(item.id))
+        #expect(syncedIDs.count == 3)
 
         try await vault.delete(item.id)
         try await vault.restore(item.id)

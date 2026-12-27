@@ -318,6 +318,37 @@ public final class MusicModel {
         _ = try? await vault.saveCatalog(catalog)
     }
 
+    /// Toggles whether an uploaded track's audio file joins the sealed store sync (MUS-01, GAP-38).
+    public func setSyncAudio(_ track: MusicTrack, on: Bool) async {
+        guard track.source == .upload, let index = catalog.tracks.firstIndex(where: { $0.id == track.id }) else { return }
+        let now = Date()
+        catalog.tracks[index].syncAudio = on
+        catalog.tracks[index].updatedAt = now
+        if let blobID = UUID(uuidString: track.sourceID) {
+            if on {
+                catalog.removedAudioDates[blobID] = nil
+            } else {
+                catalog.removedAudioDates[blobID] = now
+            }
+        }
+        _ = try? await vault.saveCatalog(catalog)
+    }
+
+    /// Toggles syncing all uploaded audio files to the sealed store (MUS-01).
+    public func setSyncAllUploads(_ on: Bool) async {
+        let now = Date()
+        catalog.syncAllUploads = on
+        catalog.syncAllUpdatedAt = now
+        for idx in catalog.tracks.indices where catalog.tracks[idx].source == .upload {
+            catalog.tracks[idx].syncAudio = on
+            catalog.tracks[idx].updatedAt = now
+            if let blobID = UUID(uuidString: catalog.tracks[idx].sourceID) {
+                catalog.removedAudioDates[blobID] = on ? nil : now
+            }
+        }
+        _ = try? await vault.saveCatalog(catalog)
+    }
+
     public func deleteTrack(_ track: MusicTrack) async {
         let now = Date()
         if player.currentTrack?.id == track.id {
@@ -326,6 +357,9 @@ public final class MusicModel {
         queue.removeAll { $0.id == track.id }
         catalog.tracks.removeAll { $0.id == track.id }
         catalog.removedTrackDates[track.id] = now
+        if track.source == .upload, let blobID = UUID(uuidString: track.sourceID) {
+            catalog.removedAudioDates[blobID] = now
+        }
         for idx in catalog.playlists.indices {
             catalog.playlists[idx].trackIDs.removeAll { $0 == track.id }
             catalog.playlists[idx].updatedAt = now

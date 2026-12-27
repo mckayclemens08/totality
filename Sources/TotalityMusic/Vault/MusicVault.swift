@@ -97,7 +97,8 @@ public actor MusicVault {
     public static let catalogSuffix = ".catalog"
     public static let audioSuffix = ".maudio"
     public static let artSuffix = ".mart"
-    public static let maxUploadBytes = 100 << 20 // 100 MiB
+    /// 2 GiB per file (MUS-01, matched to sealed store allowance).
+    public static let maxUploadBytes = 2 << 30
 
     public static let sealedPurposes: [String: KeyPurpose] = [
         catalogSuffix: .musicCatalog,
@@ -157,7 +158,7 @@ public actor MusicVault {
         let attrs = try FileManager.default.attributesOfItem(atPath: sourceURL.path)
         let byteCount = (attrs[.size] as? Int) ?? 0
         guard byteCount > 0 else { throw MusicVaultError.emptyAudio }
-        guard byteCount <= Self.maxUploadBytes else { throw MusicVaultError.fileTooLarge(limitMB: 100) }
+        guard byteCount <= Self.maxUploadBytes else { throw MusicVaultError.fileTooLarge(limitMB: 2048) }
 
         let blobID = UUID()
         let audioKey = rootKey.objectKey(for: blobID, purpose: .musicAudio)
@@ -199,9 +200,12 @@ public actor MusicVault {
         )
 
         var catalog = try loadCatalog()
-        catalog.tracks.insert(track, at: 0)
+        var added = track
+        added.syncAudio = catalog.syncAllUploads
+        catalog.tracks.insert(added, at: 0)
+        catalog.removedAudioDates[blobID] = nil
         _ = try saveCatalog(catalog)
-        return track
+        return added
     }
 
     /// Decrypts a sealed track into a protected temporary file for `AVAudioFile` / `AVAudioEngine` playback.
@@ -255,39 +259,151 @@ public actor MusicVault {
 }
 
 extension MusicVault: SyncArea {
-    public nonisolated var kinds: Set<ContentKind> { [.musicCatalog] }
+    private struct AudioSyncMeta: Codable, Sendable {
+        let blobID: UUID
+    }
+
+    public nonisolated var kinds: Set<ContentKind> { [.musicCatalog, .audio] }
+
+    private func audioName(_ id: UUID) -> String { id.uuidString.lowercased() + Self.audioSuffix }
+
+    private func syncedAudioIDs() -> Set<UUID> {
+        guard let catalog = try? loadCatalog() else { return [] }
+        return Set(catalog.tracks.compactMap { track in
+            guard track.source == .upload, (track.syncAudio || catalog.syncAllUploads),
+                  let blobID = UUID(uuidString: track.sourceID)
+            else { return nil }
+            return blobID
+        })
+    }
+
+    public func hasAudioFile(for track: MusicTrack) -> Bool {
+        guard track.source == .upload, let blobID = UUID(uuidString: track.sourceID) else { return false }
+        return (try? store.exists(audioName(blobID))) == true
+    }
 
     public func sealedObjectIDs() throws -> [UUID] {
         guard let catalogRecord else { return [] }
-        return try catalogRecord.ids()
+        var ids = try catalogRecord.ids()
+        for blobID in syncedAudioIDs() where (try? store.exists(audioName(blobID))) == true {
+            ids.append(blobID)
+        }
+        return ids
     }
 
     public func sealedHash(of id: UUID) throws -> String? {
-        try catalogRecord?.object(id)?.hash
+        try sealedObject(id)?.hash
     }
 
     public func sealedObject(_ id: UUID) throws -> SealedObject? {
-        try catalogRecord?.object(id)
+        if let catalogRecord, (try? catalogRecord.ids().contains(id)) == true {
+            return try catalogRecord.object(id)
+        }
+        guard let rootKey else { return nil }
+        let fileName = audioName(id)
+        guard (try? store.exists(fileName)) == true else { return nil }
+        let meta = try ContentCipher.seal(
+            JSONEncoder().encode(AudioSyncMeta(blobID: id)),
+            key: rootKey.objectKey(for: id, purpose: .musicCatalog),
+            objectID: id
+        )
+        if let fileStore = store as? FileBlobStore {
+            let url = try fileStore.location(of: fileName)
+            return SealedObject(id: id, kind: .audio, meta: meta, bodyFile: try SealedFile(reading: url))
+        }
+        return SealedObject(id: id, kind: .audio, meta: meta, body: try store.read(fileName))
     }
 
     public func verifiedObject(_ id: UUID) throws -> SealedObject? {
-        try catalogRecord?.verified(id)
+        if let catalogRecord, (try? catalogRecord.ids().contains(id)) == true {
+            return try catalogRecord.verified(id)
+        }
+        guard let rootKey, let object = try sealedObject(id), object.kind == .audio else { return nil }
+        try verifyAudio(object, rootKey: rootKey)
+        return object
     }
 
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
-        guard let catalogRecord else { throw MusicVaultError.closed }
-        try catalogRecord.take(object, ifLocalHash: expected, pending: &pendingCatalog)
+        guard let catalogRecord, let rootKey else { throw MusicVaultError.closed }
+        if object.kind == .musicCatalog {
+            try catalogRecord.take(object, ifLocalHash: expected, pending: &pendingCatalog)
+            return
+        }
+        guard object.kind == .audio else { throw CryptoError.authenticationFailed }
+        guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
+        try verifyAudio(object, rootKey: rootKey)
+        let destName = audioName(object.id)
+        if let file = object.bodyFile, let fileStore = store as? FileBlobStore {
+            let destURL = try fileStore.location(of: destName)
+            if file.url.standardizedFileURL != destURL.standardizedFileURL {
+                let tmp = destURL.appendingPathExtension("incoming")
+                try? FileManager.default.removeItem(at: tmp)
+                try FileManager.default.copyItem(at: file.url, to: tmp)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    _ = try FileManager.default.replaceItemAt(destURL, withItemAt: tmp)
+                } else {
+                    try FileManager.default.moveItem(at: tmp, to: destURL)
+                }
+            }
+        } else if let body = object.body {
+            try store.write(body, as: destName)
+        } else {
+            throw CryptoError.malformedCiphertext
+        }
     }
 
-    public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {}
-    public func deletedObjectIDs() throws -> Set<UUID> { [] }
-    public func clearDeletion(_ id: UUID) throws {}
+    public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {
+        guard (try? catalogRecord?.ids().contains(id)) != true else { return }
+        guard try sealedHash(of: id) == expected else { throw SyncError.changedLocally }
+        try? store.delete(audioName(id))
+    }
+
+    public func deletedObjectIDs() throws -> Set<UUID> {
+        guard let catalog = try? loadCatalog() else { return [] }
+        let active = syncedAudioIDs()
+        return Set(catalog.removedAudioDates.keys).subtracting(active)
+    }
+
+    public func clearDeletion(_ id: UUID) throws {
+        guard var catalog = try? loadCatalog(), catalog.removedAudioDates[id] != nil else { return }
+        catalog.removedAudioDates[id] = nil
+        try catalogRecord?.write(catalog)
+    }
 
     public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
         guard let catalogRecord else { throw MusicVaultError.closed }
-        pendingCatalog = try catalogRecord.conflict(local: local, remote: remote)
-        return .keepRemote
+        if local.kind == .musicCatalog, remote.kind == .musicCatalog {
+            pendingCatalog = try catalogRecord.conflict(local: local, remote: remote)
+            return .keepRemote
+        }
+        return .keepLocal
     }
 
     public func emptyOldTrash() throws {}
+
+    private func verifyAudio(_ object: SealedObject, rootKey: ContentRootKey) throws {
+        guard object.kind == .audio else { throw CryptoError.authenticationFailed }
+        let plainMeta = try ContentCipher.open(
+            object.meta, key: rootKey.objectKey(for: object.id, purpose: .musicCatalog), objectID: object.id
+        )
+        let decoded = try JSONDecoder().decode(AudioSyncMeta.self, from: plainMeta)
+        guard decoded.blobID == object.id else { throw CryptoError.authenticationFailed }
+        let key = rootKey.objectKey(for: object.id, purpose: .musicAudio)
+        if let file = object.bodyFile {
+            let reader = try ChunkedCipher.Reader(file: file.url, key: key, objectID: object.id, keepChunks: 1)
+            try reader.verifyAll()
+        } else if let body = object.body {
+            if body.first == ChunkedCipher.version {
+                let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("verify-\(UUID().uuidString).maudio")
+                defer { try? FileManager.default.removeItem(at: tmp) }
+                try body.write(to: tmp, options: .atomic)
+                let reader = try ChunkedCipher.Reader(file: tmp, key: key, objectID: object.id, keepChunks: 1)
+                try reader.verifyAll()
+            } else {
+                _ = try ContentCipher.open(body, key: key, objectID: object.id)
+            }
+        } else {
+            throw CryptoError.malformedCiphertext
+        }
+    }
 }

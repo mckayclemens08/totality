@@ -1015,7 +1015,7 @@ public actor ReaderVault {
 }
 
 extension ReaderVault: SyncArea {
-    public nonisolated var kinds: Set<ContentKind> { [.note, .file] }
+    public nonisolated var kinds: Set<ContentKind> { [.note, .file, .docVersions, .docVersion] }
 
     public func sealedObjectIDs() throws -> [UUID] {
         // A crash can stop a delete halfway. The record says what was meant, so finish it.
@@ -1023,27 +1023,64 @@ extension ReaderVault: SyncArea {
             for id in try deletedObjectIDs() where try store.read(metaName(id)) != nil { try moveToTrash(id) }
             clearLeftovers()
         }
-        return try store.names().compactMap { name in
-            name.hasSuffix(".meta") ? UUID(uuidString: String(name.dropLast(".meta".count))) : nil
+        var ids: [UUID] = []
+        for name in try store.names() {
+            if name.hasSuffix(".meta"), let id = UUID(uuidString: String(name.dropLast(".meta".count))) {
+                ids.append(id)
+            } else if name.hasSuffix(".versions"), let docID = UUID(uuidString: String(name.dropLast(".versions".count))) {
+                ids.append(versionsSyncID(for: docID))
+            } else if name.hasSuffix(".version"), let versionID = UUID(uuidString: String(name.dropLast(".version".count))) {
+                ids.append(versionID)
+            }
         }
+        return ids
     }
 
     public func sealedHash(of id: UUID) throws -> String? {
         if let known = hashes[id] { return known }
-        guard try hasPieces(id) || store.exists(bodyName(id)) else { return nil }
-        let hash = try sealedObject(id)?.hash
-        hashes[id] = hash
-        return hash
+        if try store.exists(metaName(id)) {
+            guard try hasPieces(id) || store.exists(bodyName(id)) else { return nil }
+            let hash = try sealedObject(id)?.hash
+            hashes[id] = hash
+            return hash
+        }
+        if let object = try sealedVersionObject(id) {
+            return object.hash
+        }
+        return nil
     }
 
     public func sealedObject(_ id: UUID) throws -> SealedObject? {
-        guard let meta = try store.read(metaName(id)) else { return nil }
-        // A folder travels as a note, so the server can't tell how someone organizes things.
-        let kind: ContentKind = (try? item(id).kind) == .file ? .file : .note
-        if let files, try hasPieces(id) {
-            return SealedObject(id: id, kind: kind, meta: meta, bodyFile: try pieceFile(try files.location(of: piecesName(id)), id: id))
+        if let meta = try store.read(metaName(id)) {
+            // A folder travels as a note, so the server can't tell how someone organizes things.
+            let kind: ContentKind = (try? item(id).kind) == .file ? .file : .note
+            if let files, try hasPieces(id) {
+                return SealedObject(id: id, kind: kind, meta: meta, bodyFile: try pieceFile(try files.location(of: piecesName(id)), id: id))
+            }
+            return SealedObject(id: id, kind: kind, meta: meta, body: try store.read(bodyName(id)))
         }
-        return SealedObject(id: id, kind: kind, meta: meta, body: try store.read(bodyName(id)))
+        return try sealedVersionObject(id)
+    }
+
+    private func sealedVersionObject(_ id: UUID) throws -> SealedObject? {
+        if let docID = docID(forVersionsSyncID: id) {
+            let list = try versions(of: docID)
+            let meta = try ContentCipher.seal(
+                JSONEncoder().encode(SyncedDocVersions(docID: docID, versions: list)),
+                key: rootKey.objectKey(for: id, purpose: .docVersion),
+                objectID: id
+            )
+            return SealedObject(id: id, kind: .docVersions, meta: meta, body: nil)
+        }
+        if let body = try store.read(versionName(id)) {
+            let meta = try ContentCipher.seal(
+                JSONEncoder().encode(SyncedDocVersionMeta(versionID: id)),
+                key: rootKey.objectKey(for: id, purpose: .docVersion),
+                objectID: id
+            )
+            return SealedObject(id: id, kind: .docVersion, meta: meta, body: body)
+        }
+        return nil
     }
 
     /// A piece file as sync carries it. Its digest is worked out once and kept while the file is unchanged.
@@ -1059,6 +1096,14 @@ extension ReaderVault: SyncArea {
 
     public func verifiedObject(_ id: UUID) throws -> SealedObject? {
         guard let object = try sealedObject(id) else { return nil }
+        if object.kind == .docVersions {
+            _ = try openSyncedVersions(object)
+            return object
+        }
+        if object.kind == .docVersion {
+            try verifySyncedVersion(object)
+            return object
+        }
         guard object.hasBody else { throw CryptoError.malformedCiphertext }
         _ = try openedItem(object.meta, id: id)
         // Every piece is opened once, so a file damaged anywhere never replaces the server's copy.
@@ -1066,8 +1111,45 @@ extension ReaderVault: SyncArea {
         return object
     }
 
+    private func openSyncedVersions(_ object: SealedObject) throws -> SyncedDocVersions {
+        guard object.kind == .docVersions else { throw CryptoError.authenticationFailed }
+        let plain = try ContentCipher.open(
+            object.meta, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id
+        )
+        let decoded = try JSONDecoder().decode(SyncedDocVersions.self, from: plain)
+        guard versionsSyncID(for: decoded.docID) == object.id else { throw CryptoError.authenticationFailed }
+        return decoded
+    }
+
+    private func verifySyncedVersion(_ object: SealedObject) throws {
+        guard object.kind == .docVersion, let body = object.body else { throw CryptoError.malformedCiphertext }
+        let plainMeta = try ContentCipher.open(
+            object.meta, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id
+        )
+        let meta = try JSONDecoder().decode(SyncedDocVersionMeta.self, from: plainMeta)
+        guard meta.versionID == object.id else { throw CryptoError.authenticationFailed }
+        _ = try ContentCipher.open(body, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id)
+    }
+
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
         guard !isClosed else { throw ReaderError.closed }
+        if object.kind == .docVersions {
+            guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
+            let incoming = try openSyncedVersions(object)
+            let local = (try? versions(of: incoming.docID)) ?? []
+            var byID: [UUID: DocVersion] = [:]
+            for version in local + incoming.versions { byID[version.id] = version }
+            let merged = DocVersions.thinned(Array(byID.values), now: Date())
+            try writeVersions(merged, of: incoming.docID)
+            return
+        }
+        if object.kind == .docVersion {
+            guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
+            try verifySyncedVersion(object)
+            guard let body = object.body else { throw CryptoError.malformedCiphertext }
+            try store.write(body, as: versionName(object.id))
+            return
+        }
         guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
         if expected == nil, try store.read(deletionName(object.id)) != nil { throw SyncError.changedLocally }
         let (object, made) = try asFile(object)
@@ -1144,6 +1226,14 @@ extension ReaderVault: SyncArea {
     public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {
         guard !isClosed else { throw ReaderError.closed }
         guard try sealedHash(of: id) == expected else { throw SyncError.changedLocally }
+        if let docID = docID(forVersionsSyncID: id) {
+            try store.delete(versionsName(docID))
+            return
+        }
+        if try store.exists(versionName(id)) {
+            try store.delete(versionName(id))
+            return
+        }
         try moveToTrash(id)
     }
 
@@ -1176,6 +1266,22 @@ extension ReaderVault: SyncArea {
     /// a copy. If only a Listen position or a location differs, there's nothing to keep, and a folder
     /// has nothing to keep at all.
     public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
+        if local.kind == .docVersions, remote.kind == .docVersions {
+            let mine = try openSyncedVersions(local)
+            let theirs = try openSyncedVersions(remote)
+            var byID: [UUID: DocVersion] = [:]
+            for version in mine.versions + theirs.versions { byID[version.id] = version }
+            let merged = DocVersions.thinned(Array(byID.values), now: Date())
+            let meta = try ContentCipher.seal(
+                JSONEncoder().encode(SyncedDocVersions(docID: mine.docID, versions: merged)),
+                key: rootKey.objectKey(for: local.id, purpose: .docVersion),
+                objectID: local.id
+            )
+            return .keepMerged(SealedObject(id: local.id, kind: .docVersions, meta: meta, body: nil))
+        }
+        if local.kind == .docVersion || remote.kind == .docVersion {
+            return .keepLocal
+        }
         let (local, madeLocal) = try asFile(local)
         defer { if let madeLocal { try? FileManager.default.removeItem(at: madeLocal) } }
         let (remote, madeRemote) = try asFile(remote)
@@ -1360,6 +1466,18 @@ extension ReaderVault: SyncArea {
 
     private func versionsName(_ id: UUID) -> String { "\(id.uuidString.lowercased()).versions" }
     private func versionName(_ id: UUID) -> String { "\(id.uuidString.lowercased()).version" }
+    private func versionsSyncID(for docID: UUID) -> UUID {
+        rootKey.derivedID(from: "doc-versions:\(docID.uuidString.lowercased())")
+    }
+    private func docID(forVersionsSyncID syncID: UUID) -> UUID? {
+        for name in (try? store.names()) ?? [] where name.hasSuffix(".versions") {
+            if let doc = UUID(uuidString: String(name.dropLast(".versions".count))),
+               versionsSyncID(for: doc) == syncID {
+                return doc
+            }
+        }
+        return nil
+    }
 
     /// A doc's earlier versions on this device, newest first.
     public func versions(of id: UUID) throws -> [DocVersion] {
@@ -1383,7 +1501,7 @@ extension ReaderVault: SyncArea {
         if let latest = existing.first, (try? versionBody(latest.id)) == data { return nil }
         let version = DocVersion(
             id: UUID(), savedAt: now, title: note.title,
-            words: DocVersions.words(String(decoding: data, as: UTF8.self)), byteCount: data.count
+            words: DocVersions.words(String(decoding: data, as: UTF8.self)), byteCount: data.count, author: "You"
         )
         // The text goes first, so a crash can't leave the list naming a version that isn't there.
         let key = rootKey.objectKey(for: version.id, purpose: .docVersion)
@@ -1422,10 +1540,17 @@ extension ReaderVault: SyncArea {
         try store.write(try ContentCipher.seal(JSONEncoder().encode(versions), key: key, objectID: id), as: versionsName(id))
     }
 
-    /// When a doc is gone for good, so is its history. A list that won't open still goes.
+    /// When a doc is gone for good, so is its history (and sync deletes any synced history on the server too).
     private func removeVersions(of id: UUID) throws {
-        for version in (try? versions(of: id)) ?? [] { try store.delete(versionName(version.id)) }
-        try store.delete(versionsName(id))
+        let hadVersionsFile = (try? store.exists(versionsName(id))) == true
+        for version in (try? versions(of: id)) ?? [] {
+            try? store.write(Data(), as: deletionName(version.id))
+            try store.delete(versionName(version.id))
+        }
+        if hadVersionsFile {
+            try? store.write(Data(), as: deletionName(versionsSyncID(for: id)))
+            try store.delete(versionsName(id))
+        }
     }
 
     // MARK: Files from outside (issue 102)

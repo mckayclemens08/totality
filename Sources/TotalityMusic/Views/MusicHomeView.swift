@@ -735,12 +735,49 @@ public struct MusicHomeView: View {
     private func uploadsAndServersContent(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("Your own files")
-            Text("Encrypted on this iPhone before they’re saved.")
+            Text("Encrypted on this iPhone before they’re saved. Turn on sync to play them on your other devices (up to 2 GB each, 20 GB total).")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
+            Toggle(
+                "Sync all my files",
+                isOn: Binding(
+                    get: { model.catalog.syncAllUploads },
+                    set: { on in Task { await model.setSyncAllUploads(on) } }
+                )
+            )
+            .font(Typeface.body)
+            .foregroundStyle(theme.textPrimary.color)
             HeaderPill("Choose files", systemImage: "folder.badge.plus", isProminent: true) {
                 showingImporter = true
+            }
+            let uploads = model.catalog.tracks.filter { $0.source == .upload }
+            if !uploads.isEmpty {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    ForEach(uploads) { track in
+                        HStack(spacing: Space.s2) {
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(track.title)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .lineLimit(1)
+                                Text(ByteCountFormatter.string(fromByteCount: Int64(max(0, track.byteCount)), countStyle: .file))
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                            Spacer(minLength: 0)
+                            Toggle(
+                                "Sync",
+                                isOn: Binding(
+                                    get: { track.syncAudio || model.catalog.syncAllUploads },
+                                    set: { on in Task { await model.setSyncAudio(track, on: on) } }
+                                )
+                            )
+                            .labelsHidden()
+                            .accessibilityLabel("Sync \(track.title) to other devices")
+                        }
+                    }
+                }
             }
         }
         .itemCard()
