@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock, pushGate, refuseUnstamped, alertSecret, callSecret } = {}) {
+async function newGate({ answers, clock, pushGate, previousPushGate, refuseUnstamped, alertSecret, callSecret } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(previousPushGate ? { previousPushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -421,7 +421,7 @@ describe('the Matrix push gateway', () => {
     assert.deepEqual(sent.map((s) => [s.token, s.host]), [[phone(1), 'api.sandbox.push.apple.com']])
     assert.deepEqual(JSON.parse(sent[0].body), JSON.parse(WAKE))
     const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
-    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
+    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, old: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
     // Public health never reveals server settings (S24).
     assert.equal('persistentNameKey' in health, false)
     assert.equal('refuseUnstamped' in health, false)
@@ -618,7 +618,8 @@ describe('alerts to the owner', () => {
       token: null,
       body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: previousPushGate } }] } },
     })
-    assert.equal(gate.matrixStats.previousStamped, 1)
+    await gate.waking
+    assert.equal(gate.matrixStats.old, 1)
     assert.equal(gate.matrixStats.forged, 0)
     assert.equal(sent.length, 1)
     assert.equal(sent[0].headers['apns-push-type'], 'background')
@@ -627,8 +628,10 @@ describe('alerts to the owner', () => {
       token: null,
       body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: 'x'.repeat(32) } }] } },
     })
-    assert.equal(gate.matrixStats.forged, 1)
-    assert.equal(gate.matrixStats.previousStamped, 1)
+    await gate.waking
+    const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
+    assert.equal(health.matrix.forged, 1)
+    assert.equal(health.matrix.old, 1)
     assert.equal(sent.length, 1)
   })
 
