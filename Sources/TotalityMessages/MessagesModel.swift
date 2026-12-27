@@ -90,7 +90,7 @@ public final class MessagesModel {
     }
 
     private(set) var muteStore: MutedChats?
-    var mutedChats = Set<String>()
+    public internal(set) var mutedChats = Set<String>()
     @ObservationIgnored var sendingMutes = Set<String>()
     /// Bumped on every connect, so a slow old connection can't write into a newer one's lists.
     private(set) var generation = 0

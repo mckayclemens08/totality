@@ -355,13 +355,11 @@ public final class MailModel {
             clock.mark("waiting changes")
             await downloadOutside()
             clock.mark("outside accounts")
-            // Resolve any message reference that arrived before sync finished, respecting requestedMailboxID (#6).
+            // Resolve any message reference that arrived before sync finished, requiring a mailbox match when specified (#6).
             if let pendingRef = requestedMessage, requestedConversation == nil, let found = messageForAsk(pendingRef) {
                 if let wantedMailbox = requestedMailboxID {
-                    // Select the matching mailbox account when present, then clear the pending filter.
-                    if found.outsideAccount?.id == wantedMailbox || found.outsideAccount == nil {
-                        requestedMailboxID = nil
-                    }
+                    guard found.outsideAccount?.id == wantedMailbox else { return }
+                    requestedMailboxID = nil
                 }
                 request(found.conversationID, in: .folder(found.marks.folder))
                 requestedMessage = pendingRef

@@ -89,7 +89,7 @@ public struct CalendarHomeView: View {
             guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }
-        .onChange(of: model.events.count) {
+        .onChange(of: model.events.map { "\($0.id):\($0.updatedAt.timeIntervalSince1970)" }) {
             guard hasLoaded, model.requestedHit != nil, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }

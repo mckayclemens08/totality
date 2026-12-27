@@ -47,7 +47,7 @@ public struct WeatherHomeView: View {
         .onChange(of: model.requestedPlace) { openRequests() }
         .onChange(of: model.requestedAlert) { openRequests() }
         .onChange(of: model.phase) { openRequests() }
-        .onChange(of: model.forecasts.count) { openRequests() }
+        .onChange(of: model.forecasts.map { "\($0.key):\($0.value.forecast.fetchedAt.timeIntervalSince1970)" }) { openRequests() }
         .alert("Weather", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {
