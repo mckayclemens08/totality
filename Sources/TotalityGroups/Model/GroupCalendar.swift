@@ -123,7 +123,7 @@ struct GroupCalendar: Sendable {
     private(set) var items: [UUID: Item] = [:]
     private(set) var events: [UUID: [String]] = [:]
     private(set) var hasUnreadable = false
-    private var cancelled = Set<UUID>()
+    private(set) var cancelled = Set<UUID>()
 
     static func reading(_ history: SharedRoomHistory) -> Self {
         var result = Self()

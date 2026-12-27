@@ -14,7 +14,10 @@ public final class SharedListsModel {
     }
 
     public private(set) var phase = Phase.idle
-    public private(set) var lists: [SharedListState] = []
+    @ObservationIgnored var roomsChanged: (@MainActor () -> Void)?
+    public private(set) var lists: [SharedListState] = [] {
+        didSet { if lists.map(\.room) != oldValue.map(\.room) { roomsChanged?() } }
+    }
     public private(set) var invites: [SharedRoomInvite] = []
     public private(set) var own: String?
     /// Names and photos of people in your lists, from their public profiles.

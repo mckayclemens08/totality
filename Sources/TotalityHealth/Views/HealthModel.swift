@@ -35,7 +35,10 @@ public final class HealthModel {
         public var name: String { rawValue.capitalized }
     }
 
-    public private(set) var phase = Phase.loading
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var settings = HealthSettings()
     public private(set) var day: HealthDay?
     public private(set) var reading = Reading.idle

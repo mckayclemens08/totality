@@ -14,7 +14,10 @@ public final class SharedDocsModel {
     }
 
     public private(set) var phase = Phase.idle
-    public private(set) var docs: [SharedDocState] = []
+    @ObservationIgnored var roomsChanged: (@MainActor () -> Void)?
+    public private(set) var docs: [SharedDocState] = [] {
+        didSet { if docs.map(\.room) != oldValue.map(\.room) { roomsChanged?() } }
+    }
     /// How many posts have arrived in each shared doc's room, so an open doc reads them at once.
     public private(set) var arrivals: [String: Int] = [:]
     public private(set) var invites: [SharedRoomInvite] = []

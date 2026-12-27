@@ -8,9 +8,18 @@ import TotalityCore
 public final class GroupsModel {
     public enum Phase: Equatable { case loading, ready, unavailable(String) }
 
+    public private(set) var alertRevision = 0
     public private(set) var phase: Phase = .loading
-    public private(set) var groups: [Group] = []
-    public private(set) var invites: [SharedRoomInvite] = []
+    public private(set) var groups: [Group] = [] {
+        didSet {
+            if !groups.elementsEqual(oldValue, by: {
+                $0.room == $1.room && $0.channels == $1.channels && $0.docs == $1.docs
+            }) { alertRevision += 1 }
+        }
+    }
+    public private(set) var invites: [SharedRoomInvite] = [] {
+        didSet { if invites != oldValue { alertRevision += 1 } }
+    }
     /// Invitations to a real Totality group, from someone the server names. Only these can be accepted.
     public private(set) var confirmedInvites: Set<SharedRoomInvite> = []
     /// The role an invitation gives, when the server says. It leaves the role out of invitations, so this is
@@ -70,7 +79,9 @@ public final class GroupsModel {
 
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
-    var verified: Set<String> = []
+    var verified: Set<String> = [] {
+        didSet { if verified != oldValue { alertRevision += 1 } }
+    }
     /// Groups whose latest history didn't load, so what's shown may be out of date.
     var stale: Set<String> = []
     /// Listed rooms whose history, fully read, binds them to some other group or none. Not this group's.
@@ -156,6 +167,7 @@ public final class GroupsModel {
     /// Groups followed to their new rooms, by the new group's room. Kept, so closing the app loses nothing.
     var follows: [String: GroupFollow] = [:] {
         didSet {
+            if follows != oldValue { alertRevision += 1 }
             if let homeKey { (defaults ?? .standard).set(try? JSONEncoder().encode(follows), forKey: homeKey + ".follows") }
         }
     }
@@ -226,15 +238,15 @@ public final class GroupsModel {
     @ObservationIgnored public var documentEditor: (any DocumentEditing)?
     var wikis: [String: Wiki] = [:]
     var wikiFailures = Set<String>()
-    var calendars: [String: GroupCalendar] = [:]
-    public var calendarItemsCount: Int { calendars.values.reduce(0) { $0 + $1.items.count } }
-    /// Content fingerprint of loaded group calendar items so same-count replacements still trigger alert retries.
-    public var calendarRevision: String {
-        calendars.keys.sorted().map { room in
-            let ids = calendars[room]?.items.values.map { "\($0.id.uuidString):\($0.post.title ?? ""):\($0.post.begins?.timeIntervalSince1970 ?? 0)" }.sorted().joined(separator: ",") ?? ""
-            return "\(room):\(ids)"
-        }.joined(separator: "|")
+    var calendars: [String: GroupCalendar] = [:] {
+        didSet {
+            if calendars.keys != oldValue.keys || calendars.contains(where: { room, calendar in
+                guard let old = oldValue[room] else { return true }
+                return calendar.items.keys != old.items.keys || calendar.cancelled != old.cancelled
+            }) { alertRevision += 1 }
+        }
     }
+    public var calendarItemsCount: Int { calendars.values.reduce(0) { $0 + $1.items.count } }
     var calendarFailures = Set<String>()
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]
@@ -1147,7 +1159,9 @@ public final class GroupsModel {
     }
 
     // Keep only room IDs. A stale offline replay must never undo a known removal.
-    private var tombstones: [String: [String]] = [:]
+    private var tombstones: [String: [String]] = [:] {
+        didSet { if tombstones != oldValue { alertRevision += 1 } }
+    }
 
     func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
         let known = Set(tombstones[room] ?? [])

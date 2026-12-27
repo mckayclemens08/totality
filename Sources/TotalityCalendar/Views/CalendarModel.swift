@@ -215,12 +215,23 @@ public final class CalendarModel {
         #endif
     }
 
-    public private(set) var phase = Phase.loading
-    public private(set) var events: [CalendarEvent] = []
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public private(set) var events: [CalendarEvent] = [] {
+        didSet { if events != oldValue { alertRevision += 1 } }
+    }
     public private(set) var refreshFailed = false
-    public private(set) var unreadable = 0
-    public internal(set) var deletedEventIDs: Set<UUID> = []
-    public private(set) var deviceAccess = DeviceCalendarAccess.notAsked
+    public private(set) var unreadable = 0 {
+        didSet { if unreadable != oldValue { alertRevision += 1 } }
+    }
+    public internal(set) var deletedEventIDs: Set<UUID> = [] {
+        didSet { if deletedEventIDs != oldValue { alertRevision += 1 } }
+    }
+    public private(set) var deviceAccess = DeviceCalendarAccess.notAsked {
+        didSet { if deviceAccess != oldValue { alertRevision += 1 } }
+    }
     public private(set) var deviceCalendars: [DeviceCalendar] = []
     public private(set) var hiddenCalendars: Set<String>
     public private(set) var month: CalendarDay
@@ -251,13 +262,14 @@ public final class CalendarModel {
     public var alarmMaker: (any AlarmMaker)? { registry?.alarmMaker }
     private let defaults: UserDefaults
     private let now: @Sendable () -> Date
-    private var deviceEvents: [DeviceEvent] = []
+    private var deviceEvents: [DeviceEvent] = [] {
+        didSet { if deviceEvents != oldValue { alertRevision += 1 } }
+    }
     private let google: GoogleCalendars?
     /// Connected Google accounts and their calendars, as last kept on this device.
-    public private(set) var googleAccounts: [GoogleCalendarAccount] = []
-    /// Monotonic revision advanced whenever Google Calendar events or accounts actually change.
-    public private(set) var googleRevision = 0
-    @ObservationIgnored private var googleTracker = AlertRevisionTracker()
+    public private(set) var googleAccounts: [GoogleCalendarAccount] = [] {
+        didSet { if googleAccounts != oldValue { alertRevision += 1 } }
+    }
     /// Google accounts connected for Mail or Photos that haven't allowed Calendar yet.
     public private(set) var googleNeedsAllowing: [String] = []
     /// Accounts the last sync couldn't read. What was kept from before still shows.
@@ -271,7 +283,9 @@ public final class CalendarModel {
     public private(set) var googleTargets: [GoogleTarget] = []
     /// True from the press on Save to Google until Google answers.
     public private(set) var isSendingToGoogle = false
-    private var googleEvents: [DeviceEvent] = []
+    private var googleEvents: [DeviceEvent] = [] {
+        didSet { if googleEvents != oldValue { alertRevision += 1 } }
+    }
     private var entriesByDay: [CalendarDay: [CalendarEntry]] = [:]
     /// Other modules' timed items, like tasks, by day. Held in memory only, never stored or sent.
     private var linkedByDay: [CalendarDay: [CalendarEntry]] = [:]
@@ -1242,11 +1256,6 @@ public final class CalendarModel {
             in: googleAccounts, from: window.first.start(in: display), to: window.last.adding(days: 1, in: display).start(in: display),
             editable: googleEditable, display: display
         )
-        let accountsPart = googleAccounts.map(\.id).sorted().joined(separator: ",")
-        let eventsPart = googleEvents.map { "\($0.id):\($0.title):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970)" }.sorted().joined(separator: ",")
-        if googleTracker.update("\(accountsPart)|\(eventsPart)") {
-            googleRevision = googleTracker.revision
-        }
     }
 
     // MARK: Google Calendar

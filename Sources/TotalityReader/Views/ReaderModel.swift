@@ -14,13 +14,20 @@ public final class ReaderModel {
     private static let glanceTitles = 5
     private static let playbackTiming = OSSignposter(subsystem: "app.totality", category: "Playback")
 
-    public private(set) var phase = Phase.loading
-    public private(set) var library = ReaderLibrary()
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public private(set) var library = ReaderLibrary() {
+        didSet { if library != oldValue { alertRevision += 1 } }
+    }
     public private(set) var trash: [TrashedItem] = []
     public private(set) var unreadable = 0
     public private(set) var libraryRefreshFailed = false
     public private(set) var showingSavedCopy = false
-    public private(set) var deletedItemIDs: Set<UUID> = []
+    public private(set) var deletedItemIDs: Set<UUID> = [] {
+        didSet { if deletedItemIDs != oldValue { alertRevision += 1 } }
+    }
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
@@ -84,11 +91,23 @@ public final class ReaderModel {
 
     public let listen: ListenController
     /// Linked Google Drive folders (issue 102), or nil when this build has no Google sign-in.
-    public var drive: DriveModel?
+    public var drive: DriveModel? {
+        didSet {
+            oldValue?.shelfChanged = nil
+            drive?.shelfChanged = { [weak self] in self?.alertRevision += 1 }
+            if (oldValue?.recent ?? []) != (drive?.recent ?? []) { alertRevision += 1 }
+        }
+    }
     /// Where the person stopped in each file, synced as one sealed record (issue 117).
     public var places: ReadingPlaceBook?
     /// Docs shared with other Totality users (issue 228), or nil where Messages' rooms aren't linked.
-    public var shared: SharedDocsModel?
+    public var shared: SharedDocsModel? {
+        didSet {
+            oldValue?.roomsChanged = nil
+            shared?.roomsChanged = { [weak self] in self?.alertRevision += 1 }
+            if (oldValue?.docs.map(\.room) ?? []) != (shared?.docs.map(\.room) ?? []) { alertRevision += 1 }
+        }
+    }
     /// Where the Reader notes which private doc each shared room came from. Tests use their own.
     @ObservationIgnored public var sharedFrom = UserDefaults.standard
     /// The signed-in account's own settings, for its writing goal and count.

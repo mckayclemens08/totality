@@ -22,7 +22,11 @@ extension GroupsModel: AlertOpening {
         }
         if let group = groups.first(where: { $0.room == room }) {
             if let event = target.event, !event.isEmpty {
-                let calItems = calendars[group.room]?.items.values
+                let calendar = calendars[group.room]
+                if calendar?.cancelled.contains(where: { event == $0.uuidString || event.hasPrefix($0.uuidString + "-") }) == true {
+                    return .gone("This event was cancelled.")
+                }
+                let calItems = calendar?.items.values
                 let match = calItems?.first { item in
                     let id = item.id.uuidString
                     return id == event || event.hasPrefix(id + "-")

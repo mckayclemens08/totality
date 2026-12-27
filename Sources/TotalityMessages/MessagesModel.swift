@@ -18,10 +18,15 @@ public final class MessagesModel {
         case unavailable(String)
     }
 
-    public private(set) var phase: Phase = .idle
+    public private(set) var alertRevision = 0
+    public private(set) var phase: Phase = .idle {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var refreshFailed = false
     public var openAtFirstUnreadChat: String?
-    public private(set) var removedRooms: Set<String> = []
+    public private(set) var removedRooms: Set<String> = [] {
+        didSet { if removedRooms != oldValue { alertRevision += 1 } }
+    }
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
     #endif
@@ -41,9 +46,13 @@ public final class MessagesModel {
     var sendingPost: UUID?
     var drainingPosts = false
     var parkedOutbox: [String: [OutboxItem]] = [:]
-    public private(set) var chats: [ChatSummary] = []
+    public private(set) var chats: [ChatSummary] = [] {
+        didSet { if chats != oldValue { alertRevision += 1 } }
+    }
     private var loadedChatList = false
-    public private(set) var requests: [ChatSummary] = []
+    public private(set) var requests: [ChatSummary] = [] {
+        didSet { if requests != oldValue { alertRevision += 1 } }
+    }
     public private(set) var connection: Connection = .connecting
     public private(set) var sharedContentRevision = UUID()
     /// Someone else posted in an app-owned room, such as a group's calendar. Never a chat.
@@ -55,7 +64,9 @@ public final class MessagesModel {
     /// The last thing that went wrong with an action, shown until the next one.
     public var notice: String?
     /// People asking to message you whom your setting doesn't let in (issue 149, step 8).
-    public internal(set) var messageRequests: [MessageRequest] = []
+    public internal(set) var messageRequests: [MessageRequest] = [] {
+        didSet { if messageRequests != oldValue { alertRevision += 1 } }
+    }
     /// Your "Who can message me", once loaded.
     public internal(set) var reach: MessageReach?
     /// Someone whose setting doesn't include you yet, so New message offers to send a request.
@@ -229,11 +240,13 @@ public final class MessagesModel {
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
                     self.sharedContentRevision = UUID()
+                    self.alertRevision += 1
                 }
             }
             service.observeSharedRoomPosts { [weak self] room in
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
+                    self.alertRevision += 1
                     self.onSharedRoomPost?(room)
                 }
             }
@@ -899,19 +912,16 @@ public final class MessagesModel {
         return false
     }
 
-    /// Changes whenever actual event IDs in any open chat or focused thread change (never just message count).
-    public var openChatRevision: String {
-        let tracked = (liveChats + liveThreads).compactMap(\.model)
-        return tracked.map { model in
-            let ids = model.messages.map { $0.matrixEventID ?? $0.id }.joined(separator: ",")
-            return "\(model.chatID):\(model.threadRoot ?? "main"):\(ids)"
-        }.joined(separator: "|")
+    func observeTimeline(_ chat: ChatModel) {
+        if chat.timelineChanged == nil && !chat.messages.isEmpty { alertRevision += 1 }
+        chat.timelineChanged = { [weak self] in self?.alertRevision += 1 }
     }
 
     /// Tracks a focused thread model so thread reply alerts resolve and retry as its timeline updates.
     func trackThread(_ thread: ChatModel) {
         liveThreads.removeAll { $0.model == nil || $0.model === thread }
         liveThreads.append(LiveChat(model: thread))
+        observeTimeline(thread)
         let priorClose = thread.onClosing
         thread.onClosing = { [weak self, weak thread] in
             priorClose?()
@@ -923,7 +933,9 @@ public final class MessagesModel {
     @ObservationIgnored public internal(set) var openedChat: String?
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
     /// Their name, members and settings belong to that part, so the chat screen offers none of them.
-    public var managedChats: [String: String] = [:]
+    public var managedChats: [String: String] = [:] {
+        didSet { if managedChats.keys != oldValue.keys { alertRevision += 1 } }
+    }
     private var requestedAppointmentSource: AppointmentSource?
 
     public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {
@@ -1176,14 +1188,24 @@ public final class ChatModel {
         }
     }
 
-    private var all: [ChatMessage] = []
+    @ObservationIgnored var timelineChanged: (@MainActor () -> Void)?
+    private var all: [ChatMessage] = [] {
+        didSet {
+            if !all.elementsEqual(oldValue, by: {
+                $0.id == $1.id && $0.matrixEventID == $1.matrixEventID && $0.threadRoot == $1.threadRoot
+                    && ($0.kind == .deleted) == ($1.kind == .deleted)
+            }) { timelineChanged?() }
+        }
+    }
     /// Open-once open/replay counts recorded locally on this device before sync echoes back.
     private var openedCountsHere: [String: Int] = [:]
     /// Optimistic Save-in-chat / Unsave overrides before sync echoes back.
     private var savedHere: [String: String?] = [:]
     var connectionGeneration: Int?
     public let ownUserID: String?
-    public private(set) var disappearingState = DisappearingState.off
+    public private(set) var disappearingState = DisappearingState.off {
+        didSet { if disappearingState != oldValue { timelineChanged?() } }
+    }
     public var disappearing: Disappearing { disappearingState.setting }
     /// Who turned the current setting on, when it wasn't you.
     public var disappearingChangedBy: String? { disappearingState.changedBy }
@@ -1983,6 +2005,7 @@ public final class ChatModel {
 
     public func close() {
         guard !chatClosed else { return }
+        timelineChanged = nil
         onClosing?()
         onClosing = nil
         delivery.cancel()

@@ -1,22 +1,6 @@
 import Foundation
 import Observation
 
-/// Advances a module's monotonic revision ONLY when its observed state fingerprint actually changes.
-public struct AlertRevisionTracker: Sendable {
-    public private(set) var revision = 0
-    private var lastFingerprint = ""
-
-    public init() {}
-
-    @discardableResult
-    public mutating func update(_ fingerprint: String) -> Bool {
-        guard fingerprint != lastFingerprint else { return false }
-        lastFingerprint = fingerprint
-        revision += 1
-        return true
-    }
-}
-
 /// What a module's single alert opener reports after attempting to show a target.
 public enum AlertOpenResult: Equatable, Sendable {
     /// The exact item exists in the module's data and is now selected; its screen shows it.

@@ -56,6 +56,7 @@ struct AlertMatrixTests {
         let roomID = "!chat:matrix.test"
         let requestID = "!req:matrix.test"
         let groupRoom = "!group:matrix.test"
+        let channelRoom = "!chan:test"
         let sharedListRoom = "!list:matrix.test"
 
         let rows: [Row] = [
@@ -78,7 +79,7 @@ struct AlertMatrixTests {
                     #expect(router.current?.state == .arriving)
                     model.applySavedChats([chat])
                     await router.retry(module: .messages)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 let selected = model.searchTarget.map { "\($0.room)|\($0.event)" }
                 return (res, selected)
@@ -106,7 +107,7 @@ struct AlertMatrixTests {
                     await model.disconnect()
                     model.applySavedChats([withEvent])
                     await router.retry(module: .messages)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 let selected = model.searchTarget.map { "\($0.room)|\($0.event)|\($0.thread ?? "")" }
                 return (res, selected)
@@ -129,7 +130,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedChats([chat])
                     await router.retry(module: .messages)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 #expect(model.searchTarget == nil)
                 return (res, model.openAtFirstUnreadChat.map { "firstUnread:\($0)" })
@@ -152,7 +153,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedChats([chatWithCall])
                     await router.retry(module: .messages)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.searchTarget.map { "\($0.room)|\($0.event)" })
             },
@@ -174,7 +175,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.messageRequests = [req]
                     await router.retry(module: .messages)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedRequestID)
             },
@@ -202,7 +203,7 @@ struct AlertMatrixTests {
                     #expect(model.requestedSharedRoom == nil)
                     loadedRooms.insert(sharedListRoom)
                     await router.retry(module: .tasks)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedSharedRoom)
             },
@@ -223,7 +224,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedSnapshot(tasks: [task], lists: [])
                     await router.retry(module: .tasks)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedTask?.uuidString)
             },
@@ -248,7 +249,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedEvents([event])
                     await router.retry(module: .calendar)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedHit?.itemID)
             },
@@ -273,41 +274,49 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedEvents([event])
                     await router.retry(module: .calendar)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedHit?.itemID)
             },
             Row(
                 name: "Calendar: group layer reminder routes through Groups",
                 target: NotificationTarget(module: .calendar, kind: "event", item: "group:\(groupRoom):\(eventID.uuidString)", owner: owner),
-                expectedSelected: "group:\(groupRoom)",
+                expectedSelected: "\(groupRoom)|\(eventID.uuidString)",
                 module: .groups
             ) { router, phase in
-                final class StubGroupOpener: AlertOpening {
-                    let module = ModuleID.groups
-                    var ready = false
-                    var gone = false
-                    var selected: String?
-                    func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                        if gone { return .gone("Group removed.") }
-                        guard ready else { return .notHere }
-                        selected = "group:\(target.item)"
-                        return .opened
-                    }
-                }
-                let opener = StubGroupOpener()
-                router.register(opener)
-                if phase == .alreadyHere { opener.ready = true }
-                if phase == .gone { opener.gone = true }
+                let rooms = MatrixGroupRooms(owner: owner, group: groupRoom, channel: "!calendar:test", kind: .calendar)
+                let model = GroupsModel(rooms: rooms)
+                router.register(model)
+                let event = CalendarPost(kind: .event, id: eventID, title: "Critique", start: eventStart,
+                                         end: eventStart.addingTimeInterval(3600), allDay: false, askAnswers: true)
+                if phase != .arrivesLater { rooms.posts.append(try! event.encoded()) }
+                if phase == .gone { rooms.posts.append(try! CalendarPost(kind: .cancel, id: eventID).encoded()) }
+                await model.load()
+                #expect(model.group(groupRoom) != nil)
                 router.request(NotificationTarget(module: .calendar, kind: "event", item: "group:\(groupRoom):\(eventID.uuidString)", owner: owner))
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    opener.ready = true
+                    #expect(router.current?.state == .arriving)
+                    #expect(model.requestedCalendarEvent == nil)
+                    let before = model.alertRevision
+                    rooms.posts.append(try! event.encoded())
+                    await model.load()
+                    #expect(model.alertRevision > before)
                     await router.retry(module: .groups)
-                    res = router.current == nil ? .opened : .notHere
+                    #expect(router.current == nil)
+                    res = await router.resolveNow()
                 }
-                return (res, opener.selected)
+                if phase == .gone { #expect(model.requestedCalendarEvent == nil) }
+                return (res, model.requestedCalendarEvent.map { "\($0.group)|\($0.event)" })
+            },
+            Row(
+                name: "Groups: channel thread delegates the exact reply to Messages",
+                target: NotificationTarget(module: .groups, kind: "part", item: channelRoom, owner: owner, event: "$e1", thread: "$t1"),
+                expectedSelected: "\(channelRoom)|$e1|$t1",
+                module: .groups
+            ) { router, phase in
+                await Self.channelThread(router, phase, owner: owner, group: groupRoom, channel: channelRoom)
             },
             Row(
                 name: "Reader: library item UUID",
@@ -333,7 +342,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     model.applySavedLibrary([doc])
                     await router.retry(module: .reader)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedItem?.uuidString)
             },
@@ -354,7 +363,7 @@ struct AlertMatrixTests {
                 var wrongMsg = msg
                 wrongMsg.outsideAccount = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "other@gmail.com")
 
-                let acct = OutsideAccount(id: mailboxID, provider: .gmail, address: "me@gmail.com", addedAt: now)
+                let acct = OutsideAccountLabel(id: mailboxID, provider: .gmail, address: "me@gmail.com")
                 var initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : [msg]), settings: MailSettings(), isFull: true, drafts: [])
                 initialBox.outsideAccounts = [acct]
                 let store = MemoryMailStore(mailbox: initialBox)
@@ -375,7 +384,7 @@ struct AlertMatrixTests {
                     await store.setMailbox(nextBox)
                     await model.refresh()
                     await router.retry(module: .mail)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 let selected = model.requestedMessage.flatMap { req in
                     model.requestedConversation.map { "\($0.uuidString)|\(req.id.uuidString)" }
@@ -413,7 +422,7 @@ struct AlertMatrixTests {
                     #expect(model.requestedComment == nil)
                     await server.setComments([comment], for: postID)
                     await router.retry(module: .social)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 let selected = model.requestedPost.map { "\($0.uuidString)|\(model.requestedComment?.uuidString ?? "")" }
                 return (res, selected)
@@ -439,7 +448,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     await model.load()
                     await router.retry(module: .clock)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedSection)
             },
@@ -464,7 +473,7 @@ struct AlertMatrixTests {
                     #expect(res == .notHere)
                     await model.load()
                     await router.retry(module: .health)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedGoal)
             },
@@ -494,7 +503,7 @@ struct AlertMatrixTests {
                     try? await vault.saveSchedules(withFollowUp)
                     await model.load()
                     await router.retry(module: .ai)
-                    res = router.current == nil ? .opened : .notHere
+                    res = router.current == nil ? await router.resolveNow() : .notHere
                 }
                 return (res, model.requestedFollowUp?.uuidString)
             },
@@ -830,25 +839,100 @@ struct AlertMatrixTests {
         #expect(router.takeGoneNotice() == nil)
     }
 
+    @Test("A document added to an existing group changes its revision once")
+    func lateGroupDocument() async {
+        let rooms = MatrixGroupRooms(owner: "ana", group: "!studio:test", channel: "!chat:test", kind: .text)
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let before = model.alertRevision
+        rooms.document = "!notes:test"
+        await model.load()
+        #expect(model.group(rooms.group)?.docs.first?.room == rooms.document)
+        #expect(model.alertRevision > before)
+        let loaded = model.alertRevision
+        await model.load()
+        #expect(model.alertRevision == loaded)
+    }
+
     @Test("Messages retries delegated group channel alert requests")
     func delegatedGroupChannelRetriedByMessages() async {
-        final class TrackingGroupOpener: AlertOpening {
-            let module = ModuleID.groups
-            private var attempts = 0
-            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                attempts += 1
-                return attempts >= 2 ? .opened : .notHere
-            }
-        }
-        let opener = TrackingGroupOpener()
         let router = AlertRouter()
         router.activate(owner: "u1")
-        router.register(opener)
-        router.request(NotificationTarget(module: .groups, kind: "part", item: "!chan:test", owner: "u1", event: "$e1", thread: "$t1"))
-        #expect(await router.resolveNow() == .notHere)
-        #expect(router.current?.state == .arriving)
-        await router.retry(module: .messages)
-        #expect(router.current == nil)
+        let outcome = await Self.channelThread(router, .arrivesLater, owner: "u1", group: "!group:test", channel: "!chan:test")
+        #expect(outcome.result == .opened)
+        #expect(outcome.selected == "!chan:test|$e1|$t1")
+    }
+
+    private static func channelThread(_ router: AlertRouter, _ phase: Phase, owner: String, group: String,
+                                      channel: String) async -> (result: AlertOpenResult?, selected: String?) {
+        let rooms = MatrixGroupRooms(owner: owner, group: group, channel: channel, kind: .text)
+        let groups = GroupsModel(rooms: rooms)
+        if phase == .arrivesLater {
+            rooms.listed = false
+            await groups.load()
+            #expect(groups.group(group) != nil)
+            let before = groups.alertRevision
+            rooms.listed = true
+            await groups.load()
+            #expect(groups.alertRevision > before)
+        } else {
+            await groups.load()
+        }
+        let messages = MessagesModel(account: { owner }, connector: nil)
+        messages.applyEmptyReadyState()
+        groups.channelMessageOpener = { target, request, name in
+            messages.managedChats[target.item] = name
+            return await messages.open(target, request: request)
+        }
+        router.register(groups)
+        router.register(messages)
+        let source = MatrixThreadChannel(id: channel)
+        let thread = ChatModel(channel: source, threadRoot: "$t1")
+        messages.trackThread(thread)
+        defer { thread.close() }
+        if phase == .alreadyHere { await thread.start() }
+        if phase == .gone { messages.markRoomRemoved(channel) }
+        router.request(NotificationTarget(module: .groups, kind: "part", item: channel, owner: owner, event: "$e1", thread: "$t1"))
+        var result = await router.resolveNow()
+        if phase == .arrivesLater {
+            #expect(result == .notHere)
+            #expect(router.current?.state == .arriving)
+            #expect(groups.requestedChannelEvent == nil)
+            #expect(messages.searchTarget == nil)
+            await router.retry(module: .messages)
+            #expect(router.current?.state == .arriving)
+            let before = messages.alertRevision
+            await thread.start()
+            #expect(messages.alertRevision > before)
+            await router.retry(module: .messages)
+            #expect(router.current == nil)
+            result = await router.resolveNow()
+        }
+        if phase == .gone {
+            #expect(groups.requestedChannelEvent == nil)
+            #expect(messages.searchTarget == nil)
+            #expect(messages.requestedChat == nil)
+        } else {
+            #expect(groups.requestedChannelEvent?.room == channel)
+            #expect(groups.requestedChannelEvent?.event == "$e1")
+            #expect(messages.requestedChat == channel)
+        }
+        return (result, messages.searchTarget.map { "\($0.room)|\($0.event)|\($0.thread ?? "")" })
+    }
+
+    @Test("Saved and separately opened posts advance the alert revision only on change")
+    func socialPostArrivals() {
+        let model = SocialModel(server: MemorySocialServer(me: "u1", posts: [:]))
+        let saved = SocialPost(id: UUID(), author: "ana", audience: .everyone, body: "Sunset", date: .now)
+        let opened = SocialPost(id: UUID(), author: "ben", audience: .everyone, body: "Sunrise", date: .now)
+        let before = model.alertRevision
+        model.saved = [saved]
+        let afterSave = model.alertRevision
+        #expect(afterSave > before)
+        model.saved = [saved]
+        #expect(model.alertRevision == afterSave)
+        model.remember(opened: opened)
+        #expect(model.alertRevision > afterSave)
     }
 
     @Test("Social comment revision does not advance on unchanged fetches (no fetch loop)")
@@ -858,20 +942,20 @@ struct AlertMatrixTests {
         let c1 = SocialComment(id: UUID(), parent: nil, author: "ben", body: "One", date: now)
         let c2 = SocialComment(id: UUID(), parent: nil, author: "ana", body: "Two", date: now)
         let model = SocialModel(server: MemorySocialServer(me: "u1", posts: [:]))
-        let r0 = model.commentRevision
+        let r0 = model.alertRevision
         model.setCachedComments([c1], for: postID)
-        let r1 = model.commentRevision
+        let r1 = model.alertRevision
         #expect(r1 > r0)
-        // Repeating the identical comments must NOT bump commentRevision.
+        // Repeating the identical comments must NOT bump alertRevision.
         model.setCachedComments([c1], for: postID)
-        #expect(model.commentRevision == r1)
-        // Adding a new comment MUST bump commentRevision.
+        #expect(model.alertRevision == r1)
+        // Adding a new comment MUST bump alertRevision.
         model.setCachedComments([c1, c2], for: postID)
-        #expect(model.commentRevision > r1)
+        #expect(model.alertRevision > r1)
     }
 
-    @Test("Social shared room alert resolves Matrix event ID to exact post or opens the room feed itself")
-    func socialSharedRoomSelectsExactEventOrFeed() async {
+    @Test("Social shared room alert resolves Matrix event ID to exact post or opens the room feed itself", arguments: [false, true])
+    func socialSharedRoomSelectsExactEventOrFeed(muted: Bool) async {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let roomID = "!feed:test"
         let p1ID = UUID()
@@ -890,7 +974,7 @@ struct AlertMatrixTests {
             isEncrypted: true
         )
         let rooms = MemorySharedRooms(me: "u1", roomHistories: [roomID: history])
-        let server = MemorySocialServer(me: "u1", posts: [:], followedUsernames: ["ana"])
+        let server = MemorySocialServer(me: "u1", posts: [:], followedUsernames: ["ana"], muted: muted)
         let model = SocialModel(server: server, privateRooms: rooms)
         await model.load()
         model.feed = .following
@@ -900,13 +984,23 @@ struct AlertMatrixTests {
         model.isRequestCurrent = { req in router.current?.id == req }
         router.register(model)
 
+        if muted { #expect(!model.following.contains { $0.id == p2ID }) }
         // Distinct Matrix event ID "$m_post2" resolves to p2ID (NOT p1ID!).
         router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: "$m_post2"))
         #expect(await router.resolveNow() == .opened)
         #expect(model.requestedSharedRoom == roomID)
         #expect(model.activeSharedRoom == roomID)
         #expect(model.requestedPost == p2ID)
-        #expect(model.privateTimelinesRevision > 0)
+        #expect(model.postForDetail(p2ID)?.id == p2ID)
+        #expect(model.alertRevision > 0)
+
+        // Its author removes it: the open page loses it too, muted or not. No copy is kept.
+        rooms.roomHistories[roomID] = SharedRoomHistory(events: Array(history.events.dropLast()), members: history.members, isEncrypted: true)
+        await model.load()
+        #expect(model.postForDetail(p2ID) == nil)
+        rooms.roomHistories[roomID] = history
+        await model.load()
+        #expect(model.postForDetail(p2ID)?.id == p2ID)
 
         // Without an event ID, open the requested room feed itself (requestedPost stays nil).
         model.requestedPost = nil
@@ -929,6 +1023,15 @@ struct AlertMatrixTests {
         #expect(await router.resolveNow() == .opened)
         #expect(model.requestedSharedRoom == roomID)
         #expect(model.activeSharedRoom == roomID)
+        #expect(model.requestedPost == nil)
+
+        await model.blockMade("ana")
+        #expect(model.postForDetail(p2ID) == nil)
+        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: "$m_post2"))
+        guard case .gone = await router.resolveNow() else {
+            Issue.record("Blocked post should be unavailable")
+            return
+        }
         #expect(model.requestedPost == nil)
     }
 
@@ -1096,14 +1199,16 @@ private actor MemorySocialServer: SocialServer {
     private var postsByID: [UUID: SocialPost]
     private var commentsByPost: [UUID: [SocialComment]]
     private let followedUsernames: [String]
+    private let muted: Bool
     private let delayPostID: UUID?
     private var gate: CheckedContinuation<Void, Never>?
 
-    init(me: String, posts: [UUID: SocialPost], commentsByPost: [UUID: [SocialComment]] = [:], followedUsernames: [String] = [], delayPostID: UUID? = nil) {
+    init(me: String, posts: [UUID: SocialPost], commentsByPost: [UUID: [SocialComment]] = [:], followedUsernames: [String] = [], muted: Bool = false, delayPostID: UUID? = nil) {
         self.username = me
         self.postsByID = posts
         self.commentsByPost = commentsByPost
         self.followedUsernames = followedUsernames
+        self.muted = muted
         self.delayPostID = delayPostID
     }
 
@@ -1140,7 +1245,7 @@ private actor MemorySocialServer: SocialServer {
     func people(of username: String, followers: Bool, query: String?, after: PeopleCursor?, limit: Int) async throws -> [SocialPerson] {
         guard !followers else { return [] }
         return followedUsernames.map { name in
-            SocialPerson(username: name, displayName: name, photoKey: nil, followedAt: "2026-12-01T00:00:00Z")
+            SocialPerson(username: name, displayName: name, photoKey: nil, followedAt: "2026-12-01T00:00:00Z", muted: muted)
         }
     }
     func markSeen(_ posts: [UUID], notInterested: Bool) async throws {}
@@ -1202,4 +1307,129 @@ private final class MemorySharedRooms: SharedRooms {
     func post(_ body: String, to room: String) async throws {}
     func chatPartners() async -> [String] { [] }
     func message(_ text: String, to username: String) async throws {}
+}
+
+/// Read-only Matrix histories. Groups must replay the listing, binding and calendar posts itself.
+@MainActor
+private final class MatrixGroupRooms: GroupRooms {
+    let owner: String
+    let group: String
+    let channel: String
+    let kind: ChannelKind
+    var posts: [String] = []
+    var listed = true
+    var document: String?
+
+    init(owner: String, group: String, channel: String, kind: ChannelKind) {
+        self.owner = owner
+        self.group = group
+        self.channel = channel
+        self.kind = kind
+    }
+
+    var unavailableReason: String? { nil }
+    var ownUsername: String? { owner }
+    var deviceID: String? { nil }
+    func groups() async throws -> [String] { [group] }
+    func membership(in room: String) -> GroupMembership? { room == group || room == channel ? .joined : nil }
+    func isChannelRoom(_ room: String) async -> Bool? { room == channel }
+    func members(of room: String) async throws -> [SharedRoomMember] { [.init(username: owner, role: .owner)] }
+    func freshMembers(of room: String) async throws -> [SharedRoomMember] { try await members(of: room) }
+
+    func history(of room: String) async throws -> SharedRoomHistory {
+        var bodies: [String]
+        if room == group {
+            bodies = [try GroupPost.group(name: "Studio", template: .empty, showStatus: false).encoded()]
+            if listed { bodies.append(try GroupPost.channel(channel, name: "studio", order: 0, channelKind: kind).encoded()) }
+            if let document {
+                bodies.append(try GroupPost.doc(document, docKind: .reader, restricted: false, order: 1).encoded())
+            }
+        } else if room == channel {
+            bodies = [try GroupPost.binding(to: group, kind: kind).encoded()] + posts
+        } else {
+            throw SharedRoomError.notAllowed
+        }
+        var events: [SharedRoomEvent] = [.roles([owner: GroupRole.owner.rawValue])]
+        for (index, body) in bodies.enumerated() {
+            events.append(.post(id: "$\(index)", sender: owner, date: Date(timeIntervalSince1970: Double(index)), body: body))
+        }
+        return SharedRoomHistory(events: events, members: try await members(of: room), isEncrypted: true)
+    }
+
+    func invites() async throws -> [SharedRoomInvite] { [] }
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? { nil }
+    func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation { throw SharedRoomError.notAllowed }
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation { throw SharedRoomError.notAllowed }
+    func successor(_ room: String) async -> GroupSuccessor? { nil }
+    func allowMove(by heir: String, handover: UUID, until: Date, in room: String) async throws { throw SharedRoomError.notAllowed }
+    func endMove(in room: String) async throws { throw SharedRoomError.notAllowed }
+    func predecessor(of room: String) async throws -> String? { nil }
+    func successors(of old: Set<String>) async throws -> [String: [String]] { [:] }
+    func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong { .refused }
+    func invite(_ username: String, level: Int, to room: String) async throws { throw SharedRoomError.notAllowed }
+    func setLevel(_ level: Int, for username: String, in room: String) async throws { throw SharedRoomError.notAllowed }
+    func power(of room: String) async throws -> GroupRoomPower { throw SharedRoomError.notAllowed }
+    func change(_ change: RoomLevelChange, in room: String) async throws { throw SharedRoomError.notAllowed }
+    func inviteOnly(_ username: String, to room: String) async throws { throw SharedRoomError.notAllowed }
+    func remove(_ username: String, from room: String) async throws { throw SharedRoomError.notAllowed }
+    func accept(_ room: String) async throws { throw SharedRoomError.notAllowed }
+    func leave(_ room: String) async throws { throw SharedRoomError.notAllowed }
+    func lockChannel(_ room: String) async throws { throw SharedRoomError.notAllowed }
+    func forget(_ room: String) async throws { throw SharedRoomError.notAllowed }
+    func channelOccupants(_ room: String) async throws -> Set<String> { throw SharedRoomError.notAllowed }
+    func membershipChange(in room: String) async -> GroupMembershipChange? { nil }
+    func channelInvites() async throws -> [SharedRoomInvite] { [] }
+    func docInvites() async throws -> [SharedRoomInvite] { [] }
+    func inviter(of room: String) async -> String? { nil }
+    func isDocRoom(_ room: String) async -> Bool? { false }
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory { try await history(of: room) }
+    func publicationHistory(of room: String) async throws -> SharedRoomHistory { try await history(of: room) }
+    func post(_ body: String, to room: String) async throws { throw SharedRoomError.notAllowed }
+    func post(_ body: String, msgtype: String, to room: String) async throws { throw SharedRoomError.notAllowed }
+    func rotateSession(in room: String) async throws { throw SharedRoomError.notAllowed }
+    func redact(_ event: String, in room: String) async throws { throw SharedRoomError.notAllowed }
+    func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
+    func lastMembershipEvent(of username: String, in room: String) async throws -> String? { nil }
+    func isGroupInvite(for invite: SharedRoomInvite) async -> Bool { false }
+}
+
+/// Wait for the timeline callback to be consumed before returning from observe.
+private final class MatrixThreadChannel: ChatChannel {
+    let id: String
+    let title = "Studio"
+    let isManaged = true
+    let isGroup = true
+    let otherPerson: String? = nil
+    let extraPeople: [String] = []
+    let photo: String? = nil
+    private let receipt = AsyncStream<Void>.makeStream()
+
+    init(id: String) { self.id = id }
+
+    func observe(messages: @escaping @Sendable ([ChatMessage]) -> Void,
+                 typing: @escaping @Sendable ([String]) -> Void) async {
+        var reply = ChatMessage(id: "reply", sender: "ana", body: "See you there", isOwn: false,
+                                time: .now, matrixEventID: "$e1")
+        reply.threadRoot = "$t1"
+        messages([reply])
+        var iterator = receipt.stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    func markRead(share: Bool) async { receipt.continuation.yield(()) }
+    func close() { receipt.continuation.finish() }
+    func observeDisappearing(_ onChange: @escaping @Sendable (DisappearingState) -> Void) async {}
+    func loadEarlier() async {}
+    func setTyping(_ typing: Bool) async {}
+    func setDisappearing(_ setting: Disappearing) async throws { throw MessagesError.offline }
+    func send(_ text: String, replyingTo: String?) async throws { throw MessagesError.offline }
+    func sendPhoto(_ photo: OutgoingPhoto, replyingTo: String?) async throws { throw MessagesError.offline }
+    func sendVideo(_ video: OutgoingVideo, replyingTo: String?) async throws { throw MessagesError.offline }
+    func retry(_ message: String) async throws { throw MessagesError.offline }
+    func toggleReaction(_ key: String, on message: String) async throws { throw MessagesError.offline }
+    func delete(_ message: String) async throws { throw MessagesError.offline }
+    func photo(_ message: String, thumbnail: Bool) async throws -> Data { throw MessagesError.offline }
+    func video(_ message: String) async throws -> Data { throw MessagesError.offline }
+    func rename(_ name: String?) async throws { throw MessagesError.offline }
+    func setPhoto(_ photo: GroupPhoto?) async throws { throw MessagesError.offline }
 }

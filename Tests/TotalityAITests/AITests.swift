@@ -1660,7 +1660,10 @@ struct AIScheduleTests {
         await model.approve(messageID: id)
         clock.advance(90_000)
         store.failWrites(endingIn: [AIVault.memorySuffix])
+        let revision = model.alertRevision
         await model.checkSchedules()
+        // A waiting alert asks again whenever this rises, so a failed save must leave it alone.
+        #expect(model.alertRevision == revision)
         #expect(model.schedules.reviews.first?.dueOccurrence(at: clock.now) != nil)
         #expect(model.messages.last?.proposal == nil)
         store.failWrites(endingIn: [])

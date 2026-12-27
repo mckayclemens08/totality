@@ -23,6 +23,7 @@ public final class SocialModel {
         public var name: String { self == .forYou ? "For You" : "Following" }
     }
 
+    public private(set) var alertRevision = 0
     public private(set) var phase: Phase = .loading
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
@@ -53,15 +54,21 @@ public final class SocialModel {
 
     public func cachedPosts(by username: String) -> [SocialPost]? { profileCache[username.lowercased()] }
     public var feed: Feed = .forYou
-    public private(set) var forYou: [SocialPost] = []
-    public private(set) var following: [SocialPost] = []
+    public private(set) var forYou: [SocialPost] = [] {
+        didSet { if forYou.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+    }
+    public private(set) var following: [SocialPost] = [] {
+        didSet { if following.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+    }
     public private(set) var tags: [String] = []
     public var tag: String? {
         didSet { if tag != oldValue { Task { await loadForYou() } } }
     }
     /// Counts each tap on a #tag, so the screen showing can leave whatever is open and go to that tag's posts.
     public private(set) var tagRequests = 0
-    public internal(set) var me: String?
+    public internal(set) var me: String? {
+        didSet { if me != oldValue { alertRevision += 1 } }
+    }
     /// A short note after something didn't go through, shown over the screen.
     public var notice: String?
     /// Whether Friends and Close-friends posts can be read and made right now, and why not.
@@ -77,12 +84,16 @@ public final class SocialModel {
     private var savingToReader: Set<UUID> = []
     public private(set) var friends: Set<String> = []
     /// People you blocked in this session. Their posts get no Share button.
-    public private(set) var blockedAuthors: Set<String> = []
+    public private(set) var blockedAuthors: Set<String> = [] {
+        didSet { if blockedAuthors != oldValue { alertRevision += 1 } }
+    }
     /// Friends and Close-friends posts you saved. They live in encrypted rooms, so the save is only the post's ID,
     /// kept on this phone: it is never sent to the server.
     public private(set) var savedPrivate: Set<UUID> = []
     /// Who you follow, for the Following feed and for which rooms' invites to accept.
-    public private(set) var followingSet: Set<String> = []
+    public private(set) var followingSet: Set<String> = [] {
+        didSet { if followingSet != oldValue { alertRevision += 1 } }
+    }
     /// People you follow and muted. The server leaves their public posts out; their Friends posts and
     /// stories come from encrypted rooms, so those are left out here.
     private(set) var mutedAuthors: Set<String> = []
@@ -108,59 +119,19 @@ public final class SocialModel {
     /// Cancels any active alert request when the person navigates manually inside Social.
     @ObservationIgnored public var onManualNavigation: (@MainActor () -> Void)?
     /// Cached comments keyed by post ID so comment/reply alerts know when the exact comment has arrived.
-    public var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
-    /// Monotonic revision that advances ONLY when cached comments actually change (prevents fetch loops).
-    public private(set) var commentRevision = 0
-    /// Monotonic revision that advances ONLY when private room timelines/events actually change.
-    public private(set) var privateTimelinesRevision = 0
-    @ObservationIgnored private var privateTimelinesTracker = AlertRevisionTracker()
-    @ObservationIgnored private var commentFingerprints: [UUID: [UUID]] = [:]
-    /// Updates cached comments and bumps `commentRevision` only when the comment ID list actually changed.
+    public private(set) var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
     public func setCachedComments(_ comments: [SocialComment], for postID: UUID) {
+        let previous = cachedCommentsByPost[postID] ?? []
         cachedCommentsByPost[postID] = comments
-        let ids = comments.map(\.id)
-        guard commentFingerprints[postID] != ids else { return }
-        commentFingerprints[postID] = ids
-        commentRevision += 1
+        if previous.map(\.id) != comments.map(\.id) { alertRevision += 1 }
     }
-    /// Advances `privateTimelinesRevision` when private room post IDs or Matrix event mappings actually change.
-    public func recordPrivateTimelinesChanged() {
-        let fingerprint = (privatePosts?.timelines.keys.sorted() ?? []).map { room in
-            let timeline = privatePosts?.timelines[room]
-            let postsPart = timeline?.posts.map(\.id.uuidString).joined(separator: ",") ?? ""
-            let eventsPart = timeline?.postByEventID.map { "\($0.key)=\($0.value.uuidString)" }.sorted().joined(separator: ",") ?? ""
-            return "\(room):\(postsPart):\(eventsPart)"
-        }.joined(separator: "|")
-        if privateTimelinesTracker.update(fingerprint) {
-            privateTimelinesRevision = privateTimelinesTracker.revision
-        }
-    }
-    /// Single deterministic alert revision covering BOTH For You and Following feeds, private timelines,
-    /// changed comments, follow requests, and phase (never misses background feed updates, never random).
-    public var alertRevision: UInt64 {
-        var hash: UInt64 = 14_695_981_039_346_656_037
-        func feed(_ text: String) {
-            for byte in text.utf8 {
-                hash ^= UInt64(byte)
-                hash &*= 1_099_511_628_211
-            }
-            hash ^= 0xFF
-            hash &*= 1_099_511_628_211
-        }
-        feed(phase == .ready ? "1" : "0")
-        feed(String(commentRevision))
-        feed(String(privateTimelinesRevision))
-        for name in followRequests.sorted() { feed(name) }
-        for id in forYou.map(\.id.uuidString) { feed("fy:\(id)") }
-        for id in following.map(\.id.uuidString) { feed("fw:\(id)") }
-        return hash
-    }
+
     /// True when this model already holds usable posts in an authorized private feed room matching `room`.
     /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
     public func hasSharedRoom(_ room: String) -> Bool {
         guard !room.isEmpty else { return false }
         if let timeline = privatePosts?.timelines[room], !timeline.posts.isEmpty { return true }
-        return posts.contains(where: { $0.room == room })
+        return following.contains { $0.room == room } || forYou.contains { $0.room == room }
     }
     public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
@@ -231,9 +202,13 @@ public final class SocialModel {
     /// Your own Social settings, once loaded.
     public private(set) var settings = SocialSettings()
     /// People waiting for you to approve their follow, while your account is private.
-    public private(set) var followRequests: [String] = []
+    public private(set) var followRequests: [String] = [] {
+        didSet { if followRequests != oldValue { alertRevision += 1 } }
+    }
     /// Your saved public posts, newest first.
-    public internal(set) var saved: [SocialPost] = []
+    public internal(set) var saved: [SocialPost] = [] {
+        didSet { if saved.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+    }
 
     let server: any SocialServer
     let privatePosts: PrivatePosts?
@@ -250,7 +225,9 @@ public final class SocialModel {
     /// What For You has put on screen and hasn't told the server about yet.
     private var shown: Set<UUID> = []
     private var seenThisSession: Set<UUID> = []
-    var deletedPostIDs: Set<UUID> = []
+    var deletedPostIDs: Set<UUID> = [] {
+        didSet { if deletedPostIDs != oldValue { alertRevision += 1 } }
+    }
     var deletingPostIDs: Set<UUID> = []
     /// Opened photos and clips by path, a few at a time, so scrolling back doesn't fetch them again. Kept
     /// only in memory and dropped when the account changes.
@@ -266,19 +243,27 @@ public final class SocialModel {
     @ObservationIgnored var blueskyClient = BlueskyClient()
     /// Your switch. On by default in the app (owner, 2026-12-06: "start on"); off in tests and previews,
     /// which never reach Bluesky.
-    public internal(set) var showBluesky: Bool
+    public internal(set) var showBluesky: Bool {
+        didSet { if showBluesky != oldValue { alertRevision += 1 } }
+    }
     /// Totality's switch for everyone, read from the website.
     public var blueskyAllowed: Bool { blueskyAvailability.allows(at: .now) }
-    var blueskyAvailability = BlueskyAvailability()
+    var blueskyAvailability = BlueskyAvailability() {
+        didSet { if showBluesky && oldValue.allows(at: .now) != blueskyAllowed { alertRevision += 1 } }
+    }
     @ObservationIgnored var blueskySwitchLoad: BlueskyHTTP.Load = { try await BlueskyHTTP.load($0) }
     @ObservationIgnored var blueskySwitchTask: Task<Bool, Never>?
     @ObservationIgnored var blueskyExpiryTask: Task<Void, Never>?
     @ObservationIgnored var blueskyRecheckTask: Task<Void, Never>?
     @ObservationIgnored var blueskyActivity: (@MainActor (String) async throws -> BlueskyActivity)?
     var blueskyPhotoHandles: Set<String> = []
-    public internal(set) var blueskyPosts: [SocialPost] = []
+    public internal(set) var blueskyPosts: [SocialPost] = [] {
+        didSet { if blueskyPosts.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+    }
     /// Your Bluesky timeline's original posts, for Following, once you've connected.
-    public internal(set) var blueskyFollowing: [SocialPost] = []
+    public internal(set) var blueskyFollowing: [SocialPost] = [] {
+        didSet { if blueskyFollowing.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
+    }
     /// "Bluesky posts can't load right now. Showing Totality posts."
     public internal(set) var blueskyProblem: String?
     var blueskyHiddenSet: Set<String> = []
@@ -303,6 +288,7 @@ public final class SocialModel {
         privatePosts = privateRooms.map(PrivatePosts.init)
         self.profiles = profiles
         self.feedNow = feedNow
+        privatePosts?.onChange = { [weak self] in self?.alertRevision += 1 }
         feedRefresher.add("feed") { [weak self] in
             await self?.load(excludingShown: false) ?? .done
         }
@@ -376,7 +362,11 @@ public final class SocialModel {
             try await loadFollowing(forHome: excludingShown)
             outcome = forYouOutcome
             await bluesky
-            phase = .ready
+            switch outcome {
+            case .done: phase = .ready
+            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed("You’re offline") : .offline
+            case .failed(let message): phase = .failed(message)
+            }
             if !excludingShown { await removeLeftoverMedia() }
         } catch where error.isStop {
             // What was showing stays.
@@ -385,7 +375,7 @@ public final class SocialModel {
         } catch let error as SocialError {
             outcome = Self.refreshFailure(error)
             switch error {
-            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed(error.message) : .offline
+            case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed("You’re offline") : .offline
             case .signedOut:
                 forgetAccount()
                 phase = .unavailable(error.message)
@@ -426,6 +416,10 @@ public final class SocialModel {
         savingToReader = []
         clearComposerDraft()
         opened = [:]
+        if !cachedCommentsByPost.isEmpty {
+            cachedCommentsByPost = [:]
+            alertRevision += 1
+        }
         savedPrivate = []
         blockedAuthors = []
         mutedAuthors = []
@@ -460,7 +454,7 @@ public final class SocialModel {
             forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
             return .done
         } catch {
-            if case .ready = phase, !feedRefresher.isRefreshing, !error.isStop { notice = (error as? SocialError)?.message }
+            if case .ready = phase, loading == nil, !feedRefresher.isRefreshing, !error.isStop { notice = (error as? SocialError)?.message }
             return Self.refreshFailure(error)
         }
     }
@@ -497,7 +491,6 @@ public final class SocialModel {
             return
         }
         privateFeed = timelines.flatMap(\.posts)
-        recordPrivateTimelinesChanged()
         privateStories = timelines.flatMap(\.stories)
         guard reconcileMembership else { return }
         friends = Set(try await server.friends())
@@ -905,8 +898,15 @@ public final class SocialModel {
         return privatePosts.rooms.localMembership(in: room, for: viewer) == true
     }
 
+    private func roomPost(_ id: UUID) -> SocialPost? {
+        _ = alertRevision // Rooms aren't observed themselves. This redraws the page when one changes.
+        return privatePosts?.timelines.values.lazy.compactMap { $0.posts.first { $0.id == id } }.first
+    }
+
     func postForDetail(_ id: UUID) -> SocialPost? {
-        guard !deletedPostIDs.contains(id), let post = post(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
+        // An alert can open a post the feeds filter out. It's read from its room each time, never copied, so a
+        // change or removal there shows here.
+        guard !deletedPostIDs.contains(id), let post = post(id) ?? roomPost(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
         if post.audience == .everyone { return post }
         guard let me, canShowPrivatePost(post, to: me) else { return nil }
         return post
@@ -1003,7 +1003,9 @@ public final class SocialModel {
     }
 
     /// Posts opened from a profile, which aren't in either feed.
-    private var opened: [UUID: SocialPost] = [:]
+    private var opened: [UUID: SocialPost] = [:] {
+        didSet { if opened.keys != oldValue.keys { alertRevision += 1 } }
+    }
 
     func resetBlueskyViewer() {
         blueskyFollowing = []

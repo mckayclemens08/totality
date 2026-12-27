@@ -1405,7 +1405,21 @@ struct RootView: View {
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif
-        .modifier(alertRetryObservers)
+        .onChange(of: alertRevisions) { previous, current in
+            for (module, revision) in current where previous[module] != revision {
+                moduleChanged(module)
+            }
+        }
+        // Placement and list edits affect saved copies without retrying unrelated alerts.
+        .onReceive(NotificationCenter.default.publisher(for: ChatPlacement.changedNotification)) { _ in
+            if messages.phase == .ready { saveModuleSnapshot(.messages) }
+        }
+        .onChange(of: messages.mutedChats) {
+            if messages.phase == .ready { saveModuleSnapshot(.messages) }
+        }
+        .onChange(of: tasks?.lists) {
+            if tasks?.phase == .ready { saveModuleSnapshot(.tasks) }
+        }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
         .task(id: GroupsLoadKey(phase: String(describing: messages.phase), revision: messages.sharedContentRevision, model: groups.map(ObjectIdentifier.init))) {
@@ -1426,118 +1440,32 @@ struct RootView: View {
         }
     }
 
-    private func retryAlert(for module: ModuleID) {
+    private var alertRevisions: [ModuleID: Int] {
+        let revisions: [ModuleID: Int?] = [
+            .messages: messages.alertRevision, .mail: mail.current.alertRevision,
+            .reader: reader?.alertRevision, .tasks: tasks?.alertRevision,
+            .calendar: calendar?.alertRevision, .groups: groups?.alertRevision,
+            .social: social?.alertRevision, .clock: clock?.alertRevision,
+            .weather: weather?.alertRevision, .health: health?.alertRevision,
+            .ai: ai?.alertRevision
+        ]
+        return revisions.compactMapValues { $0 }
+    }
+
+    private func moduleChanged(_ module: ModuleID) {
+        switch module {
+        case .messages:
+            groups?.privateMessageRevision = UUID()
+            if messages.phase == .ready { saveModuleSnapshot(module) }
+        case .reader where reader?.phase == .ready,
+             .tasks where tasks?.phase == .ready,
+             .calendar where calendar?.phase == .ready:
+            saveModuleSnapshot(module)
+        default: break
+        }
         #if os(iOS)
         Task { await AlertRouter.shared.retry(module: module) }
         #endif
-    }
-
-    private var alertRetryObservers: AlertRetryObservers {
-        AlertRetryObservers(
-            messagesKey: "\(messages.phase)|\(messages.openChatRevision)|\(messages.messageRequests.map(\.id).joined(separator: ","))|\(messages.requests.map(\.id).joined(separator: ","))|\(messages.mutedChats.sorted().joined(separator: ","))|" + messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastEventID ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }.joined(separator: ";"),
-            readerKey: reader.map { r in
-                "\(r.phase)|\(r.shared?.docs.map(\.room).joined(separator: ",") ?? "")|"
-                + r.library.folders.map { "\($0.id):\($0.title):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ",") + "|"
-                + r.library.items.map { "\($0.id):\($0.title):\($0.kind.rawValue):\($0.folderID?.uuidString ?? ""):\($0.listenPosition):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
-            } ?? "",
-            tasksKey: tasks.map { t in
-                "\(t.phase)|\(sharedLists?.lists.map(\.room).joined(separator: ",") ?? "")|"
-                + t.lists.map { "\($0.id):\($0.displayName)" }.joined(separator: ",") + "|"
-                + t.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted):\($0.when?.year ?? 0)-\($0.when?.month ?? 0)-\($0.when?.day ?? 0):\($0.deadline?.year ?? 0)-\($0.deadline?.month ?? 0)-\($0.deadline?.day ?? 0):\($0.place.rawValue):\($0.listID?.uuidString ?? ""):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
-            } ?? "",
-            calendarKey: calendar.map { c in
-                "\(c.phase)|\(c.googleRevision)|"
-                + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
-            } ?? "",
-            groupsKey: groups.map { g in
-                "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarRevision)"
-            } ?? "",
-            mailKey: "\(mail.current.alertRevision)",
-            socialKey: social.map { "\($0.alertRevision)" } ?? "",
-            clockKey: clock.map { c in
-                "\(c.phase)|" + c.alarms.map { "\($0.id.uuidString):\($0.isOn):\($0.hour):\($0.minute)" }.joined(separator: ",")
-                + "|" + c.timers.map { "\($0.id.uuidString):\($0.startedAt?.timeIntervalSince1970 ?? 0):\($0.seconds):\($0.banked)" }.joined(separator: ",")
-            } ?? "",
-            weatherKey: weather.map { w in
-                "\(w.phase)|" + w.forecasts.map { "\($0.key):\($0.value.forecast.fetchedAt.timeIntervalSince1970)" }.sorted().joined(separator: ",")
-            } ?? "",
-            healthKey: health.map { h in
-                "\(h.phase)|" + h.contents.workouts.map { "\($0.id.uuidString):\($0.startedAt.timeIntervalSince1970)" }.joined(separator: ",")
-            } ?? "",
-            aiKey: ai.map { a in
-                "\(a.phase)|" + a.schedules.followUps.map { "\($0.id.uuidString):\($0.status.rawValue)" }.joined(separator: ",")
-                + "|" + a.messages.map { "\($0.id.uuidString)" }.joined(separator: ",")
-            } ?? "",
-            onMessages: {
-                groups?.privateMessageRevision = UUID()
-                if messages.phase == .ready { saveModuleSnapshot(.messages) }
-                retryAlert(for: .messages)
-            },
-            onPlacement: {
-                if messages.phase == .ready { saveModuleSnapshot(.messages) }
-            },
-            onReader: {
-                if reader?.phase == .ready { saveModuleSnapshot(.reader) }
-                retryAlert(for: .reader)
-            },
-            onTasks: {
-                if tasks?.phase == .ready { saveModuleSnapshot(.tasks) }
-                retryAlert(for: .tasks)
-            },
-            onCalendar: {
-                if calendar?.phase == .ready { saveModuleSnapshot(.calendar) }
-                retryAlert(for: .calendar)
-            },
-            onGroups: { retryAlert(for: .groups) },
-            onMail: { retryAlert(for: .mail) },
-            onSocial: { retryAlert(for: .social) },
-            onClock: { retryAlert(for: .clock) },
-            onWeather: { retryAlert(for: .weather) },
-            onHealth: { retryAlert(for: .health) },
-            onAI: { retryAlert(for: .ai) }
-        )
-    }
-
-    private struct AlertRetryObservers: ViewModifier {
-        let messagesKey: String
-        let readerKey: String
-        let tasksKey: String
-        let calendarKey: String
-        let groupsKey: String
-        let mailKey: String
-        let socialKey: String
-        let clockKey: String
-        let weatherKey: String
-        let healthKey: String
-        let aiKey: String
-        let onMessages: () -> Void
-        let onPlacement: () -> Void
-        let onReader: () -> Void
-        let onTasks: () -> Void
-        let onCalendar: () -> Void
-        let onGroups: () -> Void
-        let onMail: () -> Void
-        let onSocial: () -> Void
-        let onClock: () -> Void
-        let onWeather: () -> Void
-        let onHealth: () -> Void
-        let onAI: () -> Void
-
-        func body(content: Content) -> some View {
-            content
-                .onChange(of: messagesKey) { onMessages() }
-                .onReceive(NotificationCenter.default.publisher(for: ChatPlacement.changedNotification)) { _ in onPlacement() }
-                .onChange(of: readerKey) { onReader() }
-                .onChange(of: tasksKey) { onTasks() }
-                .onChange(of: calendarKey) { onCalendar() }
-                .onChange(of: groupsKey) { onGroups() }
-                .onChange(of: mailKey) { onMail() }
-                .onChange(of: socialKey) { onSocial() }
-                .onChange(of: clockKey) { onClock() }
-                .onChange(of: weatherKey) { onWeather() }
-                .onChange(of: healthKey) { onHealth() }
-                .onChange(of: aiKey) { onAI() }
-        }
     }
 
     private struct GroupsLoadKey: Equatable {
@@ -2682,10 +2610,6 @@ struct RootView: View {
             web = content.web
             tasks = content.tasks
             weather = content.weather
-            content.tasks.sharedListsLookup = { [weak contentTasks = content.tasks] room in
-                _ = contentTasks
-                return self.sharedLists?.lists.contains(where: { $0.room == room }) == true
-            }
             #if DEBUG
             if let debugLaunch, debugLaunch.state != .normal {
                 switch debugLaunch.module {
@@ -3556,6 +3480,7 @@ struct RootView: View {
         #if canImport(MatrixRustSDK)
         let model = SharedListsModel(rooms: MatrixTaskRooms(messages: messages))
         model.directory = directory
+        tasks?.observeSharedLists(model)
         return model
         #else
         return nil

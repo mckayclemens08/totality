@@ -11,10 +11,18 @@ public final class AIModel {
         case idle, loading, ready, thinking
     }
 
-    public private(set) var phase = Phase.idle
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.idle {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants
     private(set) var activityRevision = 0
-    public private(set) var messages: [AIMessage] = []
+    public private(set) var messages: [AIMessage] = [] {
+        didSet {
+            // A check adds a card before it's saved and takes it back if saving fails, so it counts once, at its end.
+            if !checkingSchedules, Self.pendingOccurrences(messages) != Self.pendingOccurrences(oldValue) { alertRevision += 1 }
+        }
+    }
     public private(set) var localModelStatus: LocalModelStatus
     public var notice: String?
     public private(set) var isSavingAccess = false
@@ -59,7 +67,9 @@ public final class AIModel {
     @ObservationIgnored private var approving: Set<UUID> = []
     @ObservationIgnored private let reminders: (any AIReminderScheduling)?
     /// Scheduled reviews and follow-up watches, sealed in the vault.
-    public private(set) var schedules = AISchedules()
+    public private(set) var schedules = AISchedules() {
+        didSet { if schedules != oldValue { alertRevision += 1 } }
+    }
     @ObservationIgnored private var undoTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var closed = false
 
@@ -784,6 +794,13 @@ public final class AIModel {
 
     public var requestedReminder: String?
 
+    private static func pendingOccurrences(_ messages: [AIMessage]) -> Set<String> {
+        Set(messages.compactMap { message in
+            guard message.proposal?.status == .pending else { return nil }
+            return message.proposal?.metadata["occurrence"]
+        })
+    }
+
     var needsReview: [AIMessage] {
         messages.filter { $0.proposal?.status == .pending && $0.proposal?.metadata["occurrence"] != nil }
     }
@@ -829,7 +846,11 @@ public final class AIModel {
         var changed = false
         guard !checkingSchedules else { return }
         checkingSchedules = true
-        defer { checkingSchedules = false }
+        let waiting = Self.pendingOccurrences(messages)
+        defer {
+            checkingSchedules = false
+            if Self.pendingOccurrences(messages) != waiting { alertRevision += 1 }
+        }
         for id in schedules.reviews.map(\.id) {
             while !closed, let index = schedules.reviews.firstIndex(where: { $0.id == id }),
                   let due = schedules.reviews[index].dueOccurrence(at: now) {

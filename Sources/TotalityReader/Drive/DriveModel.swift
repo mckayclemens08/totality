@@ -19,12 +19,16 @@ public final class DriveModel {
         + "directly, and Totality's server never sees your files or your Google sign-in. Which folders you linked "
         + "syncs to your other devices end-to-end encrypted, so the server can't read their names."
 
-    public private(set) var accounts: [DriveAccount] = []
+    public private(set) var accounts: [DriveAccount] = [] {
+        didSet { if accounts != oldValue { shelfChanged?() } }
+    }
     /// The Google sign-ins on this device couldn't be read just now, which is not the same as none. The
     /// screens say so and offer to try again, never Connect.
     public private(set) var signInUnreadable = false
     public nonisolated static let signInUnreadableMessage = "Couldn't read your Google sign-in, try again."
-    public private(set) var links: [DriveLink] = []
+    public private(set) var links: [DriveLink] = [] {
+        didSet { if links != oldValue { shelfChanged?() } }
+    }
     /// Folders linked on another device, for a Google account not connected on this one.
     public private(set) var elsewhere: [DriveLink] = []
     /// True while Google's page is open or its answer is being checked.
@@ -37,10 +41,15 @@ public final class DriveModel {
     public private(set) var folderProblems: [String: DriveProblem] = [:]
     /// Accounts with linked folders that no longer allow Drive.
     public private(set) var needsAllowing: Set<String> = []
+    @ObservationIgnored var shelfChanged: (@MainActor () -> Void)?
     /// Linked folders and the files opened from them, newest first, for the Reader's home tile.
-    public private(set) var recent: [DriveRecent] = []
+    public private(set) var recent: [DriveRecent] = [] {
+        didSet { if recent != oldValue { shelfChanged?() } }
+    }
     /// Every file listed in the linked folders, for the Library's pills.
-    public private(set) var files: [DriveListedFile] = []
+    public private(set) var files: [DriveListedFile] = [] {
+        didSet { if files != oldValue { shelfChanged?() } }
+    }
 
     let drive: GoogleDrive
     /// Where an opened file is held, so the Reader's viewers and Listen can read it.

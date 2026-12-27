@@ -1,6 +1,14 @@
 import SwiftUI
 import TotalityCore
 
+public extension FailedRefreshCard {
+    init(hasSaved: Bool, _ title: String = "Couldn’t get anything new", refresher: Refresher) {
+        self.init(hasSaved: hasSaved, title) {
+            Task { await refresher.refresh(.pulled) }
+        }
+    }
+}
+
 public extension View {
     /// Pulling down anywhere inside refreshes, and the system spinner stays until every step is done.
     /// Automatic refreshes come from `AppRefresh`, so they need nothing here.

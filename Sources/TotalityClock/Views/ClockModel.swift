@@ -21,9 +21,14 @@ public final class ClockModel {
         }
     }
 
-    public private(set) var phase: Phase = .loading
+    public private(set) var alertRevision = 0
+    public private(set) var phase: Phase = .loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var items = ClockItems()
-    public private(set) var device = ClockDevice()
+    public private(set) var device = ClockDevice() {
+        didSet { if device.alarms != oldValue.alarms || device.timers != oldValue.timers { alertRevision += 1 } }
+    }
     public private(set) var access: AlarmAccess = .notAsked
     /// The Notifications page's switches. Off means nothing is scheduled, so an alarm set while it's off
     /// won't ring; turning it back on schedules everything again (`alertSwitchesChanged`).

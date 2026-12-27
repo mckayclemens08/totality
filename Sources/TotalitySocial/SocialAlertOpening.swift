@@ -18,11 +18,16 @@ extension SocialModel: AlertOpening {
                 let targetUUID = mappedID ?? UUID(uuidString: event)
                 let match = timeline?.posts.first(where: { post in
                     targetUUID.map { post.id == $0 } ?? false
-                }) ?? (following + posts).first(where: { post in
+                }) ?? (following + forYou).first(where: { post in
                     post.room == room && (targetUUID.map { post.id == $0 } ?? false)
                 })
                 if let match {
                     guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                    guard !blockedAuthors.contains(match.author.lowercased()), !deletedPostIDs.contains(match.id) else {
+                        return .gone("This post is no longer available.")
+                    }
+                    guard postForDetail(match.id)?.room == room else { return .notHere }
+                    requestedComment = nil
                     requestedSharedRoom = room
                     activeSharedRoom = room
                     requestedPost = match.id

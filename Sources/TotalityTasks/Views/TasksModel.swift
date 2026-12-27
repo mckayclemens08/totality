@@ -25,11 +25,19 @@ public final class TasksModel {
     /// How long a completed task stays ticked in its list before it slides away to the Logbook.
     public static let lingerTime = Duration.milliseconds(700)
 
-    public private(set) var phase = Phase.loading
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var refreshFailed = false
-    public private(set) var deletedTaskIDs: Set<UUID> = []
+    public private(set) var deletedTaskIDs: Set<UUID> = [] {
+        didSet { if deletedTaskIDs != oldValue { alertRevision += 1 } }
+    }
     public private(set) var tasks: [TaskItem] = [] {
-        didSet { remindersNeedPlanning() }
+        didSet {
+            if tasks != oldValue { alertRevision += 1 }
+            remindersNeedPlanning()
+        }
     }
     public private(set) var lists: [TaskList] = []
     /// Tasks that wouldn't open on this device.
@@ -49,7 +57,18 @@ public final class TasksModel {
     public var requestedTask: UUID?
     /// A shared list room requested by an alert.
     public var requestedSharedRoom: String?
-    /// Optional lookup injected by the app/view to check whether a shared list room is currently loaded.
+
+    @ObservationIgnored private weak var observedLists: SharedListsModel?
+    public func observeSharedLists(_ model: SharedListsModel?) {
+        let previous = observedLists?.lists.map(\.room) ?? []
+        observedLists?.roomsChanged = nil
+        observedLists = model
+        sharedListsLookup = { [weak model] room in model?.lists.contains { $0.room == room } == true }
+        model?.roomsChanged = { [weak self] in self?.alertRevision += 1 }
+        if previous != (model?.lists.map(\.room) ?? []) { alertRevision += 1 }
+    }
+
+    /// Whether a shared list room is currently loaded.
     @ObservationIgnored public var sharedListsLookup: (@MainActor (String) -> Bool)?
     /// Set when `requestedTask` isn't in cached tasks yet so the UI shows "Still arriving" and retries.
     public internal(set) var requestedTaskStillArriving: UUID?

@@ -310,7 +310,18 @@ public struct RoomTimeline: Equatable, Sendable {
 @MainActor
 public final class PrivatePosts {
     let rooms: any SharedRooms
-    private(set) var timelines: [String: RoomTimeline] = [:]
+    var onChange: (@MainActor () -> Void)?
+    // Membership can catch up after decryption, with exactly the same posts and event IDs.
+    private var joinedTimelines: Set<String> = []
+    private(set) var timelines: [String: RoomTimeline] = [:] {
+        didSet {
+            if timelines.keys != oldValue.keys || timelines.contains(where: { room, timeline in
+                guard let old = oldValue[room] else { return true }
+                return timeline.postByEventID != old.postByEventID || timeline.posts != old.posts
+                    || timeline.comments != old.comments
+            }) { onChange?() }
+        }
+    }
 
     public init(rooms: any SharedRooms) {
         self.rooms = rooms
@@ -330,6 +341,11 @@ public final class PrivatePosts {
             // A room nobody you follow owns, or one with no audience, isn't a timeline: leave it be.
             guard let owner = timeline.owner, timeline.audience != nil, owner == me || following.contains(owner) else { continue }
             found[room] = timeline
+        }
+        let joined = Set(found.keys.filter { rooms.localMembership(in: $0, for: me) == true })
+        if joined != joinedTimelines {
+            joinedTimelines = joined
+            onChange?()
         }
         timelines = found
         return found.values.sorted { $0.room < $1.room }

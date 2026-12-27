@@ -31,13 +31,22 @@ public final class WeatherModel {
     static let askedKey = "weather.askedForLocation"
     static let alertsKey = "weather.alerts"
 
-    public private(set) var phase = Phase.loading
-    public private(set) var places: [WeatherPlace] = []
-    public private(set) var forecasts: [String: CachedForecast] = [:]
+    public private(set) var alertRevision = 0
+    public private(set) var phase = Phase.loading {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
+    public private(set) var places: [WeatherPlace] = [] {
+        didSet { if places != oldValue { alertRevision += 1 } }
+    }
+    public private(set) var forecasts: [String: CachedForecast] = [:] {
+        didSet { if forecasts != oldValue { alertRevision += 1 } }
+    }
     public private(set) var calendarForecastRevision = UUID()
     /// Where the person is, rounded, in memory only.
     public private(set) var here: Coordinate?
-    public private(set) var locationAccess: LocationAccess
+    public private(set) var locationAccess: LocationAccess {
+        didSet { if locationAccess != oldValue { alertRevision += 1 } }
+    }
     /// The place being looked at, by key.
     public var selected: String?
     /// A saved place asked for from search, opened next time the screen shows.

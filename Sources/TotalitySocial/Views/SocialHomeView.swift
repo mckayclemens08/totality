@@ -299,7 +299,11 @@ public struct SocialHomeView: View {
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s5) {
-                RefreshStatusLine(model.feedRefresher)
+                if let failure = feedFailure {
+                    FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
+                } else if model.phase != .offline && model.feedRefresher.problem == Refresher.offlineLine {
+                    RefreshStatusLine(model.feedRefresher)
+                }
                 if model.me != nil {
                     StoryRowView(model: model, onOpen: openStories) { newStory = true }
                 }
@@ -313,16 +317,24 @@ public struct SocialHomeView: View {
         .pullsToRefresh(with: model.feedRefresher)
     }
 
+    private var visiblePosts: [SocialPost] {
+        model.feed == .following ? visibleFollowing : visibleForYou
+    }
+
+    private var feedFailure: String? {
+        if case .failed(let message) = model.phase { return message }
+        if case .unavailable = model.phase { return nil }
+        guard model.feedRefresher.problem != Refresher.offlineLine else { return nil }
+        return model.feedRefresher.problem
+    }
+
     @ViewBuilder
     private var feedContent: some View {
         switch model.phase {
-        case .loading where model.posts.isEmpty:
+        case _ where feedFailure != nil && visiblePosts.isEmpty:
+            EmptyView()
+        case .loading where visiblePosts.isEmpty:
             LoadingCard("Social", status: "Loading posts…")
-        case .failed(let message) where model.posts.isEmpty:
-            ProblemView(systemImage: "exclamationmark.triangle", title: "Social didn't load", detail: message) {
-                Task { await model.feedRefresher.refresh(.pulled) }
-            }
-            .frame(maxWidth: .infinity)
         case .unavailable(let message):
             ProblemView(systemImage: "person.crop.circle.badge.exclamationmark", title: "Sign in to use Social", detail: message, retry: nil)
                 .frame(maxWidth: .infinity)
@@ -346,7 +358,7 @@ public struct SocialHomeView: View {
     @ViewBuilder
     private var feedPosts: some View {
         let following = model.feed == .following
-        let posts = following ? visibleFollowing : visibleForYou
+        let posts = visiblePosts
 
         if posts.isEmpty && model.isLoading {
             LoadingCard("Social", status: "Loading posts…")

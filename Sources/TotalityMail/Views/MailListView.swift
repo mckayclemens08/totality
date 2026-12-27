@@ -34,23 +34,20 @@ struct MailListView: View {
         let visibleArticles = model.place == .inbox && !model.isSelecting
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
-        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
+        let notes = MailMailboxNotes(model: model, refresher: refresher, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
         VStack(spacing: Space.s2) {
             MailSampleNote(model: model)
             MailAccountChips(model: model)
-            if refresher.problem != Refresher.offlineLine || model.waiting == 0 {
-                if !model.checkFailed && model.outsideProblems.isEmpty {
-                    RefreshStatusLine(refresher)
-                }
+            if refresher.problem == Refresher.offlineLine && model.waiting == 0 {
+                RefreshStatusLine(refresher)
             }
             if conversations.isEmpty, drafts.isEmpty, visibleArticles.isEmpty {
-                let pullFailed = refresher.problem != nil && refresher.problem != Refresher.offlineLine
                 // Still a scroll, so a pull checks for mail here too.
                 GeometryReader { space in
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            if !model.checkFailed && model.phase != .failed && model.outsideProblems.isEmpty && !pullFailed { empty }
+                            if notes.failures.isEmpty && model.phase != .failed { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
@@ -127,7 +124,7 @@ struct MailListView: View {
                 let articlesOutcome = await onRefreshArticles?() ?? .done
                 if model.isOffline || articlesOutcome == .offline { return .offline }
                 if model.checkFailed || model.phase == .failed {
-                    return .failed("Couldn't check for new mail. Pull down to try again.")
+                    return .failed(MailMailboxNotes.serverFailure)
                 }
                 if let problem = model.outsideProblems.first { return .failed(problem) }
                 return articlesOutcome
@@ -446,20 +443,28 @@ struct MailDraftRow: View {
 /// Offline, a full mailbox: anything that's true of all the mail at once.
 struct MailMailboxNotes: View {
     let model: MailModel
-    let pullProblem: String?
+    let refresher: Refresher
     var hasSaved = true
 
     private var showsOffline: Bool {
-        model.isOffline && (model.waiting > 0 || (model.problemHasLasted && pullProblem != Refresher.offlineLine))
+        model.isOffline && (model.waiting > 0 || (model.problemHasLasted && refresher.problem != Refresher.offlineLine))
     }
 
-    private var showsServerProblem: Bool {
-        model.checkFailed || (pullProblem != nil && pullProblem != Refresher.offlineLine)
+    var failures: [String] {
+        var problems: [String] = []
+        if model.checkFailed { problems.append(Self.serverFailure) }
+        for problem in model.outsideProblems where !problems.contains(problem) { problems.append(problem) }
+        if let problem = refresher.problem, problem != Refresher.offlineLine,
+           !problems.contains(problem) {
+            problems.append(problem)
+        }
+        return problems
     }
-    private var outsideProblems: [String] { model.outsideProblems }
+
+    static let serverFailure = "Totality’s mail server isn’t answering"
 
     var isVisible: Bool {
-        showsOffline || showsServerProblem || !outsideProblems.isEmpty || model.mailbox.isFull
+        showsOffline || !failures.isEmpty || model.mailbox.isFull
     }
 
     private var offlineDetail: String {
@@ -478,17 +483,9 @@ struct MailMailboxNotes: View {
                 StateBanner("You're offline", detail: offlineDetail)
                     .padding(.horizontal, Space.s4)
             }
-            if showsServerProblem {
-                FailedRefreshCard(hasSaved: hasSaved, "Totality’s mail server isn’t answering") {
-                    Task { await model.refresh() }
-                }
-                .padding(.horizontal, Space.s4)
-            }
-            ForEach(outsideProblems, id: \.self) { problem in
-                FailedRefreshCard(hasSaved: hasSaved, problem) {
-                    Task { await model.refresh() }
-                }
-                .padding(.horizontal, Space.s4)
+            ForEach(failures, id: \.self) { problem in
+                FailedRefreshCard(hasSaved: hasSaved, problem, refresher: refresher)
+                    .padding(.horizontal, Space.s4)
             }
             if model.mailbox.isFull {
                 Label("Your mailbox is full, so new mail is going back to its senders. Delete some mail to make room.", systemImage: "externaldrive.badge.exclamationmark")

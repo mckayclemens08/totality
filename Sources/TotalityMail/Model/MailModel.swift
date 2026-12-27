@@ -24,10 +24,21 @@ public final class MailModel {
         case noAccount, waitingForBackup, keyConflict
     }
 
-    public private(set) var phase = Phase.loading(nil)
+    public private(set) var phase = Phase.loading(nil) {
+        didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
+    }
     public private(set) var mailbox = Mailbox() {
         // Any change, in place or whole, drops the lists grouped from the old one.
-        didSet { grouped.removeAll(keepingCapacity: true) }
+        didSet {
+            grouped.removeAll(keepingCapacity: true)
+            if mailbox.outsideAccounts.map(\.id) != oldValue.outsideAccounts.map(\.id)
+                || !mailbox.messages.elementsEqual(oldValue.messages, by: {
+                    $0.id == $1.id && $0.conversationID == $1.conversationID
+                        && $0.outsideAccount?.id == $1.outsideAccount?.id && $0.marks.folder == $1.marks.folder
+                }) {
+                alertRevision += 1
+            }
+        }
     }
     /// Conversations already grouped from `mailbox`, by what was asked for. Grouping 6,000 messages
     /// takes about 23 ms (76 ms with a search), and a render asks up to three times.
@@ -44,36 +55,30 @@ public final class MailModel {
     public private(set) var download: MailDownload?
     /// Totality's server is being asked for new mail, behind what's already showing.
     public private(set) var isChecking = false
-    private(set) var checkedMailbox = false
+    private(set) var checkedMailbox = false {
+        didSet { if checkedMailbox != oldValue { alertRevision += 1 } }
+    }
     /// Totality's server couldn't be reached on the last check, while stored mail stayed on screen.
     public private(set) var checkFailed = false
     /// Checks in a row that were offline or failed. Syncs are quiet, so a problem is mentioned only once
     /// it has lasted this many.
     public private(set) var troubledChecks = 0
     /// Message IDs confirmed permanently erased from this mailbox.
-    public private(set) var deletedMessageIDs: Set<UUID> = []
+    public private(set) var deletedMessageIDs: Set<UUID> = [] {
+        didSet { if deletedMessageIDs != oldValue { alertRevision += 1 } }
+    }
     /// True once outside accounts have been enumerated on a non-offline refresh, even when empty,
     /// so disconnecting the last outside account still resolves its alerts as `.gone`.
-    public private(set) var outsideAccountsKnown = false
+    public private(set) var outsideAccountsKnown = false {
+        didSet { if outsideAccountsKnown != oldValue { alertRevision += 1 } }
+    }
     /// Monotonic revision advanced only when alert-relevant Mail state actually changes.
     public private(set) var alertRevision = 0
-    @ObservationIgnored private var alertTracker = AlertRevisionTracker()
     /// Optional authoritative server lookup for whether a missing message ID still exists.
     @ObservationIgnored public var authoritativeMessageExists: (@Sendable (UUID) async -> Bool?)?
 
-    public func recordAlertStateChanged() {
-        let accounts = mailbox.outsideAccounts.map(\.id.uuidString).sorted().joined(separator: ",")
-        let messages = mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.sorted().joined(separator: ",")
-        let deleted = deletedMessageIDs.map(\.uuidString).sorted().joined(separator: ",")
-        let fingerprint = "\(phase)|\(checkedMailbox)|\(outsideAccountsKnown)|\(accounts)|\(deleted)|\(messages)"
-        if alertTracker.update(fingerprint) {
-            alertRevision = alertTracker.revision
-        }
-    }
-
     public func markMessageDeleted(_ id: UUID) {
         deletedMessageIDs.insert(id)
-        recordAlertStateChanged()
     }
     public static let lastingChecks = 3
     public var problemHasLasted: Bool { troubledChecks >= Self.lastingChecks }
@@ -372,7 +377,6 @@ public final class MailModel {
             if !opening.isOffline { outsideAccountsKnown = true }
             phase = .ready
             checkFailed = false
-            recordAlertStateChanged()
             troubledChecks = opening.isOffline ? troubledChecks + 1 : 0
             download = nil
             isChecking = false
@@ -453,7 +457,6 @@ public final class MailModel {
         }) else {
             outsideProblems = []
             troubledOutside = 0
-            recordAlertStateChanged()
             return
         }
         var fresh = merged(result.mailbox, here: since[fetch] ?? Since())
@@ -461,7 +464,6 @@ public final class MailModel {
         mailbox = fresh
         outsideProblems = result.problems
         troubledOutside = result.problems.isEmpty ? 0 : troubledOutside + 1
-        recordAlertStateChanged()
     }
 
     /// Asks each outside account for older mail matching the search, from the person's press. What's
@@ -483,7 +485,6 @@ public final class MailModel {
         mailbox = fresh
         let found = mailbox.messages.filter { !before.contains($0.id) }.count
         outsideSearch = OutsideSearchState(query: query, isSearching: false, found: found, problems: result.problems)
-        recordAlertStateChanged()
     }
 
     /// Starts over from the store, forgetting anything that was waiting.
@@ -613,7 +614,6 @@ public final class MailModel {
         deletedMessageIDs.formUnion(ids)
         mailbox.remove(ids)
         for fetch in since.keys { since[fetch]?.erased.formUnion(ids) }
-        recordAlertStateChanged()
         await erase(ids)
     }
 
