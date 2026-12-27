@@ -55,7 +55,7 @@ struct TaskListView: View {
         case .logbook: logbook
         default:
             let tasks = model.tasks(in: bucket)
-            if tasks.isEmpty { EmptyList(bucket: bucket).plainRow() }
+            if tasks.isEmpty && (!model.refreshFailed || !model.tasks.isEmpty) { EmptyList(bucket: bucket).plainRow() }
             rows(tasks)
         }
     }
@@ -68,7 +68,7 @@ struct TaskListView: View {
                 .padding(.bottom, Space.s3)
                 .plainRow()
         }
-        if tasks.isEmpty {
+        if tasks.isEmpty && (!model.refreshFailed || !model.tasks.isEmpty) {
             let hasUnreadable = model.unreadable > 0
             let hasShared = shared?.assignedToMe.isEmpty == false
             EmptyCard(

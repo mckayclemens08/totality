@@ -71,7 +71,10 @@ public struct MessagesHomeView: View {
         .sheet(isPresented: $composing) {
             NewMessageView(model: model) { chat in
                 composing = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         #if os(iOS)
@@ -142,13 +145,19 @@ public struct MessagesHomeView: View {
         .sheet(isPresented: $makingGroup) {
             NewGroupView(model: model) { chat in
                 makingGroup = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         .sheet(isPresented: $makingChannel) {
             NewChannelView(model: model) { chat in
                 makingChannel = false
-                if let chat { opened = chat }
+                if let chat {
+                    model.onManualNavigation?()
+                    opened = chat
+                }
             }
         }
         .sheet(isPresented: $fixingBackup) {
@@ -211,7 +220,10 @@ public struct MessagesHomeView: View {
             chat: chat,
             messages: model,
             inCard: true,
-            onOpen: { opened = chat.id },
+            onOpen: {
+                model.onManualNavigation?()
+                opened = chat.id
+            },
             onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
         )
         .glassGroupRow(position)
@@ -249,7 +261,7 @@ public struct MessagesHomeView: View {
                         OfflineLine()
                     }
                     if model.refreshFailed {
-                        FailedRefreshCard { Task { await model.connect() } }
+                        FailedRefreshCard(hasSaved: !model.chats.isEmpty) { Task { await model.connect() } }
                     }
                     if let notice = model.notice {
                         Banner(text: notice)
@@ -326,7 +338,7 @@ public struct MessagesHomeView: View {
                         .listRowSeparator(.hidden)
                 }
 
-                if model.chats.isEmpty || chats.isEmpty {
+                if (model.chats.isEmpty && !model.refreshFailed) || (!model.chats.isEmpty && chats.isEmpty) {
                     Group {
                         if model.chats.isEmpty {
                             MessagesStateView(

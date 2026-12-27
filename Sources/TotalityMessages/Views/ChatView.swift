@@ -93,6 +93,7 @@ struct ChatScreen: View {
 
     /// A group's channel goes back to its group; any other chat goes back to the list.
     private func goBack() {
+        messages.onManualNavigation?()
         dismiss()
         if messages.managedChats[chatID] != nil { messages.backToGroup?(chatID) }
     }

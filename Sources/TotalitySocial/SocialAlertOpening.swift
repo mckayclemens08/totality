@@ -12,9 +12,23 @@ extension SocialModel: AlertOpening {
         case "room":
             let room = target.item
             guard !room.isEmpty else { return .gone("This shared feed is no longer available.") }
+            if let event = target.event, !event.isEmpty {
+                let targetUUID = UUID(uuidString: event)
+                let match = privatePosts?.timelines[room]?.posts.first(where: { post in
+                    targetUUID.map { post.id == $0 } ?? (post.room == room && post.id.uuidString == event)
+                }) ?? posts.first(where: { post in
+                    post.room == room && (targetUUID.map { post.id == $0 } ?? (post.id.uuidString == event))
+                })
+                guard let match else { return .notHere }
+                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                requestedSharedRoom = room
+                requestedPost = match.id
+                return .opened
+            }
             if hasSharedRoom(room) || sharedRoomLookup?(room) == true {
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedSharedRoom = room
+                requestedPost = nil
                 return .opened
             }
             return .notHere
@@ -51,8 +65,7 @@ extension SocialModel: AlertOpening {
                     if !cached.contains(where: { $0.id == commentID }) {
                         if let loaded = try? await comments(on: found) {
                             guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
-                            cachedCommentsByPost[id] = loaded
-                            commentRevision = UUID()
+                            setCachedComments(loaded, for: id)
                         }
                     }
                     guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }

@@ -47,7 +47,7 @@ struct MailListView: View {
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            empty
+                            if !(model.checkFailed && model.problemHasLasted) { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }

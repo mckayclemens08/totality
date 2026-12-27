@@ -105,7 +105,17 @@ public final class SocialModel {
     @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
     /// Cached comments keyed by post ID so comment/reply alerts know when the exact comment has arrived.
     public var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
-    public var commentRevision = UUID()
+    /// Monotonic revision that advances ONLY when cached comments actually change (prevents fetch loops).
+    public private(set) var commentRevision = 0
+    @ObservationIgnored private var commentFingerprints: [UUID: [UUID]] = [:]
+    /// Updates cached comments and bumps `commentRevision` only when the comment ID list actually changed.
+    public func setCachedComments(_ comments: [SocialComment], for postID: UUID) {
+        cachedCommentsByPost[postID] = comments
+        let ids = comments.map(\.id)
+        guard commentFingerprints[postID] != ids else { return }
+        commentFingerprints[postID] = ids
+        commentRevision += 1
+    }
     /// True when this model already holds usable posts in an authorized private feed room matching `room`.
     /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
     public func hasSharedRoom(_ room: String) -> Bool {

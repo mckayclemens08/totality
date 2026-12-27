@@ -400,7 +400,7 @@ public struct TasksHomeView: View {
                     .padding(.bottom, Space.s2)
             }
             if model.refreshFailed && model.phase == .ready {
-                FailedRefreshCard { Task { await model.load() } }
+                FailedRefreshCard(hasSaved: !model.tasks.isEmpty) { Task { await model.load() } }
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s2)
             }

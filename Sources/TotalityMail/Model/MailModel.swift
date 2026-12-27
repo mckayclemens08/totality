@@ -52,6 +52,9 @@ public final class MailModel {
     public private(set) var troubledChecks = 0
     /// Message IDs confirmed permanently erased from this mailbox.
     public private(set) var deletedMessageIDs: Set<UUID> = []
+    /// True once outside accounts have been observed on this mailbox, so disconnecting the last one
+    /// can be told apart from a mailbox that never loaded outside accounts.
+    public private(set) var outsideAccountsKnown = false
     public static let lastingChecks = 3
     public var problemHasLasted: Bool { troubledChecks >= Self.lastingChecks }
     /// Outside syncs in a row that came back with a problem.
@@ -344,6 +347,7 @@ public final class MailModel {
                 Task { @MainActor in self?.showProgress(download) }
             }
             mailbox = merged(opening.mailbox, here: since[fetch] ?? Since())
+            if !mailbox.outsideAccounts.isEmpty { outsideAccountsKnown = true }
             isOffline = opening.isOffline
             checkedMailbox = !opening.isOffline
             phase = .ready

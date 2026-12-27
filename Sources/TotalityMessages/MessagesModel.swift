@@ -28,10 +28,14 @@ public final class MessagesModel {
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
+    /// Cancels any active alert request on user-initiated navigation inside Messages (back, opening another chat).
+    @ObservationIgnored public var onManualNavigation: (() -> Void)?
     /// The commands that would open something in this group's channel. Nothing else is offered.
     @ObservationIgnored public var groupCommands: ((String) -> [ComposerSlashCommand])?
     @ObservationIgnored public var openGroupCommand: ((String, ComposerSlashCommand, String) async -> String?)?
     var liveChats: [LiveChat] = []
+    /// Focused channel/message threads currently open on screen, tracked for alert lookup and retries.
+    var liveThreads: [LiveChat] = []
     var localPosts: [LocalPost] = []
     /// The saved message on its way out now, which can't be cancelled any more.
     var sendingPost: UUID?
@@ -878,11 +882,11 @@ public final class MessagesModel {
         chats.removeAll { $0.id == room }
     }
 
-    /// True when the exact message event or call ID is known locally (either in an open chat timeline
-    /// or as the chat summary's latest/mention event). Used by `AlertOpening` so alerts never complete
-    /// before the target message has actually arrived.
+    /// True when the exact message event or call ID is known locally (in an open chat timeline,
+    /// an open focused thread timeline, or the chat summary's latest/mention event).
     public func hasLoadedEvent(room: String, event: String) -> Bool {
-        if let chat = liveChats.compactMap(\.model).first(where: { $0.chatID == room }) {
+        let candidates = (liveChats + liveThreads).compactMap(\.model).filter { $0.chatID == room }
+        for chat in candidates {
             for message in chat.messages where message.kind != .deleted {
                 if message.matrixEventID == event || message.id == event || message.id.contains(event) {
                     return true
@@ -895,9 +899,25 @@ public final class MessagesModel {
         return false
     }
 
-    /// Changes whenever an open chat loads or receives messages so `AlertRouter` retries arriving taps.
-    public var openChatRevision: Int {
-        liveChats.compactMap(\.model).reduce(0) { $0 + $1.messages.count }
+    /// Changes whenever actual event IDs in any open chat or focused thread change (never just message count).
+    public var openChatRevision: String {
+        let tracked = (liveChats + liveThreads).compactMap(\.model)
+        return tracked.map { model in
+            let ids = model.messages.map { $0.matrixEventID ?? $0.id }.joined(separator: ",")
+            return "\(model.chatID):\(model.threadRoot ?? "main"):\(ids)"
+        }.joined(separator: "|")
+    }
+
+    /// Tracks a focused thread model so thread reply alerts resolve and retry as its timeline updates.
+    func trackThread(_ thread: ChatModel) {
+        liveThreads.removeAll { $0.model == nil || $0.model === thread }
+        liveThreads.append(LiveChat(model: thread))
+        let priorClose = thread.onClosing
+        thread.onClosing = { [weak self, weak thread] in
+            priorClose?()
+            guard let self, let thread else { return }
+            self.liveThreads.removeAll { $0.model === thread }
+        }
     }
     /// The chat on screen, so a link opened from it can come back to it.
     @ObservationIgnored public internal(set) var openedChat: String?
@@ -1087,6 +1107,7 @@ public final class ChatModel {
     }
 
     let threadRoot: String?
+    @ObservationIgnored var onThreadOpened: (@MainActor (ChatModel) -> Void)?
 
     func openThread(_ root: String) async throws -> ChatModel {
         let focused = try await channel.openThread(root: root)
@@ -1095,6 +1116,7 @@ public final class ChatModel {
         model.outbox = outbox
         model.settleBeforeRetry = settleBeforeRetry
         model.connectionGeneration = connectionGeneration
+        onThreadOpened?(model)
         return model
     }
 

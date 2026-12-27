@@ -228,6 +228,13 @@ public final class GroupsModel {
     var wikiFailures = Set<String>()
     var calendars: [String: GroupCalendar] = [:]
     public var calendarItemsCount: Int { calendars.values.reduce(0) { $0 + $1.items.count } }
+    /// Content fingerprint of loaded group calendar items so same-count replacements still trigger alert retries.
+    public var calendarRevision: String {
+        calendars.keys.sorted().map { room in
+            let ids = calendars[room]?.items.values.map { "\($0.id.uuidString):\($0.post.title ?? ""):\($0.post.begins?.timeIntervalSince1970 ?? 0)" }.sorted().joined(separator: ",") ?? ""
+            return "\(room):\(ids)"
+        }.joined(separator: "|")
+    }
     var calendarFailures = Set<String>()
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]

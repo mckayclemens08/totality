@@ -85,11 +85,13 @@ struct MonthView: View {
     @ViewBuilder private var selectedDay: some View {
         let entries = model.entries(on: model.selectedDay)
         if entries.isEmpty, model.unreadable == 0 {
-            EmptyCard(
-                model.selectedDay == model.today ? "No events today" : "No events on this day",
-                systemImage: "calendar"
-            ) {
-                HeaderPill("New event", isProminent: true, action: onNew)
+            if !model.refreshFailed || !model.events.isEmpty {
+                EmptyCard(
+                    model.selectedDay == model.today ? "No events today" : "No events on this day",
+                    systemImage: "calendar"
+                ) {
+                    HeaderPill("New event", isProminent: true, action: onNew)
+                }
             }
         } else {
             populatedDay(entries)

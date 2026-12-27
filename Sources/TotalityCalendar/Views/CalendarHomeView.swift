@@ -175,7 +175,7 @@ public struct CalendarHomeView: View {
                         .padding(.horizontal, Space.s4)
                 }
                 if model.refreshFailed {
-                    FailedRefreshCard { Task { await model.load() } }
+                    FailedRefreshCard(hasSaved: !model.events.isEmpty) { Task { await model.load() } }
                         .padding(.horizontal, Space.s4)
                 }
                 // On the phone the month's card names it, as on the canvas.

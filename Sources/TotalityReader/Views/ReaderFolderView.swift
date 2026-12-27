@@ -72,8 +72,8 @@ struct ReaderFolderView: View {
                         RefreshStatusLine(model.refresher)
                         if model.libraryRefreshFailed {
                             FailedRefreshCard(
-                                "Couldn’t refresh the library",
-                                detail: "Showing what’s saved"
+                                hasSaved: !model.library.items.isEmpty || !model.library.folders.isEmpty,
+                                "Couldn’t refresh the library"
                             ) { Task { await model.load() } }
                             .padding(.horizontal, Space.s4)
                         }
@@ -360,9 +360,13 @@ struct ReaderFolderView: View {
                 detail: "It was deleted or moved. Anything that was inside is at the top of your Reader, or in Recently deleted."
             )
         case .ready where isEmptyLibrary && filter == .all:
-            VStack(spacing: Space.s3) {
-                shortcuts.padding(.horizontal, Space.s4)
-                emptyLibrary
+            if !model.libraryRefreshFailed {
+                VStack(spacing: Space.s3) {
+                    shortcuts.padding(.horizontal, Space.s4)
+                    emptyLibrary
+                }
+            } else {
+                Spacer()
             }
         case .ready where isTop && filter == .shared:
             if let shared = model.shared { SharedDocsList(shared: shared) }

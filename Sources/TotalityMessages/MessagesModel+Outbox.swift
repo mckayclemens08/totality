@@ -86,6 +86,9 @@ extension MessagesModel: OutboxSource {
         let id = chat.chatID
         liveChats.removeAll { $0.model == nil || $0.model?.chatID == id }
         liveChats.append(LiveChat(model: chat))
+        chat.onThreadOpened = { [weak self] thread in
+            self?.trackThread(thread)
+        }
         parkedOutbox[id] = nil
         chat.onClosing = { [weak self, weak chat] in
             guard let self, let chat else { return }

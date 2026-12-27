@@ -224,18 +224,29 @@ public struct NewItemsPill: View {
 }
 
 /// Shared failed-refresh banner above saved content matching the approved mockup (Ruling C7).
+/// When `hasSaved` is false, omits "Showing what’s saved" so empty states never imply data loss.
 public struct FailedRefreshCard: View {
     private let title: String
-    private let detail: String
+    private let detail: String?
     private let onRetry: () -> Void
 
     public init(
         _ title: String = "Couldn’t get anything new",
-        detail: String = "Showing what’s saved",
+        detail: String? = "Showing what’s saved",
         onRetry: @escaping () -> Void
     ) {
         self.title = title
         self.detail = detail
+        self.onRetry = onRetry
+    }
+
+    public init(
+        hasSaved: Bool,
+        _ title: String = "Couldn’t get anything new",
+        onRetry: @escaping () -> Void
+    ) {
+        self.title = title
+        self.detail = hasSaved ? "Showing what’s saved" : nil
         self.onRetry = onRetry
     }
 
@@ -250,9 +261,11 @@ public struct FailedRefreshCard: View {
                 Text(title)
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
-                Text(detail)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                if let detail {
+                    Text(detail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HeaderPill("Try again", action: onRetry)

@@ -1,6 +1,22 @@
 import Foundation
 import Observation
 
+/// Advances a module's monotonic revision ONLY when its observed state fingerprint actually changes.
+public struct AlertRevisionTracker: Sendable {
+    public private(set) var revision = 0
+    private var lastFingerprint = ""
+
+    public init() {}
+
+    @discardableResult
+    public mutating func update(_ fingerprint: String) -> Bool {
+        guard fingerprint != lastFingerprint else { return false }
+        lastFingerprint = fingerprint
+        revision += 1
+        return true
+    }
+}
+
 /// What a module's single alert opener reports after attempting to show a target.
 public enum AlertOpenResult: Equatable, Sendable {
     /// The exact item exists in the module's data and is now selected; its screen shows it.
@@ -160,17 +176,18 @@ public final class AlertRouter {
         return req.id
     }
 
-    /// Manual navigation (tapping a tile, Search, Home, etc.) drops any pending or arriving alert request.
+    /// Manual navigation (tapping a tile, Search, Home, back, choosing another chat/tab) drops any active alert request.
     public func navigateManually() {
-        let cancelled = current?.target
-        activeTask?.cancel()
-        activeTask = nil
-        current = nil
-        if let cancelled { onCancel?(cancelled) }
+        cancel()
     }
 
     /// Explicit Close on the "Still arriving" banner drops the request.
     public func close() {
+        cancel()
+    }
+
+    /// One single cancellation path for manual navigation and explicit Close.
+    public func cancel() {
         let cancelled = current?.target
         activeTask?.cancel()
         activeTask = nil

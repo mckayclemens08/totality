@@ -15,15 +15,13 @@ extension MailModel: AlertOpening {
             if deletedMessageIDs.contains(uuid) {
                 return .gone("This email was deleted.")
             }
-            if let wantedMailbox, checkedMailbox, !mailbox.outsideAccounts.isEmpty,
+            if let wantedMailbox, checkedMailbox, outsideAccountsKnown,
                !mailbox.outsideAccounts.contains(where: { $0.id == wantedMailbox }) {
                 return .gone("That mail account is no longer connected.")
             }
             let ref = MailMessageReference(id: uuid)
             guard let found = messageForAsk(ref) else {
-                if checkedMailbox, mailbox.isFull, !isChecking {
-                    return .gone("This email is no longer here.")
-                }
+                // Storage quota (`mailbox.isFull`) never proves deletion; stay `.notHere` until confirmed deleted or disconnected.
                 return .notHere
             }
             if let wantedMailbox, found.outsideAccount?.id != wantedMailbox {
@@ -37,22 +35,15 @@ extension MailModel: AlertOpening {
 
         if target.kind == "conversation", let id = UUID(uuidString: target.item) {
             if let wantedMailbox {
-                if checkedMailbox, !mailbox.outsideAccounts.isEmpty,
+                if checkedMailbox, outsideAccountsKnown,
                    !mailbox.outsideAccounts.contains(where: { $0.id == wantedMailbox }) {
                     return .gone("That mail account is no longer connected.")
                 }
                 guard let latest = mailbox.messages.last(where: { $0.conversationID == id }),
                       latest.outsideAccount?.id == wantedMailbox else {
-                    if checkedMailbox, mailbox.isFull, !isChecking,
-                       !mailbox.messages.contains(where: { $0.conversationID == id }) {
-                        return .gone("This conversation is no longer here.")
-                    }
                     return .notHere
                 }
             } else if !mailbox.messages.contains(where: { $0.conversationID == id }) {
-                if checkedMailbox, mailbox.isFull, !isChecking {
-                    return .gone("This conversation is no longer here.")
-                }
                 return .notHere
             }
             requestedMailboxID = nil
