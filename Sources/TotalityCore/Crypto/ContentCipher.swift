@@ -53,7 +53,7 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// A Reader file sealed in pieces with `ChunkedCipher` (issue 124), so it opens a piece at a time. Its
     /// own purpose, so a piece file can't pass for a single-piece body, or for a photo's video.
     case readerPieces = "reader-pieces"
-    /// A Reader doc's earlier versions and their list, kept on the device only. Its own purpose, so an old
+    /// A Reader doc's earlier versions and their list, sealed and synced. Its own purpose, so an old
     /// version can't pass for the doc itself.
     case docVersion = "doc-version"
     /// A task, and a list of tasks (issue 123). Each has its own purpose, so a list can't pass for a task, or
@@ -71,25 +71,30 @@ public enum KeyPurpose: String, Sendable, Hashable {
     case weatherCache = "weather-cache"
     /// The Clock's synced record: world cities, timer presets and stopwatch laps (issue 204).
     case clockItems = "clock-items"
-    /// The Clock's alarms, bedtime and running timers, kept on this device only and never synced. Its own
-    /// purpose, so the device record can't pass for the synced one.
+    /// Alerts set on Google Calendar events, synced sealed per person (never sent to Google).
+    case calendarAlerts = "calendar-alerts"
+    /// The Clock's alarms, bedtime, running timers and added sounds. Alarms and bedtime sync under their own
+    /// record kind and start off on new devices; timers and local sounds stay on this device.
     case clockDevice = "clock-device"
     /// One card in Contacts (issue 205). Its own purpose, so a card can't pass for anything else.
     case contact
-    /// People's call history, kept on this device only and never synced. Its own purpose, so it can't pass
-    /// for a card.
+    /// People's call history, synced sealed as its own record. Its own purpose, so it can't pass for a card.
     case callLog = "call-log"
-    /// One hike recorded in Hiking, sealed on the iPhone (issue 240). Its own purpose, so it can't pass for
+    /// One hike recorded in Hiking, sealed and synced across devices. Its own purpose, so it can't pass for
     /// anything else.
     case hike
-    /// A trail saved for offline use: its route, profile and details, sealed on the iPhone.
+    /// An in-progress hike draft saved while walking so a crash never loses it. Device-only, never synced.
+    case hikeRecording = "hike-recording"
+    /// A trail saved for offline use: its route, profile and details, sealed and synced.
     case hikeTrail = "hike-trail"
     /// The last list of trails nearby, sealed on the iPhone so Hiking opens at once. Never synced.
     case hikeCache = "hike-cache"
-    /// The names of the groups saved trails are sorted into, sealed on the iPhone and never synced.
+    /// The names of the groups saved trails are sorted into, sealed and synced.
     case hikeGroups = "hike-groups"
-    /// A reusable trip (route, start time, packing list), sealed on the iPhone and never synced.
+    /// A reusable trip (route, start time, packing list), sealed and synced.
     case hikeTemplate = "hike-template"
+    /// Database automation rule definitions, sealed and synced.
+    case dbRules = "db-rules"
     case aiGrants = "ai-grants"
     case aiActivity = "ai-activity"
     case aiMemory = "ai-memory"

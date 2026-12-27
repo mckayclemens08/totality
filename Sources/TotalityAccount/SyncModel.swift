@@ -74,15 +74,21 @@ public final class SyncModel {
         let reason = parts.count > 1 ? parts[1] : ""
         let area: String
         if !kinds.isDisjoint(with: ["file", "doc", "note", "reader_places"]) { area = "A Reader item" }
+        else if !kinds.isDisjoint(with: ["doc_version", "doc_versions"]) { area = "A doc’s version history" }
         else if kinds.contains("reader_drive") { area = "Your Drive folders" }
         else if !kinds.isDisjoint(with: ["mail_marks", "mail_settings", "mail_keys", "mail_draft", "mail_outside"]) { area = "A Mail item" }
         else if !kinds.isDisjoint(with: ["task", "task_list"]) { area = "A task" }
+        else if kinds.contains("db_rules") { area = "Your database rules" }
         else if kinds.contains("event") { area = "A calendar event" }
+        else if kinds.contains("calendar_alerts") { area = "Your Google event alerts" }
         else if kinds.contains("bookmark") { area = "A bookmark" }
         else if !kinds.isDisjoint(with: ["music_catalog", "audio"]) { area = "Your music library" }
         else if kinds.contains("contact") { area = "A contact" }
-        else if kinds.contains("clock_items") { area = "Your clocks and alarms" }
+        else if kinds.contains("call_log") { area = "Your call history" }
+        else if !kinds.isDisjoint(with: ["clock_items", "clock_alarms"]) { area = "Your clocks and alarms" }
         else if kinds.contains("weather_places") { area = "Your weather places" }
+        else if !kinds.isDisjoint(with: ["hike", "hike_trail", "hike_groups", "hike_template"]) { area = "Your hikes and trails" }
+        else if kinds.contains("news_library") { area = "Your News choices and saved stories" }
         else if kinds.contains("home_layout") { area = "Your Home layout" }
         else { area = "An item" }
         let why: String
