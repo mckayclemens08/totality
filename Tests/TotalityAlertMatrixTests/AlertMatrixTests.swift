@@ -321,16 +321,11 @@ struct AlertMatrixTests {
                 let doc = ReaderItem(id: docID, kind: .note, title: "Packing notes", byteCount: 0, createdAt: now, updatedAt: now, listenPosition: 0)
                 if phase == .alreadyHere { model.applySavedLibrary([doc]) }
                 if phase == .gone {
-                    model.applyEmptyReadyState()
-                    // Simulate trash confirmation via direct open check on empty+trashed
-                    router.unregister(.reader)
-                    final class GoneReader: AlertOpening {
-                        let module = ModuleID.reader
-                        func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                            .gone("This document was moved to Recently Deleted.")
-                        }
-                    }
-                    router.register(GoneReader())
+                    let created = try! await vault.createNote(title: "Packing notes", body: "Gone soon")
+                    _ = try! await vault.delete(created.id)
+                    await model.load()
+                    router.request(NotificationTarget(module: .reader, kind: "item", item: created.id.uuidString, owner: owner))
+                    return (await router.resolveNow(), nil)
                 }
                 router.request(NotificationTarget(module: .reader, kind: "item", item: docID.uuidString, owner: owner))
                 var res = await router.resolveNow()
@@ -348,31 +343,40 @@ struct AlertMatrixTests {
                 expectedSelected: "\(mailConvID.uuidString)|\(mailMsgID.uuidString)",
                 module: .mail
             ) { router, phase in
-                final class StubMailOpener: AlertOpening {
-                    let module = ModuleID.mail
-                    var mailboxMatches = false
-                    var gone = false
-                    var selected: String?
-                    func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                        if gone { return .gone("This email was deleted.") }
-                        guard mailboxMatches else { return .notHere }
-                        selected = "\(target.item)|\(target.event ?? "")"
-                        return .opened
-                    }
+                var msg = MailMessage(
+                    id: mailMsgID, conversationID: mailConvID,
+                    from: MailAddress(name: "Ana", address: "ana@example.com"),
+                    to: [MailAddress(address: "me@example.com")],
+                    subject: "Permit", date: now,
+                    body: .plain("Approved"), route: nil, marks: MailMarks(folder: .inbox)
+                )
+                msg.outsideAccount = OutsideAccountLabel(id: mailboxID, provider: .gmail, address: "me@gmail.com")
+                var wrongMsg = msg
+                wrongMsg.outsideAccount = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "other@gmail.com")
+
+                let initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : []), settings: MailSettings(), isFull: true, drafts: [])
+                let store = MemoryMailStore(mailbox: initialBox)
+                let model = MailModel(store: store, now: { now })
+                router.register(model)
+                await model.refresh()
+
+                if phase == .gone {
+                    router.request(NotificationTarget(module: .mail, kind: "invalid", item: mailConvID.uuidString, owner: owner))
+                    return (await router.resolveNow(), nil)
                 }
-                let opener = StubMailOpener()
-                router.register(opener)
-                if phase == .alreadyHere { opener.mailboxMatches = true }
-                if phase == .gone { opener.gone = true }
                 router.request(NotificationTarget(module: .mail, kind: "conversation", item: mailConvID.uuidString, owner: owner, event: mailMsgID.uuidString, mailbox: mailboxID.uuidString))
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    opener.mailboxMatches = true
+                    await store.setMailbox(Mailbox(address: "me@example.com", messages: [msg], settings: MailSettings(), isFull: true, drafts: []))
+                    await model.refresh()
                     await router.retry(module: .mail)
                     res = router.current == nil ? .opened : .notHere
                 }
-                return (res, opener.selected)
+                let selected = model.requestedMessage.flatMap { req in
+                    model.requestedConversation.map { "\($0.uuidString)|\(req.id.uuidString)" }
+                }
+                return (res, selected)
             },
             Row(
                 name: "Social: comment/reply preserves exact comment ID",
@@ -380,31 +384,24 @@ struct AlertMatrixTests {
                 expectedSelected: "\(postID.uuidString)|\(commentID.uuidString)",
                 module: .social
             ) { router, phase in
-                final class StubSocialOpener: AlertOpening {
-                    let module = ModuleID.social
-                    var ready = false
-                    var gone = false
-                    var selected: String?
-                    func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                        if gone { return .gone("This post was deleted.") }
-                        guard ready else { return .notHere }
-                        selected = "\(target.item)|\(target.comment ?? "")"
-                        return .opened
-                    }
+                let post = SocialPost(id: postID, author: "dana", audience: .everyone, body: "Sunset", date: now)
+                let server = MemorySocialServer(me: owner, posts: phase == .alreadyHere ? [postID: post] : [:])
+                let model = SocialModel(server: server)
+                model.isRequestCurrent = { req in router.current?.id == req }
+                router.register(model)
+                if phase == .gone {
+                    model.deletedPostIDs.insert(postID)
                 }
-                let opener = StubSocialOpener()
-                router.register(opener)
-                if phase == .alreadyHere { opener.ready = true }
-                if phase == .gone { opener.gone = true }
                 router.request(NotificationTarget(module: .social, kind: "post", item: postID.uuidString, owner: owner, comment: commentID.uuidString))
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    opener.ready = true
+                    await server.setPost(post)
                     await router.retry(module: .social)
                     res = router.current == nil ? .opened : .notHere
                 }
-                return (res, opener.selected)
+                let selected = model.requestedPost.map { "\($0.uuidString)|\(model.requestedComment?.uuidString ?? "")" }
+                return (res, selected)
             },
             Row(
                 name: "Clock: bedtime & focus open their exact section",
@@ -714,6 +711,91 @@ struct AlertMatrixTests {
             Issue.record("Expected expired timer after retention window to return .gone")
         }
     }
+
+    @Test("Cancelled Social tap mid-await never overrides a newer selection")
+    func socialTapReplacedMidAwaitDoesNotPublish() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let firstID = UUID()
+        let secondID = UUID()
+        let firstPost = SocialPost(id: firstID, author: "ana", audience: .everyone, body: "First", date: now)
+        let secondPost = SocialPost(id: secondID, author: "ben", audience: .everyone, body: "Second", date: now)
+        let server = MemorySocialServer(me: "u1", posts: [firstID: firstPost, secondID: secondPost], delayPostID: firstID)
+        let model = SocialModel(server: server)
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        model.isRequestCurrent = { req in router.current?.id == req }
+        router.register(model)
+
+        router.request(NotificationTarget(module: .social, kind: "post", item: firstID.uuidString, owner: "u1"))
+        await Task.yield()
+        router.request(NotificationTarget(module: .social, kind: "post", item: secondID.uuidString, owner: "u1"))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.requestedPost == secondID)
+        // Release the delayed first post fetch — it must NOT overwrite the newer tap.
+        await server.releaseDelayed()
+        try? await Task.sleep(for: .milliseconds(20))
+        #expect(model.requestedPost == secondID)
+    }
+
+    @Test("Late chat summary presents once while still waiting for an older event")
+    func lateChatRetryPresentsOnceRoomArrives() async {
+        let roomID = "!late:matrix.test"
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        let model = MessagesModel(account: { "u1" }, connector: nil)
+        router.register(model)
+
+        var presentations = 0
+        var roomPresented = false
+        router.shouldPresentArriving = { target in
+            guard target.module == .messages, let event = target.event, !event.isEmpty else { return false }
+            let known = model.chats.contains(where: { $0.id == target.item })
+            return known && !roomPresented
+        }
+        router.onPresent = { target in
+            presentations += 1
+            if model.chats.contains(where: { $0.id == target.item }) { roomPresented = true }
+        }
+
+        router.request(NotificationTarget(module: .messages, kind: "chat", item: roomID, owner: "u1", event: "$older"))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(presentations == 1)
+        #expect(!roomPresented)
+
+        // Room summary arrives with a newer event; router must present the chat ONCE so its timeline loads.
+        model.applySavedChats([ChatSummary(id: roomID, title: "Dana", lastEventID: "$newer")])
+        await router.retry(module: .messages)
+        #expect(router.current?.state == .arriving)
+        #expect(presentations == 2)
+        #expect(roomPresented)
+
+        // Another retry without the target event must NOT re-present repeatedly.
+        await router.retry(module: .messages)
+        #expect(presentations == 2)
+    }
+
+    @Test("AppRefresh force: true bypasses per-module automatic interval")
+    func appRefreshForceBypassesInterval() async {
+        final class CounterRefresher: ModuleRefresher, @unchecked Sendable {
+            let module = ModuleID.tasks
+            let kinds: Set<ContentKind> = [.task]
+            private let lock = NSLock()
+            private var _count = 0
+            var count: Int { lock.withLock { _count } }
+            func refreshAhead() async { lock.withLock { _count += 1 } }
+        }
+        let refresher = CounterRefresher()
+        let registry = try! ModuleRegistry(handlers: [refresher])
+        let appRefresh = AppRefresh()
+        appRefresh.registry = registry
+
+        await appRefresh.refresh(force: false)
+        #expect(refresher.count == 1)
+        await appRefresh.refresh(force: false)
+        #expect(refresher.count == 1)
+        await appRefresh.refresh(force: true)
+        #expect(refresher.count == 2)
+    }
 }
 
 // MARK: - Minimal test doubles
@@ -763,4 +845,88 @@ private final class NoopVoiceEngine: SpeechEngine {
     func pause() {}
     func resume() {}
     func stop() {}
+}
+
+private actor MemoryMailStore: MailStore {
+    private var box: Mailbox
+    init(mailbox: Mailbox) { self.box = mailbox }
+    func setMailbox(_ next: Mailbox) { self.box = next }
+    func open(progress: @escaping @Sendable (MailDownload) -> Void) async throws -> MailOpening {
+        MailOpening(mailbox: box, isOffline: false)
+    }
+    func cached() async -> Mailbox? { box }
+    func save(_ marks: [UUID: MailMarks]) async throws {}
+    func save(_ settings: MailSettings) async throws {}
+    func erase(_ messages: Set<UUID>) async throws {}
+    func data(of attachment: UUID) async throws -> Data { Data() }
+    func save(_ draft: MailDraft) async throws {}
+    func discard(draft: UUID) async throws {}
+    func send(_ draft: MailDraft) async throws -> MailSendResult { throw MailSendError.noAddress }
+}
+
+private actor MemorySocialServer: SocialServer {
+    private let username: String
+    private var postsByID: [UUID: SocialPost]
+    private let delayPostID: UUID?
+    private var gate: CheckedContinuation<Void, Never>?
+
+    init(me: String, posts: [UUID: SocialPost], delayPostID: UUID? = nil) {
+        self.username = me
+        self.postsByID = posts
+        self.delayPostID = delayPostID
+    }
+
+    func setPost(_ post: SocialPost) { postsByID[post.id] = post }
+    func releaseDelayed() { gate?.resume(); gate = nil }
+
+    func me() async throws -> String { username }
+    func forYou(tag: String?) async throws -> [SocialPost] { Array(postsByID.values) }
+    func following(before: Date?) async throws -> [SocialPost] { Array(postsByID.values) }
+    func posts(by username: String, before: Date?) async throws -> [SocialPost] { [] }
+    func post(_ id: UUID) async throws -> SocialPost? {
+        if id == delayPostID {
+            await withCheckedContinuation { gate = $0 }
+        }
+        return postsByID[id]
+    }
+    func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID { UUID() }
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?, group: UUID?) async throws -> UUID { UUID() }
+    func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool { false }
+    func unpublishArticle(_ id: UUID) async throws {}
+    func uploadMedia(_ data: Data, contentType: String, store: PostMedia.Store) async throws -> String { "" }
+    func media(_ item: PostMedia) async throws -> Data { Data() }
+    func removeMedia(_ items: [PostMedia]) async throws {}
+    func delete(_ id: UUID) async throws {}
+    func setLiked(_ liked: Bool, post: UUID) async throws {}
+    func comments(on post: UUID) async throws -> [SocialComment] { [] }
+    func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws {}
+    func profile(_ username: String) async throws -> SocialProfile? { nil }
+    func setFollowing(_ follow: Bool, _ username: String) async throws {}
+    func friends() async throws -> [String] { [] }
+    func followers(of username: String) async throws -> [String] { [] }
+    func followed(by username: String) async throws -> [String] { [] }
+    func people(of username: String, followers: Bool, query: String?, after: PeopleCursor?, limit: Int) async throws -> [SocialPerson] { [] }
+    func markSeen(_ posts: [UUID], notInterested: Bool) async throws {}
+    func topTags() async throws -> [String] { [] }
+    func searchPeople(_ query: String) async throws -> [SocialProfile] { [] }
+    func settings() async throws -> SocialSettings { SocialSettings() }
+    func save(_ settings: SocialSettings) async throws {}
+    func followRequests() async throws -> [String] { [] }
+    func approveFollower(_ username: String) async throws {}
+    func removeFollower(_ username: String) async throws {}
+    func setMuted(_ muted: Bool, _ person: UUID) async throws {}
+    func setBlocked(_ blocked: Bool, _ person: UUID) async throws {}
+    func blockedPeople() async throws -> [String: UUID] { [:] }
+    func report(_ username: String, post: UUID?, comment: UUID?, reason: String) async throws {}
+    func setSaved(_ saved: Bool, post: UUID) async throws {}
+    func saved() async throws -> [SocialPost] { [] }
+    func setReposted(_ reposted: Bool, post: UUID) async throws {}
+    func stories() async throws -> [SocialStory] { [] }
+    func postStory(kind: SocialStory.Kind, text: String, background: StoryBackground?, media: [PostMedia]) async throws -> UUID { UUID() }
+    func deleteStory(_ id: UUID) async throws {}
+    func viewStory(_ id: UUID, author: String) async throws {}
+    func storyViewers(_ id: UUID) async throws -> [String] { [] }
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] { [] }
+    func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {}
+    func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {}
 }
