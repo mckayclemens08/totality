@@ -71,48 +71,62 @@ struct InstantOpenContainer<Content: View>: View {
 
     @State private var didEndTiming = false
 
+    private var hasSavedRows: Bool {
+        if let savedSnapshot { return !savedSnapshot.rows.isEmpty }
+        return false
+    }
+
+    private var showSavedRows: Bool {
+        hasSavedRows && (isLoading || hasFailed)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            if isOffline {
-                OfflineLine()
-                    .padding(.horizontal, Space.s4)
-                    .padding(.top, Space.s2)
-            }
-            if hasFailed {
-                FailedRefreshCard(onRetry: onRetry)
-                    .padding(.horizontal, Space.s4)
-                    .padding(.top, Space.s2)
-            }
-            if isLoading, let savedSnapshot, !savedSnapshot.rows.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        ForEach(savedSnapshot.rows) { row in
-                            VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                                Text(row.title)
-                                    .font(Typeface.body)
-                                    .foregroundStyle(Theme.current.textPrimary.color)
-                                if let detail = row.detail, !detail.isEmpty {
-                                    Text(detail)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(Theme.current.textSecondary.color)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .itemCard()
-                        }
-                    }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s3)
+        ZStack(alignment: .top) {
+            // Keep the live view mounted at all times so its `.task` loader and observers never unmount (#7).
+            content()
+                .opacity(showSavedRows ? 0 : 1)
+                .allowsHitTesting(!showSavedRows)
+                .onAppear {
+                    if !isLoading && !hasFailed { endTimingIfNeeded() }
                 }
-                .onAppear { endTimingIfNeeded() }
-            } else {
-                content()
-                    .onAppear {
-                        if !isLoading { endTimingIfNeeded() }
+                .onChange(of: isLoading) { _, loading in
+                    if !loading && !hasFailed { endTimingIfNeeded() }
+                }
+
+            VStack(spacing: 0) {
+                if isOffline {
+                    OfflineLine()
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                }
+                if hasFailed {
+                    FailedRefreshCard(onRetry: onRetry)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                }
+                if showSavedRows, let savedSnapshot {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            ForEach(savedSnapshot.rows) { row in
+                                VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                                    Text(row.title)
+                                        .font(Typeface.body)
+                                        .foregroundStyle(Theme.current.textPrimary.color)
+                                    if let detail = row.detail, !detail.isEmpty {
+                                        Text(detail)
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(Theme.current.textSecondary.color)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .itemCard()
+                            }
+                        }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s3)
                     }
-                    .onChange(of: isLoading) { _, loading in
-                        if !loading { endTimingIfNeeded() }
-                    }
+                    .background(Backdrop().ignoresSafeArea())
+                }
             }
         }
         .onChange(of: hasFailed) { _, failed in
@@ -158,7 +172,8 @@ struct DebugScreenLaunch: Equatable, Sendable {
     }
 }
 
-/// Overlay displaying a non-destructive Debug preview state (`empty`, `offline`, `failed`, `loading`).
+/// Overlay displaying a non-destructive Debug preview state (`empty`, `offline`, `failed`, `loading`)
+/// with real page header insets so controls never collide with the status bar or Home pill row.
 struct DebugStateOverlay: View {
     let launch: DebugScreenLaunch
     let onDismiss: () -> Void
@@ -173,8 +188,7 @@ struct DebugStateOverlay: View {
                 SkeletonList(rows: 6)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s4)
+            .headerPageInsets()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop().ignoresSafeArea())
         case .empty:
@@ -183,26 +197,25 @@ struct DebugStateOverlay: View {
                 EmptyCard("Nothing here yet", systemImage: "tray")
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s4)
+            .headerPageInsets()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop().ignoresSafeArea())
         case .offline:
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
                 OfflineLine()
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
                     .background(Theme.current.surface.color.opacity(0.95), in: Capsule())
-                    .padding(.top, Space.s8 + Space.s5)
-                Spacer(minLength: 0)
+                    .padding(.bottom, Metric.tabBar + Space.s4)
             }
             .allowsHitTesting(false)
         case .failed:
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
                 FailedRefreshCard(onRetry: onDismiss)
                     .padding(.horizontal, Space.s4)
-                    .padding(.top, Space.s8 + Space.s5)
-                Spacer(minLength: 0)
+                    .padding(.bottom, Metric.tabBar + Space.s4)
             }
         }
     }

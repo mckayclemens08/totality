@@ -56,6 +56,7 @@ struct RootView: View {
     @State private var showsUnavailableArticle = false
     @State private var homeChatNotice: String?
     @State private var stillArrivingRequestID: UUID?
+    @State private var activeRoomResolverID: UUID?
     @State private var audioFocus = AudioTransportCoordinator()
     #if os(iOS)
     @State private var audioModuleAfterDismiss: ModuleID?
@@ -671,6 +672,10 @@ struct RootView: View {
                     await refreshAhead()
                     // Due Ask reviews and passed follow-up deadlines show up as cards.
                     await ai?.checkSchedules()
+                    // Foregrounding while a snoozable AlarmKit alarm is ringing opens that alarm row (#9).
+                    if await clock?.openAlertingAlarmIfNeeded() == true {
+                        bringUp(.clock)
+                    }
                     await syncHomeLayoutFromAccount()
                     await account?.sync?.syncNow()
                     // Left again while that ran: the sync is paused by now and stays so.
@@ -1031,8 +1036,22 @@ struct RootView: View {
                         }
                     }
                 ) {
-                    rootSheets(withMiniPlayer(module(openModule), inside: openModule), presenter: openModule)
-                        .background(Theme.current.bg.color.ignoresSafeArea())
+                    VStack(spacing: 0) {
+                        if let arriving = NotificationHub.shared.activeArrivingRequest,
+                           arriving.target.module == openModule {
+                            stillArrivingBanner(arriving)
+                                .padding(.horizontal, Space.s4)
+                                .padding(.top, Space.s2)
+                        }
+                        rootSheets(withMiniPlayer(module(openModule), inside: openModule), presenter: openModule)
+                    }
+                    .background(Theme.current.bg.color.ignoresSafeArea())
+                    .task(id: "\(openModule.rawValue)-\(activeOpenRequestID?.uuidString ?? "")") {
+                        while !Task.isCancelled && open == openModule && activeOpenRequestID != nil {
+                            acknowledgeIfVisible(openModule)
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                    }
                 }
                 .id(openModule)
                 .zIndex(2)
@@ -1155,36 +1174,22 @@ struct RootView: View {
 
     private var isBringingOver: Bool { account.map { AccountHomeNotices.isBringingOver($0) } ?? false }
 
-    /// Invitations first, offline line when disconnected, then "Still arriving" if a tapped alert is waiting, then what Account has to say.
+    /// Invitations first, offline line when disconnected, then "Still arriving" for ANY unresolved alert tap, then Account notices.
     private var homeNotices: AnyView? {
         let inviting = groups.flatMap { GroupInviteCards.shows($0) ? $0 : nil }
         let offline = NetworkMonitor.shared.isOffline
-        let arriving = stillArrivingRequestID
+        #if os(iOS)
+        let arriving = NotificationHub.shared.activeArrivingRequest ?? stillArrivingRequestID.map { NotificationHub.OpenRequest(id: $0, target: NotificationTarget(module: .groups, kind: "group", item: ""), status: .arriving) }
+        #else
+        let arriving: NotificationHub.OpenRequest? = nil
+        #endif
         let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
         let telling = isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
         guard offline || inviting != nil || arriving != nil || telling != nil else { return nil }
         return AnyView(VStack(spacing: Space.s3) {
             if offline { OfflineLine() }
             if let arriving {
-                HStack(spacing: Space.s3) {
-                    ProgressView()
-                    Text("Still arriving")
-                        .font(Typeface.body)
-                        .foregroundStyle(Theme.current.textPrimary.color)
-                    Spacer(minLength: 0)
-                    Button("Close") {
-                        stillArrivingRequestID = nil
-                        roomRequest = UUID()
-                        if activeOpenRequestID == arriving { activeOpenRequestID = nil }
-                        NotificationHub.shared.dismissOpen(arriving)
-                    }
-                    .font(Typeface.caption.weight(.medium))
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                    .accessibilityLabel("Close waiting notification")
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s3)
-                .itemCard()
+                stillArrivingBanner(arriving)
             }
             if let inviting { GroupInviteCards(model: inviting) }
             if let telling {
@@ -1195,6 +1200,87 @@ struct RootView: View {
             }
         })
     }
+
+    #if os(iOS)
+    private func stillArrivingBanner(_ request: NotificationHub.OpenRequest) -> some View {
+        HStack(spacing: Space.s3) {
+            ProgressView()
+            Text("Still arriving")
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: 0)
+            Button("Retry") {
+                retryArriving(request.target.module)
+            }
+            .font(Typeface.caption.weight(.medium))
+            .foregroundStyle(Theme.current.accent.color)
+            Button("Close") {
+                stillArrivingRequestID = nil
+                activeRoomResolverID = nil
+                roomRequest = UUID()
+                if activeOpenRequestID == request.id { activeOpenRequestID = nil }
+                if request.target.module == .tasks { tasks?.dismissRequestedTask() }
+                NotificationHub.shared.dismissOpen(request.id)
+            }
+            .font(Typeface.caption.weight(.medium))
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .accessibilityLabel("Close waiting notification")
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .itemCard()
+    }
+
+    private func retryArriving(_ module: ModuleID) {
+        switch module {
+        case .messages: Task { await messages.connect() }
+        case .groups: Task { await groups?.load() }
+        case .tasks: Task { await tasks?.load() }
+        case .reader: Task { await reader?.load() }
+        case .calendar: Task { await calendar?.load() }
+        case .mail: Task { await mail.current.refresh() }
+        case .social: Task { await social?.load() }
+        default: break
+        }
+    }
+
+    /// Acknowledges the active alert tap ONLY when its destination module is ready and has consumed
+    /// its exact requested item (HOME-18). Never acknowledges on dismissal or cache miss.
+    private func acknowledgeIfVisible(_ module: ModuleID) {
+        guard let pendingID = activeOpenRequestID,
+              let head = NotificationHub.shared.pendingOpens.first,
+              head.id == pendingID,
+              head.target.module == module else { return }
+        let resolved: Bool = switch module {
+        case .messages:
+            messages.phase == .ready && messages.requestedChat == nil && messages.searchTarget == nil
+        case .reader:
+            reader?.phase == .ready && reader?.requestedItem == nil
+        case .tasks:
+            tasks?.phase == .ready && tasks?.requestedTask == nil && tasks?.requestedTaskStillArriving == nil
+        case .calendar:
+            calendar?.phase == .ready && calendar?.requestedHit == nil
+        case .mail:
+            mail.current.phase == .ready && mail.current.requestedConversation == nil && mail.current.requestedMessage == nil
+        case .social:
+            social?.phase == .ready && social?.requestedPost == nil && social?.requestedProfile == nil && social?.requestedComment == nil && social?.requestedFollowRequest == nil
+        case .weather:
+            weather?.phase == .ready && weather?.requestedAlert == nil
+        case .clock:
+            clock?.phase == .ready && clock?.hasRequestedRow == false && clock?.requestedSection == nil
+        case .ai:
+            ai?.requestedReminder == nil && ai?.requestedFollowUp == nil
+        case .health:
+            health?.phase == .ready && health?.requestedGoal == nil
+        default:
+            false
+        }
+        guard resolved else { return }
+        activeOpenRequestID = nil
+        if stillArrivingRequestID == pendingID { stillArrivingRequestID = nil }
+        NotificationHub.shared.acknowledgeOpen(pendingID)
+    }
+    #endif
 
     private var home: some View {
         HomeView(
@@ -1260,6 +1346,19 @@ struct RootView: View {
             showingActivity = true
         }
         .placesOfferedAdd(above: Metric.tabBar)
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: .totalityOpenShortcut)) { note in
+            guard let raw = note.object as? String else { return }
+            if raw == "groups" {
+                homeGroup = groups?.openHomeTile()
+                return
+            }
+            guard let target = ModuleID(rawValue: raw) else { return }
+            prepareContent()
+            if target == .tasks { quickAddingTask = true }
+            bringUp(target)
+        }
+        #endif
         .onAppear {
             AppTiming.shared.end("launch")
             #if DEBUG
@@ -1289,6 +1388,16 @@ struct RootView: View {
         #endif
         .onChange(of: messages.chats.map(\.lastActivity)) {
             groups?.privateMessageRevision = UUID()
+            if messages.phase == .ready { saveModuleSnapshot(.messages) }
+        }
+        .onChange(of: reader?.library.items.count) { _, _ in
+            if reader?.phase == .ready { saveModuleSnapshot(.reader) }
+        }
+        .onChange(of: tasks?.tasks.count) { _, _ in
+            if tasks?.phase == .ready { saveModuleSnapshot(.tasks) }
+        }
+        .onChange(of: calendar?.events.count) { _, _ in
+            if calendar?.phase == .ready { saveModuleSnapshot(.calendar) }
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
@@ -1418,6 +1527,7 @@ struct RootView: View {
         case .web:
             if let web {
                 WebHomeView(model: web, backTitle: ModuleEntry.all.first { $0.id == webReturn?.module }?.name ?? "Home", onClose: closeWeb)
+                    .onAppear { AppTiming.shared.end(module: .web) }
             } else {
                 contentMessage { open = nil }
             }
@@ -1451,33 +1561,41 @@ struct RootView: View {
         case .clock:
             if let clock {
                 ClockHomeView(model: clock) { open = nil }
+                    .onAppear { if clock.phase == .ready { AppTiming.shared.end(module: .clock) } }
             } else {
                 contentMessage { open = nil }
             }
         case .weather:
             if let weather {
                 WeatherHomeView(model: weather) { open = nil }
+                    .onAppear { if weather.phase == .ready { AppTiming.shared.end(module: .weather) } }
             } else {
                 contentMessage { open = nil }
             }
         case .contacts:
             if let contacts {
                 ContactsHomeView(model: contacts) { open = nil }
+                    .onAppear { if contacts.phase == .ready { AppTiming.shared.end(module: .contacts) } }
             } else {
                 contentMessage { open = nil }
             }
         case .news:
-            if let news { NewsHomeView(model: news, onClose: { open = nil }, onOpen: show, listenBar: newsListenBar) }
+            if let news {
+                NewsHomeView(model: news, onClose: { open = nil }, onOpen: show, listenBar: newsListenBar)
+                    .onAppear { AppTiming.shared.end(module: .news) }
+            }
             else { contentMessage { open = nil } }
         case .hiking:
             if let hiking {
                 HikingHomeView(model: hiking) { open = nil }
+                    .onAppear { AppTiming.shared.end(module: .hiking) }
             } else {
                 contentMessage { open = nil }
             }
         case .health:
             if let health {
                 HealthHomeView(model: health) { open = nil }
+                    .onAppear { if health.phase == .ready { AppTiming.shared.end(module: .health) } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1487,12 +1605,14 @@ struct RootView: View {
                     guard self.ai === ai else { return }
                     show(source)
                 }, onClose: { open = nil })
+                .onAppear { AppTiming.shared.end(module: .ai) }
             } else {
                 contentMessage { open = nil }
             }
         case .player:
             if let music {
                 MusicHomeView(model: music) { open = nil }
+                    .onAppear { AppTiming.shared.end(module: .player) }
             } else {
                 contentMessage { open = nil }
             }
@@ -1773,11 +1893,19 @@ struct RootView: View {
         glances[.groups] = groups?.homeGlance ?? ModuleGlance(lines: ["Groups unavailable"], isQuiet: true)
         glances[.messages] = messages.glance
         glances[.photos] = photos.glance
-        // Fall back to encrypted saved snapshot lines while modules finish loading (Ruling A1).
-        if let saved = homeSnapshot?.linesByModule {
+        // Fall back to encrypted saved snapshot lines ONLY while a module is still loading (never after failure or access loss).
+        if contentSession != nil, let saved = homeSnapshot?.linesByModule {
             for (raw, lines) in saved where !lines.isEmpty {
                 guard let id = ModuleID(rawValue: raw) else { continue }
-                if glances[id] == nil || glances[id]?.isQuiet == true {
+                let stillLoading: Bool = switch id {
+                case .reader: reader == nil || reader?.phase == .loading
+                case .calendar: calendar == nil || calendar?.phase == .loading
+                case .tasks: tasks == nil || tasks?.phase == .loading
+                case .messages: messages.phase == .idle || messages.phase == .loading
+                case .mail: mail.current.phase != .ready
+                default: false
+                }
+                if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
                     glances[id] = ModuleGlance(lines: lines, isQuiet: true)
                 }
             }
@@ -1786,7 +1914,7 @@ struct RootView: View {
     }
 
     private func saveHomeSnapshot() {
-        guard let store = snapshotStore else { return }
+        guard let session = contentSession, let store = snapshotStore else { return }
         var lines: [String: [String]] = [:]
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
@@ -1794,11 +1922,15 @@ struct RootView: View {
         guard !lines.isEmpty else { return }
         let snapshot = HomeSnapshot(linesByModule: lines, savedAt: Date())
         homeSnapshot = snapshot
-        Task { try? await store.save(snapshot, key: HomeSnapshot.key) }
+        let storeID = ObjectIdentifier(store)
+        Task {
+            guard self.contentSession == session, self.snapshotStore.map(ObjectIdentifier.init) == storeID else { return }
+            try? await store.save(snapshot, key: HomeSnapshot.key)
+        }
     }
 
     private func saveModuleSnapshot(_ module: ModuleID) {
-        guard let store = snapshotStore else { return }
+        guard let session = contentSession, let store = snapshotStore else { return }
         let rows: [ModuleSnapshotSummary.Row]
         switch module {
         case .reader:
@@ -1822,7 +1954,11 @@ struct RootView: View {
         }
         let snapshot = ModuleSnapshotSummary(module: module.rawValue, rows: rows, savedAt: Date())
         moduleSnapshots[module] = snapshot
-        Task { try? await store.save(snapshot, key: ModuleSnapshotSummary.key(for: module)) }
+        let storeID = ObjectIdentifier(store)
+        Task {
+            guard self.contentSession == session, self.snapshotStore.map(ObjectIdentifier.init) == storeID else { return }
+            try? await store.save(snapshot, key: ModuleSnapshotSummary.key(for: module))
+        }
         saveHomeSnapshot()
     }
 
@@ -1989,6 +2125,7 @@ struct RootView: View {
         showsUnavailableArticle = false
         homeChatNotice = nil
         stillArrivingRequestID = nil
+        activeRoomResolverID = nil
         #if os(iOS)
         audioModuleAfterDismiss = nil
         #endif
@@ -2028,6 +2165,8 @@ struct RootView: View {
         // Strictly inspect the queue head so a later eligible request never bypasses an earlier tap.
         guard let request = hub.pendingOpens.first,
               request.target.owner == nil || request.target.owner == session.owner else { return }
+        // Don't restart routing if a resolver is already handling this exact request ID.
+        if activeRoomResolverID == request.id || activeOpenRequestID == request.id { return }
         let target = request.target
         if target.module == .messages, target.kind == "chat", checkedAlert != hub.routingRevision {
             // Not every room is a chat: an invitation to a group, or a shared list, is answered where it belongs.
@@ -2130,7 +2269,8 @@ struct RootView: View {
             )
             groupModel?.transcript = content.registry.groupTranscript
             snapshotStore = content.snapshots
-            if let store = content.snapshots {
+            if let store = content.snapshots, let expectedSession = contentSession {
+                let expectedStoreID = ObjectIdentifier(store)
                 Task {
                     let loadedHome = await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
                     var loadedModules: [ModuleID: ModuleSnapshotSummary] = [:]
@@ -2139,7 +2279,9 @@ struct RootView: View {
                             loadedModules[mod] = snap
                         }
                     }
-                    guard self.snapshotStore != nil else { return }
+                    // Verify originating session AND exact store instance before publishing snapshots.
+                    guard self.contentSession == expectedSession,
+                          self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
                     self.homeSnapshot = loadedHome
                     self.moduleSnapshots = loadedModules
                 }
@@ -3197,8 +3339,11 @@ struct RootView: View {
             prepareContent()
             bringUp(module)
         case .groupInvite, .group, .groupChannel:
+            guard activeRoomResolverID != pendingOpenID || activeRoomResolverID == nil else { return }
+            activeRoomResolverID = pendingOpenID
             stillArrivingRequestID = pendingOpenID
             Task {
+                defer { if activeRoomResolverID == pendingOpenID { activeRoomResolverID = nil } }
                 // Keep retrying until the room arrives, the person closes "Still arriving", or navigation changes.
                 let started = ContinuousClock.now
                 var lastLoad = ContinuousClock.now
@@ -3214,7 +3359,7 @@ struct RootView: View {
                         try? await Task.sleep(for: .milliseconds(50))
                         continue
                     }
-                    if showRoom(room, in: groups) {
+                    if showRoom(room, in: groups, eventID: eventID) {
                         #if os(iOS)
                         if let pendingOpenID {
                             NotificationHub.shared.acknowledgeOpen(pendingOpenID)
@@ -3239,10 +3384,12 @@ struct RootView: View {
     }
 
     /// Goes to a group, one of its docs or channels, or its invitation. False while it isn't listed.
-    private func showRoom(_ asked: String, in groups: GroupsModel) -> Bool {
+    /// Carries `eventID` through to channel selection so the exact message opens.
+    private func showRoom(_ asked: String, in groups: GroupsModel, eventID: String? = nil) -> Bool {
         // A link from before a handover opens what followed.
         let room = groups.latestRoom(asked)
-        if groups.invites.contains(where: { $0.room == room }) {
+        if let invite = groups.invites.first(where: { $0.room == room }) {
+            _ = invite
             homeGroup = nil
             groups.answeringInvites = true
             return true
@@ -3256,7 +3403,12 @@ struct RootView: View {
         for group in groups.groups {
             guard let channel = groups.channels(of: group).first(where: { $0.room == room }) else { continue }
             homeGroup = group.room
-            if channel.kind == .text { groups.openChannel?(room, "#\(channel.name)") }
+            if channel.kind == .text {
+                if let eventID, !eventID.isEmpty {
+                    messages.searchTarget = (room: room, event: eventID, thread: nil)
+                }
+                groups.openChannel?(room, "#\(channel.name)")
+            }
             return true
         }
         return false
