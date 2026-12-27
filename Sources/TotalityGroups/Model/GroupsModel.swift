@@ -191,6 +191,8 @@ public final class GroupsModel {
     /// Opens a channel alert directly through Messages' alert opener so the request stays arriving
     /// until the exact message event or thread exists and is selected.
     @ObservationIgnored public var channelMessageOpener: (@MainActor (NotificationTarget, UUID, String) async -> AlertOpenResult)?
+    /// Optional guard letting `GroupsAlertOpening` drop stale results if a request was replaced mid-await.
+    @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
 
     @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
     public var searchStorage: (() -> GroupSearchStore?)?

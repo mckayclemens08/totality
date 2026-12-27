@@ -80,9 +80,13 @@ struct ChatScreen: View {
             }
         }
         .onChange(of: messages.searchTarget?.event) {
-            guard let target = messages.searchTarget, target.room == chatID else { return }
-            searchEvent = target.event
-            searchThread = target.thread
+            if let target = messages.searchTarget, target.room == chatID {
+                searchEvent = target.event
+                searchThread = target.thread
+            } else {
+                searchEvent = nil
+                searchThread = nil
+            }
         }
         .onDisappear { chat?.close() }
     }

@@ -44,10 +44,27 @@ extension SocialModel: AlertOpening {
                     return .gone("This post was deleted.")
                 }
             }
-            if post(id) != nil {
+            if let found = post(id) {
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                if let commentID = target.comment.flatMap(UUID.init(uuidString:)) {
+                    let cached = cachedCommentsByPost[id] ?? []
+                    if !cached.contains(where: { $0.id == commentID }) {
+                        if let loaded = try? await comments(on: found) {
+                            guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                            cachedCommentsByPost[id] = loaded
+                            commentRevision = UUID()
+                        }
+                    }
+                    guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                    guard (cachedCommentsByPost[id] ?? []).contains(where: { $0.id == commentID }) else {
+                        return .notHere
+                    }
+                    requestedPost = id
+                    requestedComment = commentID
+                    return .opened
+                }
                 requestedPost = id
-                requestedComment = target.comment.flatMap(UUID.init(uuidString:))
+                requestedComment = nil
                 return .opened
             }
             return .notHere

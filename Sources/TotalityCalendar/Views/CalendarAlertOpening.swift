@@ -45,11 +45,28 @@ extension CalendarModel: AlertOpening {
             return .notHere
         }
 
-        if let entry = cachedGoogleConnection(normalized).entry, let entryDate = entry.linkedDate(in: display) {
-            requestedHit = candidateHit
-            select(CalendarDay(entryDate, in: display))
-            return .opened
+        if normalized.hasPrefix("device-google-") {
+            let cached = cachedGoogleConnection(normalized)
+            if let entry = cached.entry, let entryDate = entry.linkedDate(in: display) {
+                requestedHit = candidateHit
+                select(CalendarDay(entryDate, in: display))
+                return .opened
+            }
+            if cached.availability == .missing {
+                return .gone("This event was deleted.")
+            }
+            let live = await currentGoogleConnection(normalized)
+            if let entry = live.entry, let entryDate = entry.linkedDate(in: display) {
+                requestedHit = candidateHit
+                select(CalendarDay(entryDate, in: display))
+                return .opened
+            }
+            if live.availability == .missing {
+                return .gone("This event was deleted.")
+            }
+            return .notHere
         }
+
         if normalized.hasPrefix("device-"), devices.access() == .denied {
             return .gone("Calendar access is turned off.")
         }

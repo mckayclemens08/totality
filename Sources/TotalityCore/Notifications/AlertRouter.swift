@@ -189,8 +189,10 @@ public final class AlertRouter {
     public func retry(module: ModuleID? = nil) async {
         if let activeTask { await activeTask.value }
         guard let req = current, req.state == .finding || req.state == .arriving else { return }
-        if let module, req.target.module != module, !(req.target.module == .messages && req.target.kind == "chat") {
-            return
+        if let module, req.target.module != module {
+            let delegatedToMessages = module == .messages && req.target.module == .groups && req.target.kind == "part"
+            let canReclassify = req.target.module == .messages && req.target.kind == "chat"
+            guard delegatedToMessages || canReclassify else { return }
         }
         await resolve(req.id)
     }

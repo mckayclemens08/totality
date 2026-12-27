@@ -199,12 +199,13 @@ public struct SocialHomeView: View {
 
     private func handleSharedRoom(_ room: String) {
         model.requestedSharedRoom = nil
-        tab = .feed
-        model.feed = .following
         if let match = model.posts.first(where: { $0.room == room })
-            ?? model.privatePosts?.timelines[room]?.posts.first
-            ?? model.posts.first(where: { $0.id.uuidString == room }) {
+            ?? model.privatePosts?.timelines[room]?.posts.first(where: { $0.room == room }) {
+            tab = .feed
+            model.feed = .following
             open(.post(match.id))
+        } else {
+            model.notice = "This shared feed isn’t available yet."
         }
     }
 

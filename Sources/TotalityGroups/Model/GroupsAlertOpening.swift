@@ -36,7 +36,11 @@ extension GroupsModel: AlertOpening {
         if let group = groups.first(where: { $0.docs.contains { $0.room == room } }),
            let doc = group.docs.first(where: { $0.room == room }),
            let link = GroupDocLink(group: group.room, doc: doc.room) {
-            Task { _ = await openDocLink(link.url) }
+            guard let openedGroup = await openDocLink(link.url) else {
+                return .gone("This document is no longer available.")
+            }
+            guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+            _ = openedGroup
             return .opened
         }
         for group in groups {

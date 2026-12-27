@@ -502,7 +502,10 @@ struct PostDetailView: View {
 
     private func loadComments(_ post: SocialPost) async {
         do {
-            comments = try await model.comments(on: post)
+            let loaded = try await model.comments(on: post)
+            comments = loaded
+            model.cachedCommentsByPost[post.id] = loaded
+            model.commentRevision = UUID()
             commentsProblem = nil
         } catch {
             commentsProblem = "Comments didn't load. Pull down on the feed and try again."

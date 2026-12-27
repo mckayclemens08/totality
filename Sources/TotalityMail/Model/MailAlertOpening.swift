@@ -12,8 +12,18 @@ extension MailModel: AlertOpening {
         let wantedMailbox = target.mailbox.flatMap(UUID.init(uuidString:))
 
         if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
+            if deletedMessageIDs.contains(uuid) {
+                return .gone("This email was deleted.")
+            }
+            if let wantedMailbox, checkedMailbox, !mailbox.outsideAccounts.isEmpty,
+               !mailbox.outsideAccounts.contains(where: { $0.id == wantedMailbox }) {
+                return .gone("That mail account is no longer connected.")
+            }
             let ref = MailMessageReference(id: uuid)
             guard let found = messageForAsk(ref) else {
+                if checkedMailbox, mailbox.isFull, !isChecking {
+                    return .gone("This email is no longer here.")
+                }
                 return .notHere
             }
             if let wantedMailbox, found.outsideAccount?.id != wantedMailbox {
@@ -27,11 +37,22 @@ extension MailModel: AlertOpening {
 
         if target.kind == "conversation", let id = UUID(uuidString: target.item) {
             if let wantedMailbox {
+                if checkedMailbox, !mailbox.outsideAccounts.isEmpty,
+                   !mailbox.outsideAccounts.contains(where: { $0.id == wantedMailbox }) {
+                    return .gone("That mail account is no longer connected.")
+                }
                 guard let latest = mailbox.messages.last(where: { $0.conversationID == id }),
                       latest.outsideAccount?.id == wantedMailbox else {
+                    if checkedMailbox, mailbox.isFull, !isChecking,
+                       !mailbox.messages.contains(where: { $0.conversationID == id }) {
+                        return .gone("This conversation is no longer here.")
+                    }
                     return .notHere
                 }
             } else if !mailbox.messages.contains(where: { $0.conversationID == id }) {
+                if checkedMailbox, mailbox.isFull, !isChecking {
+                    return .gone("This conversation is no longer here.")
+                }
                 return .notHere
             }
             requestedMailboxID = nil

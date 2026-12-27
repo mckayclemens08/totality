@@ -103,10 +103,14 @@ public final class SocialModel {
     @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
     /// Optional guard letting `AlertOpening` drop stale selections if a request was replaced mid-await.
     @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
-    /// True when this model already holds an authorized private feed room matching `room`.
+    /// Cached comments keyed by post ID so comment/reply alerts know when the exact comment has arrived.
+    public var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
+    public var commentRevision = UUID()
+    /// True when this model already holds usable posts in an authorized private feed room matching `room`.
+    /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
     public func hasSharedRoom(_ room: String) -> Bool {
         guard !room.isEmpty else { return false }
-        if privatePosts?.timelines[room] != nil { return true }
+        if let timeline = privatePosts?.timelines[room], !timeline.posts.isEmpty { return true }
         return posts.contains(where: { $0.room == room })
     }
     public var requestedPublicPost: UUID?

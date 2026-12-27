@@ -854,6 +854,25 @@ public final class MusicModel {
         )
     }
 
+    /// Explicitly resumes playback without ever pausing if something is already playing.
+    public func resumePlayback() {
+        if spotify.request != nil {
+            if !spotify.isPlaying { spotify.togglePlay() }
+        } else if appleMusicTrack != nil {
+            guard !appleMusicIsPlaying else { return }
+            Task {
+                do {
+                    try await providers.resumeAppleMusic()
+                    if appleMusicTrack != nil { trackAppleMusicListening() }
+                } catch { notice = error.localizedDescription }
+            }
+        } else if let track = player.currentTrack, !player.canResume {
+            Task { await play(track, in: queue) }
+        } else if !player.isPlaying {
+            player.togglePause()
+        }
+    }
+
     public func togglePlayback() {
         if spotify.request != nil {
             spotify.togglePlay()

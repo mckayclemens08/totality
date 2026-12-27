@@ -652,6 +652,7 @@ public final class MessagesModel {
         do {
             notice = nil
             try await service.leave(chat)
+            markRoomRemoved(chat)
             return true
         } catch {
             notice = Self.describe(error)
@@ -996,8 +997,16 @@ public final class MessagesModel {
     }
 
     private func show(_ all: [ChatSummary]) {
-        requests = all.filter(\.isRequest).sorted(by: ChatSummary.newestFirst)
-        chats = all.filter { !$0.isRequest }.sorted(by: ChatSummary.newestFirst)
+        let nextRequests = all.filter(\.isRequest).sorted(by: ChatSummary.newestFirst)
+        let nextChats = all.filter { !$0.isRequest }.sorted(by: ChatSummary.newestFirst)
+        let nextIDs = Set(all.map(\.id))
+        if loadedChatList {
+            let previousIDs = Set(chats.map(\.id)).union(requests.map(\.id))
+            removedRooms.formUnion(previousIDs.subtracting(nextIDs))
+        }
+        removedRooms.subtract(nextIDs)
+        requests = nextRequests
+        chats = nextChats
         loadedChatList = true
         joinAcceptedRequests()
         let others = Array(Set(chats.compactMap(\.otherPerson) + chats.filter(\.isGroup).compactMap(\.lastSender)))

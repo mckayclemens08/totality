@@ -50,6 +50,8 @@ public final class MailModel {
     /// Checks in a row that were offline or failed. Syncs are quiet, so a problem is mentioned only once
     /// it has lasted this many.
     public private(set) var troubledChecks = 0
+    /// Message IDs confirmed permanently erased from this mailbox.
+    public private(set) var deletedMessageIDs: Set<UUID> = []
     public static let lastingChecks = 3
     public var problemHasLasted: Bool { troubledChecks >= Self.lastingChecks }
     /// Outside syncs in a row that came back with a problem.
@@ -580,6 +582,7 @@ public final class MailModel {
     }
 
     private func eraseNow(_ ids: Set<UUID>) async {
+        deletedMessageIDs.formUnion(ids)
         mailbox.remove(ids)
         for fetch in since.keys { since[fetch]?.erased.formUnion(ids) }
         await erase(ids)
