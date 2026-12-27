@@ -1446,22 +1446,30 @@ struct RootView: View {
                 + t.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted):\($0.when?.year ?? 0)-\($0.when?.month ?? 0)-\($0.when?.day ?? 0):\($0.deadline?.year ?? 0)-\($0.deadline?.month ?? 0)-\($0.deadline?.day ?? 0):\($0.place.rawValue):\($0.listID?.uuidString ?? ""):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             calendarKey: calendar.map { c in
-                "\(c.phase)|\(c.googleAccounts.map { "\($0.id):\($0.email)" }.joined(separator: ","))|"
+                "\(c.phase)|\(c.googleRevision)|"
                 + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             groupsKey: groups.map { g in
                 "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarRevision)"
             } ?? "",
-            mailKey: "\(mail.current.phase)|\(mail.current.checkedMailbox)|\(mail.current.mailbox.outsideAccounts.map(\.id.uuidString).joined(separator: ","))|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
+            mailKey: "\(mail.current.alertRevision)",
             socialKey: social.map { s in
-                "\(s.phase)|\(s.commentRevision)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
+                "\(s.phase)|\(s.commentRevision)|\(s.privateTimelinesRevision)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
             } ?? "",
-            clockKey: clock.map { "\($0.phase)|\($0.alarms.count)|\($0.timers.count)" } ?? "",
+            clockKey: clock.map { c in
+                "\(c.phase)|" + c.alarms.map { "\($0.id.uuidString):\($0.isOn):\($0.hour):\($0.minute)" }.joined(separator: ",")
+                + "|" + c.timers.map { "\($0.id.uuidString):\($0.startedAt?.timeIntervalSince1970 ?? 0):\($0.seconds):\($0.banked)" }.joined(separator: ",")
+            } ?? "",
             weatherKey: weather.map { w in
                 "\(w.phase)|" + w.forecasts.map { "\($0.key):\($0.value.forecast.fetchedAt.timeIntervalSince1970)" }.sorted().joined(separator: ",")
             } ?? "",
-            healthKey: health.map { "\($0.phase)|\($0.contents.workouts.count)" } ?? "",
-            aiKey: ai.map { "\($0.phase)|\($0.schedules.followUps.count)|\($0.messages.count)" } ?? "",
+            healthKey: health.map { h in
+                "\(h.phase)|" + h.contents.workouts.map { "\($0.id.uuidString):\($0.start.timeIntervalSince1970)" }.joined(separator: ",")
+            } ?? "",
+            aiKey: ai.map { a in
+                "\(a.phase)|" + a.schedules.followUps.map { "\($0.id.uuidString):\($0.status.rawValue)" }.joined(separator: ",")
+                + "|" + a.messages.map { "\($0.id.uuidString)" }.joined(separator: ",")
+            } ?? "",
             onMessages: {
                 groups?.privateMessageRevision = UUID()
                 if messages.phase == .ready { saveModuleSnapshot(.messages) }
@@ -2525,7 +2533,7 @@ struct RootView: View {
             else if target.kind == "alarms" { clock?.requestedTab = .alarms }
             return false
         case .weather:
-            // Preserve the weather alert destination when opening Weather directly.
+            weather?.requestedAlert = id
             return false
         case .health:
             if let kind = target.kind, let health {
