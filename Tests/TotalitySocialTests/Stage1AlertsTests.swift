@@ -35,4 +35,27 @@ struct Stage1AlertsTests {
         #expect(model.requestedFollowRequest == "alice")
         #expect(model.homeRequest == .followRequests)
     }
+
+    @Test("SocialModel.open accepts producer 'request' spelling and shared 'room' targets via AlertRouter")
+    @MainActor
+    func alertRouterAcceptsRequestAndRoom() async {
+        let world = FakeSocialWorld()
+        let model = SocialModel(server: world.person("maya"))
+        var sharedRooms: Set<String> = []
+        model.sharedRoomLookup = { sharedRooms.contains($0) }
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(model)
+
+        router.request(NotificationTarget(module: .social, kind: "request", item: "alice", owner: "u1"))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(model.requestedFollowRequest == nil)
+
+        router.request(NotificationTarget(module: .social, kind: "room", item: "!feed:test", owner: "u1"))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(model.requestedSharedRoom == nil)
+        sharedRooms.insert("!feed:test")
+        await router.retry(module: .social)
+        #expect(model.requestedSharedRoom == "!feed:test")
+    }
 }

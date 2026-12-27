@@ -84,22 +84,27 @@ struct AlertMatrixTests {
                 return (res, selected)
             },
             Row(
-                name: "Messages: thread mention carries event + thread",
+                name: "Messages: thread mention waits until exact event exists",
                 target: NotificationTarget(module: .messages, kind: "chat", item: roomID, owner: owner, event: "$reply9", thread: "$root1"),
                 expectedSelected: "\(roomID)|$reply9|$root1",
                 module: .messages
             ) { router, phase in
                 let model = MessagesModel(account: { owner }, connector: nil)
                 router.register(model)
-                let chat = ChatSummary(id: roomID, title: "Gear", unread: 2)
-                if phase == .alreadyHere { model.applySavedChats([chat]) }
+                let withoutEvent = ChatSummary(id: roomID, title: "Gear", unread: 2)
+                let withEvent = ChatSummary(id: roomID, title: "Gear", unread: 2, lastEventID: "$reply9")
+                if phase == .alreadyHere { model.applySavedChats([withEvent]) }
+                if phase == .arrivesLater { model.applySavedChats([withoutEvent]) }
                 if phase == .gone { model.markRoomRemoved(roomID) }
                 let target = NotificationTarget(module: .messages, kind: "chat", item: roomID, owner: owner, event: "$reply9", thread: "$root1")
                 router.request(target)
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
+                    // Knowing the room alone MUST stay `.notHere` until `$reply9` arrives!
                     #expect(res == .notHere)
-                    model.applySavedChats([chat])
+                    #expect(model.searchTarget == nil)
+                    await model.disconnect()
+                    model.applySavedChats([withEvent])
                     await router.retry(module: .messages)
                     res = router.current == nil ? .opened : .notHere
                 }
@@ -130,22 +135,22 @@ struct AlertMatrixTests {
                 return (res, model.openAtFirstUnreadChat.map { "firstUnread:\($0)" })
             },
             Row(
-                name: "Messages: missed call carries call UUID",
+                name: "Messages: missed call waits for exact call ID",
                 target: NotificationTarget(module: .messages, kind: "chat", item: roomID, owner: owner, call: "call-uuid-7"),
                 expectedSelected: "\(roomID)|call-uuid-7",
                 module: .messages
             ) { router, phase in
                 let model = MessagesModel(account: { owner }, connector: nil)
                 router.register(model)
-                let chat = ChatSummary(id: roomID, title: "Sam")
-                if phase == .alreadyHere { model.applySavedChats([chat]) }
+                let chatWithCall = ChatSummary(id: roomID, title: "Sam", lastEventID: "call-uuid-7")
+                if phase == .alreadyHere { model.applySavedChats([chatWithCall]) }
                 if phase == .gone { model.markRoomRemoved(roomID) }
                 let target = NotificationTarget(module: .messages, kind: "chat", item: roomID, owner: owner, call: "call-uuid-7")
                 router.request(target)
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    model.applySavedChats([chat])
+                    model.applySavedChats([chatWithCall])
                     await router.retry(module: .messages)
                     res = router.current == nil ? .opened : .notHere
                 }
@@ -174,39 +179,32 @@ struct AlertMatrixTests {
                 return (res, model.requestedChat)
             },
             Row(
-                name: "Messages: shared room reclassified to Tasks before opening",
+                name: "Messages: shared room reclassified to Tasks uses real TasksModel",
                 target: NotificationTarget(module: .messages, kind: "chat", item: sharedListRoom, owner: owner, event: "$t1"),
-                expectedSelected: "tasks:\(sharedListRoom)",
+                expectedSelected: sharedListRoom,
                 module: .tasks
             ) { router, phase in
-                final class SharedTaskOpener: AlertOpening {
-                    let module = ModuleID.tasks
-                    var ready = false
-                    var gone = false
-                    var selected: String?
-                    func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
-                        if gone { return .gone("Shared list removed.") }
-                        guard ready else { return .notHere }
-                        selected = "tasks:\(target.item)"
-                        return .opened
-                    }
-                }
-                let opener = SharedTaskOpener()
-                router.register(opener)
+                let model = TasksModel(vault: nil, now: { now })
+                var loadedRooms: Set<String> = phase == .alreadyHere ? [sharedListRoom] : []
+                model.sharedListsLookup = { loadedRooms.contains($0) }
+                router.register(model)
                 router.roomResolver = { t in
                     NotificationTarget(module: .tasks, kind: "room", item: t.item, owner: t.owner, event: t.event)
                 }
-                if phase == .alreadyHere { opener.ready = true }
-                if phase == .gone { opener.gone = true }
+                if phase == .gone {
+                    router.request(NotificationTarget(module: .tasks, kind: "room", item: "", owner: owner))
+                    return (await router.resolveNow(), nil)
+                }
                 router.request(NotificationTarget(module: .messages, kind: "chat", item: sharedListRoom, owner: owner, event: "$t1"))
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    opener.ready = true
+                    #expect(model.requestedSharedRoom == nil)
+                    loadedRooms.insert(sharedListRoom)
                     await router.retry(module: .tasks)
                     res = router.current == nil ? .opened : .notHere
                 }
-                return (res, opener.selected)
+                return (res, model.requestedSharedRoom)
             },
             Row(
                 name: "Tasks: task UUID (already here / arrives later / deleted)",
@@ -570,6 +568,89 @@ struct AlertMatrixTests {
         #expect(calendar.refreshFailed == true)
         #expect(calendar.events == [event])
         if let ms = timing.end(module: .calendar) { #expect(ms.meetsTarget) }
+    }
+
+    @Test("Close cancels pending navigation without leaking selections into modules")
+    func closeCancelsWithoutLeakingSelection() async {
+        let owner = "owner-cancel"
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let router = AlertRouter()
+        router.activate(owner: owner)
+        let tasks = TasksModel(vault: nil, now: { now })
+        let taskID = UUID()
+        router.register(tasks)
+
+        router.request(NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner))
+        #expect(await router.resolveNow() == .notHere)
+        router.close()
+        #expect(router.current == nil)
+        #expect(tasks.requestedTask == nil)
+
+        // Arriving later must NOT open after Close.
+        tasks.applySavedSnapshot(tasks: [TaskItem(id: taskID, title: "Late task", createdAt: now)], lists: [])
+        await router.retry(module: .tasks)
+        #expect(tasks.requestedTask == nil)
+    }
+
+    @Test("Messages keeps saved chats ready and sets inline refreshFailed when reconnect fails")
+    func messagesKeepsSavedChatsOnFailedReconnect() async {
+        let chat = ChatSummary(id: "!keep", title: "Dana", lastMessage: "Trailhead at 7")
+        let model = MessagesModel(
+            account: { "u1" },
+            connector: { _ in throw MessagesError.failed("Offline") }
+        )
+        model.applySavedChats([chat])
+        #expect(model.phase == .ready)
+        #expect(model.chats == [chat])
+
+        await model.connect()
+        #expect(model.phase == .ready)
+        #expect(model.chats == [chat])
+        #expect(model.refreshFailed == true)
+    }
+
+    @Test("Encrypted SavedSnapshotStore round-trip + model apply meets 333 ms budget")
+    func encryptedSavedCopyRoundTripMeetsBudget() async throws {
+        struct Payload: Codable, Sendable, Equatable {
+            let docs: [ReaderItem]
+            let chats: [ChatSummary]
+            let tasks: [TaskItem]
+            let events: [CalendarEvent]
+        }
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let key = try ContentRootKey.generate()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-io-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: "u1", baseDirectory: tempDir)
+        let payload = Payload(
+            docs: [ReaderItem(id: UUID(), kind: .note, title: "Kiln schedule", byteCount: 0, createdAt: now, updatedAt: now, listenPosition: 0)],
+            chats: [ChatSummary(id: "!c1", title: "Dana", lastMessage: "Trailhead at 7")],
+            tasks: [TaskItem(id: UUID(), title: "Fuel canister", createdAt: now)],
+            events: [CalendarEvent(title: "Dentist", start: now, end: now.addingTimeInterval(3600), timeZoneID: TimeZone.current.identifier)]
+        )
+        try await store.save(payload, key: "stage1.roundtrip")
+
+        let timing = AppTiming()
+        timing.begin("launch")
+        let loaded = try #require(await store.load(Payload.self, key: "stage1.roundtrip"))
+        let reader = ReaderModel(vault: ReaderVault(store: MemoryBlobStore(), rootKey: key), listen: ListenController(engine: NoopVoiceEngine()))
+        reader.applySavedLibrary(loaded.docs)
+        let messages = MessagesModel(account: { "u1" }, connector: nil)
+        messages.applySavedChats(loaded.chats)
+        let tasks = TasksModel(vault: nil, now: { now })
+        tasks.applySavedSnapshot(tasks: loaded.tasks, lists: [])
+        let calendar = CalendarModel(
+            vault: CalendarVault(store: MemoryBlobStore(), rootKey: key),
+            devices: NoDeviceCalendars(), reminders: NoopReminders(),
+            registry: try ModuleRegistry(handlers: []), defaults: UserDefaults(suiteName: "cal.rt.\(UUID().uuidString)")!
+        )
+        calendar.applySavedEvents(loaded.events)
+        let elapsed = try #require(timing.end("launch"))
+        #expect(elapsed.meetsTarget, "Encrypted snapshot load + apply took \(elapsed.milliseconds)ms")
+        #expect(reader.library.items == payload.docs)
+        #expect(messages.chats == payload.chats)
+        #expect(tasks.tasks == payload.tasks)
+        #expect(calendar.events == payload.events)
     }
 }
 
