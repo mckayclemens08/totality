@@ -1464,7 +1464,7 @@ struct RootView: View {
                 "\(w.phase)|" + w.forecasts.map { "\($0.key):\($0.value.forecast.fetchedAt.timeIntervalSince1970)" }.sorted().joined(separator: ",")
             } ?? "",
             healthKey: health.map { h in
-                "\(h.phase)|" + h.contents.workouts.map { "\($0.id.uuidString):\($0.start.timeIntervalSince1970)" }.joined(separator: ",")
+                "\(h.phase)|" + h.contents.workouts.map { "\($0.id.uuidString):\($0.startedAt.timeIntervalSince1970)" }.joined(separator: ",")
             } ?? "",
             aiKey: ai.map { a in
                 "\(a.phase)|" + a.schedules.followUps.map { "\($0.id.uuidString):\($0.status.rawValue)" }.joined(separator: ",")
@@ -3153,6 +3153,9 @@ struct RootView: View {
         }
         model.isRequestCurrent = { request in
             AlertRouter.shared.current?.id == request
+        }
+        model.onManualNavigation = {
+            AlertRouter.shared.cancel()
         }
         model.onOpenInReader = { [weak model] ref in
             guard let model, social === model, open == .social else { return }
