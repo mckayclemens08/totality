@@ -120,4 +120,44 @@ struct Stage2MusicSyncTests {
         let catalogBAfter = try await vaultB.loadCatalog()
         #expect(catalogBAfter.tracks.first?.syncAudio == false)
     }
+
+    @Test func individualOptOutOverridesSyncAllUploads() async throws {
+        let key = try ContentRootKey.generate()
+        let remote = Stage2MusicRemote()
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("stage2-optout-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try Data((0..<2048).map { UInt8($0 % 251) }).write(to: tmp)
+
+        let vault = MusicVault(store: Stage2MusicStore(), rootKey: key)
+        var t1 = try await vault.importAudioFile(from: tmp, metadata: .init(title: "Keep", artist: "", album: "", duration: 5, formatLabel: "M4A", artworkJPEG: nil))
+        var t2 = try await vault.importAudioFile(from: tmp, metadata: .init(title: "Skip", artist: "", album: "", duration: 5, formatLabel: "M4A", artworkJPEG: nil))
+        let blob1 = try #require(UUID(uuidString: t1.sourceID))
+        let blob2 = try #require(UUID(uuidString: t2.sourceID))
+        let now = Date()
+
+        // Global syncAllUploads is ON, both tracks synced initially.
+        t1.syncAudio = true; t1.updatedAt = now
+        t2.syncAudio = true; t2.updatedAt = now
+        var cat = try await vault.loadCatalog()
+        cat.syncAllUploads = true
+        cat.syncAllUpdatedAt = now
+        cat.tracks = [t1, t2]
+        _ = try await vault.saveCatalog(cat)
+
+        let engine = SyncEngine(areas: [vault], remote: remote, state: Stage2MusicState())
+        #expect(try await engine.sync().uploaded == 3) // catalog + 2 tracks
+
+        // Opt out t2 individually while leaving syncAllUploads = true.
+        let t2Index = try #require(cat.tracks.firstIndex { $0.id == t2.id })
+        cat.tracks[t2Index].syncAudio = false
+        cat.tracks[t2Index].updatedAt = now.addingTimeInterval(2)
+        cat.removedAudioDates[blob2] = now.addingTimeInterval(2)
+        _ = try await vault.saveCatalog(cat)
+
+        let report = try await engine.sync()
+        #expect(report.removedThere == 1)
+        #expect(try await remote.fetch(blob1, reusing: nil) != nil)
+        #expect(try await remote.fetch(blob2, reusing: nil) == nil)
+        #expect(await vault.hasAudioFile(for: t2))
+    }
 }

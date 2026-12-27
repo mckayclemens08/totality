@@ -1136,14 +1136,26 @@ extension ReaderVault: SyncArea {
         return decoded
     }
 
-    private func verifySyncedVersion(_ object: SealedObject) throws {
-        guard object.kind == .docVersion, let body = object.body else { throw CryptoError.malformedCiphertext }
+    @discardableResult
+    private func verifySyncedVersion(_ object: SealedObject) throws -> Data {
+        guard object.kind == .docVersion else { throw CryptoError.malformedCiphertext }
         let plainMeta = try ContentCipher.open(
             object.meta, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id
         )
         let meta = try JSONDecoder().decode(SyncedDocVersionMeta.self, from: plainMeta)
         guard meta.versionID == object.id else { throw CryptoError.authenticationFailed }
-        _ = try ContentCipher.open(body, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id)
+        let sealedBody: Data
+        if let body = object.body {
+            sealedBody = body
+        } else if let file = object.bodyFile {
+            let sealOverhead = 1 + 24 + 16 // Version, nonce, and authentication tag.
+            guard file.count <= ReaderFile.wholeLimit + sealOverhead else { throw ReaderError.tooLargeToShow }
+            sealedBody = try Data(contentsOf: file.url, options: .mappedIfSafe)
+        } else {
+            throw CryptoError.malformedCiphertext
+        }
+        _ = try ContentCipher.open(sealedBody, key: rootKey.objectKey(for: object.id, purpose: .docVersion), objectID: object.id)
+        return sealedBody
     }
 
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
@@ -1165,9 +1177,8 @@ extension ReaderVault: SyncArea {
         }
         if object.kind == .docVersion {
             guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
-            try verifySyncedVersion(object)
-            guard let body = object.body else { throw CryptoError.malformedCiphertext }
-            try store.write(body, as: versionName(object.id))
+            let verifiedBody = try verifySyncedVersion(object)
+            try store.write(verifiedBody, as: versionName(object.id))
             try store.write(object.meta, as: versionMetaName(object.id))
             return
         }

@@ -130,4 +130,31 @@ struct Stage2VersionsSyncTests {
             #expect(try await remote.fetch(gone, reusing: nil) == nil)
         }
     }
+
+    @Test func fileBackedVersionOver16MBVerifiesAndRestoresOnSecondDevice() async throws {
+        let key = try ContentRootKey.generate()
+        let vaultA = ReaderVault(store: Stage2ReaderStore(), rootKey: key)
+        let vaultB = ReaderVault(store: Stage2ReaderStore(), rootKey: key)
+
+        // Build a 17 MB doc version (larger than SupabaseSyncRemote.inMemoryLimit = 16 MB).
+        let chunk = String(repeating: "Trailhead journal line with detailed elevation notes.\n", count: 320_000)
+        #expect(chunk.utf8.count > 16 * 1024 * 1024)
+        let note = try await vaultA.createNote(title: "Huge", body: chunk)
+        let version = try #require(try await vaultA.snapshot(note.id, at: Date(timeIntervalSince1970: 1_760_000_000)))
+        let versionObj = try #require(try await vaultA.sealedObject(version.id))
+        let listID = key.derivedID(from: "doc-versions:\(note.id.uuidString.lowercased())")
+        let listObj = try #require(try await vaultA.sealedObject(listID))
+
+        // Write the sealed version body to a file simulating SupabaseSyncRemote streaming > 16 MB to disk.
+        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent("stage2-big-version-\(UUID().uuidString).incoming")
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+        try #require(versionObj.body).write(to: tmpFile, options: .atomic)
+        let fileBacked = SealedObject(id: versionObj.id, kind: .docVersion, meta: versionObj.meta, bodyFile: try SealedFile(reading: tmpFile))
+
+        try await vaultB.store(fileBacked, ifLocalHash: nil)
+        try await vaultB.store(listObj, ifLocalHash: nil)
+        let restored = try await vaultB.versionText(version.id, of: note.id)
+        #expect(restored.utf8.count == chunk.utf8.count)
+        #expect(restored.prefix(64) == chunk.prefix(64))
+    }
 }

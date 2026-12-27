@@ -768,7 +768,7 @@ public struct MusicHomeView: View {
                             Spacer(minLength: 0)
                             Toggle(
                                 isOn: Binding(
-                                    get: { track.syncAudio || model.catalog.syncAllUploads },
+                                    get: { track.syncAudio },
                                     set: { on in Task { await model.setSyncAudio(track, on: on) } }
                                 )
                             ) {

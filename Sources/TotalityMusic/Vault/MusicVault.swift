@@ -286,7 +286,8 @@ extension MusicVault: SyncArea {
     private func syncedAudioIDs() -> Set<UUID> {
         guard let catalog = try? loadCatalog() else { return [] }
         return Set(catalog.tracks.compactMap { track in
-            guard track.source == .upload, (track.syncAudio || catalog.syncAllUploads),
+            // Individual track opt-out always overrides `syncAllUploads` (MUS-01).
+            guard track.source == .upload, track.syncAudio,
                   let blobID = UUID(uuidString: track.sourceID)
             else { return nil }
             return blobID
