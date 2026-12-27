@@ -209,7 +209,7 @@ struct NoticeLine: View {
 /// ciphertext (rule 5).
 struct PrivacyLine: View {
     var body: some View {
-        Label("Your contacts are end-to-end encrypted. Your call history is encrypted on this iPhone and never uploaded.", systemImage: "lock")
+        Label("Your contacts and call history are end-to-end encrypted and sync across your devices.", systemImage: "lock")
             .labelStyle(.snug)
             .font(Typeface.micro)
             .foregroundStyle(Theme.current.textSecondary.color)

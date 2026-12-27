@@ -308,9 +308,14 @@ public final class CalendarModel {
     @ObservationIgnored public var onOpenLinked: ((AgendaItem) -> Void)?
     private var built: (first: CalendarDay, last: CalendarDay)?
 
+    @ObservationIgnored public let alertsBook: GoogleEventAlertsBook?
+    /// In-memory copy of Google event alerts backed by the sealed synced `alertsBook` (CAL-15).
+    @ObservationIgnored private var syncedDeviceAlerts: [String: [Int]]?
+
     public init(
         vault: CalendarVault, devices: any DeviceCalendarSource, reminders: any ReminderScheduler,
-        registry: ModuleRegistry? = nil, google: GoogleCalendars? = nil, startingMode: Mode = .month, display: Calendar = CalendarModel.personalCalendar,
+        registry: ModuleRegistry? = nil, google: GoogleCalendars? = nil, alertsBook: GoogleEventAlertsBook? = nil,
+        startingMode: Mode = .month, display: Calendar = CalendarModel.personalCalendar,
         weekSpan: Int = CalendarModel.platformWeekSpan, defaults: UserDefaults = .standard,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -319,6 +324,7 @@ public final class CalendarModel {
         self.reminders = reminders
         self.registry = registry
         self.google = google
+        self.alertsBook = alertsBook
         self.mode = startingMode
         self.display = display
         self.weekSpan = weekSpan
@@ -624,6 +630,7 @@ public final class CalendarModel {
             googleAccounts = await google.kept()
             await keepGoogleEditing(google)
         }
+        await loadDeviceAlerts()
         refreshDevice()
         await deviceRead?.value
         guard !connectionsClosed else { return }
@@ -938,10 +945,25 @@ public final class CalendarModel {
 
     // MARK: Alerts on Google events
 
-    /// Google's events can't hold Totality's alerts and Totality never writes them back, so they're kept on
-    /// this iPhone only, by the event's ID. Only offsets are stored, never words.
+    /// Google's events can't hold Totality's alerts and Totality never writes them back, so they're stored
+    /// sealed and synced across the person's Totality devices (CAL-15). Only offsets are stored, never words.
     private var deviceAlerts: [String: [Int]] {
-        (defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:]
+        syncedDeviceAlerts ?? ((defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:])
+    }
+
+    private func loadDeviceAlerts() async {
+        guard let alertsBook else { return }
+        if let stored = try? await alertsBook.load() {
+            syncedDeviceAlerts = stored.asDictionary
+            return
+        }
+        let legacy = (defaults.dictionary(forKey: Self.deviceAlertsKey) as? [String: [Int]]) ?? [:]
+        if !legacy.isEmpty {
+            let stamp = now()
+            let entries = legacy.mapValues { GoogleEventAlerts.Entry(minutes: $0, updatedAt: stamp) }
+            _ = try? await alertsBook.save(GoogleEventAlerts(entries: entries))
+        }
+        syncedDeviceAlerts = legacy
     }
 
     public func deviceAlerts(for key: GoogleEventKey) -> [Int] {
@@ -953,7 +975,14 @@ public final class CalendarModel {
         let id = GoogleCalendars.deviceID(account: key.account, calendar: key.calendar, event: key.event.id)
         let list = Array(AlertOffset.sorted(alerts).prefix(AlertOffset.maxPerEvent))
         all[id] = list.isEmpty ? nil : list
+        syncedDeviceAlerts = all
         defaults.set(all, forKey: Self.deviceAlertsKey)
+        if let alertsBook {
+            let stamp = now()
+            var record = (try? await alertsBook.load()) ?? GoogleEventAlerts()
+            record.entries[id] = GoogleEventAlerts.Entry(minutes: list, updatedAt: stamp)
+            _ = try? await alertsBook.save(record)
+        }
         if !list.isEmpty, await !reminders.requestPermission() {
             notice = "Notifications are off for Totality, so this event's alerts won't show."
         }

@@ -628,7 +628,7 @@ struct EventEditorView: View {
                             alerts: $draft.alerts, isAllDay: draft.isAllDay, start: draft.start, display: model.display,
                             allDayMinute: model.alertDefaults().allDayMinute,
                             footer: google != nil
-                                ? "Google keeps its own alerts. Ones you set here ring on this iPhone and aren't sent to Google."
+                                ? "Google keeps its own alerts. Ones you set here are encrypted, sync across your Totality devices, and aren't sent to Google."
                                 : ReminderPlanner.alertPrivacy
                         )
                     }

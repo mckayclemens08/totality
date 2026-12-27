@@ -18,7 +18,7 @@ enum AlertTime {
 }
 
 /// The editor's Alerts section: each alert is a row that can be removed, with Add alert under them. Up to
-/// five. Used for Totality's events and, kept on this iPhone only, for Google's.
+/// five. Used for Totality's events and, synced sealed across Totality devices, for Google's.
 struct AlertsSection: View {
     @Binding var alerts: [Int]
     let isAllDay: Bool

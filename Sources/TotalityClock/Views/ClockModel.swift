@@ -222,11 +222,20 @@ public final class ClockModel {
         focusNotificationIssue = nil
     }
 
-    /// Another device's cities, presets or stopwatch may have come in through sync.
+    /// Another device's cities, presets, stopwatch, alarms or bedtime may have come in through sync.
     public func reload() async {
-        guard let book, phase == .ready, let stored = try? await book.loadItems(), !hasLeft else { return }
-        let merged = ClockItems.merged(stored, items)
-        if merged != items { items = merged }
+        guard let book, phase == .ready, !hasLeft else { return }
+        if let stored = try? await book.loadItems() {
+            let merged = ClockItems.merged(stored, items)
+            if merged != items { items = merged }
+        }
+        if let synced = try? await book.loadAlarmsRecord() {
+            let updated = synced.applied(to: device)
+            if updated != device {
+                device = updated
+                await keepDevice()
+            }
+        }
     }
 
     public func requestAccess() async {
@@ -346,12 +355,15 @@ public final class ClockModel {
     public func save(_ alarm: ClockAlarm) async {
         var alarm = alarm
         alarm.label = String(alarm.label.trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+        alarm.updatedAt = now
+        if alarm.isOn { alarm.fromOtherDevice = nil }
         if let index = device.alarms.firstIndex(where: { $0.id == alarm.id }) {
             device.alarms[index] = alarm
         } else {
             device.alarms.append(alarm)
         }
         await keepDevice()
+        await pushSyncedAlarms(upserted: alarm)
         await askOnce()
         await place(alarm)
     }
@@ -367,6 +379,7 @@ public final class ClockModel {
         failed.remove(id)
         await scheduler.cancelAlarm(id)
         await keepDevice()
+        await pushSyncedAlarms(removedID: id)
     }
 
     /// An alarm another module asked for. Nothing calls this without the person pressing Set.
@@ -405,10 +418,39 @@ public final class ClockModel {
     // MARK: Bedtime
 
     public func save(_ sleep: SleepSchedule) async {
+        var sleep = sleep
+        sleep.updatedAt = now
         device.sleep = sleep
         await keepDevice()
+        await pushSyncedSleep(sleep)
         if sleep.isOn { await askOnce() }
         await placeSleep()
+    }
+
+    private func pushSyncedAlarms(upserted: ClockAlarm? = nil, removedID: UUID? = nil) async {
+        guard let book, !hasLeft else { return }
+        var record = (try? await book.loadAlarmsRecord()) ?? ClockAlarmsRecord(alarms: device.alarms, sleep: device.sleep, sleepUpdatedAt: device.sleep.updatedAt ?? .distantPast)
+        if let upserted {
+            record.removedAlarms[upserted.id] = nil
+            if let idx = record.alarms.firstIndex(where: { $0.id == upserted.id }) {
+                record.alarms[idx] = upserted
+            } else {
+                record.alarms.append(upserted)
+            }
+        }
+        if let removedID {
+            record.alarms.removeAll { $0.id == removedID }
+            record.removedAlarms[removedID] = now
+        }
+        _ = try? await book.saveSyncedAlarms(record)
+    }
+
+    private func pushSyncedSleep(_ sleep: SleepSchedule) async {
+        guard let book, !hasLeft else { return }
+        var record = (try? await book.loadAlarmsRecord()) ?? ClockAlarmsRecord(alarms: device.alarms)
+        record.sleep = sleep
+        record.sleepUpdatedAt = sleep.updatedAt ?? now
+        _ = try? await book.saveSyncedAlarms(record)
     }
 
     private func placeSleep() async {

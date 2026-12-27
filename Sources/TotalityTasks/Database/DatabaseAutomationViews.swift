@@ -310,9 +310,9 @@ struct DatabaseRuleEditor: View {
                             choice(Binding(get: { rule.changeTo ?? "" }, set: { rule.changeTo = $0 }), named: "To")
                         }
                     }
-                    Text(rule.trigger == .button ? "The button is on this iPhone only. Its changes go to everyone in this database."
-                         : rule.trigger == .schedule ? "Runs on this iPhone when you open the database. You approve each post before it goes out."
-                         : "Runs on this iPhone when it sees the change. You approve each post before it goes out.")
+                    Text(rule.trigger == .button ? "Rule definitions sync sealed across your devices. This button's changes go to everyone in this database."
+                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(rule.executionDevice ?? "this iPhone") when you open the database. You approve each post before it goes out."
+                         : "Rule definitions sync sealed across your devices. Runs on \(rule.executionDevice ?? "this iPhone") when it sees the change. You approve each post before it goes out.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

@@ -82,7 +82,7 @@ struct AlarmsView: View {
             if model.ringsAsAlarm {
                 ClockNote(systemImage: "bell", text: "Alarms ring through silent mode and Focus.")
             }
-            ClockNote(systemImage: "lock", text: "Labels are encrypted here, and show on your Lock Screen when an alarm rings. Alarms stay on this iPhone.")
+            ClockNote(systemImage: "lock", text: "Labels are encrypted and show on your Lock Screen when an alarm rings. Alarms sync across your devices, off on new ones until you turn them on.")
         }
         .padding(.top, Space.s2)
     }
@@ -140,6 +140,12 @@ private struct AlarmRow: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(2)
+                    if alarm.fromOtherDevice == true, !alarm.isOn {
+                        Label("From another device · off here", systemImage: "iphone.and.arrow.forward")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                    }
                     if let source = alarm.source {
                         Label("From \(source.sourceModuleName)", systemImage: "link")
                             .font(Typeface.caption)

@@ -1,23 +1,30 @@
 import Foundation
 import TotalityCore
 
-/// The Clock's two sealed records (issue 204, section 4). `clock_items` holds world cities, timer presets
-/// and the stopwatch, and syncs as one opaque row per person. The device record holds alarms, bedtime,
-/// running timers and added sounds, and never leaves this device. Both are sealed with the content key
-/// before they're written.
+/// The Clock's sealed records: `clock_items` holds world cities, timer presets and the stopwatch;
+/// `clock_alarms` syncs alarms and bedtime (starting off on new devices); the device record holds
+/// timers, custom sound files and this device's own alarm switches.
 public actor ClockBook {
     public static let itemsSuffix = ".clock"
+    public static let alarmsSuffix = ".clock-alarms"
     public static let deviceSuffix = ".clock-device"
     /// How a key move finds the records to seal again.
-    public static let sealedPurposes: [String: KeyPurpose] = [itemsSuffix: .clockItems, deviceSuffix: .clockDevice]
+    public static let sealedPurposes: [String: KeyPurpose] = [
+        itemsSuffix: .clockItems,
+        alarmsSuffix: .clockDevice,
+        deviceSuffix: .clockDevice,
+    ]
 
     private let items: SealedRecordStore<ClockItems>
+    private let syncedAlarms: SealedRecordStore<ClockAlarmsRecord>
     private let device: SealedRecordStore<ClockDevice>
-    private var pending: SealedRecordStore<ClockItems>.Pending?
+    private var pendingItems: SealedRecordStore<ClockItems>.Pending?
+    private var pendingAlarms: SealedRecordStore<ClockAlarmsRecord>.Pending?
 
     public init(store: any BlobStore, rootKey: ContentRootKey) {
         // The labels give the records' IDs with the key. Never change them.
         items = SealedRecordStore(store: store, rootKey: rootKey, kind: .clockItems, label: "clock-items", suffix: Self.itemsSuffix, purpose: .clockItems)
+        syncedAlarms = SealedRecordStore(store: store, rootKey: rootKey, kind: .clockAlarms, label: "clock-alarms", suffix: Self.alarmsSuffix, purpose: .clockDevice)
         device = SealedRecordStore(store: store, rootKey: rootKey, kind: .clockItems, label: "clock-device", suffix: Self.deviceSuffix, purpose: .clockDevice)
     }
 
@@ -26,8 +33,15 @@ public actor ClockBook {
         try items.load()
     }
 
+    public func loadAlarmsRecord() throws -> ClockAlarmsRecord? {
+        try syncedAlarms.load()
+    }
+
     public func loadDevice() throws -> ClockDevice? {
-        try device.load()
+        let local = try device.load()
+        guard let remote = try syncedAlarms.load() else { return local }
+        let base = local ?? ClockDevice()
+        return remote.applied(to: base)
     }
 
     /// Adds `value` to what's kept and returns the result, so another device's changes are never lost.
@@ -42,22 +56,45 @@ public actor ClockBook {
     public func save(_ value: ClockDevice) throws {
         try device.write(value)
     }
+
+    @discardableResult
+    public func saveSyncedAlarms(_ value: ClockAlarmsRecord) throws -> ClockAlarmsRecord {
+        let stored = try syncedAlarms.load()
+        let merged = stored.map { ClockAlarmsRecord.merged($0, value) } ?? value
+        if merged != stored { try syncedAlarms.write(merged) }
+        return merged
+    }
 }
 
-/// Only the synced record takes part. The device record's suffix is apart, so sync never sees it.
 extension ClockBook: SyncArea {
-    public nonisolated var kinds: Set<ContentKind> { [.clockItems] }
+    public nonisolated var kinds: Set<ContentKind> { [.clockItems, .clockAlarms] }
 
-    public func sealedObjectIDs() throws -> [UUID] { try items.ids() }
+    public func sealedObjectIDs() throws -> [UUID] {
+        try items.ids() + syncedAlarms.ids()
+    }
 
-    public func sealedHash(of id: UUID) throws -> String? { try items.object(id)?.hash }
+    public func sealedHash(of id: UUID) throws -> String? {
+        try sealedObject(id)?.hash
+    }
 
-    public func sealedObject(_ id: UUID) throws -> SealedObject? { try items.object(id) }
+    public func sealedObject(_ id: UUID) throws -> SealedObject? {
+        if (try? items.ids().contains(id)) == true { return try items.object(id) }
+        if (try? syncedAlarms.ids().contains(id)) == true { return try syncedAlarms.object(id) }
+        return nil
+    }
 
-    public func verifiedObject(_ id: UUID) throws -> SealedObject? { try items.verified(id) }
+    public func verifiedObject(_ id: UUID) throws -> SealedObject? {
+        if (try? items.ids().contains(id)) == true { return try items.verified(id) }
+        if (try? syncedAlarms.ids().contains(id)) == true { return try syncedAlarms.verified(id) }
+        return nil
+    }
 
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
-        try items.take(object, ifLocalHash: expected, pending: &pending)
+        if object.kind == .clockAlarms {
+            try syncedAlarms.take(object, ifLocalHash: expected, pending: &pendingAlarms)
+        } else {
+            try items.take(object, ifLocalHash: expected, pending: &pendingItems)
+        }
     }
 
     /// A server's word that the record was deleted can't be proved, and nothing here deletes it, so it stays.
@@ -69,7 +106,11 @@ extension ClockBook: SyncArea {
 
     /// Both sides' changes, the later of each.
     public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
-        pending = try items.conflict(local: local, remote: remote)
+        if local.kind == .clockAlarms, remote.kind == .clockAlarms {
+            pendingAlarms = try syncedAlarms.conflict(local: local, remote: remote)
+            return .keepRemote
+        }
+        pendingItems = try items.conflict(local: local, remote: remote)
         return .keepRemote
     }
 

@@ -56,10 +56,15 @@ public struct ClockAlarm: Codable, Hashable, Identifiable, Sendable {
     public var sound: ClockSound
     /// What it was made from, like the Calendar event it wakes you for.
     public var source: TaskSource?
+    /// Last edit time for sealed sync (CLK-02). Optional for alarms saved before sync.
+    public var updatedAt: Date?
+    /// True when this alarm arrived from another device and hasn't been turned on here yet.
+    public var fromOtherDevice: Bool?
 
     public init(
         id: UUID = UUID(), hour: Int, minute: Int, label: String = "", weekdays: Set<Int> = [], date: Date? = nil,
-        snoozes: Bool = true, isOn: Bool = true, sound: ClockSound = .standard, source: TaskSource? = nil
+        snoozes: Bool = true, isOn: Bool = true, sound: ClockSound = .standard, source: TaskSource? = nil,
+        updatedAt: Date? = nil, fromOtherDevice: Bool? = nil
     ) {
         self.id = id
         self.hour = hour
@@ -71,6 +76,8 @@ public struct ClockAlarm: Codable, Hashable, Identifiable, Sendable {
         self.isOn = isOn
         self.sound = sound
         self.source = source
+        self.updatedAt = updatedAt
+        self.fromOtherDevice = fromOtherDevice
     }
 
     public var repeats: Bool { !weekdays.isEmpty }
@@ -87,10 +94,12 @@ public struct SleepSchedule: Codable, Hashable, Sendable {
     public var remindMinutes: Int
     public var isOn: Bool
     public var sound: ClockSound
+    public var updatedAt: Date?
 
     public init(
         bedHour: Int = 22, bedMinute: Int = 30, wakeHour: Int = 6, wakeMinute: Int = 30,
-        weekdays: Set<Int> = [2, 3, 4, 5, 6], remindMinutes: Int = 15, isOn: Bool = false, sound: ClockSound = .standard
+        weekdays: Set<Int> = [2, 3, 4, 5, 6], remindMinutes: Int = 15, isOn: Bool = false, sound: ClockSound = .standard,
+        updatedAt: Date? = nil
     ) {
         self.bedHour = bedHour
         self.bedMinute = bedMinute
@@ -100,6 +109,7 @@ public struct SleepSchedule: Codable, Hashable, Sendable {
         self.remindMinutes = remindMinutes
         self.isOn = isOn
         self.sound = sound
+        self.updatedAt = updatedAt
     }
 
     /// The wake-up as an alarm, under one fixed ID so it's replaced, never doubled.
@@ -174,8 +184,8 @@ public struct RunningTimer: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// What the Clock keeps on this device only, sealed and never synced: alarms, bedtime, running timers and
-/// added sounds (issue 204, question 2: an alarm rings on the device that set it).
+/// What the Clock keeps locally per device (timers, custom sound files, and each device's own on/off
+/// state for alarms and bedtime).
 public struct ClockDevice: Codable, Equatable, Sendable {
     public var alarms: [ClockAlarm]
     public var sleep: SleepSchedule
@@ -189,6 +199,96 @@ public struct ClockDevice: Codable, Equatable, Sendable {
         self.timers = timers
         self.sounds = sounds
         self.updatedAt = updatedAt
+    }
+}
+
+/// Alarms and bedtime synced sealed across devices (CLK-02, GAP-38).
+/// A new phone receives alarms turned off until the person chooses to turn them on there.
+public struct ClockAlarmsRecord: Codable, Equatable, Sendable, MergedRecord {
+    public var alarms: [ClockAlarm]
+    public var removedAlarms: [UUID: Date]
+    public var sleep: SleepSchedule?
+    public var sleepUpdatedAt: Date
+
+    public init(
+        alarms: [ClockAlarm] = [],
+        removedAlarms: [UUID: Date] = [:],
+        sleep: SleepSchedule? = nil,
+        sleepUpdatedAt: Date = .distantPast
+    ) {
+        self.alarms = alarms
+        self.removedAlarms = removedAlarms
+        self.sleep = sleep
+        self.sleepUpdatedAt = sleepUpdatedAt
+    }
+
+    public static func merged(_ one: ClockAlarmsRecord, _ other: ClockAlarmsRecord) -> ClockAlarmsRecord {
+        let removed = one.removedAlarms.merging(other.removedAlarms, uniquingKeysWith: max)
+        var byID: [UUID: ClockAlarm] = [:]
+        for alarm in one.alarms + other.alarms {
+            let stamp = alarm.updatedAt ?? .distantPast
+            if let gone = removed[alarm.id], gone >= stamp { continue }
+            if let existing = byID[alarm.id], (existing.updatedAt ?? .distantPast) > stamp { continue }
+            byID[alarm.id] = alarm
+        }
+        let (sleep, sleepAt) = other.sleepUpdatedAt > one.sleepUpdatedAt
+            ? (other.sleep, other.sleepUpdatedAt)
+            : (one.sleep, one.sleepUpdatedAt)
+        return ClockAlarmsRecord(
+            alarms: byID.values.sorted { ($0.hour, $0.minute, $0.id.uuidString) < ($1.hour, $1.minute, $1.id.uuidString) },
+            removedAlarms: removed,
+            sleep: sleep,
+            sleepUpdatedAt: sleepAt
+        )
+    }
+
+    /// Combines synced alarms into this device's local `ClockDevice`.
+    /// Any alarm that wasn't already on this device arrives switched OFF (`isOn = false`, `fromOtherDevice = true`),
+    /// and a local device's own on/off switch and custom sound files are always preserved.
+    public func applied(to local: ClockDevice) -> ClockDevice {
+        var result = local
+        var localByID = Dictionary(uniqueKeysWithValues: local.alarms.map { ($0.id, $0) })
+        let localSoundIDs = Set(local.sounds.map(\.id))
+
+        for (goneID, goneAt) in removedAlarms {
+            if let mine = localByID[goneID], goneAt >= (mine.updatedAt ?? .distantPast) {
+                localByID[goneID] = nil
+            }
+        }
+        for remote in alarms {
+            let sanitizedSound: ClockSound
+            if case .own(let sid) = remote.sound, !localSoundIDs.contains(sid) {
+                sanitizedSound = .standard
+            } else {
+                sanitizedSound = remote.sound
+            }
+            if let mine = localByID[remote.id] {
+                if (remote.updatedAt ?? .distantPast) > (mine.updatedAt ?? .distantPast) {
+                    var updated = remote
+                    updated.isOn = mine.isOn
+                    updated.fromOtherDevice = mine.fromOtherDevice
+                    updated.sound = sanitizedSound
+                    localByID[remote.id] = updated
+                }
+            } else {
+                var incoming = remote
+                incoming.isOn = false
+                incoming.fromOtherDevice = true
+                incoming.sound = sanitizedSound
+                localByID[remote.id] = incoming
+            }
+        }
+        result.alarms = localByID.values.sorted { ($0.hour, $0.minute, $0.id.uuidString) < ($1.hour, $1.minute, $1.id.uuidString) }
+
+        if let remoteSleep = sleep, sleepUpdatedAt > (local.sleep.updatedAt ?? .distantPast) {
+            var next = remoteSleep
+            // Never turn bedtime on automatically on another device.
+            next.isOn = local.sleep.isOn
+            if case .own(let sid) = next.sound, !localSoundIDs.contains(sid) { next.sound = .standard }
+            next.updatedAt = sleepUpdatedAt
+            result.sleep = next
+        }
+        return result
     }
 }
 

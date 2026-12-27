@@ -232,7 +232,7 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(try await book.loadDevice()?.alarms.first?.label == "Flight to Phoenix")
     }
 
-    @Test("Only the synced record reaches sync; alarms stay on the device")
+    @Test("ClockBook exposes synced cities and alarms while keeping raw device timers local")
     func deviceStaysHome() async throws {
         let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
         try await book.save(ClockItems())
@@ -241,7 +241,7 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(ids.count == 1)
         let object = try #require(try await book.sealedObject(ids[0]))
         #expect(object.kind == .clockItems)
-        #expect(book.kinds == [.clockItems])
+        #expect(book.kinds == [.clockItems, .clockAlarms])
     }
 }
 

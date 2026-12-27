@@ -21,7 +21,7 @@ public struct AIModelView: View {
                     optionCard(
                         title: "On this iPhone",
                         subtitle: "\(model.preferredModel.name) · \(model.preferredModel.sizeLabel) download. Runs offline without Apple Intelligence.",
-                        detail: "Everything stays on this device.",
+                        detail: "Everything stays on this device. Your Ask conversations and history stay on this iPhone and never sync.",
                         isSelected: true,
                         theme: theme
                     ) {

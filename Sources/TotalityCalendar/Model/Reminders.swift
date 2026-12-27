@@ -61,7 +61,7 @@ enum ReminderPlanner {
                     day: event.isAllDay ? CalendarDay(occurrence.start, in: event.ownCalendar) : nil, minutes: event.alerts)
             }
         }
-        // Google's events: alerts kept on this iPhone only, never sent to Google.
+        // Google's events: alerts kept sealed and synced across Totality devices, never sent to Google.
         var gmt = Calendar(identifier: .gregorian)
         gmt.timeZone = .gmt
         for event in device {

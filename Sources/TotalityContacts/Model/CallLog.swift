@@ -119,19 +119,19 @@ public struct CallHistory: MergedRecord {
     }
 }
 
-/// The call history, kept on this iPhone only and never synced, sealed with the content key like the
-/// cards. It lives beside the cards under its own suffix and purpose, so sync never sees it and it can't
-/// pass for a card.
+/// The call history, sealed with the content key and synced across the person's devices. It lives beside
+/// the contact cards under its own suffix, kind and key purpose so it can't pass for a card.
 public actor CallLog {
     public static let suffix = ".calls"
     /// How a key move finds the record to seal again.
     public static let sealedPurposes: [String: KeyPurpose] = [suffix: .callLog]
 
     private let record: SealedRecordStore<CallHistory>
+    private var pending: SealedRecordStore<CallHistory>.Pending?
 
     public init(store: any BlobStore, rootKey: ContentRootKey) {
         // The label gives the record's ID with the key. Never change it.
-        record = SealedRecordStore(store: store, rootKey: rootKey, kind: .contact, label: "call-log", suffix: Self.suffix, purpose: .callLog)
+        record = SealedRecordStore(store: store, rootKey: rootKey, kind: .callLog, label: "call-log", suffix: Self.suffix, purpose: .callLog)
     }
 
     /// Newest first. Empty when nothing's been kept, or when the record won't open.
@@ -147,4 +147,34 @@ public actor CallLog {
         try record.write(history)
         return history.calls
     }
+}
+
+extension CallLog: SyncArea {
+    public nonisolated var kinds: Set<ContentKind> { [.callLog] }
+
+    public func sealedObjectIDs() throws -> [UUID] { try record.ids() }
+
+    public func sealedHash(of id: UUID) throws -> String? { try record.object(id)?.hash }
+
+    public func sealedObject(_ id: UUID) throws -> SealedObject? { try record.object(id) }
+
+    public func verifiedObject(_ id: UUID) throws -> SealedObject? { try record.verified(id) }
+
+    public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
+        try record.take(object, ifLocalHash: expected, pending: &pending)
+    }
+
+    /// A server's word that the call log was deleted can't be proved, so it stays.
+    public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {}
+
+    public func deletedObjectIDs() throws -> Set<UUID> { [] }
+
+    public func clearDeletion(_ id: UUID) throws {}
+
+    public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
+        pending = try record.conflict(local: local, remote: remote)
+        return .keepRemote
+    }
+
+    public func emptyOldTrash() throws {}
 }

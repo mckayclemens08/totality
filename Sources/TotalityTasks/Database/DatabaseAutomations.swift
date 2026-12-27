@@ -27,9 +27,9 @@ public struct DBSchedule: Codable, Equatable, Sendable {
     }
 }
 
-/// A rule on one database (step 6 mockup, Databases screens 14–16, and approved mockup X34): when a row's
-/// select changes to a value, or at a set time, draft a post for a group channel; or a button that changes
-/// matching rows. It runs on this iPhone only, and every post waits for the person to approve it.
+/// A rule on one database: when a row's select changes to a value, or at a set time, draft a post for a
+/// group channel; or a button that changes matching rows. Rule definitions sync sealed across devices;
+/// every post waits for the person to approve it on the executing device.
 public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
     public enum Trigger: String, Codable, CaseIterable, Sendable {
         case rowChange, schedule, button
@@ -58,6 +58,10 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
     public var schedule: DBSchedule?
     /// A button changes rows whose property is `value` to this.
     public var changeTo: String?
+    /// Last edit time for sealed sync (GAP-38).
+    public var updatedAt: Date?
+    /// Name of the device that created/runs this rule, preserved across sync (GAP-38).
+    public var executionDevice: String?
 
     /// Filled in with how many rows have each value of the watched property.
     public static let summaryToken = "{Summary}"
@@ -65,10 +69,12 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
 
     public init(id: UUID = UUID(), name: String, docID: UUID, property: UUID, value: String, channelRoom: String,
                 channelName: String, template: String, enabled: Bool = true, trigger: Trigger = .rowChange,
-                schedule: DBSchedule? = nil, changeTo: String? = nil) {
+                schedule: DBSchedule? = nil, changeTo: String? = nil, updatedAt: Date? = nil, executionDevice: String? = nil) {
         self.trigger = trigger
         self.schedule = schedule
         self.changeTo = changeTo
+        self.updatedAt = updatedAt
+        self.executionDevice = executionDevice
         self.id = id
         self.name = name
         self.docID = docID
@@ -95,6 +101,8 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
         trigger = try c.decodeIfPresent(Trigger.self, forKey: .trigger) ?? .rowChange
         schedule = try c.decodeIfPresent(DBSchedule.self, forKey: .schedule)
         changeTo = try c.decodeIfPresent(String.self, forKey: .changeTo)
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
+        executionDevice = try c.decodeIfPresent(String.self, forKey: .executionDevice)
     }
 
     /// The post for a scheduled run: "4 To do · 2 Ready", in the order the property lists its choices.
@@ -194,8 +202,8 @@ public final class DatabaseAutomationHooks {
     public var post: ((_ text: String, _ channelRoom: String) async throws -> Void)?
 }
 
-/// Rules and their history, per account. They stay on this iPhone: a file with complete protection, left
-/// out of backups, and deleted when the account signs out.
+/// Rule definitions sync sealed across devices. Execution history, snapshots and schedule timestamps
+/// stay on this iPhone: a file with complete protection, left out of backups, and deleted on sign-out.
 @MainActor
 @Observable
 public final class DatabaseAutomations {
@@ -223,6 +231,9 @@ public final class DatabaseAutomations {
     @ObservationIgnored private var waitingOwner: String?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var posting = Set<UUID>()
+    @ObservationIgnored public var rulesBook: DatabaseRulesBook?
+    @ObservationIgnored private var removedRules: [String: Date] = [:]
+    @ObservationIgnored public var currentDeviceName: String = "this iPhone"
 
     public init(folder: URL = URL.applicationSupportDirectory.appending(path: "DatabaseAutomations", directoryHint: .isDirectory)) {
         self.folder = folder
@@ -263,10 +274,35 @@ public final class DatabaseAutomations {
     public func close() {
         waitingOwner = nil
         owner = nil
+        rulesBook = nil
+        removedRules = [:]
         rules = []
         runs = []
         seen = [:]
         handled = [:]
+    }
+
+    /// Merges synced rule definitions from `rulesBook` into this device while keeping local runs & snapshots.
+    public func reloadFromSync() async {
+        guard let rulesBook, owner != nil else { return }
+        guard let record = try? await rulesBook.load() else { return }
+        var local = DatabaseRulesRecord(
+            rules: Dictionary(uniqueKeysWithValues: rules.map { ($0.id.uuidString, $0) }),
+            removed: removedRules
+        )
+        local = DatabaseRulesRecord.merged(local, record)
+        removedRules = local.removed
+        rules = local.rules.values.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        write()
+    }
+
+    private func pushSyncedRules() {
+        guard let rulesBook else { return }
+        let record = DatabaseRulesRecord(
+            rules: Dictionary(uniqueKeysWithValues: rules.map { ($0.id.uuidString, $0) }),
+            removed: removedRules
+        )
+        Task { _ = try? await rulesBook.save(record) }
     }
 
     public func erase(owner: String) {
@@ -280,11 +316,18 @@ public final class DatabaseAutomations {
     public func save(_ rule: DBAutomation, rows: [DBRow], now: Date = Date()) {
         retryOpen()
         guard owner != nil else { return }
+        var rule = rule
+        rule.updatedAt = now
+        if rule.executionDevice == nil || rule.executionDevice?.isEmpty == true {
+            rule.executionDevice = currentDeviceName
+        }
+        removedRules[rule.id.uuidString] = nil
         if let index = rules.firstIndex(where: { $0.id == rule.id }) { rules[index] = rule } else { rules.append(rule) }
         // Counting starts now: rows already at the value don't fire.
         seen[rule.id.uuidString] = DBAutomationTrigger.snapshot(rule, rows: rows)
         handled[rule.id.uuidString] = now
         write()
+        pushSyncedRules()
     }
 
     /// Turns a rule on or off, keeping what it has seen, so the next change still fires it.
@@ -292,16 +335,20 @@ public final class DatabaseAutomations {
     public func setEnabled(_ rule: DBAutomation, _ on: Bool, now: Date = Date()) {
         guard owner != nil, let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
         rules[index].enabled = on
+        rules[index].updatedAt = now
         if on { handled[rule.id.uuidString] = now }
         write()
+        pushSyncedRules()
     }
 
-    public func remove(_ rule: DBAutomation) {
+    public func remove(_ rule: DBAutomation, now: Date = Date()) {
         rules.removeAll { $0.id == rule.id }
         runs.removeAll { $0.rule == rule.id }
         seen[rule.id.uuidString] = nil
         handled[rule.id.uuidString] = nil
+        removedRules[rule.id.uuidString] = now
         write()
+        pushSyncedRules()
     }
 
     /// Looks at the database as this iPhone sees it now, and drafts a post for each row that just changed
