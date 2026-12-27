@@ -68,6 +68,7 @@ struct InstantOpenContainer<Content: View>: View {
     let savedSnapshot: ModuleSnapshotSummary?
     let onRetry: () -> Void
     var onSelectRow: ((String) -> Void)? = nil
+    var onClose: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     @State private var didEndTiming = false
@@ -95,6 +96,10 @@ struct InstantOpenContainer<Content: View>: View {
                 }
 
             VStack(spacing: 0) {
+                if showSavedRows, let onClose {
+                    ModuleHeader(module.rawValue.capitalized, onBack: onClose) { EmptyView() }
+                        .headerPageInsets()
+                }
                 if isOffline {
                     OfflineLine()
                         .padding(.horizontal, Space.s4)

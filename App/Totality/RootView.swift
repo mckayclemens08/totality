@@ -1235,7 +1235,7 @@ struct RootView: View {
                 if activeOpenRequestID == request.id { activeOpenRequestID = nil }
                 // Clear the corresponding module destination so a dismissed alert never opens later (#4).
                 switch request.target.module {
-                case .messages:
+                case .messages, .groups:
                     messages.requestedChat = nil
                     messages.searchTarget = nil
                 case .reader:
@@ -1301,6 +1301,8 @@ struct RootView: View {
         let resolved: Bool = switch module {
         case .messages:
             messages.phase == .ready && messages.requestedChat == nil && messages.searchTarget == nil
+        case .groups:
+            messages.searchTarget == nil
         case .reader:
             reader?.phase == .ready && reader?.requestedItem == nil
         case .tasks:
@@ -1538,7 +1540,8 @@ struct RootView: View {
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.reader],
                     onRetry: { Task { await reader.load() } },
-                    onSelectRow: { id in reader.requestedItem = UUID(uuidString: id) }
+                    onSelectRow: { id in reader.requestedItem = UUID(uuidString: id) },
+                    onClose: { open = nil }
                 ) {
                     ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
                         .environment(\.openURL, contentLinkAction)
@@ -1566,7 +1569,16 @@ struct RootView: View {
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.calendar],
                     onRetry: { Task { await calendar.load() } },
-                    onSelectRow: { id in calendar.requestedHit = SearchHit(module: .calendar, itemID: "own-" + id, title: "") }
+                    onSelectRow: { id in
+                        let ts = id.split(separator: "-").last.flatMap { Double($0) }
+                        calendar.requestedHit = SearchHit(
+                            module: .calendar,
+                            itemID: id,
+                            title: "",
+                            date: ts.map(Date.init(timeIntervalSince1970:))
+                        )
+                    },
+                    onClose: { open = nil }
                 ) {
                     CalendarHomeView(model: calendar, onClose: { open = nil }, onOpen: { ref in
                         guard self.calendar === calendar, open == .calendar else { return }
@@ -1603,7 +1615,8 @@ struct RootView: View {
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.tasks],
                     onRetry: { Task { await tasks.load() } },
-                    onSelectRow: { id in tasks.requestedTask = UUID(uuidString: id) }
+                    onSelectRow: { id in tasks.requestedTask = UUID(uuidString: id) },
+                    onClose: { open = nil }
                 ) {
                     TasksHomeView(model: tasks, shared: sharedLists) { open = nil }
                         // Someone was asked in, joined or left.
@@ -1716,7 +1729,8 @@ struct RootView: View {
                 isOffline: NetworkMonitor.shared.isOffline,
                 savedSnapshot: moduleSnapshots[.messages],
                 onRetry: { Task { await messages.connect() } },
-                onSelectRow: { id in messages.requestedChat = id }
+                onSelectRow: { id in messages.requestedChat = id },
+                onClose: { open = nil }
             ) {
                 MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
                     .environment(\.openURL, contentLinkAction)
@@ -2007,7 +2021,14 @@ struct RootView: View {
                 ModuleSnapshotSummary.Row(id: $0.id.uuidString, title: $0.title, detail: $0.kind.rawValue)
             } ?? []
         case .messages:
-            rows = messages.chats.prefix(20).map {
+            // Apply live archive visibility rules so archived chats never appear in saved opening snapshots (#2).
+            let visible = ChatPlacement.arrange(
+                messages.chats,
+                pinned: ChatPlacement.pinned(),
+                archived: ChatPlacement.archived(),
+                muted: messages.mutedChats
+            ).main
+            rows = visible.prefix(20).map {
                 ModuleSnapshotSummary.Row(id: $0.id, title: $0.title, detail: $0.lastMessage)
             }
         case .tasks:
@@ -2015,8 +2036,13 @@ struct RootView: View {
                 ModuleSnapshotSummary.Row(id: $0.id.uuidString, title: $0.title, detail: $0.notes.isEmpty ? nil : $0.notes)
             } ?? []
         case .calendar:
+            // Save canonical `own-UUID-timestamp` IDs so tapping a saved row resolves directly (#4).
             rows = calendar?.events.prefix(20).map {
-                ModuleSnapshotSummary.Row(id: $0.id.uuidString, title: $0.displayTitle, detail: $0.location.isEmpty ? nil : $0.location)
+                ModuleSnapshotSummary.Row(
+                    id: "own-\($0.id.uuidString)-\(Int($0.start.timeIntervalSince1970))",
+                    title: $0.displayTitle,
+                    detail: $0.location.isEmpty ? nil : $0.location
+                )
             } ?? []
         default:
             return
@@ -3442,15 +3468,21 @@ struct RootView: View {
                         continue
                     }
                     if showRoom(room, in: groups, eventID: eventID) {
-                        // Only acknowledge immediately when there is no specific channel event waiting to appear (#3).
+                        // Only acknowledge immediately when there is no specific channel event waiting to appear (#1).
                         let waitingForEvent = eventID?.isEmpty == false && messages.searchTarget?.room == room
+                        if waitingForEvent {
+                            while !Task.isCancelled && messages.searchTarget?.room == room {
+                                try? await Task.sleep(for: .milliseconds(200))
+                            }
+                            if Task.isCancelled { return }
+                        }
                         #if os(iOS)
-                        if !waitingForEvent, let pendingOpenID {
+                        if let pendingOpenID, NotificationHub.shared.pendingOpens.contains(where: { $0.id == pendingOpenID }) {
                             NotificationHub.shared.acknowledgeOpen(pendingOpenID)
                             if activeOpenRequestID == pendingOpenID { activeOpenRequestID = nil }
                         }
                         #endif
-                        if !waitingForEvent, stillArrivingRequestID == pendingOpenID { stillArrivingRequestID = nil }
+                        if stillArrivingRequestID == pendingOpenID { stillArrivingRequestID = nil }
                         return
                     }
                     // Periodically re-check the server past initial sync without giving up after 20 seconds.
