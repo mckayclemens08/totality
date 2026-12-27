@@ -291,7 +291,7 @@ struct ChatView: View {
                             proxy.scrollTo(live.id, anchor: .center)
                         } else {
                             // Keep searchTarget pending across cache misses so retry resolves when it arrives (#3).
-                            model.notice = "Still arriving. Waiting for this message."
+                            // AlertRouter shows the single shared "Still arriving" banner.
                         }
                     } else {
                         // A call UUID resolves only against a matching call/timeline record; never substitute an unrelated message (#8).
@@ -313,6 +313,21 @@ struct ChatView: View {
                 } catch {
                     if !Task.isCancelled { model.notice = "Couldn’t open this message." }
                 }
+            }
+            .task(id: "\(model.loaded)-\(messages.openAtFirstUnreadChat ?? "")-\(model.messages.count)") {
+                guard model.loaded, !jumped, searchEvent == nil,
+                      messages.openAtFirstUnreadChat == model.chatID else { return }
+                let unreadCount = messages.chats.first(where: { $0.id == model.chatID })?.unread ?? 0
+                let incoming = model.messages.filter { !$0.isOwn && $0.kind != .deleted }
+                guard unreadCount > 0, !incoming.isEmpty else {
+                    messages.openAtFirstUnreadChat = nil
+                    return
+                }
+                let index = max(0, incoming.count - unreadCount)
+                jumped = true
+                startedAtBottom = true
+                messages.openAtFirstUnreadChat = nil
+                proxy.scrollTo(incoming[index].id, anchor: .top)
             }
             .onChange(of: history.last?.id) {
                 guard searchEvent == nil || jumped else { return }

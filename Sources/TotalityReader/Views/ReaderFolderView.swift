@@ -10,6 +10,7 @@ struct ReaderFolderView: View {
     @Binding var searching: Bool
     let onClose: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.isOffline) private var isOffline
     @AppStorage("reader.sort") private var sort = ReaderSort.opened
 
     @State private var importing = false
@@ -63,17 +64,21 @@ struct ReaderFolderView: View {
                 // On each folder's list, not on a document being read.
                 .pullsToRefresh(with: model.refresher)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    VStack(spacing: 0) {
+                    VStack(spacing: Space.s2) {
+                        if isOffline {
+                            OfflineLine()
+                                .padding(.horizontal, Space.s4)
+                        }
                         RefreshStatusLine(model.refresher)
                         if model.libraryRefreshFailed {
-                            StateBanner(
-                                "Couldn’t refresh the library", systemImage: "arrow.clockwise",
-                                detail: "Showing your saved library."
+                            FailedRefreshCard(
+                                "Couldn’t refresh the library",
+                                detail: "Showing what’s saved"
                             ) { Task { await model.load() } }
                             .padding(.horizontal, Space.s4)
-                            .padding(.vertical, Space.s2)
                         }
                     }
+                    .padding(.vertical, (isOffline || model.libraryRefreshFailed) ? Space.s2 : 0)
                 }
         }
             .background(Backdrop())
@@ -555,8 +560,8 @@ struct ReaderFolderView: View {
                     .bareListRow()
             }
             if isEmptyFolder {
-                EmptyCard(isTop ? "Your library is empty" : "This folder is empty", systemImage: isTop ? "book" : "folder") {
-                    HeaderPill(isTop ? "Add to library" : "Add to the Reader", isProminent: isTop) { adding = true }
+                EmptyCard(isTop ? "Start reading" : "This folder is empty", systemImage: isTop ? "book" : "folder") {
+                    HeaderPill(isTop ? "Add a book or file" : "Add to the Reader", isProminent: isTop) { adding = true }
                 }
                     .bareListRow()
             }

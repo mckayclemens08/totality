@@ -155,9 +155,12 @@ public enum ChatPlacement {
     }
 
     /// Archiving unpins, since a pinned chat is one the person wants in front of them.
+    public static let changedNotification = Notification.Name("totality.chatPlacement.changed")
+
     public static func setArchived(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
         update(archivedKey, chat, on, defaults)
         if on { update(pinnedKey, chat, false, defaults) }
+        NotificationCenter.default.post(name: changedNotification, object: nil)
     }
 
     /// The main list (pinned first, otherwise in the order given) and the archived ones.

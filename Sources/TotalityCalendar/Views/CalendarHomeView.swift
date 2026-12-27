@@ -17,6 +17,7 @@ public struct CalendarHomeView: View {
     @State private var movingForward = true
     @State private var hasLoaded = false
     @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @Environment(\.isOffline) private var isOffline
 
     private struct ForecastRequest: Equatable {
         let day: CalendarDay
@@ -159,7 +160,7 @@ public struct CalendarHomeView: View {
     @ViewBuilder private var phaseContent: some View {
         switch model.phase {
         case .loading:
-            LoadingCard("Calendar", status: "Loading your calendar")
+            SkeletonList(rows: 6)
                 .statePage(top: 0)
         case .failed:
             ProblemCard(
@@ -169,6 +170,14 @@ public struct CalendarHomeView: View {
             .statePage(top: 0)
         case .ready:
             VStack(spacing: Space.s3) {
+                if isOffline {
+                    OfflineLine()
+                        .padding(.horizontal, Space.s4)
+                }
+                if model.refreshFailed {
+                    FailedRefreshCard { Task { await model.load() } }
+                        .padding(.horizontal, Space.s4)
+                }
                 // On the phone the month's card names it, as on the canvas.
                 if !Self.monthNamesItself || model.mode != .month { header }
                 if model.mode == .day { WeekStrip(model: model) }

@@ -34,9 +34,17 @@ public struct ModuleOpenContainer<Content: View>: View {
 
     public var body: some View {
         GeometryReader { proxy in
+            let safeOrigin = proxy.frame(in: .global).origin
             let full = proxy.size
-            let rect = sourceRect.flatMap { r in
-                r.width > 1 && r.height > 1 ? r : nil
+            let insets = proxy.safeAreaInsets
+            let rect = sourceRect.flatMap { r -> CGRect? in
+                guard r.width > 1 && r.height > 1 else { return nil }
+                return CGRect(
+                    x: r.minX - safeOrigin.x,
+                    y: r.minY - safeOrigin.y,
+                    width: r.width,
+                    height: r.height
+                )
             }
             let openProgress: CGFloat = (appeared && !closing) ? 1 : 0
 
@@ -50,15 +58,22 @@ public struct ModuleOpenContainer<Content: View>: View {
                 }
             }()
 
+            let expandedRect = CGRect(
+                x: -insets.leading,
+                y: -insets.top,
+                width: full.width + insets.leading + insets.trailing,
+                height: full.height + insets.top + insets.bottom
+            )
+
             let currentRect: CGRect = {
                 guard !reduceMotion, let rect else {
-                    return CGRect(origin: .zero, size: full)
+                    return expandedRect
                 }
                 return CGRect(
-                    x: rect.minX * (1 - openProgress),
-                    y: rect.minY * (1 - openProgress),
-                    width: rect.width + (full.width - rect.width) * openProgress,
-                    height: rect.height + (full.height - rect.height) * openProgress
+                    x: rect.minX + (expandedRect.minX - rect.minX) * openProgress,
+                    y: rect.minY + (expandedRect.minY - rect.minY) * openProgress,
+                    width: rect.width + (expandedRect.width - rect.width) * openProgress,
+                    height: rect.height + (expandedRect.height - rect.height) * openProgress
                 )
             }()
 
@@ -72,7 +87,6 @@ public struct ModuleOpenContainer<Content: View>: View {
 
             content()
                 .frame(width: full.width, height: full.height)
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .mask(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .frame(width: max(1, currentRect.width), height: max(1, currentRect.height))
@@ -111,7 +125,6 @@ public struct ModuleOpenContainer<Content: View>: View {
                     }
                 }
         }
-        .ignoresSafeArea()
     }
 
     private func edgeDragGesture(width: CGFloat) -> some Gesture {

@@ -19,6 +19,8 @@ public final class ReaderModel {
     public private(set) var trash: [TrashedItem] = []
     public private(set) var unreadable = 0
     public private(set) var libraryRefreshFailed = false
+    public private(set) var showingSavedCopy = false
+    public private(set) var deletedItemIDs: Set<UUID> = []
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
@@ -195,8 +197,14 @@ public final class ReaderModel {
     }
 
     @ObservationIgnored private var closed = false
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    #endif
 
     public func load() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         guard !closed else { return }
         do {
             // Sync does this too, but "30 days" has to hold on a device that's offline.
@@ -212,7 +220,10 @@ public final class ReaderModel {
             if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
             trash = loadedTrash
             unreadable = listing.unreadable
+            deletedItemIDs.formUnion(loadedTrash.map(\.item.id))
+            deletedItemIDs.subtract(items.map(\.id))
             libraryRefreshFailed = false
+            showingSavedCopy = false
             phase = .ready
             // Only what this device saw leave the trash for good loses its place. An item that simply
             // hasn't arrived here yet keeps its place from another device.
@@ -229,6 +240,35 @@ public final class ReaderModel {
                 phase = .failed
             }
         }
+    }
+
+    /// Populates the live Reader library from its encrypted saved copy so real, tappable rows
+    /// appear immediately on open while the vault refresh runs in the background.
+    public func applySavedLibrary(_ items: [ReaderItem], folders: [ReaderItem] = []) {
+        guard !closed, phase == .loading, library.items.isEmpty, library.folders.isEmpty else { return }
+        library = ReaderLibrary(items: items, folders: folders)
+        showingSavedCopy = true
+        phase = .ready
+    }
+
+    /// Records a confirmed refresh failure while keeping the live library interactive.
+    public func markRefreshFailed() {
+        guard !closed else { return }
+        if phase == .ready {
+            libraryRefreshFailed = true
+        } else {
+            phase = .failed
+        }
+    }
+
+    /// Test/debug helper to seed an empty ready library without touching the vault.
+    public func applyEmptyReadyState() {
+        guard !closed else { return }
+        library = ReaderLibrary()
+        trash = []
+        libraryRefreshFailed = false
+        showingSavedCopy = false
+        phase = .ready
     }
 
     public func search() async {

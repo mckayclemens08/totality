@@ -25,6 +25,8 @@ public final class TasksModel {
     public static let lingerTime = Duration.milliseconds(700)
 
     public private(set) var phase = Phase.loading
+    public private(set) var refreshFailed = false
+    public private(set) var deletedTaskIDs: Set<UUID> = []
     public private(set) var tasks: [TaskItem] = [] {
         didSet { remindersNeedPlanning() }
     }
@@ -45,7 +47,7 @@ public final class TasksModel {
     /// A task to open, asked for by home search or an alert. Retained across cache misses until found or dismissed.
     public var requestedTask: UUID?
     /// Set when `requestedTask` isn't in cached tasks yet so the UI shows "Still arriving" and retries.
-    public private(set) var requestedTaskStillArriving: UUID?
+    public internal(set) var requestedTaskStillArriving: UUID?
     /// Quick add, asked for by the home tile's +.
     public var requestedQuickAdd = false
     /// A task's time, offered to the Clock as an alarm (issue 204). Nothing is set until Set.
@@ -125,8 +127,14 @@ public final class TasksModel {
     }
 
     @ObservationIgnored private var closed = false
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    #endif
 
     public func load() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         guard !closed else { return }
         now = clock()
         guard let vault else {
@@ -141,9 +149,16 @@ public final class TasksModel {
             tasks = listing.tasks.filter { !held.contains($0.id) }
             lists = listing.lists.filter { !held.contains($0.id) }
             unreadable = listing.unreadable
+            refreshFailed = false
             phase = .ready
         } catch {
-            if !closed { phase = .failed }
+            if !closed {
+                if phase == .ready {
+                    refreshFailed = true
+                } else {
+                    phase = .failed
+                }
+            }
         }
         await applyQueuedActions()
         await planReminders()
@@ -675,7 +690,10 @@ extension TasksModel {
         pendingDelete = nil
         var failed = false
         for id in pending.tasks.map(\.id) + pending.lists.map(\.id) {
-            do { try await vault.delete(id) } catch { failed = true }
+            do {
+                try await vault.delete(id)
+                deletedTaskIDs.insert(id)
+            } catch { failed = true }
         }
         if failed {
             notice = "Some of that couldn't be deleted on this device. It's back in place."
@@ -852,6 +870,36 @@ extension TasksModel {
     public func dismissRequestedTask() {
         requestedTask = nil
         requestedTaskStillArriving = nil
+    }
+
+    /// Populates the live Tasks screen from its encrypted saved copy so real, tappable tasks
+    /// appear immediately while vault sync runs.
+    public func applySavedSnapshot(tasks savedTasks: [TaskItem], lists savedLists: [TaskList]) {
+        guard !closed, phase == .loading, tasks.isEmpty, lists.isEmpty else { return }
+        tasks = savedTasks
+        lists = savedLists
+        refreshFailed = false
+        phase = .ready
+    }
+
+    /// Marks refresh failed while keeping saved tasks interactive.
+    public func markRefreshFailed() {
+        guard !closed else { return }
+        if phase == .ready { refreshFailed = true } else { phase = .failed }
+    }
+
+    /// Seeds an empty ready Tasks screen for isolated state checks.
+    public func applyEmptyReadyState() {
+        guard !closed else { return }
+        tasks = []
+        lists = []
+        refreshFailed = false
+        phase = .ready
+    }
+
+    /// Records a task ID as confirmed deleted (e.g. from sync tombstone) for `AlertOpening`.
+    public func markTaskDeleted(_ id: UUID) {
+        deletedTaskIDs.insert(id)
     }
 
     /// The Notifications page changed: reminders already planned follow the new switch and quiet hours.

@@ -5,7 +5,7 @@ import TotalityCore
 // logic work and test on every platform.
 
 /// One conversation in the list, or a request someone sent.
-public struct ChatSummary: Identifiable, Sendable, Equatable {
+public struct ChatSummary: Identifiable, Codable, Sendable, Equatable {
     public let id: String
     public let title: String
     /// A first message from someone you haven't talked to. It stays a request until you accept it.
@@ -95,8 +95,8 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
 }
 
 /// Summary status for an open-once photo or video shown on a Chats list row.
-public struct LastOncePreview: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable {
+public struct LastOncePreview: Codable, Sendable, Equatable {
+    public enum Kind: String, Codable, Sendable, Equatable {
         case incomingNewPhoto
         case incomingNewVideo
         case incomingOpenedPhoto

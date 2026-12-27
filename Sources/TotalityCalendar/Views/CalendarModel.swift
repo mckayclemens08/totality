@@ -217,8 +217,9 @@ public final class CalendarModel {
 
     public private(set) var phase = Phase.loading
     public private(set) var events: [CalendarEvent] = []
+    public private(set) var refreshFailed = false
     public private(set) var unreadable = 0
-    private var deletedEventIDs: Set<UUID> = []
+    public internal(set) var deletedEventIDs: Set<UUID> = []
     public private(set) var deviceAccess = DeviceCalendarAccess.notAsked
     public private(set) var deviceCalendars: [DeviceCalendar] = []
     public private(set) var hiddenCalendars: Set<String>
@@ -242,7 +243,7 @@ public final class CalendarModel {
     public let display: Calendar
     public let weekSpan: Int
     private let vault: CalendarVault
-    private let devices: any DeviceCalendarSource
+    let devices: any DeviceCalendarSource
     private let reminders: any ReminderScheduler
     private let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
@@ -576,7 +577,14 @@ public final class CalendarModel {
         phase = .loading
     }
 
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    #endif
+
     public func load() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         do {
             let listing = try await vault.list()
             guard !connectionsClosed else { return }
@@ -584,9 +592,12 @@ public final class CalendarModel {
             unreadable = listing.unreadable
             deletedEventIDs.formUnion(listing.deleted)
             deletedEventIDs.subtract(listing.present)
+            refreshFailed = false
             phase = .ready
         } catch {
-            if !connectionsClosed { phase = .failed }
+            if !connectionsClosed {
+                if phase == .ready { refreshFailed = true } else { phase = .failed }
+            }
             return
         }
         if let google {
@@ -949,6 +960,36 @@ public final class CalendarModel {
             normalized = "device-" + base
         }
         requestedHit = SearchHit(module: .calendar, itemID: normalized, title: "", date: Date(timeIntervalSince1970: seconds))
+    }
+
+    /// Populates the live Calendar screen from its encrypted saved copy so real, tappable events
+    /// show immediately while the vault refresh runs.
+    public func applySavedEvents(_ saved: [CalendarEvent]) {
+        guard !connectionsClosed, phase == .loading, events.isEmpty else { return }
+        events = saved
+        refreshFailed = false
+        phase = .ready
+        rebuild()
+    }
+
+    /// Marks refresh failed while keeping saved events interactive.
+    public func markRefreshFailed() {
+        guard !connectionsClosed else { return }
+        if phase == .ready { refreshFailed = true } else { phase = .failed }
+    }
+
+    /// Seeds an empty ready Calendar screen for isolated state checks.
+    public func applyEmptyReadyState() {
+        guard !connectionsClosed else { return }
+        events = []
+        refreshFailed = false
+        phase = .ready
+        rebuild()
+    }
+
+    /// Marks an event UUID as confirmed deleted (e.g. from sync tombstone) for `AlertOpening`.
+    public func markEventDeleted(_ id: UUID) {
+        deletedEventIDs.insert(id)
     }
 
     public func draft(for occurrence: EventOccurrence) -> EventDraft {

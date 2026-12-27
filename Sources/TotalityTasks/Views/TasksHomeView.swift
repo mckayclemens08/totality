@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// 2026-11-17). Today opens first, with its progress ring.
 public struct TasksHomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isOffline) private var isOffline
     /// Today first, as on the canvas, then the rest in their usual order.
     static let pillOrder: [TaskBucket] = [.today, .inbox, .upcoming, .anytime, .someday, .logbook]
 
@@ -384,36 +385,48 @@ public struct TasksHomeView: View {
     }
 
     @ViewBuilder private var front: some View {
-        switch model.phase {
-        case .loading:
-            LoadingCard("Tasks", status: "Loading tasks")
-                .padding(Space.s4)
-                .frame(maxHeight: .infinity, alignment: .top)
-        case .failed:
-            TasksMessage(
-                systemImage: "exclamationmark.triangle", title: "Your tasks didn't open",
-                detail: "This device's storage couldn't be read. Close Tasks and try again. Nothing has been changed."
-            )
-            .pullsToRefresh(with: model.refresher)
-        case .ready:
-            if showsLists {
-                ListsOverview(
-                    model: model,
-                    onBucket: { item in withMotion(Motion.snappy) { showsLists = false; bucket = item } },
-                    onList: { openList = $0 },
-                    onNew: { making = $0 },
-                    shared: shared,
-                    onShared: { openShared = SharedOpen(room: $0, task: nil) },
-                    onWaiting: { showsWaiting = true }
+        VStack(spacing: 0) {
+            if isOffline && model.phase == .ready {
+                OfflineLine()
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s2)
+            }
+            if model.refreshFailed && model.phase == .ready {
+                FailedRefreshCard { Task { await model.load() } }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s2)
+            }
+            switch model.phase {
+            case .loading:
+                SkeletonList(rows: 6)
+                    .padding(Space.s4)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            case .failed:
+                TasksMessage(
+                    systemImage: "exclamationmark.triangle", title: "Your tasks didn't open",
+                    detail: "This device's storage couldn't be read. Close Tasks and try again. Nothing has been changed."
                 )
-            } else {
-                TaskListView(
-                    model: model, bucket: bucket, openTask: $openTask, shared: shared,
-                    onOpenShared: { room, task in openShared = SharedOpen(room: room, task: task) },
-                    onAddToday: { addingTo = .today },
-                    onSeeUpcoming: { withMotion(Motion.snappy) { bucket = .upcoming } }
-                )
-                .id(bucket)
+                .pullsToRefresh(with: model.refresher)
+            case .ready:
+                if showsLists {
+                    ListsOverview(
+                        model: model,
+                        onBucket: { item in withMotion(Motion.snappy) { showsLists = false; bucket = item } },
+                        onList: { openList = $0 },
+                        onNew: { making = $0 },
+                        shared: shared,
+                        onShared: { openShared = SharedOpen(room: $0, task: nil) },
+                        onWaiting: { showsWaiting = true }
+                    )
+                } else {
+                    TaskListView(
+                        model: model, bucket: bucket, openTask: $openTask, shared: shared,
+                        onOpenShared: { room, task in openShared = SharedOpen(room: room, task: task) },
+                        onAddToday: { addingTo = .today },
+                        onSeeUpcoming: { withMotion(Motion.snappy) { bucket = .upcoming } }
+                    )
+                    .id(bucket)
+                }
             }
         }
     }

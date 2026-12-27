@@ -18,6 +18,12 @@ public final class MessagesModel {
     }
 
     public private(set) var phase: Phase = .idle
+    public private(set) var refreshFailed = false
+    public var openAtFirstUnreadChat: String?
+    public private(set) var removedRooms: Set<String> = []
+    #if DEBUG
+    @ObservationIgnored public var skipsAutomaticLoad = false
+    #endif
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
@@ -144,6 +150,9 @@ public final class MessagesModel {
 
     /// Connects for the signed-in account, or reconnects when the account has changed.
     public func connect() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         if let unavailableReason {
             phase = .unavailable(unavailableReason)
             return
@@ -810,6 +819,37 @@ public final class MessagesModel {
     /// A chat another part of the app asked to open, such as the home tile or search.
     public var searchTarget: (room: String, event: String, thread: String?)?
     public var requestedChat: String?
+
+    /// Populates the live Messages list from its encrypted saved copy, strictly filtering out archived
+    /// chats using the live `ChatPlacement.arrange` rule so they never reappear during instant opening.
+    public func applySavedChats(_ saved: [ChatSummary], archived: Set<String> = []) {
+        guard phase == .idle || phase == .loading, chats.isEmpty else { return }
+        chats = ChatPlacement.arrange(saved, pinned: [], archived: archived, muted: mutedChats).main
+        refreshFailed = false
+        phase = .ready
+    }
+
+    /// Re-applies archive filtering on live rows when placement changes.
+    public func visibleChats(archived: Set<String>) -> [ChatSummary] {
+        chats.filter { !archived.contains($0.id) }
+    }
+
+    public func markRefreshFailed() {
+        if phase == .ready { refreshFailed = true } else { phase = .failed("Couldn’t refresh messages.") }
+    }
+
+    public func applyEmptyReadyState() {
+        chats = []
+        requests = []
+        messageRequests = []
+        refreshFailed = false
+        phase = .ready
+    }
+
+    public func markRoomRemoved(_ room: String) {
+        removedRooms.insert(room)
+        chats.removeAll { $0.id == room }
+    }
     /// The chat on screen, so a link opened from it can come back to it.
     @ObservationIgnored public internal(set) var openedChat: String?
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.

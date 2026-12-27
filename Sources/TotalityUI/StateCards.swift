@@ -1,5 +1,11 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// True when the device is offline (or forced offline in Debug state checks),
+    /// so every real screen renders the shared `OfflineLine` inline without floating overlays.
+    @Entry public var isOffline = false
+}
+
 /// A status card above content that can still be read, including when the device is offline.
 public struct StateBanner: View {
     private let title: String

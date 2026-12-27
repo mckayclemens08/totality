@@ -5,6 +5,7 @@ import TotalityUI
 /// Messages' first screen: requests, then conversations newest first, a search box, and New message.
 /// Nothing else competes for space.
 public struct MessagesHomeView: View {
+    @Environment(\.isOffline) private var isOffline
     @Bindable private var model: MessagesModel
     private let onClose: (() -> Void)?
 
@@ -172,7 +173,7 @@ public struct MessagesHomeView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .idle, .loading:
-            LoadingCard("Messages", status: "Getting your messages", detail: "Your messages here are end-to-end encrypted.")
+            SkeletonList(rows: 6)
                 .statePage()
         case .failed(let reason):
             ProblemCard("Messages couldn't open", systemImage: "exclamationmark.bubble", detail: reason) {
@@ -235,8 +236,11 @@ public struct MessagesHomeView: View {
         let chats = arranged.main
         return List {
             VStack(alignment: .leading, spacing: Space.s3) {
-                if model.connection == .offline {
-                    StateBanner("You're offline", detail: "Earlier messages still open, and new ones send when you're back.")
+                if isOffline || model.connection == .offline {
+                    OfflineLine()
+                }
+                if model.refreshFailed {
+                    FailedRefreshCard { Task { await model.connect() } }
                 }
                 if let notice = model.notice {
                     Banner(text: notice)
