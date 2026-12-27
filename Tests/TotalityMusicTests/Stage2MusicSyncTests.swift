@@ -97,5 +97,27 @@ struct Stage2MusicSyncTests {
         let engineOther = SyncEngine(areas: [vaultOther], remote: remote, state: Stage2MusicState())
         let reportOther = try await engineOther.sync()
         #expect(reportOther.rejected == 2)
+
+        // Consecutive sync on Device A converges with zero re-uploads (persisted audio metadata).
+        let convergeA = try await engineA.sync()
+        #expect(convergeA.uploaded == 0)
+        #expect(convergeA.downloaded == 0)
+
+        // Opting out removes audio from the server while keeping the local playable file intact.
+        var optOutCatalog = try await vaultA.loadCatalog()
+        optOutCatalog.tracks[0].syncAudio = false
+        optOutCatalog.tracks[0].updatedAt = Date().addingTimeInterval(2)
+        optOutCatalog.removedAudioDates[blobID] = Date().addingTimeInterval(2)
+        _ = try await vaultA.saveCatalog(optOutCatalog)
+
+        let optOutReport = try await engineA.sync()
+        #expect(optOutReport.removedThere == 1)
+        #expect(try await remote.fetch(blobID, reusing: nil) == nil)
+        #expect(await vaultA.hasAudioFile(for: optOutCatalog.tracks[0]))
+
+        // Second phone sees syncAudio == false after syncing.
+        _ = try await engineB.sync()
+        let catalogBAfter = try await vaultB.loadCatalog()
+        #expect(catalogBAfter.tracks.first?.syncAudio == false)
     }
 }

@@ -76,5 +76,58 @@ struct Stage2VersionsSyncTests {
         let engineOther = SyncEngine(areas: [vaultOther], remote: remote, state: Stage2ReaderState())
         let reportOther = try await engineOther.sync()
         #expect(reportOther.rejected == 3)
+
+        // Consecutive syncs converge with zero spurious uploads.
+        let stableA = try await engineA.sync()
+        #expect(stableA.uploaded == 0)
+        #expect(stableA.downloaded == 0)
+        let stableB = try await engineB.sync()
+        #expect(stableB.uploaded == 0)
+        #expect(stableB.downloaded == 0)
+
+        // Concurrent versions on both devices merge cleanly without changedLocally failure.
+        _ = try await vaultA.saveNote(note.id, title: "Trip plan", body: "Draft A3", mime: MarkdownText.mime)
+        let vA = try #require(try await vaultA.snapshot(note.id, at: Date(timeIntervalSince1970: 1_760_000_100)))
+        _ = try await vaultB.saveNote(note.id, title: "Trip plan", body: "Draft B3", mime: MarkdownText.mime)
+        let vB = try #require(try await vaultB.snapshot(note.id, at: Date(timeIntervalSince1970: 1_760_000_200)))
+        _ = try await engineA.sync()
+        let mergeB = try await engineB.sync()
+        #expect(mergeB.failed == 0)
+        _ = try await engineA.sync()
+        let mergedIDs = Set(try await vaultA.versions(of: note.id).map(\.id))
+        #expect(mergedIDs.isSuperset(of: [version.id, vA.id, vB.id]))
+    }
+
+    @Test func prunedVersionWritesDeletionTombstoneAndDoesNotReturn() async throws {
+        let key = try ContentRootKey.generate()
+        let remote = Stage2ReaderRemote()
+        let vault = ReaderVault(store: Stage2ReaderStore(), rootKey: key)
+        let note = try await vault.createNote(title: "Long", body: "start")
+        let base = Date(timeIntervalSince1970: 1_760_000_000)
+
+        // Create 22 versions in the same hour > 2 days ago, so the oldest beyond 20 recent gets pruned.
+        var created: [DocVersion] = []
+        for idx in 0..<22 {
+            let stamp = base.addingTimeInterval(Double(idx) * 30)
+            _ = try await vault.saveNote(note.id, title: "Long", body: "text \(idx)", mime: MarkdownText.mime)
+            let v = try #require(try await vault.snapshot(note.id, at: stamp))
+            created.append(v)
+        }
+        let engine = SyncEngine(areas: [vault], remote: remote, state: Stage2ReaderState())
+        _ = try await engine.sync()
+
+        // Snapshot one more version 10 days later; DocVersions.thinned prunes one of the older ones.
+        _ = try await vault.saveNote(note.id, title: "Long", body: "final", mime: MarkdownText.mime)
+        _ = try await vault.snapshot(note.id, at: base.addingTimeInterval(10 * 86400))
+        let keptNow = Set(try await vault.versions(of: note.id).map(\.id))
+        let pruned = created.map(\.id).filter { !keptNow.contains($0) }
+        #expect(!pruned.isEmpty)
+
+        _ = try await engine.sync()
+        let afterSync = Set(try await vault.versions(of: note.id).map(\.id))
+        #expect(afterSync == keptNow)
+        for gone in pruned {
+            #expect(try await remote.fetch(gone, reusing: nil) == nil)
+        }
     }
 }

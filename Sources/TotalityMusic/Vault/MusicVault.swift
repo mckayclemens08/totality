@@ -96,12 +96,14 @@ public struct ImportedAudioInfo: Sendable {
 public actor MusicVault {
     public static let catalogSuffix = ".catalog"
     public static let audioSuffix = ".maudio"
+    public static let audioMetaSuffix = ".maudiometa"
     public static let artSuffix = ".mart"
     /// 2 GiB per file (MUS-01, matched to sealed store allowance).
     public static let maxUploadBytes = 2 << 30
 
     public static let sealedPurposes: [String: KeyPurpose] = [
         catalogSuffix: .musicCatalog,
+        audioMetaSuffix: .musicCatalog,
         artSuffix: .musicArt,
     ]
 
@@ -243,6 +245,7 @@ public actor MusicVault {
     public func deleteUploadedBlobs(for track: MusicTrack) {
         if let blobID = UUID(uuidString: track.sourceID) {
             try? store.delete(blobID.uuidString.lowercased() + Self.audioSuffix)
+            try? store.delete(blobID.uuidString.lowercased() + Self.audioMetaSuffix)
         }
         if let artID = track.artworkID {
             try? store.delete(artID.uuidString.lowercased() + Self.artSuffix)
@@ -266,6 +269,19 @@ extension MusicVault: SyncArea {
     public nonisolated var kinds: Set<ContentKind> { [.musicCatalog, .audio] }
 
     private func audioName(_ id: UUID) -> String { id.uuidString.lowercased() + Self.audioSuffix }
+    private func audioMetaName(_ id: UUID) -> String { id.uuidString.lowercased() + Self.audioMetaSuffix }
+
+    private func persistedAudioMeta(for id: UUID, rootKey: ContentRootKey) throws -> Data {
+        let name = audioMetaName(id)
+        if let existing = try store.read(name) { return existing }
+        let sealed = try ContentCipher.seal(
+            JSONEncoder().encode(AudioSyncMeta(blobID: id)),
+            key: rootKey.objectKey(for: id, purpose: .musicCatalog),
+            objectID: id
+        )
+        try store.write(sealed, as: name)
+        return sealed
+    }
 
     private func syncedAudioIDs() -> Set<UUID> {
         guard let catalog = try? loadCatalog() else { return [] }
@@ -299,14 +315,11 @@ extension MusicVault: SyncArea {
         if let catalogRecord, (try? catalogRecord.ids().contains(id)) == true {
             return try catalogRecord.object(id)
         }
-        guard let rootKey else { return nil }
+        // Opted-out audio returns no sync object so SyncEngine deletes the server copy while keeping the local file.
+        guard let rootKey, syncedAudioIDs().contains(id) else { return nil }
         let fileName = audioName(id)
         guard (try? store.exists(fileName)) == true else { return nil }
-        let meta = try ContentCipher.seal(
-            JSONEncoder().encode(AudioSyncMeta(blobID: id)),
-            key: rootKey.objectKey(for: id, purpose: .musicCatalog),
-            objectID: id
-        )
+        let meta = try persistedAudioMeta(for: id, rootKey: rootKey)
         if let fileStore = store as? FileBlobStore {
             let url = try fileStore.location(of: fileName)
             return SealedObject(id: id, kind: .audio, meta: meta, bodyFile: try SealedFile(reading: url))
@@ -350,12 +363,14 @@ extension MusicVault: SyncArea {
         } else {
             throw CryptoError.malformedCiphertext
         }
+        try store.write(object.meta, as: audioMetaName(object.id))
     }
 
     public func removeObject(_ id: UUID, ifLocalHash expected: String) throws {
         guard (try? catalogRecord?.ids().contains(id)) != true else { return }
         guard try sealedHash(of: id) == expected else { throw SyncError.changedLocally }
         try? store.delete(audioName(id))
+        try? store.delete(audioMetaName(id))
     }
 
     public func deletedObjectIDs() throws -> Set<UUID> {
@@ -405,5 +420,6 @@ extension MusicVault: SyncArea {
         } else {
             throw CryptoError.malformedCiphertext
         }
+        try store.write(object.meta, as: audioMetaName(object.id))
     }
 }

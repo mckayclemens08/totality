@@ -119,7 +119,8 @@ public actor ReaderVault {
     /// How each kind of blob is sealed, so a key change can reach them without knowing what they are.
     public static let sealedPurposes: [String: KeyPurpose] = [
         ".meta": .metadata, ".body": .content, ".meta.trash": .metadata, ".body.trash": .content,
-        ".opened": .metadata, ".versions": .docVersion, ".version": .docVersion,
+        ".opened": .metadata, ".versions": .docVersion, ".versions-sync": .docVersion,
+        ".version": .docVersion, ".version-meta": .docVersion,
         ReadingPlaceBook.syncedSuffix: .readerPlaces, ReadingPlaceBook.heldSuffix: .readerPlaces,
     ]
     /// How long anything deleted, here or on another device, stays recoverable.
@@ -1064,20 +1065,34 @@ extension ReaderVault: SyncArea {
 
     private func sealedVersionObject(_ id: UUID) throws -> SealedObject? {
         if let docID = docID(forVersionsSyncID: id) {
-            let list = try versions(of: docID)
-            let meta = try ContentCipher.seal(
-                JSONEncoder().encode(SyncedDocVersions(docID: docID, versions: list)),
-                key: rootKey.objectKey(for: id, purpose: .docVersion),
-                objectID: id
-            )
+            let syncName = versionsSyncName(id)
+            let meta: Data
+            if let existing = try store.read(syncName) {
+                meta = existing
+            } else {
+                let list = try versions(of: docID)
+                meta = try ContentCipher.seal(
+                    JSONEncoder().encode(SyncedDocVersions(docID: docID, versions: list)),
+                    key: rootKey.objectKey(for: id, purpose: .docVersion),
+                    objectID: id
+                )
+                try store.write(meta, as: syncName)
+            }
             return SealedObject(id: id, kind: .docVersions, meta: meta, body: nil)
         }
         if let body = try store.read(versionName(id)) {
-            let meta = try ContentCipher.seal(
-                JSONEncoder().encode(SyncedDocVersionMeta(versionID: id)),
-                key: rootKey.objectKey(for: id, purpose: .docVersion),
-                objectID: id
-            )
+            let metaName = versionMetaName(id)
+            let meta: Data
+            if let existing = try store.read(metaName) {
+                meta = existing
+            } else {
+                meta = try ContentCipher.seal(
+                    JSONEncoder().encode(SyncedDocVersionMeta(versionID: id)),
+                    key: rootKey.objectKey(for: id, purpose: .docVersion),
+                    objectID: id
+                )
+                try store.write(meta, as: metaName)
+            }
             return SealedObject(id: id, kind: .docVersion, meta: meta, body: body)
         }
         return nil
@@ -1140,7 +1155,12 @@ extension ReaderVault: SyncArea {
             var byID: [UUID: DocVersion] = [:]
             for version in local + incoming.versions { byID[version.id] = version }
             let merged = DocVersions.thinned(Array(byID.values), now: Date())
-            try writeVersions(merged, of: incoming.docID)
+            if Set(merged.map(\.id)) == Set(incoming.versions.map(\.id)) {
+                try store.write(object.meta, as: versionsSyncName(object.id))
+                try writeVersionsLocal(merged, of: incoming.docID)
+            } else {
+                try writeVersions(merged, of: incoming.docID)
+            }
             return
         }
         if object.kind == .docVersion {
@@ -1148,6 +1168,7 @@ extension ReaderVault: SyncArea {
             try verifySyncedVersion(object)
             guard let body = object.body else { throw CryptoError.malformedCiphertext }
             try store.write(body, as: versionName(object.id))
+            try store.write(object.meta, as: versionMetaName(object.id))
             return
         }
         guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
@@ -1228,10 +1249,12 @@ extension ReaderVault: SyncArea {
         guard try sealedHash(of: id) == expected else { throw SyncError.changedLocally }
         if let docID = docID(forVersionsSyncID: id) {
             try store.delete(versionsName(docID))
+            try store.delete(versionsSyncName(id))
             return
         }
         if try store.exists(versionName(id)) {
             try store.delete(versionName(id))
+            try store.delete(versionMetaName(id))
             return
         }
         try moveToTrash(id)
@@ -1465,7 +1488,9 @@ extension ReaderVault: SyncArea {
     // MARK: Versions
 
     private func versionsName(_ id: UUID) -> String { "\(id.uuidString.lowercased()).versions" }
+    private func versionsSyncName(_ syncID: UUID) -> String { "\(syncID.uuidString.lowercased()).versions-sync" }
     private func versionName(_ id: UUID) -> String { "\(id.uuidString.lowercased()).version" }
+    private func versionMetaName(_ id: UUID) -> String { "\(id.uuidString.lowercased()).version-meta" }
     private func versionsSyncID(for docID: UUID) -> UUID {
         rootKey.derivedID(from: "doc-versions:\(docID.uuidString.lowercased())")
     }
@@ -1503,13 +1528,23 @@ extension ReaderVault: SyncArea {
             id: UUID(), savedAt: now, title: note.title,
             words: DocVersions.words(String(decoding: data, as: UTF8.self)), byteCount: data.count, author: "You"
         )
-        // The text goes first, so a crash can't leave the list naming a version that isn't there.
+        // The text & persisted sync meta go first, so a crash can't leave the list naming a missing version.
         let key = rootKey.objectKey(for: version.id, purpose: .docVersion)
         try store.write(try ContentCipher.seal(data, key: key, objectID: version.id), as: versionName(version.id))
+        let metaBytes = try ContentCipher.seal(
+            JSONEncoder().encode(SyncedDocVersionMeta(versionID: version.id)), key: key, objectID: version.id
+        )
+        try store.write(metaBytes, as: versionMetaName(version.id))
+        try store.delete(deletionName(version.id))
+        try store.delete(deletionName(versionsSyncID(for: id)))
         let kept = DocVersions.thinned([version] + existing, now: now)
         try writeVersions(kept, of: id)
         let keptIDs = Set(kept.map(\.id))
-        for gone in existing where !keptIDs.contains(gone.id) { try store.delete(versionName(gone.id)) }
+        for gone in existing where !keptIDs.contains(gone.id) {
+            try? store.write(Data(), as: deletionName(gone.id))
+            try store.delete(versionName(gone.id))
+            try store.delete(versionMetaName(gone.id))
+        }
         return version
     }
 
@@ -1536,6 +1571,18 @@ extension ReaderVault: SyncArea {
 
     private func writeVersions(_ versions: [DocVersion], of id: UUID) throws {
         guard !isClosed else { throw ReaderError.closed }
+        try writeVersionsLocal(versions, of: id)
+        let syncID = versionsSyncID(for: id)
+        let syncMeta = try ContentCipher.seal(
+            JSONEncoder().encode(SyncedDocVersions(docID: id, versions: versions)),
+            key: rootKey.objectKey(for: syncID, purpose: .docVersion),
+            objectID: syncID
+        )
+        try store.write(syncMeta, as: versionsSyncName(syncID))
+    }
+
+    private func writeVersionsLocal(_ versions: [DocVersion], of id: UUID) throws {
+        guard !isClosed else { throw ReaderError.closed }
         let key = rootKey.objectKey(for: id, purpose: .docVersion)
         try store.write(try ContentCipher.seal(JSONEncoder().encode(versions), key: key, objectID: id), as: versionsName(id))
     }
@@ -1546,10 +1593,13 @@ extension ReaderVault: SyncArea {
         for version in (try? versions(of: id)) ?? [] {
             try? store.write(Data(), as: deletionName(version.id))
             try store.delete(versionName(version.id))
+            try store.delete(versionMetaName(version.id))
         }
         if hadVersionsFile {
-            try? store.write(Data(), as: deletionName(versionsSyncID(for: id)))
+            let syncID = versionsSyncID(for: id)
+            try? store.write(Data(), as: deletionName(syncID))
             try store.delete(versionsName(id))
+            try store.delete(versionsSyncName(syncID))
         }
     }
 

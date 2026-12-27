@@ -767,14 +767,14 @@ public struct MusicHomeView: View {
                             }
                             Spacer(minLength: 0)
                             Toggle(
-                                "Sync",
                                 isOn: Binding(
                                     get: { track.syncAudio || model.catalog.syncAllUploads },
                                     set: { on in Task { await model.setSyncAudio(track, on: on) } }
                                 )
-                            )
-                            .labelsHidden()
-                            .accessibilityLabel("Sync \(track.title) to other devices")
+                            ) {
+                                Text("Sync \(track.title) to other devices")
+                            }
+                            .toggleStyle(GlassToggleStyle(showsLabel: false))
                         }
                     }
                 }
