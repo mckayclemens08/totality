@@ -144,7 +144,7 @@ enum ContentSetup {
             try FileBlobStore(directory: base.appendingPathComponent("Clock", isDirectory: true)),
             // Contacts' cards, one sealed blob each, which sync.
             try FileBlobStore(directory: base.appendingPathComponent("Contacts", isDirectory: true)),
-            // Hikes, saved trails and the nearby list, sealed. Never synced in v1 (issue 240).
+            // Hikes, saved trails, groups and templates sync sealed; nearby cache and active draft stay local.
             try FileBlobStore(directory: base.appendingPathComponent("Hiking", isDirectory: true)),
             // Ask Totality grants, activity log and local memory, sealed on device (issue 252).
             try FileBlobStore(directory: base.appendingPathComponent("AI", isDirectory: true)),
@@ -176,18 +176,20 @@ enum ContentSetup {
         return ContentKeyRing(keys: try keys(KeychainKeyStore()), areas: [
             SealedArea(files: stores.reader, purposes: ReaderVault.sealedPurposes, chunked: ReaderVault.chunkedPurposes),
             SealedArea(store: stores.calendar, purposes: CalendarVault.sealedPurposes),
+            SealedArea(store: stores.calendar, purposes: GoogleEventAlertsBook.sealedPurposes),
             SealedArea(store: stores.web, purposes: WebVault.sealedPurposes),
             SealedArea(store: stores.mail, purposes: MailVault.sealedPurposes),
             SealedArea(files: stores.photos, purposes: PhotoLibrary.sealedPurposes, chunked: PhotoLibrary.chunkedPurposes),
             SealedArea(store: stores.googleCalendar, purposes: GoogleCalendars.sealedPurposes),
             SealedArea(store: stores.googleDrive, purposes: GoogleDrive.sealedPurposes),
             SealedArea(store: stores.tasks, purposes: TaskVault.sealedPurposes),
+            SealedArea(store: stores.tasks, purposes: DatabaseRulesBook.sealedPurposes),
             SealedArea(store: stores.home, purposes: HomeChoicesBook.sealedPurposes),
             SealedArea(store: stores.weather, purposes: WeatherPlaceBook.sealedPurposes),
             SealedArea(store: stores.weatherCache, purposes: ForecastCache.sealedPurposes),
             SealedArea(store: stores.clock, purposes: ClockBook.sealedPurposes),
             SealedArea(store: stores.contacts, purposes: ContactVault.sealedPurposes),
-            // People's call history, beside the cards under its own suffix. Never synced.
+            // People's call history, beside the cards under its own suffix and synced sealed.
             SealedArea(store: stores.contacts, purposes: CallLog.sealedPurposes),
             SealedArea(store: stores.hiking, purposes: HikeLog.sealedPurposes),
             SealedArea(store: stores.ai, purposes: AIVault.sealedPurposes),
@@ -226,8 +228,11 @@ enum ContentSetup {
 
         let readerVault = ReaderVault(store: stores.reader, rootKey: rootKey)
         let calendarVault = CalendarVault(store: stores.calendar, rootKey: rootKey)
+        let calendarAlerts = GoogleEventAlertsBook(store: stores.calendar, rootKey: rootKey)
         let webVault = WebVault(store: stores.web, rootKey: rootKey)
         let taskVault = TaskVault(store: stores.tasks, rootKey: rootKey)
+        let dbRulesBook = DatabaseRulesBook(store: stores.tasks, rootKey: rootKey)
+        DatabaseAutomations.shared.rulesBook = dbRulesBook
         let devices = SystemCalendarSource()
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)
@@ -268,7 +273,8 @@ enum ContentSetup {
         let deviceContacts: (any DeviceContacts)? = nil
         #endif
         let contacts = ContactsModel(vault: contactVault, device: deviceContacts, defaults: defaults())
-        contacts.callLog = CallLog(store: stores.contacts, rootKey: rootKey)
+        let callLog = CallLog(store: stores.contacts, rootKey: rootKey)
+        contacts.callLog = callLog
         let hikeLog = HikeLog(store: stores.hiking, rootKey: rootKey)
         #if os(iOS)
         let hiking = HikingModel(log: hikeLog, location: SystemHikeLocation())
@@ -326,7 +332,8 @@ enum ContentSetup {
                 await music?.skipPrevious()
             }
         }
-        let news = NewsModel(library: NewsLibrary(store: stores.news, rootKey: rootKey))
+        let newsLibrary = NewsLibrary(store: stores.news, rootKey: rootKey)
+        let news = NewsModel(library: newsLibrary)
         let healthVault = HealthVault(store: stores.health, rootKey: rootKey)
         let registry = try ModuleRegistry(handlers: [
             ReaderModule(vault: readerVault, drive: reader.drive, refresh: { await refresh(.reader) }),
@@ -402,7 +409,7 @@ enum ContentSetup {
             CalendarModel(
                 vault: calendarVault,
                 devices: devices, reminders: HomeGatedReminders(SystemReminders(owner: notificationOwner)),
-                registry: registry, google: google, defaults: defaults()
+                registry: registry, google: google, alertsBook: calendarAlerts, defaults: defaults()
             ),
             WebModel(
                 client: AccountSetup.searchToken.map { WebSearchClient(token: $0) }, vault: webVault, blocker: WebBlocker(),
@@ -412,7 +419,7 @@ enum ContentSetup {
             tasks,
             // The Drive record syncs whether or not this build can sign in to Google, so links made on
             // another device aren't lost here.
-            [readerVault, calendarVault, webVault, drive, places, taskVault, home, weatherBook, clockBook, contactVault, musicVault, healthVault],
+            [readerVault, calendarVault, calendarAlerts, webVault, drive, places, taskVault, dbRulesBook, home, weatherBook, clockBook, contactVault, callLog, hikeLog, musicVault, newsLibrary, healthVault],
             registry,
             MailContent(rootKey: rootKey, store: stores.mail),
             PhotosContent(rootKey: rootKey, store: stores.photos),
