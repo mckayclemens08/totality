@@ -52,31 +52,8 @@ public final class NotificationHub: NSObject {
             for watcher in preferencesChanged.values { watcher() }
         }
     }
-    /// A pending alert tap retained until the destination acknowledges it or confirms it unavailable (HOME-18).
-    public struct OpenRequest: Equatable, Identifiable, Sendable {
-        public enum Status: Equatable, Sendable {
-            case pending
-            case arriving
-            case unavailable(String)
-        }
-
-        public let id: UUID
-        public let target: NotificationTarget
-        public var status: Status
-
-        public init(id: UUID = UUID(), target: NotificationTarget, status: Status = .pending) {
-            self.id = id
-            self.target = target
-            self.status = status
-        }
-    }
-
-    /// Queued taps waiting for account activation, registration, sync, and visible acknowledgment.
-    public private(set) var pendingOpens: [OpenRequest] = []
-    /// The most recent tap waits here until its account and its module's adapter are ready.
-    public private(set) var requestedTarget: NotificationTarget?
-    /// Plain notice for the last alert that was confirmed unavailable (deleted, expired, or lost access).
-    public var unavailableNotice: String?
+    /// The single alert router: newest tap wins, no queue.
+    @ObservationIgnored public let alertRouter: AlertRouter
     /// Set when the person taps a monitoring alert, so the app opens Activity directly (cause 13).
     public var requestedActivity = false
     /// Deferred reminder counts per scheduler prefix when iOS's 64-alert limit is full (NOTE-08).
@@ -115,12 +92,14 @@ public final class NotificationHub: NSObject {
 
     public init(
         store: NotificationSettingsStore = .shared, seen: SeenAlerts = SeenAlerts(), poster: (any AlertPoster)? = nil,
+        alertRouter: AlertRouter = .shared,
         clock: @escaping @Sendable () -> Date = Date.init,
         clearDelivered: @escaping @MainActor () -> Void = { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
     ) {
         self.store = store
         self.seen = seen
         self.poster = poster
+        self.alertRouter = alertRouter
         self.clock = clock
         self.clearDelivered = clearDelivered
         preferences = store.current
@@ -140,9 +119,7 @@ public final class NotificationHub: NSObject {
         if self.owner != nil { resetAccount() }
         self.owner = owner
         activity.activate(owner: owner)
-        pendingOpens = pendingOpens.filter { accepts($0.target) }
-        if let target = requestedTarget, !accepts(target) { requestedTarget = pendingOpens.first?.target }
-        else if requestedTarget == nil { requestedTarget = pendingOpens.first?.target }
+        alertRouter.activate(owner: owner)
         pendingActions = pendingActions.filter { accepts($0.0) }
         routingRevision = UUID()
         for module in Array(sources.keys) { deliverActions(for: module) }
@@ -169,13 +146,7 @@ public final class NotificationHub: NSObject {
         SharedContainer.account = nil
         PushShownAlerts.shared.clear()
         ShareHandoff.shared?.clearDirectory()
-        if let keepPendingForOwner {
-            pendingOpens = pendingOpens.filter { $0.target.owner == keepPendingForOwner }
-            requestedTarget = pendingOpens.first?.target
-        } else {
-            pendingOpens.removeAll()
-            requestedTarget = nil
-        }
+        alertRouter.reset(keepForOwner: keepPendingForOwner)
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
         sources.removeAll()
@@ -206,96 +177,9 @@ public final class NotificationHub: NSObject {
         return acceptsLegacyResponses ? target.owner : nil
     }
 
-    /// Enqueues an open request for the current or future matching account, deduplicating redeliveries.
-    @discardableResult
-    public func enqueueOpen(_ target: NotificationTarget) -> UUID {
-        if let existing = pendingOpens.first(where: { $0.target == target }) {
-            requestedTarget = pendingOpens.first?.target
-            return existing.id
-        }
-        let request = OpenRequest(target: target)
-        pendingOpens.append(request)
-        requestedTarget = pendingOpens.first?.target
-        routingRevision = UUID()
-        return request.id
-    }
-
     public func recordDeferredCount(prefix: String, count: Int) {
         if count > 0 { deferredByPrefix[prefix] = count }
         else { deferredByPrefix.removeValue(forKey: prefix) }
-    }
-
-    /// Returns the queue head when it belongs to the active account and its source is registered (HOME-18).
-    /// Never bypasses the queue head so taps always open strictly in order.
-    public func peekOpenRequest() -> OpenRequest? {
-        guard let head = pendingOpens.first, accepts(head.target), sources[head.target.module] != nil else { return nil }
-        return head
-    }
-
-    /// Drops an open request because the person explicitly closed "Still arriving".
-    public func dismissOpen(_ id: UUID) {
-        pendingOpens.removeAll { $0.id == id }
-        requestedTarget = pendingOpens.first?.target
-        routingRevision = UUID()
-    }
-
-    /// Marks an open request as waiting on sync ("Still arriving") so the UI can show progress and retry.
-    /// Idempotent so already-arriving requests never re-trigger routing loops.
-    public func markArriving(_ id: UUID) {
-        guard let index = pendingOpens.firstIndex(where: { $0.id == id }) else { return }
-        guard pendingOpens[index].status != .arriving else { return }
-        pendingOpens[index].status = .arriving
-        routingRevision = UUID()
-    }
-
-    /// The queue head when it is actively waiting to open ("Still arriving").
-    public var activeArrivingRequest: OpenRequest? {
-        guard let head = pendingOpens.first, head.status == .arriving else { return nil }
-        return head
-    }
-
-    /// Confirms the exact destination is visibly open and removes the request.
-    public func acknowledgeOpen(_ id: UUID) {
-        pendingOpens.removeAll { $0.id == id }
-        requestedTarget = pendingOpens.first?.target
-        routingRevision = UUID()
-    }
-
-    /// Ends the wait when the item is confirmed deleted, expired, or no longer accessible.
-    public func failOpen(_ id: UUID, reason: String) {
-        pendingOpens.removeAll { $0.id == id }
-        requestedTarget = pendingOpens.first?.target
-        unavailableNotice = reason
-        routingRevision = UUID()
-    }
-
-    /// Peeks the next eligible open request, prepares the destination, and marks it `.arriving`
-    /// WITHOUT removing it from the queue. Only `acknowledgeOpen(_:)` or `failOpen(_:reason:)` removes it (HOME-18).
-    public func prepareNextOpen() -> OpenRequest? {
-        guard let request = peekOpenRequest(), let source = sources[request.target.module] else { return nil }
-        if request.status == .pending, let index = pendingOpens.firstIndex(where: { $0.id == request.id }) {
-            pendingOpens[index].status = .arriving
-        }
-        source.prepareToOpen(request.target)
-        return pendingOpens.first { $0.id == request.id } ?? request
-    }
-
-    /// Prepares the exact item and consumes the request in the same main-actor turn.
-    /// Advances `routingRevision` so any queued follow-up tap is never stranded.
-    public func takeOpenRequest() -> ModuleID? {
-        guard let target = requestedTarget, accepts(target), let source = sources[target.module] else { return nil }
-        pendingOpens.removeAll { $0.target == target }
-        requestedTarget = pendingOpens.first?.target
-        routingRevision = UUID()
-        source.prepareToOpen(target)
-        return target.module
-    }
-
-    public func discardOpenRequest() {
-        pendingOpens.removeAll()
-        requestedTarget = nil
-        requestedActivity = false
-        deferredByPrefix.removeAll()
     }
 
     private func deliverActions(for module: ModuleID) {
@@ -459,7 +343,7 @@ public final class NotificationHub: NSObject {
                 pendingActions.append((target, action, text))
             }
         } else {
-            enqueueOpen(target)
+            alertRouter.request(target)
         }
     }
 
