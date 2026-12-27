@@ -1233,7 +1233,36 @@ struct RootView: View {
                 activeRoomResolverID = nil
                 roomRequest = UUID()
                 if activeOpenRequestID == request.id { activeOpenRequestID = nil }
-                if request.target.module == .tasks { tasks?.dismissRequestedTask() }
+                // Clear the corresponding module destination so a dismissed alert never opens later (#4).
+                switch request.target.module {
+                case .messages:
+                    messages.requestedChat = nil
+                    messages.searchTarget = nil
+                case .reader:
+                    reader?.requestedItem = nil
+                case .tasks:
+                    tasks?.dismissRequestedTask()
+                case .calendar:
+                    calendar?.dismissRequestedHit()
+                case .mail:
+                    mail.current.dismissRequestedMessage()
+                    mail.current.requestedConversation = nil
+                case .social:
+                    social?.requestedPost = nil
+                    social?.requestedProfile = nil
+                    social?.requestedComment = nil
+                    social?.requestedFollowRequest = nil
+                case .weather:
+                    weather?.dismissRequestedAlert()
+                case .clock:
+                    clock?.clearRequestedDestination()
+                case .health:
+                    _ = health?.takeRequestedGoal()
+                case .ai:
+                    ai?.requestedReminder = nil
+                default:
+                    break
+                }
                 NotificationHub.shared.dismissOpen(request.id)
             }
             .font(Typeface.caption.weight(.medium))
@@ -1254,6 +1283,10 @@ struct RootView: View {
         case .calendar: Task { await calendar?.load() }
         case .mail: Task { await mail.current.refresh() }
         case .social: Task { await social?.load() }
+        case .weather: Task { await weather?.load() }
+        case .health: Task { await health?.refresh() }
+        case .clock: Task { await clock?.load() }
+        case .ai: Task { await ai?.checkSchedules() }
         default: break
         }
     }
@@ -1414,17 +1447,17 @@ struct RootView: View {
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif
-        .onChange(of: messages.chats.map { "\($0.id):\($0.title):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }) {
+        .onChange(of: messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }) {
             groups?.privateMessageRevision = UUID()
             if messages.phase == .ready { saveModuleSnapshot(.messages) }
         }
-        .onChange(of: reader?.library.items.map { "\($0.id):\($0.title)" }) { _, _ in
+        .onChange(of: reader?.library.items.map { "\($0.id):\($0.title):\($0.kind.rawValue)" }) { _, _ in
             if reader?.phase == .ready { saveModuleSnapshot(.reader) }
         }
-        .onChange(of: tasks?.tasks.map { "\($0.id):\($0.title):\($0.isCompleted)" }) { _, _ in
+        .onChange(of: tasks?.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted)" }) { _, _ in
             if tasks?.phase == .ready { saveModuleSnapshot(.tasks) }
         }
-        .onChange(of: calendar?.events.map { "\($0.id):\($0.displayTitle):\($0.start.timeIntervalSince1970)" }) { _, _ in
+        .onChange(of: calendar?.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.start.timeIntervalSince1970)" }) { _, _ in
             if calendar?.phase == .ready { saveModuleSnapshot(.calendar) }
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
@@ -1532,7 +1565,8 @@ struct RootView: View {
                     hasFailed: calendar.phase == .failed,
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.calendar],
-                    onRetry: { Task { await calendar.load() } }
+                    onRetry: { Task { await calendar.load() } },
+                    onSelectRow: { id in calendar.requestedHit = SearchHit(module: .calendar, itemID: "own-" + id, title: "") }
                 ) {
                     CalendarHomeView(model: calendar, onClose: { open = nil }, onOpen: { ref in
                         guard self.calendar === calendar, open == .calendar else { return }
@@ -3408,13 +3442,15 @@ struct RootView: View {
                         continue
                     }
                     if showRoom(room, in: groups, eventID: eventID) {
+                        // Only acknowledge immediately when there is no specific channel event waiting to appear (#3).
+                        let waitingForEvent = eventID?.isEmpty == false && messages.searchTarget?.room == room
                         #if os(iOS)
-                        if let pendingOpenID {
+                        if !waitingForEvent, let pendingOpenID {
                             NotificationHub.shared.acknowledgeOpen(pendingOpenID)
                             if activeOpenRequestID == pendingOpenID { activeOpenRequestID = nil }
                         }
                         #endif
-                        if stillArrivingRequestID == pendingOpenID { stillArrivingRequestID = nil }
+                        if !waitingForEvent, stillArrivingRequestID == pendingOpenID { stillArrivingRequestID = nil }
                         return
                     }
                     // Periodically re-check the server past initial sync without giving up after 20 seconds.
