@@ -84,7 +84,15 @@ struct DebugScreenLaunch: Equatable, Sendable {
     static func parse(arguments: [String] = CommandLine.arguments) -> DebugScreenLaunch? {
         guard let showIndex = arguments.firstIndex(of: "-show"),
               showIndex + 1 < arguments.count else { return nil }
-        let name = arguments[showIndex + 1].lowercased()
+        let rawShow = arguments[showIndex + 1]
+        // Lowercase only the screen/module prefix and kind; preserve case-sensitive IDs (UUIDs, Matrix rooms/events).
+        let parts = rawShow.split(separator: ":", maxSplits: 2).map(String.init)
+        let normalized: String
+        switch parts.count {
+        case 1: normalized = parts[0].lowercased()
+        case 2: normalized = "\(parts[0].lowercased()):\(parts[1].lowercased())"
+        default: normalized = "\(parts[0].lowercased()):\(parts[1].lowercased()):\(parts[2])"
+        }
         let rawState: String
         if let asIndex = arguments.firstIndex(of: "-as"), asIndex + 1 < arguments.count {
             rawState = arguments[asIndex + 1].lowercased()
@@ -92,7 +100,7 @@ struct DebugScreenLaunch: Equatable, Sendable {
             rawState = "normal"
         }
         let state = State(rawValue: rawState) ?? .normal
-        return DebugScreenLaunch(screen: name, state: state)
+        return DebugScreenLaunch(screen: normalized, state: state)
     }
 
     /// Parses a full `ContentRef`-style target (`module:kind:id`) when supplied.

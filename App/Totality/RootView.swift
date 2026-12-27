@@ -1390,8 +1390,9 @@ struct RootView: View {
                     if let target = debugLaunch.contentTarget {
                         prepareContent()
                         applyDebugState(debugLaunch)
-                        routeDebugContentTarget(target)
-                        open = target.module
+                        if !routeDebugContentTarget(target) {
+                            open = target.module
+                        }
                     }
                 }
             }
@@ -1445,15 +1446,15 @@ struct RootView: View {
                 + t.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted):\($0.when?.year ?? 0)-\($0.when?.month ?? 0)-\($0.when?.day ?? 0):\($0.deadline?.year ?? 0)-\($0.deadline?.month ?? 0)-\($0.deadline?.day ?? 0):\($0.place.rawValue):\($0.listID?.uuidString ?? ""):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             calendarKey: calendar.map { c in
-                "\(c.phase)|\(c.googleAccounts.map(\.id).joined(separator: ","))|"
+                "\(c.phase)|\(c.googleAccounts.map { "\($0.id):\($0.email)" }.joined(separator: ","))|"
                 + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             groupsKey: groups.map { g in
-                "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarItemsCount)"
+                "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarRevision)"
             } ?? "",
-            mailKey: "\(mail.current.phase)|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
+            mailKey: "\(mail.current.phase)|\(mail.current.checkedMailbox)|\(mail.current.mailbox.outsideAccounts.map(\.id.uuidString).joined(separator: ","))|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
             socialKey: social.map { s in
-                "\(s.phase)|\(s.commentRevision.uuidString)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
+                "\(s.phase)|\(s.commentRevision)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
             } ?? "",
             clockKey: clock.map { "\($0.phase)|\($0.alarms.count)|\($0.timers.count)" } ?? "",
             weatherKey: weather.map { w in
@@ -2319,6 +2320,7 @@ struct RootView: View {
             return
         }
         let router = AlertRouter.shared
+        messages.onManualNavigation = { AlertRouter.shared.cancel() }
         router.roomResolver = { target in
             await resolveRoomTarget(target)
         }
@@ -2466,8 +2468,10 @@ struct RootView: View {
 
     #if DEBUG
     /// Routes a full `#if DEBUG` `module:kind:id` launch target into its owning model.
-    private func routeDebugContentTarget(_ target: (module: ModuleID, kind: String?, id: String?)) {
-        guard let id = target.id, !id.isEmpty else { return }
+    /// Returns true when the helper already presented its own destination (so callers must not overwrite `open`).
+    @discardableResult
+    private func routeDebugContentTarget(_ target: (module: ModuleID, kind: String?, id: String?)) -> Bool {
+        guard let id = target.id, !id.isEmpty else { return false }
         switch target.module {
         case .messages:
             if target.kind == "request" {
@@ -2475,16 +2479,20 @@ struct RootView: View {
             } else {
                 messages.requestedChat = id
             }
+            return false
         case .reader:
             if let uuid = UUID(uuidString: id) { reader?.requestedItem = uuid }
+            return false
         case .tasks:
             if target.kind == "room" {
                 tasks?.requestedSharedRoom = id
             } else if let uuid = UUID(uuidString: id) {
                 tasks?.requestedTask = uuid
             }
+            return false
         case .calendar:
             calendar?.requestedHit = SearchHit(module: .calendar, itemID: id, title: "")
+            return false
         case .social:
             if target.kind == "room" {
                 social?.requestedSharedRoom = id
@@ -2493,35 +2501,44 @@ struct RootView: View {
             } else if let uuid = UUID(uuidString: id) {
                 social?.requestedPost = uuid
             }
+            return false
         case .groups:
             if target.kind == "invite" {
                 groups?.requestedInviteRoom = id
                 groups?.answeringInvites = true
+                return true
             } else if target.kind == "part" {
                 messages.requestedChat = id
                 open = .messages
+                return true
             } else {
                 homeGroup = id
+                return true
             }
         case .mail:
             if let uuid = UUID(uuidString: id) {
                 mail.current.requestFromSearch(uuid)
             }
+            return false
         case .clock:
             if target.kind == "timers" { clock?.requestedTab = .timers }
             else if target.kind == "alarms" { clock?.requestedTab = .alarms }
+            return false
         case .weather:
-            weather?.dismissRequestedAlert()
+            // Preserve the weather alert destination when opening Weather directly.
+            return false
         case .health:
             if let kind = target.kind, let health {
                 Task { _ = await health.open(NotificationTarget(module: .health, kind: kind, item: id), request: UUID()) }
             }
+            return false
         case .ai:
             ai?.requestedReminder = id
+            return false
         case .contacts:
-            break
+            return false
         default:
-            break
+            return false
         }
     }
 
