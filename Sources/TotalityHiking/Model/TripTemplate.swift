@@ -1,6 +1,6 @@
 import Foundation
 
-/// A reusable trip: a route, a start time and a packing list, sealed on the iPhone and never synced.
+/// A reusable trip: a route, a start time and a packing list, sealed and synced across devices.
 public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String

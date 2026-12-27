@@ -57,6 +57,8 @@ public final class HikingModel {
     @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?
     public private(set) var recording: Recording?
+    /// An unfinished hike recovered from the sealed draft written while walking (GAP-75).
+    public private(set) var recoverableRecording: RecordingDraft?
     /// A hike deleted in the last few seconds, which Undo brings back.
     public private(set) var recentlyDeleted: Hike?
     /// When the hike in `recentlyDeleted` goes for good.
@@ -98,7 +100,14 @@ public final class HikingModel {
     @ObservationIgnored private let location: (any HikeLocating)?
     @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored private var deleting: Task<Void, Never>?
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var pointsSinceDraftSave = 0
+    @ObservationIgnored private var lastDraftSave: Date?
     @ObservationIgnored private var lookingUp: Set<String> = []
+
+    /// Persist active hikes at least every 5 accepted points or 20 seconds so a crash loses under a minute.
+    public static let draftSavePoints = 5
+    public static let draftSaveInterval: TimeInterval = 20
 
     /// How long Undo stays after a delete.
     public static let undoSeconds: Double = 5
@@ -140,6 +149,9 @@ public final class HikingModel {
             nearby = cached.trails
             here = cached.around
             nearbyState = .ready
+        }
+        if recording == nil {
+            recoverableRecording = await log.loadDraft()
         }
         phase = .ready
         if boards != nil { Task { _ = await loadRanked() } }
@@ -230,11 +242,15 @@ public final class HikingModel {
 
     public func startRecording(on trail: Trail? = nil) {
         guard recording == nil, let location else { return }
+        recoverableRecording = nil
         recording = Recording(startedAt: now(), trail: trail)
         if let trail, let climb = TimedClimb.of(self.trail(trail.id) ?? trail) {
             recording?.timer = ClimbTimer(climb: climb)
             recording?.includeOnBoards = ranked?.enabled == true && TimedClimb.boardRef(trail) != nil
         }
+        pointsSinceDraftSave = 0
+        lastDraftSave = nil
+        scheduleDraftSave()
         location.start { [weak self] point, accuracy, time in
             self?.take(point, accuracy: accuracy, at: time)
         }
@@ -245,33 +261,143 @@ public final class HikingModel {
         if let current = recording, !current.track.isPaused, accuracy >= 0, accuracy <= TrackBuilder.worstAccuracy, point.isValid {
             recording?.timer?.take(point, at: time)
         }
-        recording?.track.add(point, accuracy: accuracy, at: time)
+        let kept = recording?.track.add(point, accuracy: accuracy, at: time) ?? false
+        if kept {
+            pointsSinceDraftSave += 1
+            let dueByTime = lastDraftSave.map { time.timeIntervalSince($0) >= Self.draftSaveInterval } ?? true
+            if pointsSinceDraftSave >= Self.draftSavePoints || dueByTime {
+                scheduleDraftSave(at: time)
+            }
+        }
     }
 
     public func setIncludeOnBoards(_ include: Bool) {
         recording?.includeOnBoards = include && ranked?.enabled == true
+        scheduleDraftSave()
     }
 
     public func pause() {
         recording?.track.pause()
         recording?.timer?.paused()
+        scheduleDraftSave()
     }
-    public func resume() { recording?.track.resume() }
+    public func resume() {
+        recording?.track.resume()
+        scheduleDraftSave()
+    }
 
-    /// Seals the hike on the iPhone. A recording with no line to it is thrown away instead.
+    /// Rebuilds the active recording from the sealed draft saved before a crash or force-quit.
+    public func resumeRecoveredRecording() {
+        guard recording == nil, let draft = recoverableRecording else { return }
+        recoverableRecording = nil
+        var restored = Recording(startedAt: draft.startedAt, trail: draft.trail)
+        restored.track = TrackBuilder(segments: draft.segments, movingSeconds: draft.movingSeconds, isPaused: draft.isPaused)
+        restored.includeOnBoards = draft.includeOnBoards && ranked?.enabled == true
+        if let trail = draft.trail, let climb = TimedClimb.of(self.trail(trail.id) ?? trail) {
+            restored.timer = ClimbTimer(climb: climb)
+        }
+        recording = restored
+        pointsSinceDraftSave = 0
+        lastDraftSave = draft.updatedAt
+        location?.start { [weak self] point, accuracy, time in
+            self?.take(point, accuracy: accuracy, at: time)
+        }
+    }
+
+    /// Saves a recovered draft as a finished hike without starting GPS again.
+    @discardableResult
+    public func finishRecoveredRecording() async -> Hike? {
+        guard let draft = recoverableRecording, let log else { return nil }
+        recoverableRecording = nil
+        draftSaveTask?.cancel()
+        let segments = draft.kept.map { GeoLine.thinned($0, spacing: TrackBuilder.spacing) }
+        guard !segments.isEmpty else {
+            try? await log.clearDraft()
+            notice = "That hike was too short to keep"
+            return nil
+        }
+        let finishedAt = draft.updatedAt
+        var hike = Hike(
+            title: draft.title, startedAt: draft.startedAt, endedAt: finishedAt, seconds: draft.movingSeconds,
+            segments: segments, trailID: draft.trail?.id, updatedAt: finishedAt
+        )
+        hike.recordedRoute = hike.routeKey
+        hike.scoringDifficulty = SeasonDifficulty(draft.trail?.difficulty ?? Difficulty(metres: hike.metres, climb: hike.climb))
+        do {
+            try await log.save(hike)
+            try? await log.clearDraft()
+            guard self.log === log else { return nil }
+            hikes.insert(hike, at: 0)
+            hikes.sort { $0.startedAt > $1.startedAt }
+            onHikesChanged?()
+            return hike
+        } catch {
+            recoverableRecording = draft
+            notice = "The hike couldn't be saved on this iPhone"
+            return nil
+        }
+    }
+
+    public func discardRecoveredRecording() {
+        recoverableRecording = nil
+        draftSaveTask?.cancel()
+        guard let log else { return }
+        Task { try? await log.clearDraft() }
+    }
+
+    func flushDraftSave() async {
+        guard let current = recording, let log else { return }
+        let draft = RecordingDraft(
+            startedAt: current.startedAt,
+            updatedAt: now(),
+            trail: current.trail,
+            segments: current.track.segments,
+            movingSeconds: current.track.movingSeconds,
+            isPaused: current.track.isPaused,
+            includeOnBoards: current.includeOnBoards
+        )
+        pointsSinceDraftSave = 0
+        lastDraftSave = draft.updatedAt
+        try? await log.saveDraft(draft)
+    }
+
+    private func scheduleDraftSave(at time: Date? = nil) {
+        guard let current = recording, let log else { return }
+        let stamp = time ?? now()
+        let draft = RecordingDraft(
+            startedAt: current.startedAt,
+            updatedAt: stamp,
+            trail: current.trail,
+            segments: current.track.segments,
+            movingSeconds: current.track.movingSeconds,
+            isPaused: current.track.isPaused,
+            includeOnBoards: current.includeOnBoards
+        )
+        pointsSinceDraftSave = 0
+        lastDraftSave = stamp
+        draftSaveTask?.cancel()
+        draftSaveTask = Task {
+            try? await log.saveDraft(draft)
+        }
+    }
+
+    /// Seals the hike and removes the active draft. A recording with no line to it is thrown away instead.
     @discardableResult
     public func finish() async -> Hike? {
         guard let current = recording, let log else { return nil }
         location?.stop()
+        draftSaveTask?.cancel()
         recording = nil
         let segments = current.track.kept.map { GeoLine.thinned($0, spacing: TrackBuilder.spacing) }
         guard !segments.isEmpty else {
+            try? await log.clearDraft()
             notice = "That hike was too short to keep"
             return nil
         }
+        let finishedAt = now()
         var hike = Hike(
-            title: current.title, startedAt: current.startedAt, endedAt: now(), seconds: current.track.movingSeconds,
-            segments: segments, trailID: current.trail?.id
+            title: current.title, startedAt: current.startedAt, endedAt: finishedAt, seconds: current.track.movingSeconds,
+            segments: segments, trailID: current.trail?.id, updatedAt: finishedAt
         )
         hike.recordedRoute = hike.routeKey
         hike.scoringDifficulty = SeasonDifficulty(current.trail?.difficulty ?? Difficulty(metres: hike.metres, climb: hike.climb))
@@ -281,6 +407,7 @@ public final class HikingModel {
         )
         do {
             try await log.save(hike)
+            try? await log.clearDraft()
             guard self.log === log else { return nil }
             hikes.insert(hike, at: 0)
             onHikesChanged?()
@@ -294,7 +421,9 @@ public final class HikingModel {
 
     public func discard() {
         location?.stop()
+        draftSaveTask?.cancel()
         recording = nil
+        if let log { Task { try? await log.clearDraft() } }
     }
 
     // MARK: Hikes
@@ -303,6 +432,7 @@ public final class HikingModel {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let index = hikes.firstIndex(where: { $0.id == hike.id }) else { return }
         hikes[index].title = clean
+        hikes[index].updatedAt = now()
         try? await log?.save(hikes[index])
     }
 
@@ -392,7 +522,9 @@ public final class HikingModel {
         onHikesChanged = nil
         cancelImports()
         location?.stop()
+        draftSaveTask?.cancel()
         recording = nil
+        recoverableRecording = nil
         await finishPendingDelete()
         await log?.close()
         log = nil

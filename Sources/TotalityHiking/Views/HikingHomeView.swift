@@ -224,6 +224,39 @@ public struct HikingHomeView: View {
         .padding(.top, Space.s2)
     }
 
+    private func recoveryCard(_ draft: RecordingDraft) -> some View {
+        let theme = Theme.current
+        return GlassGroup {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Label("Carry on with your hike?", systemImage: "figure.hiking")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                Text("\(draft.title) · \(model.units.distance(draft.metres)) · \(HikeUnits.shortDuration(draft.movingSeconds)) saved")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Carry on", systemImage: "play.fill", isProminent: true) {
+                        model.resumeRecoveredRecording()
+                    }
+                    HeaderPill("Save") {
+                        Task {
+                            if let hike = await model.finishRecoveredRecording() {
+                                section = .hikes
+                                openHike = hike
+                            }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                    Button("Discard", role: .destructive) {
+                        model.discardRecoveredRecording()
+                    }
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.danger.color)
+                }
+            }
+        }
+    }
+
     private var recordCard: some View {
         GlassGroup {
             SideBySide(alignment: .center) {
@@ -296,8 +329,14 @@ public struct HikingHomeView: View {
         let theme = Theme.current
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                recordCard
-                    .padding(.top, Space.s4)
+                if let draft = model.recoverableRecording, model.recording == nil {
+                    recoveryCard(draft)
+                        .padding(.top, Space.s4)
+                    recordCard
+                } else {
+                    recordCard
+                        .padding(.top, Space.s4)
+                }
                 monthlyStats
                 if model.unreadableHikes > 0 {
                     Text("Totals only include hikes that could be opened.")
@@ -583,7 +622,7 @@ public struct HikingHomeView: View {
         if model.hikes.isEmpty {
             EmptyCard(
                 "No hikes yet", systemImage: "figure.hiking",
-                detail: "The route you record stays on this iPhone."
+                detail: "Your recorded hikes are end-to-end encrypted and sync across your devices."
             ) {
                 if model.recording != nil {
                     HeaderPill("View recording", isProminent: true) { showsRecording = true }

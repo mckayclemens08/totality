@@ -17,8 +17,7 @@ public struct PendingGPXImport: Sendable {
     }
 }
 
-/// Groups, GPX import and export, and Statistics (owner, 2026-11-26). All of it is sealed on this iPhone,
-/// and nothing here sends anything anywhere.
+/// Groups, GPX import and export, and Statistics. Sealed with the content key and synced across devices.
 extension HikingModel {
     // MARK: Groups
 

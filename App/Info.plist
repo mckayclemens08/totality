@@ -112,7 +112,7 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Place reminders in Tasks: this iPhone watches for the places you pick, even while Totality is closed, and rings the reminder when you arrive or leave. Where you are never leaves the iPhone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes stay on this iPhone. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
+	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes are encrypted on this iPhone before they sync. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Carries your voice in calls, records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

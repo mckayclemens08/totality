@@ -116,10 +116,12 @@ public struct HikeGroup: Codable, Hashable, Sendable, Identifiable {
     public static let maxNameLength = 40
     public var id: UUID
     public var name: String
+    public var updatedAt: Date?
 
-    public init(id: UUID = UUID(), name: String) {
+    public init(id: UUID = UUID(), name: String, updatedAt: Date? = nil) {
         self.id = id
         self.name = name
+        self.updatedAt = updatedAt
     }
 
     /// A name trimmed and cut to 40 characters, or nil if nothing is left.
@@ -127,6 +129,34 @@ public struct HikeGroup: Codable, Hashable, Sendable, Identifiable {
         let trimmed = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxNameLength))
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+/// Trail groups wrapped for conflict-free sealed sync (GAP-38).
+public struct HikeGroupsRecord: Codable, Equatable, Sendable, MergedRecord {
+    public var groups: [HikeGroup]
+    public var removed: [UUID: Date]
+
+    public init(groups: [HikeGroup] = [], removed: [UUID: Date] = [:]) {
+        self.groups = groups
+        self.removed = removed
+    }
+
+    public static func merged(_ one: HikeGroupsRecord, _ other: HikeGroupsRecord) -> HikeGroupsRecord {
+        let removed = one.removed.merging(other.removed, uniquingKeysWith: max)
+        var byID: [UUID: HikeGroup] = [:]
+        var order: [UUID] = []
+        for group in one.groups + other.groups {
+            let stamp = group.updatedAt ?? .distantPast
+            if let gone = removed[group.id], gone >= stamp { continue }
+            if let existing = byID[group.id] {
+                if stamp > (existing.updatedAt ?? .distantPast) { byID[group.id] = group }
+            } else {
+                byID[group.id] = group
+                order.append(group.id)
+            }
+        }
+        return HikeGroupsRecord(groups: order.compactMap { byID[$0] }, removed: removed)
     }
 }
 
