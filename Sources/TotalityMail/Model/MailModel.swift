@@ -453,6 +453,7 @@ public final class MailModel {
         }) else {
             outsideProblems = []
             troubledOutside = 0
+            recordAlertStateChanged()
             return
         }
         var fresh = merged(result.mailbox, here: since[fetch] ?? Since())
@@ -460,6 +461,7 @@ public final class MailModel {
         mailbox = fresh
         outsideProblems = result.problems
         troubledOutside = result.problems.isEmpty ? 0 : troubledOutside + 1
+        recordAlertStateChanged()
     }
 
     /// Asks each outside account for older mail matching the search, from the person's press. What's
@@ -481,6 +483,7 @@ public final class MailModel {
         mailbox = fresh
         let found = mailbox.messages.filter { !before.contains($0.id) }.count
         outsideSearch = OutsideSearchState(query: query, isSearching: false, found: found, problems: result.problems)
+        recordAlertStateChanged()
     }
 
     /// Starts over from the store, forgetting anything that was waiting.

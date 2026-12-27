@@ -200,6 +200,7 @@ public struct SocialHomeView: View {
     private func handleSharedRoom(_ room: String) {
         model.requestedSharedRoom = nil
         model.activeSharedRoom = room
+        path = NavigationPath()
         tab = .feed
         model.feed = .following
     }
@@ -229,10 +230,14 @@ public struct SocialHomeView: View {
     }
 
     /// One screen back. The hidden navigation bar turns off the system's own swipe, so this replaces it.
-    func back() { if !path.isEmpty { path.removeLast() } }
+    func back() {
+        model.onManualNavigation?()
+        if !path.isEmpty { path.removeLast() }
+    }
 
     /// A tab in the bottom bar: the + opens the composer, the others become the screen showing.
     func select(_ picked: SocialTab) {
+        model.onManualNavigation?()
         switch picked.destination(me: model.me) {
         case .show(let next): tab = next
         case .compose: composing = true
@@ -280,9 +285,9 @@ public struct SocialHomeView: View {
 
     private func feedWords(spacing: CGFloat, font: Font) -> some View {
         HStack(spacing: spacing) {
-            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.activeSharedRoom = nil; model.feed = .forYou; friendsOnly = false }
-            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.activeSharedRoom = nil; model.feed = .following; friendsOnly = false }
-            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.activeSharedRoom = nil; model.feed = .following; friendsOnly = true }
+            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .forYou; friendsOnly = false }
+            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .following; friendsOnly = false }
+            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .following; friendsOnly = true }
         }
     }
 

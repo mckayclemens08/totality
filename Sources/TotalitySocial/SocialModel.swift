@@ -105,6 +105,8 @@ public final class SocialModel {
     @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
     /// Optional guard letting `AlertOpening` drop stale selections if a request was replaced mid-await.
     @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
+    /// Cancels any active alert request when the person navigates manually inside Social.
+    @ObservationIgnored public var onManualNavigation: (@MainActor () -> Void)?
     /// Cached comments keyed by post ID so comment/reply alerts know when the exact comment has arrived.
     public var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
     /// Monotonic revision that advances ONLY when cached comments actually change (prevents fetch loops).

@@ -21,7 +21,15 @@ extension MailModel: AlertOpening {
             }
             let ref = MailMessageReference(id: uuid)
             guard let found = messageForAsk(ref) else {
-                if let exists = await authoritativeMessageExists?(uuid), !exists {
+                let lookup: Bool?
+                if let authoritativeMessageExists {
+                    lookup = await authoritativeMessageExists(uuid)
+                } else if wantedMailbox == nil {
+                    lookup = await store.messageExists(uuid)
+                } else {
+                    lookup = nil
+                }
+                if lookup == false {
                     markMessageDeleted(uuid)
                     return .gone("This email was deleted.")
                 }

@@ -21,12 +21,22 @@ extension SocialModel: AlertOpening {
                 }) ?? (following + posts).first(where: { post in
                     post.room == room && (targetUUID.map { post.id == $0 } ?? false)
                 })
-                guard let match else { return .notHere }
-                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
-                requestedSharedRoom = room
-                activeSharedRoom = room
-                requestedPost = match.id
-                return .opened
+                if let match {
+                    guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                    requestedSharedRoom = room
+                    activeSharedRoom = room
+                    requestedPost = match.id
+                    return .opened
+                }
+                // If the exact event isn't found yet but the authorized room feed exists, open that feed itself.
+                if hasSharedRoom(room) || sharedRoomLookup?(room) == true {
+                    guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
+                    requestedSharedRoom = room
+                    activeSharedRoom = room
+                    requestedPost = nil
+                    return .opened
+                }
+                return .notHere
             }
             if hasSharedRoom(room) || sharedRoomLookup?(room) == true {
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }

@@ -31,10 +31,10 @@ struct MailListView: View {
         let theme = Theme.current
         let conversations = model.conversations
         let drafts = drafts
-        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
         let visibleArticles = model.place == .inbox && !model.isSelecting
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
+        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
         VStack(spacing: Space.s2) {
             MailSampleNote(model: model)
             MailAccountChips(model: model)
@@ -451,7 +451,7 @@ struct MailMailboxNotes: View {
     }
 
     private var showsServerProblem: Bool {
-        (model.checkFailed && (!hasSaved || model.problemHasLasted)) && pullProblem == nil
+        model.checkFailed && pullProblem == nil
     }
     private var outsideProblems: [String] { model.lastingOutsideProblems.filter { $0 != pullProblem } }
 

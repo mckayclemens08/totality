@@ -705,6 +705,14 @@ public actor ServerMailStore: MailStore {
         try await vault.deleteDraft(draft)
     }
 
+    public func messageExists(_ id: UUID) async -> Bool? {
+        do {
+            return try await server.list().messages.contains { $0.id == id }
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: Sending
 
     public nonisolated func retireSynchronously() {
