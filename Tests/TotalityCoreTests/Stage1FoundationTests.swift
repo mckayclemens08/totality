@@ -1,24 +1,51 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import TotalityCore
 
 @Suite("Stage 1 foundation")
 struct Stage1FoundationTests {
-    @Test("AppTiming measures intervals and checks the 333ms budget (A2)")
-    func timingMeasuresAndChecksBudget() async {
-        let timing = AppTiming(subsystem: "app.totality.test", category: "Open")
+    @Test("AppTiming measures exact intervals deterministically and checks real snapshot-open speed against 333ms (A2)")
+    func timingMeasuresAndChecksBudget() async throws {
+        // Deterministic injected clock checks exact millisecond conversion and 333 ms budget boundary.
+        let now = ContinuousClock.now
+        final class FakeClock: @unchecked Sendable {
+            var current: ContinuousClock.Instant
+            init(_ start: ContinuousClock.Instant) { current = start }
+        }
+        let clock = FakeClock(now)
+        let timing = AppTiming(subsystem: "app.totality.test", category: "Open", clock: { clock.current })
+
         timing.begin(module: .reader)
-        try? await Task.sleep(for: .milliseconds(10))
-        let m = timing.end(module: .reader)
-        #expect(m != nil)
-        #expect(m!.name == "module.reader")
-        #expect(m!.milliseconds >= 0)
-        #expect(m!.meetsTarget)
-        #expect(timing.latest(module: .reader) == m)
+        clock.current = now.advanced(by: .milliseconds(333))
+        let atLimit = timing.end(module: .reader)
+        #expect(atLimit?.milliseconds == 333)
+        #expect(atLimit?.meetsTarget == true)
+
+        timing.begin(module: .tasks)
+        clock.current = now.advanced(by: .milliseconds(667))
+        let overLimit = timing.end(module: .tasks)
+        #expect(overLimit?.milliseconds == 334)
+        #expect(overLimit?.meetsTarget == false)
 
         timing.begin(module: .mail)
         timing.cancel("module.mail")
         #expect(timing.latest(module: .mail) == nil)
+
+        // Real measurement: encrypted snapshot round-trip + decode for a populated Home must beat 333 ms.
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("timing-snap-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: "acct-timing", baseDirectory: temp)
+        let payload = Dictionary(uniqueKeysWithValues: (0..<12).map { ("mod.\($0)", ["Line one", "Line two", "Line three"]) })
+        try await store.save(payload, key: "home.glances")
+
+        let realTiming = AppTiming(subsystem: "app.totality.test", category: "RealOpen")
+        realTiming.begin("launch.snapshot")
+        let loaded = await store.load([String: [String]].self, key: "home.glances")
+        let realMeasure = realTiming.end("launch.snapshot")
+        #expect(loaded?.count == 12)
+        #expect(realMeasure != nil && realMeasure!.meetsTarget)
     }
 
     @Test("SavedSnapshotStore encrypts at rest, isolates accounts, and wipes cleanly (A1)")
@@ -343,5 +370,50 @@ struct Stage1FoundationTests {
         #expect(hub.deferredAlertsCount == 6)
         hub.recordDeferredCount(prefix: "calendar.", count: 0)
         #expect(hub.deferredAlertsCount == 2)
+
+        // markArriving is idempotent: calling it twice never bumps routingRevision or restarts routing.
+        hub.markArriving(id2)
+        let revAfterFirst = hub.routingRevision
+        hub.markArriving(id2)
+        #expect(hub.routingRevision == revAfterFirst)
+        #expect(hub.activeArrivingRequest?.id == id2)
+    }
+
+    @Test("PendingAlertBudget makeRoom records evicted reminders by owner prefix without double-counting (#10)")
+    @MainActor
+    func pendingAlertBudgetTracksEvictions() async {
+        final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
+            let lock = NSLock()
+            var items: [PendingNotificationInfo]
+            var removed: [String] = []
+            init(_ items: [PendingNotificationInfo]) { self.items = items }
+            func pendingRequests() async -> [PendingNotificationInfo] { lock.withLock { items } }
+            func removePending(identifiers: [String]) {
+                lock.withLock {
+                    removed.append(contentsOf: identifiers)
+                    items.removeAll { identifiers.contains($0.identifier) }
+                }
+            }
+            func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {}
+            func isAuthorized() async -> Bool { true }
+            func add(_ request: UNNotificationRequest) async throws {}
+        }
+
+        PendingAlertBudget.resetEvictions()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        // Fill 64 lower-priority health alerts so adding 3 calendar alerts evicts 3 health alerts.
+        let pending = (0..<64).map { i in
+            PendingNotificationInfo(identifier: "health.goal.\(i)", owner: "u1", session: "s1", fireDate: base.addingTimeInterval(Double(i * 60)))
+        }
+        let backend = FakeBackend(pending)
+        var observed: [String: Int] = [:]
+        let evicted = await PendingAlertBudget.makeRoom(for: 3, prefix: "calendar.", backend: backend) { deltas in
+            observed = deltas
+        }
+        #expect(evicted.count == 3)
+        #expect(observed["health."] == 3)
+        #expect(PendingAlertBudget.evictedCount(for: "health.") == 3)
+        PendingAlertBudget.clearEvicted(for: "health.")
+        #expect(PendingAlertBudget.evictedCount(for: "health.") == 0)
     }
 }

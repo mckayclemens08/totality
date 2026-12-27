@@ -216,8 +216,13 @@ extension ReminderTests {
         await model.load()
         #expect(model.takeRequestedTask() == original)
         #expect(model.tasks.first?.isCompleted == false)
-        model.requestedTask = UUID()
-        #expect(model.takeRequestedTask() == nil && model.requestedTask == nil && model.notice != nil)
+        let missingID = UUID()
+        model.requestedTask = missingID
+        // Under the approved no-timeout waiting design (HOME-18, alerts-check cause 3), a cache miss
+        // retains the request as "Still arriving" until it arrives or the person explicitly closes it.
+        #expect(model.takeRequestedTask() == nil && model.requestedTask == missingID && model.requestedTaskStillArriving == missingID && model.notice == nil)
+        model.dismissRequestedTask()
+        #expect(model.requestedTask == nil && model.requestedTaskStillArriving == nil)
     }
 }
 

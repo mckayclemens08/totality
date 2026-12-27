@@ -164,4 +164,35 @@ import TotalityCore
         // Step 4: timed tasks go on the Calendar through the registry.
         #expect(registry.agendas.map(\.module) == [.tasks])
     }
+
+    @Test("Requested task stays pending across cache misses instead of reporting deleted (#6)")
+    func requestedTaskRetainedAcrossCacheMiss() async throws {
+        let blobs = MemoryBlobs()
+        let key = try ContentRootKey.generate()
+        let (model, vault) = try model(blobs, key: key)
+        await model.load()
+        let lateTask = TaskItem(title: "Arriving late", place: .anytime, createdAt: agreed)
+        model.requestedTask = lateTask.id
+
+        #expect(model.takeRequestedTask() == nil)
+        #expect(model.requestedTask == lateTask.id)
+        #expect(model.requestedTaskStillArriving == lateTask.id)
+        #expect(model.notice == nil)
+
+        // Task arrives on the next refresh and resolves immediately.
+        try await vault.save(lateTask)
+        await model.load()
+        let resolved = model.takeRequestedTask()
+        #expect(resolved?.id == lateTask.id)
+        #expect(model.requestedTask == nil)
+        #expect(model.requestedTaskStillArriving == nil)
+
+        // Closing "Still arriving" explicitly drops a missing request.
+        let missingID = UUID()
+        model.requestedTask = missingID
+        #expect(model.takeRequestedTask() == nil)
+        model.dismissRequestedTask()
+        #expect(model.requestedTask == nil)
+        #expect(model.requestedTaskStillArriving == nil)
+    }
 }

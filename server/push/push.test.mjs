@@ -607,6 +607,31 @@ describe('alerts to the owner', () => {
     assert.equal(JSON.parse(sent[0].body).recipient, reg)
   })
 
+  test('previous gate key wakes silently without counting as forged; unknown stamp wakes nothing and counts as forged', async () => {
+    const pushGate = 'n'.repeat(32)
+    const previousPushGate = 'p'.repeat(32)
+    const { gate, sent } = await newGate({ pushGate, previousPushGate })
+    await call(gate, '/push/device', { body: { token: phone(4), sandbox: false, visible: true } })
+    const room = '!rot123:usetotality.com'
+    const event = '$evrot:usetotality.com'
+    await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: previousPushGate } }] } },
+    })
+    assert.equal(gate.matrixStats.previousStamped, 1)
+    assert.equal(gate.matrixStats.forged, 0)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].headers['apns-push-type'], 'background')
+
+    await call(gate, MATRIX_NOTIFY, {
+      token: null,
+      body: { notification: { room_id: room, event_id: event, devices: [{ app_id: 'app.totality.ios', pushkey: phone(4), data: { totality_gate: 'x'.repeat(32) } }] } },
+    })
+    assert.equal(gate.matrixStats.forged, 1)
+    assert.equal(gate.matrixStats.previousStamped, 1)
+    assert.equal(sent.length, 1)
+  })
+
   test('it says so when nothing could be sent', async () => {
     const { gate } = await newGate({ alertSecret })
     assert.equal((await call(gate, '/push/alert', { token: alertSecret, body: alert })).status, 503)
