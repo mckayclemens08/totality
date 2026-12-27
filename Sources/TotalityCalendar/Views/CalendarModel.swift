@@ -255,6 +255,9 @@ public final class CalendarModel {
     private let google: GoogleCalendars?
     /// Connected Google accounts and their calendars, as last kept on this device.
     public private(set) var googleAccounts: [GoogleCalendarAccount] = []
+    /// Monotonic revision advanced whenever Google Calendar events or accounts actually change.
+    public private(set) var googleRevision = 0
+    @ObservationIgnored private var googleTracker = AlertRevisionTracker()
     /// Google accounts connected for Mail or Photos that haven't allowed Calendar yet.
     public private(set) var googleNeedsAllowing: [String] = []
     /// Accounts the last sync couldn't read. What was kept from before still shows.
@@ -1239,6 +1242,11 @@ public final class CalendarModel {
             in: googleAccounts, from: window.first.start(in: display), to: window.last.adding(days: 1, in: display).start(in: display),
             editable: googleEditable, display: display
         )
+        let accountsPart = googleAccounts.map(\.id).sorted().joined(separator: ",")
+        let eventsPart = googleEvents.map { "\($0.id):\($0.title):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970)" }.sorted().joined(separator: ",")
+        if googleTracker.update("\(accountsPart)|\(eventsPart)") {
+            googleRevision = googleTracker.revision
+        }
     }
 
     // MARK: Google Calendar

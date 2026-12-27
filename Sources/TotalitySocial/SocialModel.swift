@@ -99,6 +99,8 @@ public final class SocialModel {
     public var requestedFollowRequest: String?
     /// Exact shared feed room to open when a Messages alert turns out to be a Social share.
     public var requestedSharedRoom: String?
+    /// Active shared-room filter displayed on Social's feed when a shared-feed alert had no specific event ID.
+    public var activeSharedRoom: String?
     /// Optional lookup injected by the app to check whether a shared feed room exists locally.
     @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
     /// Optional guard letting `AlertOpening` drop stale selections if a request was replaced mid-await.
@@ -107,6 +109,9 @@ public final class SocialModel {
     public var cachedCommentsByPost: [UUID: [SocialComment]] = [:]
     /// Monotonic revision that advances ONLY when cached comments actually change (prevents fetch loops).
     public private(set) var commentRevision = 0
+    /// Monotonic revision that advances ONLY when private room timelines/events actually change.
+    public private(set) var privateTimelinesRevision = 0
+    @ObservationIgnored private var privateTimelinesTracker = AlertRevisionTracker()
     @ObservationIgnored private var commentFingerprints: [UUID: [UUID]] = [:]
     /// Updates cached comments and bumps `commentRevision` only when the comment ID list actually changed.
     public func setCachedComments(_ comments: [SocialComment], for postID: UUID) {
@@ -115,6 +120,18 @@ public final class SocialModel {
         guard commentFingerprints[postID] != ids else { return }
         commentFingerprints[postID] = ids
         commentRevision += 1
+    }
+    /// Advances `privateTimelinesRevision` when private room post IDs or Matrix event mappings actually change.
+    public func recordPrivateTimelinesChanged() {
+        let fingerprint = (privatePosts?.timelines.keys.sorted() ?? []).map { room in
+            let timeline = privatePosts?.timelines[room]
+            let postsPart = timeline?.posts.map(\.id.uuidString).joined(separator: ",") ?? ""
+            let eventsPart = timeline?.postByEventID.map { "\($0.key)=\($0.value.uuidString)" }.sorted().joined(separator: ",") ?? ""
+            return "\(room):\(postsPart):\(eventsPart)"
+        }.joined(separator: "|")
+        if privateTimelinesTracker.update(fingerprint) {
+            privateTimelinesRevision = privateTimelinesTracker.revision
+        }
     }
     /// True when this model already holds usable posts in an authorized private feed room matching `room`.
     /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
@@ -458,6 +475,7 @@ public final class SocialModel {
             return
         }
         privateFeed = timelines.flatMap(\.posts)
+        recordPrivateTimelinesChanged()
         privateStories = timelines.flatMap(\.stories)
         guard reconcileMembership else { return }
         friends = Set(try await server.friends())

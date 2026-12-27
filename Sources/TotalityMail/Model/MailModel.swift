@@ -52,9 +52,29 @@ public final class MailModel {
     public private(set) var troubledChecks = 0
     /// Message IDs confirmed permanently erased from this mailbox.
     public private(set) var deletedMessageIDs: Set<UUID> = []
-    /// True once outside accounts have been observed on this mailbox, so disconnecting the last one
-    /// can be told apart from a mailbox that never loaded outside accounts.
+    /// True once outside accounts have been enumerated on a non-offline refresh, even when empty,
+    /// so disconnecting the last outside account still resolves its alerts as `.gone`.
     public private(set) var outsideAccountsKnown = false
+    /// Monotonic revision advanced only when alert-relevant Mail state actually changes.
+    public private(set) var alertRevision = 0
+    @ObservationIgnored private var alertTracker = AlertRevisionTracker()
+    /// Optional authoritative server lookup for whether a missing message ID still exists.
+    @ObservationIgnored public var authoritativeMessageExists: (@Sendable (UUID) async -> Bool?)?
+
+    public func recordAlertStateChanged() {
+        let accounts = mailbox.outsideAccounts.map(\.id.uuidString).sorted().joined(separator: ",")
+        let messages = mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.sorted().joined(separator: ",")
+        let deleted = deletedMessageIDs.map(\.uuidString).sorted().joined(separator: ",")
+        let fingerprint = "\(phase)|\(checkedMailbox)|\(outsideAccountsKnown)|\(accounts)|\(deleted)|\(messages)"
+        if alertTracker.update(fingerprint) {
+            alertRevision = alertTracker.revision
+        }
+    }
+
+    public func markMessageDeleted(_ id: UUID) {
+        deletedMessageIDs.insert(id)
+        recordAlertStateChanged()
+    }
     public static let lastingChecks = 3
     public var problemHasLasted: Bool { troubledChecks >= Self.lastingChecks }
     /// Outside syncs in a row that came back with a problem.
@@ -347,11 +367,12 @@ public final class MailModel {
                 Task { @MainActor in self?.showProgress(download) }
             }
             mailbox = merged(opening.mailbox, here: since[fetch] ?? Since())
-            if !mailbox.outsideAccounts.isEmpty { outsideAccountsKnown = true }
             isOffline = opening.isOffline
             checkedMailbox = !opening.isOffline
+            if !opening.isOffline { outsideAccountsKnown = true }
             phase = .ready
             checkFailed = false
+            recordAlertStateChanged()
             troubledChecks = opening.isOffline ? troubledChecks + 1 : 0
             download = nil
             isChecking = false
@@ -589,6 +610,7 @@ public final class MailModel {
         deletedMessageIDs.formUnion(ids)
         mailbox.remove(ids)
         for fetch in since.keys { since[fetch]?.erased.formUnion(ids) }
+        recordAlertStateChanged()
         await erase(ids)
     }
 

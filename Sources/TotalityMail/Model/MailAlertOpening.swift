@@ -21,6 +21,10 @@ extension MailModel: AlertOpening {
             }
             let ref = MailMessageReference(id: uuid)
             guard let found = messageForAsk(ref) else {
+                if let exists = await authoritativeMessageExists?(uuid), !exists {
+                    markMessageDeleted(uuid)
+                    return .gone("This email was deleted.")
+                }
                 // Storage quota (`mailbox.isFull`) never proves deletion; stay `.notHere` until confirmed deleted or disconnected.
                 return .notHere
             }

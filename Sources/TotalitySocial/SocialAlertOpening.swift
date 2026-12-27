@@ -13,21 +13,25 @@ extension SocialModel: AlertOpening {
             let room = target.item
             guard !room.isEmpty else { return .gone("This shared feed is no longer available.") }
             if let event = target.event, !event.isEmpty {
-                let targetUUID = UUID(uuidString: event)
-                let match = privatePosts?.timelines[room]?.posts.first(where: { post in
-                    targetUUID.map { post.id == $0 } ?? (post.room == room && post.id.uuidString == event)
-                }) ?? posts.first(where: { post in
-                    post.room == room && (targetUUID.map { post.id == $0 } ?? (post.id.uuidString == event))
+                let timeline = privatePosts?.timelines[room]
+                let mappedID = timeline?.postByEventID[event]
+                let targetUUID = mappedID ?? UUID(uuidString: event)
+                let match = timeline?.posts.first(where: { post in
+                    targetUUID.map { post.id == $0 } ?? false
+                }) ?? (following + posts).first(where: { post in
+                    post.room == room && (targetUUID.map { post.id == $0 } ?? false)
                 })
                 guard let match else { return .notHere }
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedSharedRoom = room
+                activeSharedRoom = room
                 requestedPost = match.id
                 return .opened
             }
             if hasSharedRoom(room) || sharedRoomLookup?(room) == true {
                 guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedSharedRoom = room
+                activeSharedRoom = room
                 requestedPost = nil
                 return .opened
             }

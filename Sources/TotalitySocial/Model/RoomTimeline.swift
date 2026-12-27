@@ -133,6 +133,8 @@ public struct RoomTimeline: Equatable, Sendable {
     public let audience: Audience?
     public let posts: [SocialPost]
     public let comments: [UUID: [SocialComment]]
+    /// Maps each Matrix event ID to the post UUID it created or updated, so room alerts resolve the exact post.
+    public var postByEventID: [String: UUID] = [:]
     /// Posts this device couldn't open, such as ones sent before it joined.
     public let unreadable: Int
     /// The owner's stories still inside their 24 hours, oldest first.
@@ -157,6 +159,7 @@ public struct RoomTimeline: Equatable, Sendable {
         var comments: [UUID: SocialComment] = [:]
         var commentPost: [UUID: UUID] = [:]
         var commentOrder: [UUID] = []
+        var postByEventID: [String: UUID] = [:]
         var unreadable = 0
 
         for event in history.events {
@@ -166,7 +169,7 @@ public struct RoomTimeline: Equatable, Sendable {
                 if owner == nil { owner = new.first { $0.value >= SharedRole.owner.rawValue }?.key }
             case .unreadable:
                 unreadable += 1
-            case .post(_, let sender, let date, let body):
+            case .post(let eventID, let sender, let date, let body):
                 guard let message = RoomMessage(body) else { continue }
                 let isOwner = (levels[sender] ?? 0) >= SharedRole.owner.rawValue && (owner == nil || owner == sender)
                 switch message {
@@ -176,6 +179,7 @@ public struct RoomTimeline: Equatable, Sendable {
                     guard isOwner, let audience, posts[id] == nil, !deleted.contains(id) else { continue }
                     // The server's time, not the one written in the post, so an author can't backdate.
                     posts[id] = SocialPost(id: id, author: sender, audience: audience, title: title, body: body, tags: tags, date: date, room: room, media: media)
+                    postByEventID[eventID] = id
                     order.append(id)
                 case .article(let id, let title, let subtitle, let body, let tags, let media):
                     guard isOwner, let audience, !deleted.contains(id), stories[id] == nil else { continue }
@@ -188,11 +192,13 @@ public struct RoomTimeline: Equatable, Sendable {
                         post.media = media
                         post.edited = true
                         posts[id] = post
+                        postByEventID[eventID] = id
                     } else {
                         var post = SocialPost(id: id, author: sender, audience: audience, title: title, body: body,
                                               tags: tags, date: date, room: room, media: media)
                         post.articleSubtitle = subtitle
                         posts[id] = post
+                        postByEventID[eventID] = id
                         order.append(id)
                     }
                 case .story(let id, let kind, let text, let background, let media):
@@ -239,6 +245,7 @@ public struct RoomTimeline: Equatable, Sendable {
             return post
         }.sorted { $0.date > $1.date }
         var timeline = RoomTimeline(room: room, owner: owner, audience: audience, posts: built, comments: byPost, unreadable: unreadable)
+        timeline.postByEventID = postByEventID
         timeline.stories = storyOrder.compactMap { stories[$0] }.filter { $0.isLive(at: now) }.sorted { $0.date < $1.date }
         for post in built {
             let snippet = String((post.title.flatMap { $0.isEmpty ? nil : $0 } ?? post.body).prefix(140))

@@ -49,10 +49,16 @@ struct ChannelThreadSheet: View {
     var body: some View {
         ZStack {
             if let focused {
-                ChatView(model: focused, messages: messages, onOpenAccount: onOpenAccount, searchEvent: searchEvent, onGone: { dismiss() })
+                ChatView(model: focused, messages: messages, onOpenAccount: onOpenAccount, searchEvent: searchEvent, onGone: {
+                    messages.onManualNavigation?()
+                    dismiss()
+                })
             } else {
                 VStack(spacing: Space.s4) {
-                    ModuleHeader(root == nil ? "Threads" : "Thread", backTitle: "Close", onBack: { dismiss() })
+                    ModuleHeader(root == nil ? "Threads" : "Thread", backTitle: "Close", onBack: {
+                        messages.onManualNavigation?()
+                        dismiss()
+                    })
                     if failed {
                         Banner(text: root == nil ? "Couldn’t load threads." : "Couldn’t open thread.")
                         HeaderPill("Try again") { attempt += 1 }

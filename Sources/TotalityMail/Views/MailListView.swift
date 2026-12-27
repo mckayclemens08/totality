@@ -31,7 +31,7 @@ struct MailListView: View {
         let theme = Theme.current
         let conversations = model.conversations
         let drafts = drafts
-        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem)
+        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
         let visibleArticles = model.place == .inbox && !model.isSelecting
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
@@ -47,7 +47,7 @@ struct MailListView: View {
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            if !(model.checkFailed && model.problemHasLasted) { empty }
+                            if !model.checkFailed && model.phase != .failed { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
@@ -444,12 +444,15 @@ struct MailDraftRow: View {
 struct MailMailboxNotes: View {
     let model: MailModel
     let pullProblem: String?
+    var hasSaved = true
 
     private var showsOffline: Bool {
         model.isOffline && (model.waiting > 0 || (model.problemHasLasted && pullProblem != Refresher.offlineLine))
     }
 
-    private var showsServerProblem: Bool { model.checkFailed && model.problemHasLasted && pullProblem == nil }
+    private var showsServerProblem: Bool {
+        (model.checkFailed && (!hasSaved || model.problemHasLasted)) && pullProblem == nil
+    }
     private var outsideProblems: [String] { model.lastingOutsideProblems.filter { $0 != pullProblem } }
 
     var isVisible: Bool {
@@ -473,10 +476,9 @@ struct MailMailboxNotes: View {
                     .padding(.horizontal, Space.s4)
             }
             if showsServerProblem {
-                StateBanner(
-                    "Totality's mail server isn't answering", systemImage: "exclamationmark.triangle",
-                    detail: "Your stored mail still opens, and new mail comes in once the server is back."
-                ) { Task { await model.refresh() } }
+                FailedRefreshCard(hasSaved: hasSaved, "Totality’s mail server isn’t answering") {
+                    Task { await model.refresh() }
+                }
                 .padding(.horizontal, Space.s4)
             }
             ForEach(outsideProblems, id: \.self) { problem in

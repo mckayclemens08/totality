@@ -403,7 +403,10 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Group {
                 if model.threadRoot != nil {
-                    ModuleHeader("Thread", backTitle: "Close", onBack: onGone)
+                    ModuleHeader("Thread", backTitle: "Close", onBack: {
+                        messages.onManualNavigation?()
+                        onGone()
+                    })
                 } else {
                     chatHeader
                 }

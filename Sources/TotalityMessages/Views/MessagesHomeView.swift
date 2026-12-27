@@ -111,6 +111,7 @@ public struct MessagesHomeView: View {
                     composePayload = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
+                        model.onManualNavigation?()
                         opened = first
                     }
                 },
@@ -131,6 +132,7 @@ public struct MessagesHomeView: View {
                     composePayload = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
+                        model.onManualNavigation?()
                         opened = first
                     }
                 },

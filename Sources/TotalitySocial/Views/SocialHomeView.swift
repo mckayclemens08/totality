@@ -199,6 +199,7 @@ public struct SocialHomeView: View {
 
     private func handleSharedRoom(_ room: String) {
         model.requestedSharedRoom = nil
+        model.activeSharedRoom = room
         tab = .feed
         model.feed = .following
     }
@@ -279,9 +280,9 @@ public struct SocialHomeView: View {
 
     private func feedWords(spacing: CGFloat, font: Font) -> some View {
         HStack(spacing: spacing) {
-            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.feed = .forYou; friendsOnly = false }
-            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.feed = .following; friendsOnly = false }
-            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.feed = .following; friendsOnly = true }
+            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.activeSharedRoom = nil; model.feed = .forYou; friendsOnly = false }
+            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.activeSharedRoom = nil; model.feed = .following; friendsOnly = false }
+            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.activeSharedRoom = nil; model.feed = .following; friendsOnly = true }
         }
     }
 
@@ -371,7 +372,11 @@ public struct SocialHomeView: View {
 
     private var visibleForYou: [SocialPost] { model.mixedForYou }
     private var visibleFollowing: [SocialPost] {
-        friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing
+        let base = friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing
+        if let room = model.activeSharedRoom {
+            return base.filter { $0.room == room }
+        }
+        return base
     }
 
     /// The top tags, plus the one being filtered when a tapped #tag isn't among them.
