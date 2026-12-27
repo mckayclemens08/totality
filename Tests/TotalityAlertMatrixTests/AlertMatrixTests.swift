@@ -917,6 +917,16 @@ struct AlertMatrixTests {
         #expect(model.requestedSharedRoom == roomID)
         #expect(model.activeSharedRoom == roomID)
         #expect(model.requestedPost == nil)
+
+        // An unknown event ID inside an available authorized room falls through to the room feed itself.
+        model.requestedPost = nil
+        model.requestedSharedRoom = nil
+        model.activeSharedRoom = nil
+        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: "$m_unknown"))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.requestedSharedRoom == roomID)
+        #expect(model.activeSharedRoom == roomID)
+        #expect(model.requestedPost == nil)
     }
 
     @Test("Mail resolves disconnected last outside account and authoritative remote deletion as gone")
@@ -949,6 +959,20 @@ struct AlertMatrixTests {
             #expect(router.takeGoneNotice() != nil)
         } else {
             Issue.record("Expected authoritatively missing message to return .gone")
+        }
+
+        // MailStore.messageExists(_:) is also used automatically when authoritativeMessageExists is nil.
+        let remoteDeletedID = UUID()
+        let storeWithLookup = MemoryMailStore(mailbox: box, existingIDs: [])
+        let serverBacked = MailModel(store: storeWithLookup, now: { now })
+        await serverBacked.refresh()
+        router.register(serverBacked)
+        router.request(NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "u1", event: remoteDeletedID.uuidString))
+        if case .gone = await router.resolveNow() {
+            #expect(serverBacked.deletedMessageIDs.contains(remoteDeletedID))
+            #expect(router.takeGoneNotice() != nil)
+        } else {
+            Issue.record("Expected MailStore.messageExists == false to return .gone")
         }
     }
 
@@ -1044,12 +1068,17 @@ private final class NoopVoiceEngine: SpeechEngine {
 
 private actor MemoryMailStore: MailStore {
     private var box: Mailbox
-    init(mailbox: Mailbox) { self.box = mailbox }
+    private let existingIDs: Set<UUID>?
+    init(mailbox: Mailbox, existingIDs: Set<UUID>? = nil) {
+        self.box = mailbox
+        self.existingIDs = existingIDs
+    }
     func setMailbox(_ next: Mailbox) { self.box = next }
     func open(progress: @escaping @Sendable (MailDownload) -> Void) async throws -> MailOpening {
         MailOpening(mailbox: box, isOffline: false)
     }
     func cached() async -> Mailbox? { box }
+    func messageExists(_ id: UUID) async -> Bool? { existingIDs?.contains(id) }
     func save(_ marks: [UUID: MailMarks]) async throws {}
     func save(_ settings: MailSettings) async throws {}
     func erase(_ messages: Set<UUID>) async throws {}
