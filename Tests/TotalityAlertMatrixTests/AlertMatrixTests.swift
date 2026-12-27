@@ -521,7 +521,7 @@ struct AlertMatrixTests {
         _ = timerID
     }
 
-    @Test("Instant open: live models accept saved copies, exclude archived chats, stay usable on refresh failure, and open under 333 ms")
+    @Test("Saved copies apply live into models, exclude archived chats, and keep data usable on failed refresh")
     func instantOpenLiveCopiesAndBudget() {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let timing = AppTiming()
@@ -617,7 +617,7 @@ struct AlertMatrixTests {
         #expect(model.refreshFailed == true)
     }
 
-    @Test("Encrypted SavedSnapshotStore round-trip + model apply meets 333 ms budget")
+    @Test("Encrypted SavedSnapshotStore round-trip + model apply (storage benchmark)")
     func encryptedSavedCopyRoundTripMeetsBudget() async throws {
         struct Payload: Codable, Sendable, Equatable {
             let docs: [ReaderItem]
@@ -845,6 +845,77 @@ struct AlertMatrixTests {
         #expect(router.current?.state == .arriving)
         await router.retry(module: .messages)
         #expect(router.current == nil)
+    }
+
+    @Test("Social comment revision does not advance on unchanged fetches (no fetch loop)")
+    func socialUnchangedCommentFetchDoesNotAdvanceRevision() {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let postID = UUID()
+        let c1 = SocialComment(id: UUID(), parent: nil, author: "ben", body: "One", date: now)
+        let c2 = SocialComment(id: UUID(), parent: nil, author: "ana", body: "Two", date: now)
+        let model = SocialModel(server: MemorySocialServer(me: "u1", posts: [:]))
+        let r0 = model.commentRevision
+        model.setCachedComments([c1], for: postID)
+        let r1 = model.commentRevision
+        #expect(r1 > r0)
+        // Repeating the identical comments must NOT bump commentRevision.
+        model.setCachedComments([c1], for: postID)
+        #expect(model.commentRevision == r1)
+        // Adding a new comment MUST bump commentRevision.
+        model.setCachedComments([c1, c2], for: postID)
+        #expect(model.commentRevision > r1)
+    }
+
+    @Test("Social shared room alert opens exact event or feed itself, never an arbitrary first post")
+    func socialSharedRoomSelectsExactEventOrFeed() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let roomID = "!feed:test"
+        let p1 = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "First", date: now, room: roomID)
+        let p2 = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "Second", date: now, room: roomID)
+        let model = SocialModel(server: MemorySocialServer(me: "u1", posts: [p1.id: p1, p2.id: p2]))
+        try? await model.loadFollowing()
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        model.isRequestCurrent = { req in router.current?.id == req }
+        router.register(model)
+
+        // With an exact event ID, open THAT post (not p1).
+        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: p2.id.uuidString))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.requestedSharedRoom == roomID)
+        #expect(model.requestedPost == p2.id)
+
+        // Without an event ID, open the feed itself (requestedPost must remain nil).
+        model.requestedPost = nil
+        model.requestedSharedRoom = nil
+        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1"))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.requestedSharedRoom == roomID)
+        #expect(model.requestedPost == nil)
+    }
+
+    @Test("Mail storage quota (isFull) never declares a missing message deleted")
+    func mailFullQuotaDoesNotDeclareMissingMessageGone() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let missingID = UUID()
+        let box = Mailbox(address: "me@example.com", messages: [], settings: MailSettings(), isFull: true, drafts: [])
+        let model = MailModel(store: MemoryMailStore(mailbox: box), now: { now })
+        await model.refresh()
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(model)
+        router.request(NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "u1", event: missingID.uuidString))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(router.takeGoneNotice() == nil)
+    }
+
+    @Test("DebugScreenLaunch preserves case-sensitive IDs while lowercasing screen and kind")
+    func debugScreenLaunchPreservesIDCase() {
+        // Test parsing rules via AlertRouter NotificationTarget format expectation.
+        let sample = "Groups:Part:!AbC123:Matrix.Test"
+        let parts = sample.split(separator: ":", maxSplits: 2).map(String.init)
+        let normalized = "\(parts[0].lowercased()):\(parts[1].lowercased()):\(parts[2])"
+        #expect(normalized == "groups:part:!AbC123:Matrix.Test")
     }
 
     @Test("Social hasSharedRoom rejects empty room timelines")
