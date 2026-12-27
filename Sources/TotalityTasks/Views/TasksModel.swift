@@ -42,8 +42,10 @@ public final class TasksModel {
     public private(set) var completions = 0
     /// A problem to tell the person about, in their words.
     public var notice: String?
-    /// A task to open, asked for by home search.
+    /// A task to open, asked for by home search or an alert. Retained across cache misses until found or dismissed.
     public var requestedTask: UUID?
+    /// Set when `requestedTask` isn't in cached tasks yet so the UI shows "Still arriving" and retries.
+    public private(set) var requestedTaskStillArriving: UUID?
     /// Quick add, asked for by the home tile's +.
     public var requestedQuickAdd = false
     /// A task's time, offered to the Clock as an alarm (issue 204). Nothing is set until Set.
@@ -103,6 +105,7 @@ public final class TasksModel {
     public func stopForKeyChange() async {
         closed = true
         requestedTask = nil
+        requestedTaskStillArriving = nil
         requestedQuickAdd = false
         alarmDraft = nil
         actionQueue = nil
@@ -834,12 +837,21 @@ extension TasksModel {
 
     func takeRequestedTask() -> TaskItem? {
         guard phase == .ready, let id = requestedTask else { return nil }
-        requestedTask = nil
         guard let task = tasks.first(where: { $0.id == id }) else {
-            notice = "This task is no longer here."
+            // Keep pending across cache misses so the next refresh resolves the task without falsely
+            // claiming it was deleted (HOME-18, alerts-check.md cause 3).
+            requestedTaskStillArriving = id
             return nil
         }
+        requestedTask = nil
+        requestedTaskStillArriving = nil
         return task
+    }
+
+    /// Explicitly drops a pending task open request (for example when the person closes "Still arriving").
+    public func dismissRequestedTask() {
+        requestedTask = nil
+        requestedTaskStillArriving = nil
     }
 
     /// The Notifications page changed: reminders already planned follow the new switch and quiet hours.

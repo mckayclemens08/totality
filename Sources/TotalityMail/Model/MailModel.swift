@@ -71,7 +71,7 @@ public final class MailModel {
     public var query = ""
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
-    var requestedMessage: MailMessageReference?
+    public var requestedMessage: MailMessageReference?
     /// A reply the home page asked for. Mail opens compose with it started and clears this; it still
     /// sends only on the person's press.
     public var requestedReply: UUID?

@@ -56,6 +56,7 @@ public final class ClockModel {
     /// Non-row destinations requested by an alert (e.g. "bedtime", "focus") (alerts-check.md cause 10).
     public private(set) var requestedSection: String?
 
+    public var hasRequestedRow: Bool { requestedRow != nil }
     private(set) var requestedRow: RowRequest?
 
     public func requestRow(_ item: String) {
@@ -81,6 +82,16 @@ public final class ClockModel {
     public func takeRequestedSection() -> String? {
         defer { requestedSection = nil }
         return requestedSection
+    }
+
+    /// Inspects currently alerting alarms (e.g. when foregrounding during a snoozable AlarmKit ring)
+    /// and selects the matching alarm row so opening Totality lands on it (alerts-check.md cause 12).
+    public func openAlertingAlarmIfNeeded() async -> Bool {
+        guard phase == .ready else { return false }
+        let ringing = await scheduler.alertingAlarmIDs()
+        guard let match = ringing.first(where: { id in alarms.contains { $0.id == id } }) else { return false }
+        requestRow("alarm:\(match.uuidString)")
+        return true
     }
 
     func takeRequestedRow() -> RowRequest? {

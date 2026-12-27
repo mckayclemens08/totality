@@ -240,10 +240,18 @@ public final class NotificationHub: NSObject {
     }
 
     /// Marks an open request as waiting on sync ("Still arriving") so the UI can show progress and retry.
+    /// Idempotent so already-arriving requests never re-trigger routing loops.
     public func markArriving(_ id: UUID) {
         guard let index = pendingOpens.firstIndex(where: { $0.id == id }) else { return }
+        guard pendingOpens[index].status != .arriving else { return }
         pendingOpens[index].status = .arriving
         routingRevision = UUID()
+    }
+
+    /// The queue head when it is actively waiting to open ("Still arriving").
+    public var activeArrivingRequest: OpenRequest? {
+        guard let head = pendingOpens.first, head.status == .arriving else { return nil }
+        return head
     }
 
     /// Confirms the exact destination is visibly open and removes the request.

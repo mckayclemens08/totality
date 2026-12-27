@@ -274,13 +274,30 @@ struct ChatView: View {
                     return
                 }
                 do {
-                    try await model.seek(searchEvent)
-                    try Task.checkCancellation()
-                    jumped = true
-                    startedAtBottom = true
-                    if let live = model.messages.first(where: { $0.matrixEventID == searchEvent && $0.kind != .deleted }) {
-                        proxy.scrollTo(live.id, anchor: .center)
-                    } else { model.notice = "This message is no longer available." }
+                    if searchEvent.hasPrefix("$") {
+                        try await model.seek(searchEvent)
+                        try Task.checkCancellation()
+                        jumped = true
+                        startedAtBottom = true
+                        if let live = model.messages.first(where: { $0.matrixEventID == searchEvent && $0.kind != .deleted }) {
+                            proxy.scrollTo(live.id, anchor: .center)
+                        } else { model.notice = "This message is no longer available." }
+                    } else {
+                        // A call UUID resolves against call/timeline entries already loaded, never Matrix event seek (#8).
+                        jumped = true
+                        startedAtBottom = true
+                        let callEntry = model.messages.first { item in
+                            guard item.kind != .deleted else { return false }
+                            if item.id.contains(searchEvent) { return true }
+                            if item.matrixEventID == searchEvent { return true }
+                            return item.body.localizedCaseInsensitiveContains(searchEvent)
+                        }
+                        if let callEntry {
+                            proxy.scrollTo(callEntry.id, anchor: .center)
+                        } else if let latestCall = model.messages.last(where: { $0.kind != .deleted && $0.body.localizedCaseInsensitiveContains("call") }) {
+                            proxy.scrollTo(latestCall.id, anchor: .center)
+                        }
+                    }
                 } catch {
                     if !Task.isCancelled { model.notice = "Couldn’t open this message." }
                 }

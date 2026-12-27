@@ -30,6 +30,12 @@ public protocol AlarmScheduling: Sendable {
     func keepOnly(_ ids: Set<UUID>) async -> Set<UUID>
     /// Cancels everything the Clock has set on this device: alarms, timers, bedtime and focus.
     func cancelEverything() async
+    /// IDs of alarms currently ringing on this device, so foregrounding opens the ringing alarm.
+    func alertingAlarmIDs() async -> [UUID]
+}
+
+public extension AlarmScheduling {
+    func alertingAlarmIDs() async -> [UUID] { [] }
 }
 
 public enum AlarmSchedulingError: Error, Equatable {

@@ -91,6 +91,7 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         let allocation = PendingAlertBudget.allocate(candidates, limit: available)
         let allowedIDs = Set(allocation.scheduled.map(\.id))
         let planned = notifications.filter { allowedIDs.contains($0.id) }
+        PendingAlertBudget.clearEvicted(for: prefix)
         await MainActor.run { hubProvider().recordDeferredCount(prefix: prefix, count: allocation.deferredCount) }
         await PendingAlertBudget.makeRoom(for: planned.count, prefix: prefix, backend: backend)
         for item in planned {

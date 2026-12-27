@@ -782,13 +782,13 @@ public final class AIModel {
         await reminders?.replace(with: AIReminderPlanner.plan(schedules, now: clock()))
     }
 
-    var requestedReminder: String?
+    public var requestedReminder: String?
 
     var needsReview: [AIMessage] {
         messages.filter { $0.proposal?.status == .pending && $0.proposal?.metadata["occurrence"] != nil }
     }
 
-    var requestedFollowUp: UUID? {
+    public var requestedFollowUp: UUID? {
         let prefix = AIReminderPlanner.prefix + "followup."
         guard let requestedReminder, requestedReminder.hasPrefix(prefix) else { return nil }
         return UUID(uuidString: String(requestedReminder.dropFirst(prefix.count)))
