@@ -203,14 +203,25 @@ struct NotificationHubTests {
 
     @Test func tapsOpenAndButtonsAct() async {
         let (hub, _, source) = hub()
+        let router = hub.alertRouter
+        router.reset()
+        router.activate(owner: "account-a")
+        final class StubOpener: AlertOpening {
+            let module = ModuleID.social
+            var opened: [NotificationTarget] = []
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                opened.append(target)
+                return .opened
+            }
+        }
+        let opener = StubOpener()
+        router.register(opener)
         let target = NotificationTarget(module: .social, kind: "profile", item: "sam", owner: "account-a")
         await hub.respond(to: target, action: nil, text: nil)
-        #expect(hub.requestedTarget == target && source.opened == nil)
-        #expect(hub.takeOpenRequest() == .social)
-        #expect(source.opened == target && hub.takeOpenRequest() == nil)
+        #expect(await router.resolveNow() == .opened || opener.opened == [target])
+        #expect(opener.opened.first == target)
         await hub.respond(to: target, action: .approve, text: nil)
         #expect(source.performed.map(\.0) == [.approve])
-        #expect(hub.requestedTarget == nil)
     }
 
     @Test func kindsIncludeReminders() {
@@ -218,31 +229,38 @@ struct NotificationHubTests {
         #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder", "health.calories", "health.protein", "health.steps", "health.workout", "clock.alarm", "clock.timer", "weather.warning", "weather.advisory"])
     }
 
-    @Test func coldLaunchWaitsForAccountAndAdapterThenOpensQueuedTargetsInOrder() async {
+    @Test func coldLaunchNewestTapWinsAndWaitsForAccountAndOpener() async {
         let defaults = UserDefaults(suiteName: "hub.cold." + UUID().uuidString)!
-        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
+        let router = AlertRouter()
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), alertRouter: router)
         let first = NotificationTarget(module: .social, kind: "post", item: "first", owner: "account-a")
         let latest = NotificationTarget(module: .social, kind: "post", item: "latest", owner: "account-a")
         await hub.respond(to: first, action: nil, text: nil)
         await hub.respond(to: latest, action: nil, text: nil)
-        #expect(hub.takeOpenRequest() == nil)
+        // Newest tap wins — no queue.
+        #expect(router.current?.target == latest)
+        final class StubOpener: AlertOpening {
+            let module = ModuleID.social
+            var opened: [NotificationTarget] = []
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                opened.append(target)
+                return .opened
+            }
+        }
+        let opener = StubOpener()
+        router.register(opener)
         hub.activate(owner: "account-a")
-        // Both distinct taps are preserved in order instead of the second overwriting the first (alerts-check cause 9).
-        #expect(hub.requestedTarget == first && hub.takeOpenRequest() == nil)
-        let source = FakeSource()
-        hub.register(source)
-        #expect(source.opened == nil)
-        #expect(hub.takeOpenRequest() == .social)
-        #expect(source.opened == first)
-        #expect(hub.takeOpenRequest() == .social)
-        #expect(source.opened == latest)
+        #expect(await router.resolveNow() == .opened || opener.opened == [latest])
+        #expect(opener.opened.first == latest)
     }
 
-    @Test func signOutDiscardsQueuedActionsAndRejectsPreviousAccountAlerts() async {
+    @Test func signOutDiscardsPendingRouteAndRejectsPreviousAccountAlerts() async {
         var purges = 0
-        let (hub, _, _) = hub { purges += 1 }
+        let router = AlertRouter()
+        let defaults = UserDefaults(suiteName: "hub.signout." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), alertRouter: router, clearDelivered: { purges += 1 })
+        hub.activate(owner: "account-a")
         let stale = NotificationTarget(module: .social, kind: "profile", item: "sam", owner: "account-a")
-        hub.unregister(.social)
         await hub.respond(to: stale, action: .approve, text: nil)
         await hub.respond(to: stale, action: nil, text: nil)
         hub.resetAccount()
@@ -254,33 +272,44 @@ struct NotificationHubTests {
         await hub.respond(to: stale, action: nil, text: nil)
         let legacy = NotificationTarget(module: .tasks, kind: "task", item: UUID().uuidString)
         await hub.respond(to: legacy, action: nil, text: nil)
-        #expect(hub.takeOpenRequest() == nil && hub.requestedTarget == nil)
+        #expect(router.current == nil)
         #expect(replacement.opened == nil && replacement.performed.isEmpty)
         #expect(NotificationTarget(userInfo: stale.userInfo) == stale)
     }
 
     @Test func accountSwitchClearsDeliveredAlertsAndPendingRoute() async {
         var purges = 0
-        let (hub, _, _) = hub { purges += 1 }
+        let router = AlertRouter()
+        let defaults = UserDefaults(suiteName: "hub.switch." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), alertRouter: router, clearDelivered: { purges += 1 })
+        hub.activate(owner: "account-a")
         let target = NotificationTarget(module: .social, kind: "post", item: "post-a", owner: "account-a")
         await hub.respond(to: target, action: nil, text: nil)
         hub.activate(owner: "account-b")
         #expect(purges == 1)
-        #expect(hub.owner == "account-b" && hub.requestedTarget == nil && hub.sources.isEmpty)
+        #expect(hub.owner == "account-b" && router.current == nil && hub.sources.isEmpty)
     }
 
-    @Test func coldMailTapWaitsUntilMailboxRouteRegisters() async {
+    @Test func coldMailTapWaitsUntilMailboxOpenerRegisters() async {
         let defaults = UserDefaults(suiteName: "hub.mail." + UUID().uuidString)!
-        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
+        let router = AlertRouter()
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), alertRouter: router)
         let target = NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "account-a")
         await hub.respond(to: target, action: nil, text: nil)
         hub.activate(owner: "account-a")
-        hub.register(FakeSource())
-        #expect(hub.takeOpenRequest() == nil && hub.requestedTarget == target)
-        let mailbox = FakeSource(module: .mail)
-        hub.register(mailbox)
-        #expect(hub.takeOpenRequest() == .mail && mailbox.opened == target)
-        #expect(hub.takeOpenRequest() == nil)
+        #expect(router.current?.target == target)
+        final class MailOpener: AlertOpening {
+            let module = ModuleID.mail
+            var opened: [NotificationTarget] = []
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                opened.append(target)
+                return .opened
+            }
+        }
+        let opener = MailOpener()
+        router.register(opener)
+        #expect(await router.resolveNow() == .opened)
+        #expect(opener.opened == [target])
     }
 
     @Test func coldLocalActionNeedsAnOwnerAndRejectsOtherActiveAccounts() {

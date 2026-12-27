@@ -91,5 +91,10 @@ let package = Package(
         .testTarget(name: "TotalityAITests", dependencies: ["TotalityAI"]),
         .testTarget(name: "TotalityMusicTests", dependencies: ["TotalityMusic"]),
         .testTarget(name: "TotalityNewsTests", dependencies: ["TotalityNews"]),
+        .testTarget(name: "TotalityAlertMatrixTests", dependencies: [
+            "TotalityCore", "TotalityMessages", "TotalityGroups", "TotalityMail",
+            "TotalitySocial", "TotalityCalendar", "TotalityTasks", "TotalityReader",
+            "TotalityWeather", "TotalityClock", "TotalityHealth", "TotalityAI",
+        ]),
     ]
 )

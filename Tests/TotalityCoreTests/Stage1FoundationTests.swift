@@ -226,40 +226,64 @@ struct Stage1FoundationTests {
         #expect(NotificationTarget.fromRawPush(userInfo: unbound, owner: "u2") == nil)
     }
 
-    @Test("NotificationHub prepareNextOpen retains request until acknowledged, and takeOpenRequest bumps routingRevision (Codex #2)")
+    @Test("AlertRouter replaces earlier tap (newest wins), survives same-account key reset, drops on manual nav/sign-out, and retries arriving")
     @MainActor
-    func hubPrepareAndAdvanceRevision() {
-        final class StubSource: NotificationSource {
+    func alertRouterLifecycle() async {
+        final class FakeOpener: AlertOpening {
             let module = ModuleID.messages
-            let kinds: [NotificationKind] = []
-            var prepared: [NotificationTarget] = []
-            func newNotifications() async -> [AppNotification] { [] }
-            func prepareToOpen(_ target: NotificationTarget) { prepared.append(target) }
+            var next: AlertOpenResult = .notHere
+            var opened: [NotificationTarget] = []
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                if next == .opened { opened.append(target) }
+                return next
+            }
         }
-        let hub = NotificationHub(clearDelivered: {})
+        let router = AlertRouter()
+        let hub = NotificationHub(alertRouter: router, clearDelivered: {})
         hub.activate(owner: "u1")
-        let source = StubSource()
-        hub.register(source)
+        let opener = FakeOpener()
+        router.register(opener)
+
         let t1 = NotificationTarget(module: .messages, kind: "chat", item: "!a", owner: "u1", event: "$1")
         let t2 = NotificationTarget(module: .messages, kind: "chat", item: "!b", owner: "u1", event: "$2")
-        let id1 = hub.enqueueOpen(t1)
-        _ = hub.enqueueOpen(t2)
+        router.request(t1)
+        router.request(t2)
+        #expect(router.current?.target == t2)
 
-        // prepareNextOpen keeps the request in `pendingOpens` as `.arriving`.
-        let next = hub.prepareNextOpen()
-        #expect(next?.id == id1)
-        #expect(hub.pendingOpens.count == 2)
-        #expect(hub.pendingOpens.first?.status == .arriving)
+        // Survives same-account key change.
+        hub.resetAccount(clearDeliveredAlerts: false, keepPendingForOwner: "u1")
+        #expect(router.current?.target == t2)
 
-        // Only acknowledgeOpen removes it.
-        hub.acknowledgeOpen(id1)
-        #expect(hub.pendingOpens.count == 1)
-        #expect(hub.requestedTarget == t2)
+        // Re-activates and registers opener: `.notHere` becomes `.arriving` with no time limit.
+        hub.activate(owner: "u1")
+        router.register(opener)
+        #expect(await router.resolveNow() == .notHere)
+        #expect(router.current?.state == .arriving)
 
-        // takeOpenRequest bumps routingRevision so follow-up taps aren't stranded.
-        let revBefore = hub.routingRevision
-        #expect(hub.takeOpenRequest() == .messages)
-        #expect(hub.routingRevision != revBefore)
+        // Data arrives -> retry resolves to `.opened` and clears active request.
+        opener.next = .opened
+        await router.retry(module: .messages)
+        #expect(opener.opened == [t2])
+        #expect(router.current == nil)
+
+        // `.gone(words)` surfaces notice once and ends the request.
+        opener.next = .gone("This message was deleted.")
+        router.request(t1)
+        #expect(await router.resolveNow() == .gone("This message was deleted."))
+        #expect(router.takeGoneNotice() == "This message was deleted.")
+        #expect(router.takeGoneNotice() == nil)
+        #expect(router.current == nil)
+
+        // Manual navigation drops the current request.
+        opener.next = .notHere
+        router.request(t1)
+        router.navigateManually()
+        #expect(router.current == nil)
+
+        // Sign-out drops everything.
+        router.request(t2)
+        hub.resetAccount(clearDeliveredAlerts: false)
+        #expect(router.current == nil)
     }
 
     @Test("RemindMe preserves all exact target fields when stamping owner (Codex #6)")
@@ -303,49 +327,41 @@ struct Stage1FoundationTests {
         #expect(AlertBudget.priority(for: .calendar) == AlertPriority.calendar.rawValue)
     }
 
-    @Test("NotificationHub queues multiple opens, deduplicates, preserves same-account across key transitions, and purges on sign-out")
+    @Test("AlertRouter reclassifies shared Messages rooms before opening and tracks deferred counts")
     @MainActor
-    func hubQueueAndAck() {
-        let hub = NotificationHub(clearDelivered: {})
+    func alertRouterReclassificationAndDeferred() async {
+        final class TasksOpener: AlertOpening {
+            let module = ModuleID.tasks
+            var opened: [NotificationTarget] = []
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                opened.append(target)
+                return .opened
+            }
+        }
+        let router = AlertRouter()
+        let hub = NotificationHub(alertRouter: router, clearDelivered: {})
         hub.activate(owner: "u1")
-        let t1 = NotificationTarget(module: .messages, kind: "chat", item: "!a", owner: "u1", event: "$1")
-        let t2 = NotificationTarget(module: .messages, kind: "chat", item: "!b", owner: "u1", event: "$2")
-        let id1 = hub.enqueueOpen(t1)
-        let id1Dup = hub.enqueueOpen(t1)
-        let id2 = hub.enqueueOpen(t2)
-        #expect(id1 == id1Dup)
-        #expect(hub.pendingOpens.count == 2)
+        let tasks = TasksOpener()
+        router.register(tasks)
+        router.roomResolver = { target in
+            NotificationTarget(module: .tasks, kind: "room", item: target.item, owner: target.owner, event: target.event)
+        }
+        let raw = NotificationTarget(module: .messages, kind: "chat", item: "!shared-list", owner: "u1", event: "$e9")
+        router.request(raw)
+        #expect(await router.resolveNow() == .opened)
+        #expect(tasks.opened.first?.module == .tasks)
+        #expect(tasks.opened.first?.item == "!shared-list")
+        #expect(tasks.opened.first?.event == "$e9")
 
-        hub.resetAccount(clearDeliveredAlerts: false, keepPendingForOwner: "u1")
-        #expect(hub.pendingOpens.count == 2)
-
-        hub.activate(owner: "u1")
-        hub.markArriving(id1)
-        #expect(hub.pendingOpens.first?.status == .arriving)
-        hub.acknowledgeOpen(id1)
-        #expect(hub.pendingOpens.count == 1)
-        #expect(hub.requestedTarget == t2)
-
-        hub.failOpen(id2, reason: "This message was deleted.")
-        #expect(hub.pendingOpens.isEmpty)
-        #expect(hub.unavailableNotice == "This message was deleted.")
-
-        hub.enqueueOpen(t1)
-        hub.resetAccount(clearDeliveredAlerts: false)
-        #expect(hub.pendingOpens.isEmpty)
+        hub.recordDeferredCount(prefix: "calendar.", count: 4)
+        hub.recordDeferredCount(prefix: "tasks.", count: 2)
+        #expect(hub.deferredAlertsCount == 6)
+        hub.recordDeferredCount(prefix: "calendar.", count: 0)
+        #expect(hub.deferredAlertsCount == 2)
     }
 
-    @Test("PushRegistration binds raw pushes by random UUID and never bypasses queue head")
-    @MainActor
-    func pushRegistrationAndQueueHead() throws {
-        final class StubSource: NotificationSource {
-            let module: ModuleID
-            let kinds: [NotificationKind] = []
-            init(_ module: ModuleID) { self.module = module }
-            func newNotifications() async -> [AppNotification] { [] }
-            func prepareToOpen(_ target: NotificationTarget) {}
-        }
-
+    @Test("PushRegistration binds raw pushes by random UUID")
+    func pushRegistrationBinding() {
         let regA = UUID()
         let regB = UUID()
         let payload: [AnyHashable: Any] = ["room_id": "!r:server", "event_id": "$e1", "recipient": regA.uuidString.lowercased()]
@@ -354,29 +370,6 @@ struct Stage1FoundationTests {
         #expect(ok?.owner == "u1")
         #expect(NotificationTarget.fromRawPush(userInfo: payload, owner: "u1", registration: regB) == nil)
         #expect(NotificationTarget.fromRawPush(userInfo: ["room_id": "!r:server", "event_id": "$e1"], owner: "u1", registration: regA) == nil)
-
-        // Queue head ordering: when the first tap's source isn't registered yet, the second tap must NOT jump ahead.
-        let hub = NotificationHub(clearDelivered: {})
-        hub.activate(owner: "u1")
-        hub.register(StubSource(.social))
-        let id1 = hub.enqueueOpen(NotificationTarget(module: .messages, kind: "chat", item: "!m1", owner: "u1"))
-        let id2 = hub.enqueueOpen(NotificationTarget(module: .social, kind: "post", item: "p1", owner: "u1"))
-        #expect(hub.peekOpenRequest() == nil)
-        hub.dismissOpen(id1)
-        #expect(hub.peekOpenRequest()?.id == id2)
-
-        hub.recordDeferredCount(prefix: "calendar.", count: 4)
-        hub.recordDeferredCount(prefix: "tasks.", count: 2)
-        #expect(hub.deferredAlertsCount == 6)
-        hub.recordDeferredCount(prefix: "calendar.", count: 0)
-        #expect(hub.deferredAlertsCount == 2)
-
-        // markArriving is idempotent: calling it twice never bumps routingRevision or restarts routing.
-        hub.markArriving(id2)
-        let revAfterFirst = hub.routingRevision
-        hub.markArriving(id2)
-        #expect(hub.routingRevision == revAfterFirst)
-        #expect(hub.activeArrivingRequest?.id == id2)
     }
 
     @Test("PendingAlertBudget makeRoom records evicted reminders by owner prefix without double-counting (#10)")
