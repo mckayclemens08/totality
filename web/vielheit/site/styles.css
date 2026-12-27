@@ -46,6 +46,7 @@ h1 i,footer b i{font-style:normal;letter-spacing:.015em}
 .item h2{font-size:clamp(52px,10vw,156px);letter-spacing:-.04em}
 .item p{font-size:clamp(18px,1.6vw,23px);line-height:1.45;padding-bottom:.6em}
 .item u{display:block;margin-top:14px;text-underline-offset:5px}
+.next{margin-top:clamp(40px,5vw,70px);padding-top:clamp(40px,5vw,70px);border-top:1px solid var(--ink)}
 .day>p{margin-top:clamp(40px,5vw,70px);padding-top:28px;border-top:1px solid var(--ink);font-size:clamp(18px,1.6vw,23px)}
 
 footer{position:relative;overflow:hidden;padding:clamp(70px,9vw,140px) var(--gut) 0;background:var(--night)}
