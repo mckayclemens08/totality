@@ -119,36 +119,48 @@ public struct NotificationsSettingsView: View {
 
     private func topGroupRow(_ topGroup: NotificationPreferences.TopGroup) -> some View {
         let theme = Theme.current
-        let on = isGroupOn(topGroup)
-        return Button {
-            selectedGroup = topGroup
-        } label: {
-            HStack(spacing: Space.s3) {
-                Image(systemName: topGroup.systemImage)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .fixedIcon()
-                    .frame(width: Space.s5)
-                    .accessibilityHidden(true)
-                Text(topGroup.name)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(on ? "On" : "Off")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                Image(systemName: "chevron.right")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textTertiary.color)
-                    .accessibilityHidden(true)
+        let on = Binding<Bool>(
+            get: { isGroupOn(topGroup) },
+            set: { enabled in
+                Haptics.play(.toggle)
+                for mod in topGroup.modules {
+                    hub.preferences.set(mod, on: enabled)
+                }
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s3)
-            .frame(minHeight: Metric.headerButton)
-            .contentShape(Rectangle())
+        )
+        return HStack(spacing: Space.s3) {
+            Button {
+                selectedGroup = topGroup
+            } label: {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: topGroup.systemImage)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedIcon()
+                        .frame(width: Space.s5)
+                        .accessibilityHidden(true)
+                    Text(topGroup.name)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textTertiary.color)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("\(topGroup.name) details")
+
+            Toggle(topGroup.name, isOn: on)
+                .labelsHidden()
+                .tint(theme.accent.color)
+                .accessibilityLabel("\(topGroup.name) alerts")
         }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel("\(topGroup.name), \(on ? "On" : "Off")")
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .frame(minHeight: Metric.headerButton)
     }
 
     private func topGroupSheet(_ topGroup: NotificationPreferences.TopGroup) -> some View {

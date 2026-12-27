@@ -183,6 +183,7 @@ public struct TasksHomeView: View {
             }
         }
         .onChange(of: model.requestedTask) { takeRequests() }
+        .onChange(of: model.tasks.map(\.id)) { takeRequests() }
         .onChange(of: shared?.requestedLinkedRoom, initial: true) {
             guard let room = shared?.requestedLinkedRoom else { return }
             shared?.requestedLinkedRoom = nil
@@ -296,8 +297,7 @@ public struct TasksHomeView: View {
                 .padding(.bottom, Space.s2)
             }
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s2)
+        .headerPageInsets()
     }
 
     /// "3 due today · 1 overdue", or nothing when Today is clear.

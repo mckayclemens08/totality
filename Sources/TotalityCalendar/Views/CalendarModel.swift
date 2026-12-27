@@ -650,16 +650,17 @@ public final class CalendarModel {
         mode = .day
     }
 
-    /// Goes to the day of the requested result and hands back its event. It can be gone by now,
-    /// because results are only as fresh as the moment they were found.
+    /// Goes to the day of the requested result and hands back its event. Retains the request across
+    /// cache misses so a subsequent load/sync can resolve it automatically (HOME-18, cause 3).
     public func takeRequestedEntry() -> CalendarEntry? {
         guard let hit = requestedHit else { return nil }
-        requestedHit = nil
         if hit.itemID.hasPrefix("own-"), let entry = entryForAsk(hit.itemID), let date = entry.linkedDate(in: display) {
+            requestedHit = nil
             select(CalendarDay(date, in: display))
             return entry
         }
         if let entry = cachedGoogleConnection(hit.itemID).entry, let date = entry.linkedDate(in: display) {
+            requestedHit = nil
             select(CalendarDay(date, in: display))
             return entry
         }
@@ -667,14 +668,30 @@ public final class CalendarModel {
             let day = CalendarDay(date, in: display)
             select(day)
             finishDeviceRead()
-            if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) { return entry }
+            if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) {
+                requestedHit = nil
+                return entry
+            }
             if let entry = entryForAsk(hit.itemID), entry.isAllDay,
-               let expected = entry.connectionDays(in: display), expected.first == day { return entry }
+               let expected = entry.connectionDays(in: display), expected.first == day {
+                requestedHit = nil
+                return entry
+            }
         }
         if let date = hit.date { select(CalendarDay(date, in: display)) }
-        notice = hit.itemID.hasPrefix("own-") && phase == .ready && unreadable == 0
-            ? "This event is no longer here." : "This event is currently unavailable."
+        // Only clear and report gone when deletion or denied access is confirmed; retain on cache miss (#5).
+        if hit.itemID.hasPrefix("own-"), phase == .ready, unreadable == 0, ownConnection(hit.itemID).availability == .missing {
+            requestedHit = nil
+            notice = "This event is no longer here."
+        } else if hit.itemID.hasPrefix("device-"), devices.access() == .denied {
+            requestedHit = nil
+            notice = "This event is currently unavailable."
+        }
         return nil
+    }
+
+    public func dismissRequestedHit() {
+        requestedHit = nil
     }
 
     /// Reads the occurrence's day without changing the visible day or requesting provider permissions.

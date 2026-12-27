@@ -93,10 +93,12 @@ public enum HealthReminders {
             guard owner == hub.owner, hub.accountRevision == revision, hub.preferences.isOn(.health),
                   let kind = NotificationHub.healthGoalKinds.first(where: { $0.key == item.key }),
                   hub.allows(kind) else { continue }
+            // Carry the occurrence date (ISO day string) so late taps after midnight land on the right day.
+            let dayStamp = String(Int(Calendar.current.startOfDay(for: item.at).timeIntervalSince1970))
             // A nudge about a goal, not a time the person set, so it waits for Focus to end.
             let request = AlertRequest.make(
                 id: id, title: item.title, from: NotificationWording.subtitle(for: .health), body: item.body, thread: "health.goals",
-                target: NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner), at: item.at,
+                target: NotificationTarget(module: .health, kind: item.key, item: dayStamp, owner: owner), at: item.at,
                 quiet: hub.preferences.isQuiet(at: item.at), comesThroughFocus: false, session: revision
             )
             do {

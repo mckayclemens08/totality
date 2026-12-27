@@ -170,21 +170,22 @@ public struct ReaderHomeView: View {
         }
         .task(id: model.requestedItem) {
             guard let id = model.requestedItem else { return }
-            defer {
-                if model.requestedItem == id, !Task.isCancelled { model.requestedItem = nil }
-            }
             // A linked Drive folder, or a file opened from one, on the home tile.
             if let route = await model.openDriveShelfEntry(id) {
                 guard !Task.isCancelled, model.requestedItem == id else { return }
-                if let route { path = [route] } else {
+                if let route {
+                    model.requestedItem = nil
+                    path = [route]
+                } else {
+                    // Retain pending if Drive isn't cached yet rather than declaring gone on first miss.
                     model.listenWhenOpened = false
-                    model.notice = DriveProblem.notFound.message
                 }
                 return
             }
             let item = try? await model.currentItem(id)
             guard !Task.isCancelled, model.requestedItem == id else { return }
             if let item {
+                model.requestedItem = nil
                 if item.kind == .journal, let day = item.journal?.about ?? item.journal?.day {
                     let journalOnTop: Bool = switch path.last {
                     case .journal: true

@@ -94,9 +94,10 @@ enum NotificationsSetup {
         hub.register(LocalNotificationRoute(module: .ai) { [weak ai] target in
             if target.kind == "schedule" { ai?.openReminder(target.item) }
         })
-        // Health routes each goal nudge (calories, protein, steps, workout) to its matching screen.
+        // Health routes each goal nudge (calories, protein, steps, workout) to its matching screen and day.
         hub.register(LocalNotificationRoute(module: .health) { [weak health] target in
-            health?.requestGoal(target.kind)
+            let date = Double(target.item).map(Date.init(timeIntervalSince1970:))
+            health?.requestGoal(target.kind, date: date)
         })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
@@ -204,6 +205,9 @@ final class MailNotifications: NotificationSource {
     }
 
     func prepareToOpen(_ target: NotificationTarget) {
+        if let mailbox = target.mailbox.flatMap(UUID.init(uuidString:)) {
+            mail.current.requestedMailboxID = mailbox
+        }
         if let messageID = target.event, let uuid = UUID(uuidString: messageID) {
             mail.current.request(MailMessageReference(id: uuid))
             return

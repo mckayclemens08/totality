@@ -30,7 +30,11 @@ public struct HealthHomeView: View {
             if model.phase == .loading { await model.load() } else { await model.refresh() }
         }
         .onChange(of: model.requestedWorkout, initial: true) { openRequestedWorkout() }
-        .onChange(of: model.phase) { openRequestedWorkout() }
+        .onChange(of: model.requestedGoal, initial: true) { consumeRequestedGoal() }
+        .onChange(of: model.phase) {
+            openRequestedWorkout()
+            consumeRequestedGoal()
+        }
         .sheet(isPresented: $showsAccess) {
             HealthAccessSheet(model: model) { showsAccess = false }
         }
@@ -58,6 +62,11 @@ public struct HealthHomeView: View {
         guard let workout = model.takeRequestedWorkout() else { return }
         model.tab = .training
         viewing = workout
+    }
+
+    private func consumeRequestedGoal() {
+        guard model.phase == .ready, model.requestedGoal != nil else { return }
+        _ = model.takeRequestedGoal()
     }
 
     private var header: some View {

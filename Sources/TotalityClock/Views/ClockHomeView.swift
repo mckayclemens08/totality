@@ -9,6 +9,7 @@ public struct ClockHomeView: View {
     @State private var tab: ClockModel.Tab?
     @State private var row: ClockModel.RowRequest?
     @State private var newTimer = false
+    @State private var openBedtime = false
     @Environment(\.scenePhase) private var scenePhase
 
     public init(model: ClockModel, onClose: (() -> Void)? = nil) {
@@ -33,7 +34,7 @@ public struct ClockHomeView: View {
                 Group {
                     switch tab {
                     case .world: WorldClockView(model: model, requestedRow: row?.tab == .world ? row : nil)
-                    case .alarms: AlarmsView(model: model, requestedRow: row?.tab == .alarms ? row : nil)
+                    case .alarms: AlarmsView(model: model, requestedRow: row?.tab == .alarms ? row : nil, bedtime: $openBedtime)
                     case .timers: TimersView(model: model, requestedRow: row?.tab == .timers ? row : nil)
                     case .stopwatch: StopwatchView(model: model)
                     case nil: ClockOverview(model: model) { tab = $0 }
@@ -90,6 +91,7 @@ public struct ClockHomeView: View {
             if section == "bedtime" {
                 tab = .alarms
                 row = nil
+                openBedtime = true
             } else if section == "focus" {
                 tab = nil
                 row = nil

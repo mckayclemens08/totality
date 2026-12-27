@@ -52,10 +52,15 @@ public final class HealthModel {
     public var notice: String?
     public var tab = Tab.today
     public private(set) var requestedGoal: String?
+    public private(set) var requestedGoalDate: Date?
     private(set) var requestedWorkout: UUID?
 
-    public func requestGoal(_ kind: String) {
+    public func requestGoal(_ kind: String, date: Date? = nil) {
         requestedGoal = kind
+        requestedGoalDate = date
+        if let date, kind == "calories" || kind == "protein" {
+            foodDate = date
+        }
         switch kind {
         case "calories", "protein": tab = .food
         case "workout": tab = .training
@@ -65,7 +70,10 @@ public final class HealthModel {
     }
 
     public func takeRequestedGoal() -> String? {
-        defer { requestedGoal = nil }
+        defer {
+            requestedGoal = nil
+            requestedGoalDate = nil
+        }
         return requestedGoal
     }
 

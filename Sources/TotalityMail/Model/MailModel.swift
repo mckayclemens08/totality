@@ -72,6 +72,7 @@ public final class MailModel {
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
     public var requestedMessage: MailMessageReference?
+    public var requestedMailboxID: UUID?
     /// A reply the home page asked for. Mail opens compose with it started and clears this; it still
     /// sends only on the person's press.
     public var requestedReply: UUID?
@@ -254,16 +255,17 @@ public final class MailModel {
 
     public func request(_ reference: MailMessageReference) {
         guard let message = messageForAsk(reference) else {
-            // Keep pending across cache misses so the next refresh can resolve the exact message (cause 3).
-            if phase != .ready || isChecking || isOffline {
-                requestedMessage = reference
-            } else {
-                notice = "This message is no longer here."
-            }
+            // Retain across cache misses so subsequent syncs resolve the exact email (HOME-18, cause 3).
+            requestedMessage = reference
             return
         }
         request(message.conversationID, in: .folder(message.marks.folder))
         requestedMessage = reference
+    }
+
+    public func dismissRequestedMessage() {
+        requestedMessage = nil
+        requestedMailboxID = nil
     }
 
     /// Mail in the home search: every conversation on this device outside Spam and Trash, matched the

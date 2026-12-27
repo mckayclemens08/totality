@@ -8,8 +8,8 @@ import UIKit
 struct AlarmsView: View {
     let model: ClockModel
     let requestedRow: ClockModel.RowRequest?
+    @Binding var bedtime: Bool
     @State private var editing: ClockAlarm?
-    @State private var bedtime = false
 
     var body: some View {
         let alarms = model.alarms

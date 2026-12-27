@@ -68,7 +68,6 @@ struct ChatScreen: View {
                 if let target = messages.searchTarget, target.room == chatID {
                     searchEvent = target.event
                     searchThread = target.thread
-                    messages.searchTarget = nil
                 }
                 chat = opened
             } catch MessagesError.notAChat(let place) {
@@ -277,15 +276,22 @@ struct ChatView: View {
                     if searchEvent.hasPrefix("$") {
                         try await model.seek(searchEvent)
                         try Task.checkCancellation()
-                        jumped = true
-                        startedAtBottom = true
-                        if let live = model.messages.first(where: { $0.matrixEventID == searchEvent && $0.kind != .deleted }) {
+                        let live = model.messages.first { item in
+                            item.matrixEventID == searchEvent && item.kind != .deleted
+                        }
+                        if let live {
+                            jumped = true
+                            startedAtBottom = true
+                            if messages.searchTarget?.room == model.chatID && messages.searchTarget?.event == searchEvent {
+                                messages.searchTarget = nil
+                            }
                             proxy.scrollTo(live.id, anchor: .center)
-                        } else { model.notice = "This message is no longer available." }
+                        } else {
+                            // Keep searchTarget pending across cache misses so retry resolves when it arrives (#3).
+                            model.notice = "Still arriving. Waiting for this message."
+                        }
                     } else {
-                        // A call UUID resolves against call/timeline entries already loaded, never Matrix event seek (#8).
-                        jumped = true
-                        startedAtBottom = true
+                        // A call UUID resolves only against a matching call/timeline record; never substitute an unrelated message (#8).
                         let callEntry = model.messages.first { item in
                             guard item.kind != .deleted else { return false }
                             if item.id.contains(searchEvent) { return true }
@@ -293,9 +299,12 @@ struct ChatView: View {
                             return item.body.localizedCaseInsensitiveContains(searchEvent)
                         }
                         if let callEntry {
+                            jumped = true
+                            startedAtBottom = true
+                            if messages.searchTarget?.room == model.chatID && messages.searchTarget?.event == searchEvent {
+                                messages.searchTarget = nil
+                            }
                             proxy.scrollTo(callEntry.id, anchor: .center)
-                        } else if let latestCall = model.messages.last(where: { $0.kind != .deleted && $0.body.localizedCaseInsensitiveContains("call") }) {
-                            proxy.scrollTo(latestCall.id, anchor: .center)
                         }
                     }
                 } catch {

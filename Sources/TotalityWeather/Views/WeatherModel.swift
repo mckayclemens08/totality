@@ -493,16 +493,20 @@ public final class WeatherModel {
 
     func takeRequestedAlert() -> WeatherAlert? {
         guard phase == .ready, let request = requestedAlert else { return nil }
-        requestedAlert = nil
         openedExplicitly = true
         let parts = request.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2, shown.contains(where: { $0.key == parts[0] }),
               let alert = forecasts[parts[0]]?.forecast.activeAlerts(at: now())
                 .first(where: { AnnouncedAlerts.mark($0.id) == parts[1] }) else {
-            notice = "This weather alert has ended or is no longer available."
+            // Retain across cache misses until a fresh forecast confirms whether the alert ended (cause 3).
             return nil
         }
+        requestedAlert = nil
         selected = parts[0]
         return alert
+    }
+
+    public func dismissRequestedAlert() {
+        requestedAlert = nil
     }
 }
