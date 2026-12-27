@@ -44,9 +44,12 @@ h1 i,footer b i{font-style:normal;letter-spacing:.015em}
 .day{background:#fff;color:var(--ink);padding:clamp(90px,12vw,180px) var(--gut)}
 .item{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:clamp(20px,6vw,100px);align-items:end;text-decoration:none}
 .item h2{font-size:clamp(52px,10vw,156px);letter-spacing:-.04em}
-.item p{font-size:clamp(18px,1.6vw,23px);line-height:1.45;padding-bottom:.6em}
+.item p{text-wrap:balance;font-size:clamp(18px,1.6vw,23px);line-height:1.45;padding-bottom:.6em}
 .item u{display:block;margin-top:14px;text-underline-offset:5px}
-.day>p{margin-top:clamp(40px,5vw,70px);padding-top:28px;border-top:1px solid var(--ink);font-size:clamp(18px,1.6vw,23px)}
+.next{margin-top:clamp(40px,5vw,70px);border-top:1px solid currentColor}
+.next small{display:block;margin-bottom:clamp(24px,3vw,44px);font-size:14px;color:var(--grey)}
+.glasses{position:static;display:block;height:clamp(300px,46vw,620px);touch-action:pan-y;cursor:grab}
+.glasses:active{cursor:grabbing}
 
 footer{position:relative;overflow:hidden;padding:clamp(70px,9vw,140px) var(--gut) 0;background:var(--night)}
 footer>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:40px}
@@ -63,3 +66,5 @@ footer b{display:block;margin:20px calc(var(--gut)*-1) -.24em;text-align:center;
   .mid h2{max-width:50vw}.disc h2{max-width:60vw}
 }
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+/* the product section follows the visitor's device; the rest of the page is always dark */
+@media(prefers-color-scheme:dark){.day{background:var(--night);color:var(--snow)}.next small{color:var(--soft)}}
