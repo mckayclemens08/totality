@@ -1075,7 +1075,7 @@ struct RootView: View {
                     VStack(spacing: 0) {
                         if let req = AlertRouter.shared.current,
                            req.state == .arriving,
-                           req.target.module == openModule {
+                           req.target.module == openModule || (openModule == .messages && req.target.module == .groups && req.target.kind == "part") {
                             stillArrivingBanner(req)
                                 .padding(.horizontal, Space.s4)
                                 .padding(.top, Space.s2)
@@ -1294,7 +1294,9 @@ struct RootView: View {
             },
             groupBar: groups.map { AnyView(GroupPillRow(model: $0, selected: $homeGroup)) },
             groupScreen: groups.flatMap { model in
-                homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
+                homeGroup.flatMap(model.group).map {
+                    AnyView(GroupView(model: model, group: $0).onAppear { AppTiming.shared.end(module: .groups) })
+                }
             },
             notices: homeNotices,
             greeting: isBringingOver ? "Welcome back" : nil,
@@ -1312,7 +1314,6 @@ struct RootView: View {
             AppTiming.shared.begin(module: module)
             if module == .groups {
                 homeGroup = groups?.openHomeTile()
-                AppTiming.shared.end(module: .groups)
                 return
             }
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
@@ -1337,6 +1338,11 @@ struct RootView: View {
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: .totalityOpenShortcut)) { note in
             guard let raw = note.object as? String else { return }
+            if raw.hasPrefix("group:") {
+                let room = String(raw.dropFirst("group:".count))
+                homeGroup = groups?.group(room) != nil ? room : groups?.openHomeTile()
+                return
+            }
             if raw == "groups" {
                 homeGroup = groups?.openHomeTile()
                 return
@@ -1354,7 +1360,7 @@ struct RootView: View {
                 clock?.requestedTab = .timers
                 bringUp(.clock)
             case .player:
-                music?.togglePlayback()
+                music?.resumePlayback()
                 bringUp(.player)
             default:
                 bringUp(target)
@@ -1439,14 +1445,15 @@ struct RootView: View {
                 + t.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted):\($0.when?.year ?? 0)-\($0.when?.month ?? 0)-\($0.when?.day ?? 0):\($0.deadline?.year ?? 0)-\($0.deadline?.month ?? 0)-\($0.deadline?.day ?? 0):\($0.place.rawValue):\($0.listID?.uuidString ?? ""):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             calendarKey: calendar.map { c in
-                "\(c.phase)|" + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
+                "\(c.phase)|\(c.googleAccounts.map(\.id).joined(separator: ","))|"
+                + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
             } ?? "",
             groupsKey: groups.map { g in
                 "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarItemsCount)"
             } ?? "",
             mailKey: "\(mail.current.phase)|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
             socialKey: social.map { s in
-                "\(s.phase)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
+                "\(s.phase)|\(s.commentRevision.uuidString)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
             } ?? "",
             clockKey: clock.map { "\($0.phase)|\($0.alarms.count)|\($0.timers.count)" } ?? "",
             weatherKey: weather.map { w in
@@ -2289,13 +2296,13 @@ struct RootView: View {
         switch place {
         case .module(let module):
             let kind = module == .reader ? "sharedDoc" : "room"
-            return NotificationTarget(module: module, kind: kind, item: target.item, owner: target.owner, event: target.event)
+            return NotificationTarget(module: module, kind: kind, item: target.item, owner: target.owner, event: target.event, thread: target.thread, call: target.call)
         case .groupInvite:
-            return NotificationTarget(module: .groups, kind: "invite", item: target.item, owner: target.owner, event: target.event)
+            return NotificationTarget(module: .groups, kind: "invite", item: target.item, owner: target.owner, event: target.event, thread: target.thread, call: target.call)
         case .groupChannel:
-            return NotificationTarget(module: .groups, kind: "part", item: target.item, owner: target.owner, event: target.event)
+            return NotificationTarget(module: .groups, kind: "part", item: target.item, owner: target.owner, event: target.event, thread: target.thread, call: target.call)
         case .group:
-            return NotificationTarget(module: .groups, kind: "group", item: target.item, owner: target.owner, event: target.event)
+            return NotificationTarget(module: .groups, kind: "group", item: target.item, owner: target.owner, event: target.event, thread: target.thread, call: target.call)
         case .chat, .request, .missing:
             return nil
         }
@@ -2329,6 +2336,10 @@ struct RootView: View {
                 messages.searchTarget = nil
                 messages.openAtFirstUnreadChat = nil
             case .groups:
+                if target.kind == "part" || groups?.requestedChannelEvent != nil {
+                    messages.searchTarget = nil
+                    messages.requestedChat = nil
+                }
                 groups?.requestedInviteRoom = nil
                 groups?.requestedCalendarEvent = nil
                 groups?.requestedChannelEvent = nil
@@ -2486,9 +2497,29 @@ struct RootView: View {
             if target.kind == "invite" {
                 groups?.requestedInviteRoom = id
                 groups?.answeringInvites = true
+            } else if target.kind == "part" {
+                messages.requestedChat = id
+                open = .messages
             } else {
                 homeGroup = id
             }
+        case .mail:
+            if let uuid = UUID(uuidString: id) {
+                mail.current.requestFromSearch(uuid)
+            }
+        case .clock:
+            if target.kind == "timers" { clock?.requestedTab = .timers }
+            else if target.kind == "alarms" { clock?.requestedTab = .alarms }
+        case .weather:
+            weather?.dismissRequestedAlert()
+        case .health:
+            if let kind = target.kind, let health {
+                Task { _ = await health.open(NotificationTarget(module: .health, kind: kind, item: id), request: UUID()) }
+            }
+        case .ai:
+            ai?.requestedReminder = id
+        case .contacts:
+            break
         default:
             break
         }
@@ -3422,7 +3453,11 @@ struct RootView: View {
         model.settlesRoles = true
         model.movesGroups = true
         #if os(iOS)
+        SiriGroups.model = model
         AlertRouter.shared.register(model)
+        model.isRequestCurrent = { request in
+            AlertRouter.shared.current?.id == request
+        }
         #endif
         if let config = AccountSetup.config, let token = AccountSetup.searchToken {
             model.groupPages = RestGroupPages(base: config.url, publishableKey: config.publishableKey, token: token)

@@ -1,6 +1,7 @@
 #if os(iOS)
 import AppIntents
 import Foundation
+import TotalityGroups
 import TotalityMessages
 
 /// Where Siri finds Messages. Set once the app has made its models.
@@ -122,13 +123,51 @@ struct PlayMusicIntent: AppIntent {
     }
 }
 
+@MainActor
+enum SiriGroups {
+    static weak var model: GroupsModel?
+}
+
+struct GroupEntity: AppEntity {
+    let id: String
+    let title: String
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Group"
+    static let defaultQuery = GroupQuery()
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
+}
+
+struct GroupQuery: EntityStringQuery {
+    @MainActor
+    private func all() -> [GroupEntity] {
+        SiriGroups.model?.groups.map { GroupEntity(id: $0.room, title: $0.name) } ?? []
+    }
+
+    func entities(for identifiers: [String]) async throws -> [GroupEntity] {
+        await all().filter { identifiers.contains($0.id) }
+    }
+
+    func entities(matching string: String) async throws -> [GroupEntity] {
+        await all().filter { $0.title.localizedCaseInsensitiveContains(string) }
+    }
+
+    func suggestedEntities() async throws -> [GroupEntity] { await all() }
+}
+
 struct OpenGroupIntent: AppIntent {
     static let title: LocalizedStringResource = "Open a group"
     static let openAppWhenRun = true
 
+    @Parameter(title: "Group")
+    var group: GroupEntity?
+
     @MainActor
     func perform() async throws -> some IntentResult {
-        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "groups")
+        if let group {
+            NotificationCenter.default.post(name: .totalityOpenShortcut, object: "group:\(group.id)")
+        } else {
+            NotificationCenter.default.post(name: .totalityOpenShortcut, object: "groups")
+        }
         return .result()
     }
 }
