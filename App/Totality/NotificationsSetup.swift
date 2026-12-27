@@ -36,6 +36,7 @@ enum NotificationsSetup {
         let hub = NotificationHub.shared
         guard let owner = mail.account, owner == SignedInAccount.shared.id, hub.sources[.mail] == nil else { return }
         hub.register(MailNotifications(mail: mail))
+        AlertRouter.shared.register(mail.current)
     }
 
     /// Whether the homeserver should push this phone for new messages.
@@ -60,12 +61,14 @@ enum NotificationsSetup {
         let source = MessagesNotifications(model: messages, expectedAccount: owner)
         source.primeCursorIfNeeded()
         hub.register(source)
+        AlertRouter.shared.register(messages)
     }
 
     /// Calendar joins so a tap on one of its alerts opens that event. Its alerts are planned on the phone
     /// by the Calendar itself, so it has nothing to fetch.
     static func connect(calendar: CalendarModel) {
         NotificationHub.shared.register(CalendarNotifications(model: calendar))
+        AlertRouter.shared.register(calendar)
         NotificationHub.shared.preferencesChanged["calendar"] = { [weak calendar] in Task { await calendar?.alertSwitchesChanged() } }
     }
 
@@ -77,6 +80,14 @@ enum NotificationsSetup {
         hub.preferencesChanged["health"] = { HealthReminders.alertSwitchesChanged() }
         hub.preferencesChanged["ai"] = { [weak ai] in Task { await ai?.alertSwitchesChanged() } }
         hub.preferencesChanged["remindme"] = { RemindMe.shared.alertSwitchesChanged() }
+        // Register every module's single AlertOpening handler with AlertRouter.
+        let router = AlertRouter.shared
+        router.register(reader)
+        router.register(tasks)
+        router.register(clock)
+        router.register(weather)
+        router.register(ai)
+        if let health { router.register(health) }
         // Remind me on a Reader document opens that document.
         hub.register(LocalNotificationRoute(module: .reader) { target in
             guard target.kind == "item", let id = UUID(uuidString: target.item) else { return }
@@ -108,6 +119,7 @@ enum NotificationsSetup {
     /// Social joins once its model is made. Its likes, comments and follows poke the other person's phones.
     static func connect(social: SocialModel) {
         NotificationHub.shared.register(SocialNotifications(model: social, owner: SignedInAccount.shared.id))
+        AlertRouter.shared.register(social)
         social.onActivity = { names in
             guard let token = AccountSetup.searchToken else { return }
             Task { try? await PushClient(token: token).poke(names) }
