@@ -2421,6 +2421,20 @@ struct RootView: View {
             web = content.web
             tasks = content.tasks
             weather = content.weather
+            #if DEBUG
+            if let debugLaunch, debugLaunch.state != .normal {
+                switch debugLaunch.module {
+                case .reader: reader?.skipsAutomaticLoad = true
+                case .tasks: tasks?.skipsAutomaticLoad = true
+                case .calendar: calendar?.skipsAutomaticLoad = true
+                case .messages: messages.skipsAutomaticLoad = true
+                default: break
+                }
+                if debugLaunch.state == .empty {
+                    applyDebugState(debugLaunch)
+                }
+            }
+            #endif
             clock = content.clock
             refreshers[.weather] = content.weather.refresher
             contacts = content.contacts

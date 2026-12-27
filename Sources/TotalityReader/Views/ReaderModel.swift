@@ -211,6 +211,9 @@ public final class ReaderModel {
             try? await vault.emptyOldTrash()
             let listing = try await vault.libraryForDisplay()
             let loadedTrash = try await vault.trashed()
+            #if DEBUG
+            if skipsAutomaticLoad { return }
+            #endif
             guard !closed else { return }
             let wasTrashed = Set(trash.map(\.item.id))
             let retainedItems = library.items.filter { listing.unreadableIDs.contains($0.id) }

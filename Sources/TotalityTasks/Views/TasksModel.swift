@@ -143,6 +143,9 @@ public final class TasksModel {
         }
         do {
             let listing = try await vault.everything()
+            #if DEBUG
+            if skipsAutomaticLoad { return }
+            #endif
             guard !closed else { return }
             // What's waiting out its Undo stays hidden, though it's still on the device.
             let held = pendingDelete.map { Set($0.tasks.map(\.id) + $0.lists.map(\.id)) } ?? []

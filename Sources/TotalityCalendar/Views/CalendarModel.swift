@@ -587,6 +587,9 @@ public final class CalendarModel {
         #endif
         do {
             let listing = try await vault.list()
+            #if DEBUG
+            if skipsAutomaticLoad { return }
+            #endif
             guard !connectionsClosed else { return }
             events = listing.events
             unreadable = listing.unreadable
