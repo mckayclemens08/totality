@@ -421,7 +421,21 @@ public final class HikingModel {
             if hike.boardTime?.status == .waiting { await sendWaitingTimes() }
             return hikes.first { $0.id == hike.id } ?? hike
         } catch {
-            notice = "The hike couldn't be saved on this iPhone"
+            // Preserve the walk immediately as a recoverable draft so Start can never overwrite it (GAP-75).
+            if !segments.isEmpty {
+                let fallback = RecordingDraft(
+                    startedAt: current.startedAt,
+                    updatedAt: finishedAt,
+                    trail: current.trail,
+                    segments: current.track.segments,
+                    movingSeconds: current.track.movingSeconds,
+                    isPaused: true,
+                    includeOnBoards: current.includeOnBoards
+                )
+                recoverableRecording = fallback
+                try? await log.saveDraft(fallback)
+            }
+            notice = "The hike couldn't be saved yet. Your route is still waiting above."
             return nil
         }
     }

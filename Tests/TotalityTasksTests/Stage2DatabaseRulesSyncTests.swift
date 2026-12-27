@@ -105,5 +105,23 @@ struct Stage2DatabaseRulesSyncTests {
         auto2.observe(docID: docID, rows: [changedRow], properties: [prop])
         #expect(auto1.runs.count == 1)
         #expect(auto2.runs.isEmpty)
+        #expect(auto1.runsOnThisDevice(auto1.rules[0]))
+        #expect(!auto2.runsOnThisDevice(auto2.rules[0]))
+
+        // Explicit transfer to replacement phone (device-two) updates ownership and initializes trigger state.
+        auto2.transferToThisDevice(auto2.rules[0], rows: [row])
+        await auto2.flushSyncedRules()
+        #expect(auto2.runsOnThisDevice(auto2.rules[0]))
+        #expect(auto2.rules[0].executionDeviceID == "device-two")
+        _ = try await engine2.sync()
+        _ = try await engine1.sync()
+        await auto1.reloadFromSync()
+        #expect(!auto1.runsOnThisDevice(auto1.rules[0]))
+
+        // Now ONLY device-two evaluates future automatic triggers.
+        auto1.observe(docID: docID, rows: [changedRow], properties: [prop])
+        auto2.observe(docID: docID, rows: [changedRow], properties: [prop])
+        #expect(auto1.runs.count == 1)
+        #expect(auto2.runs.count == 1)
     }
 }

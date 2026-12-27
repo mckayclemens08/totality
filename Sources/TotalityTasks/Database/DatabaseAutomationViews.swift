@@ -93,6 +93,32 @@ struct DatabaseAutomationsSheet: View {
                 }
                 fact("Posts to", "#\(rule.channelName)")
             }
+            if rule.trigger != .button {
+                let owns = automations.runsOnThisDevice(rule)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        Text(owns ? "Runs on this device" : "Runs on \(rule.executionDevice ?? "another device")")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        Spacer(minLength: 0)
+                        if !owns {
+                            HeaderPill("Run on this device") {
+                                automations.transferToThisDevice(rule, rows: rows)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text(owns ? "Runs on this device" : "Runs on \(rule.executionDevice ?? "another device")")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        if !owns {
+                            HeaderPill("Run on this device", expands: true) {
+                                automations.transferToThisDevice(rule, rows: rows)
+                            }
+                        }
+                    }
+                }
+            }
             if rule.trigger == .button { DatabaseRunButton(rule: rule, rows: rows, run: run) }
         }
         .itemCard()
@@ -311,8 +337,8 @@ struct DatabaseRuleEditor: View {
                         }
                     }
                     Text(rule.trigger == .button ? "Rule definitions sync sealed across your devices. This button's changes go to everyone in this database."
-                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(rule.executionDevice ?? "this iPhone") when you open the database. You approve each post before it goes out."
-                         : "Rule definitions sync sealed across your devices. Runs on \(rule.executionDevice ?? "this iPhone") when it sees the change. You approve each post before it goes out.")
+                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : (rule.executionDevice ?? "another device")) when you open the database. You approve each post before it goes out."
+                         : "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : (rule.executionDevice ?? "another device")) when it sees the change. You approve each post before it goes out.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

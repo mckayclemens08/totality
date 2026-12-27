@@ -97,6 +97,30 @@ struct Stage2HikingSyncTests {
         #expect(await log2.loadDraft() == nil)
     }
 
+    @Test @MainActor func failedFinishExposesRecoverableDraftAndBlocksNewRecording() async throws {
+        let store = Stage2MemoryStore()
+        let key = try ContentRootKey.generate()
+        let log = HikeLog(store: store, rootKey: key)
+        let loc = FakeHikeLocation()
+        let clock = TestClockBox()
+        let model = HikingModel(log: log, location: loc, now: { clock.now })
+        await model.load()
+
+        model.startRecording()
+        for step in 0..<4 {
+            clock.now = clock.now.addingTimeInterval(15)
+            model.take(GeoPoint(latitude: 40.7000 + Double(step) * 0.0002, longitude: -111.8000), accuracy: 5, at: clock.now)
+        }
+        // Close the log so `log.save(hike)` throws during finish().
+        await log.close()
+        let result = await model.finish()
+        #expect(result == nil)
+        #expect(model.recoverableRecording != nil)
+        // Starting another hike must stay blocked while the failed walk awaits recovery.
+        model.startRecording()
+        #expect(model.recording == nil)
+    }
+
     @Test func hikesTrailsGroupsAndTemplatesSyncSealedAndExcludeLocalFiles() async throws {
         let key = try ContentRootKey.generate()
         let otherKey = try ContentRootKey.generate()

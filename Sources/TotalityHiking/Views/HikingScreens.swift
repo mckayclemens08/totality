@@ -325,7 +325,12 @@ struct HikeDetailView: View {
                         HikingCard("Elevation") { ElevationProfile(heights: GeoLine.sampled(current.points, count: 120).compactMap(\.elevation), units: units) }
                     }
                     if let time = current.boardTime { BoardTimeCard(time: time) }
-                    Label(current.boardTime?.status == .sent ? "Encrypted on this iPhone with your key. Only its climb time was sent to boards." : "Encrypted on this iPhone with your key. It isn't uploaded.", systemImage: "lock.fill")
+                    Label(
+                        current.boardTime?.status == .sent
+                            ? "End-to-end encrypted and synced across your devices. Only its climb time was sent to boards."
+                            : "End-to-end encrypted with your key and synced across your devices.",
+                        systemImage: "lock.fill"
+                    )
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     if model.onShare != nil {

@@ -237,6 +237,7 @@ public final class DatabaseAutomations {
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var posting = Set<UUID>()
     @ObservationIgnored public var rulesBook: DatabaseRulesBook?
+    @ObservationIgnored private var pendingPush: Task<Void, Never>?
     @ObservationIgnored private var removedRules: [String: Date] = [:]
     @ObservationIgnored public var currentDeviceName: String = "this iPhone"
     @ObservationIgnored public var currentDeviceID: String
@@ -313,7 +314,12 @@ public final class DatabaseAutomations {
         await migrateAndReloadFromSync(now: Date())
     }
 
+    public func flushSyncedRules() async {
+        await pendingPush?.value
+    }
+
     private func migrateAndReloadFromSync(now: Date) async {
+        await pendingPush?.value
         guard let rulesBook, owner != nil else { return }
         // Stamp legacy rules that have no timestamp or owning device ID so they survive sync deterministically.
         var stampedAny = false
@@ -352,7 +358,11 @@ public final class DatabaseAutomations {
             rules: Dictionary(uniqueKeysWithValues: rules.map { ($0.id.uuidString, $0) }),
             removed: removedRules
         )
-        Task { _ = try? await rulesBook.save(record) }
+        let previous = pendingPush
+        pendingPush = Task {
+            await previous?.value
+            _ = try? await rulesBook.save(record)
+        }
     }
 
     public func erase(owner: String) {
@@ -400,6 +410,27 @@ public final class DatabaseAutomations {
         seen[rule.id.uuidString] = nil
         handled[rule.id.uuidString] = nil
         removedRules[rule.id.uuidString] = now
+        write()
+        pushSyncedRules()
+    }
+
+    /// True when this install evaluates automatic triggers for `rule`.
+    public func runsOnThisDevice(_ rule: DBAutomation) -> Bool {
+        if rule.trigger == .button { return true }
+        guard let ownerDevice = rule.executionDeviceID, !ownerDevice.isEmpty else { return true }
+        return ownerDevice == currentDeviceID
+    }
+
+    /// Transfers automatic rule ownership to this device and re-initializes trigger state so old rows don't replay.
+    public func transferToThisDevice(_ rule: DBAutomation, rows: [DBRow], now: Date = Date()) {
+        retryOpen()
+        guard owner != nil, let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        rules[index].executionDeviceID = currentDeviceID
+        rules[index].executionDevice = currentDeviceName
+        rules[index].updatedAt = now
+        let key = rule.id.uuidString
+        seen[key] = DBAutomationTrigger.snapshot(rules[index], rows: rows)
+        handled[key] = now
         write()
         pushSyncedRules()
     }
