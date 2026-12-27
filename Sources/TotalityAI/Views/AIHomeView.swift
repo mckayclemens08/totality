@@ -198,6 +198,14 @@ public struct AIHomeView: View {
             .sheet(isPresented: $showingModel) {
                 AIModelView(model: model) { showingModel = false }
             }
+            #if DEBUG
+            .onChange(of: model.debugOpenModel, initial: true) { _, open in
+                if open {
+                    model.debugOpenModel = false
+                    showingModel = true
+                }
+            }
+            #endif
             .sheet(isPresented: Binding(get: { reviewingSearch != nil }, set: { if !$0 { reviewingSearch = nil } })) {
                 if let id = reviewingSearch { searchSheet(messageID: id) }
             }

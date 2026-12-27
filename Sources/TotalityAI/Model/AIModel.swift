@@ -25,6 +25,9 @@ public final class AIModel {
     }
     public private(set) var localModelStatus: LocalModelStatus
     public var notice: String?
+    #if DEBUG
+    public var debugOpenModel = false
+    #endif
     public private(set) var isSavingAccess = false
     public private(set) var accessSaveFailed = false
     private var pendingGrantChange: AIGrantChange?

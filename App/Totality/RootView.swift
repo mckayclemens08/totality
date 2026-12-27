@@ -2405,6 +2405,32 @@ struct RootView: View {
     /// Returns true when the helper already presented its own destination (so callers must not overwrite `open`).
     @discardableResult
     private func routeDebugContentTarget(_ target: (module: ModuleID, kind: String?, id: String?)) -> Bool {
+        if target.module == .hiking, target.kind == "recovery" {
+            let start = Date().addingTimeInterval(-1400)
+            let draft = RecordingDraft(
+                startedAt: start,
+                updatedAt: Date().addingTimeInterval(-20),
+                segments: [[
+                    GeoPoint(latitude: 40.790, longitude: -111.890, elevation: 1400),
+                    GeoPoint(latitude: 40.796, longitude: -111.894, elevation: 1580),
+                ]],
+                movingSeconds: 1320
+            )
+            hiking?.setDebugRecoverable(draft)
+            return false
+        }
+        if target.module == .player, target.kind == "uploads" {
+            music?.selectTab(.uploads)
+            return false
+        }
+        if target.module == .clock, target.kind == "alarms" {
+            clock?.requestedTab = .alarms
+            return false
+        }
+        if target.module == .ai, target.kind == "model" {
+            ai?.debugOpenModel = true
+            return false
+        }
         guard let id = target.id, !id.isEmpty else { return false }
         switch target.module {
         case .messages:
@@ -2843,6 +2869,11 @@ struct RootView: View {
             connectTasks(content.registry)
             AppRefresh.shared.registry = content.registry
             syncAreas = content.areas
+            #if DEBUG
+            if let debugLaunch, let target = debugLaunch.contentTarget {
+                _ = routeDebugContentTarget(target)
+            }
+            #endif
             Task { await homeChoices.open(content.home) }
             refreshRecoveryLabels()
             contentProblem = nil
@@ -3239,7 +3270,14 @@ struct RootView: View {
         }
         ContentSetup.follow(account: now)
         if let now { SearchRecents.shared.open(owner: now) } else { SearchRecents.shared.close() }
-        if let now { DatabaseAutomations.shared.open(owner: now) } else { DatabaseAutomations.shared.close() }
+        if let now {
+            DatabaseAutomations.shared.open(owner: now)
+            if let book = DatabaseAutomations.shared.rulesBook {
+                Task { await DatabaseAutomations.shared.attachRulesBook(book) }
+            }
+        } else {
+            DatabaseAutomations.shared.close()
+        }
         followedAccount = now
         if now != nil, case .signedIn(let username) = account?.phase {
             followedUsername = username
@@ -3535,6 +3573,7 @@ struct RootView: View {
             if let vault = mailWiring.vault, vault.account == owner { areas.append(vault) }
             let bound = try await remote.forCurrentAccount()
             let engine = SyncEngine(areas: areas, remote: bound, state: FileSyncState(file: try ContentSetup.syncStateFile()))
+            await DatabaseAutomations.shared.reloadFromSync()
             let report = try await engine.sync(allowLargeRemoval: allowLargeRemoval) { [weak sync] share in
                 await sync?.made(progress: share)
             }
