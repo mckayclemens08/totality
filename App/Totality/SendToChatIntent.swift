@@ -78,6 +78,65 @@ struct SendToChatIntent: AppIntent {
     }
 }
 
+struct AddTaskIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add a task"
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "tasks")
+        return .result()
+    }
+}
+
+struct AddEventIntent: AppIntent {
+    static let title: LocalizedStringResource = "Add an event"
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "calendar")
+        return .result()
+    }
+}
+
+struct StartTimerIntent: AppIntent {
+    static let title: LocalizedStringResource = "Start a timer"
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "clock")
+        return .result()
+    }
+}
+
+struct PlayMusicIntent: AppIntent {
+    static let title: LocalizedStringResource = "Play music"
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "player")
+        return .result()
+    }
+}
+
+struct OpenGroupIntent: AppIntent {
+    static let title: LocalizedStringResource = "Open a group"
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        NotificationCenter.default.post(name: .totalityOpenShortcut, object: "groups")
+        return .result()
+    }
+}
+
+extension Notification.Name {
+    static let totalityOpenShortcut = Notification.Name("app.totality.openShortcut")
+}
+
 struct TotalityShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -85,6 +144,36 @@ struct TotalityShortcuts: AppShortcutsProvider {
             phrases: ["Send a message with \(.applicationName)", "Send to a chat in \(.applicationName)"],
             shortTitle: "Send to a chat",
             systemImageName: "paperplane"
+        )
+        AppShortcut(
+            intent: AddTaskIntent(),
+            phrases: ["Add a task in \(.applicationName)", "New task in \(.applicationName)"],
+            shortTitle: "Add a task",
+            systemImageName: "checkmark.circle"
+        )
+        AppShortcut(
+            intent: AddEventIntent(),
+            phrases: ["Add an event in \(.applicationName)", "New event in \(.applicationName)"],
+            shortTitle: "Add an event",
+            systemImageName: "calendar.badge.plus"
+        )
+        AppShortcut(
+            intent: StartTimerIntent(),
+            phrases: ["Start a timer in \(.applicationName)", "New timer in \(.applicationName)"],
+            shortTitle: "Start a timer",
+            systemImageName: "timer"
+        )
+        AppShortcut(
+            intent: PlayMusicIntent(),
+            phrases: ["Play music in \(.applicationName)", "Open player in \(.applicationName)"],
+            shortTitle: "Play music",
+            systemImageName: "play.circle"
+        )
+        AppShortcut(
+            intent: OpenGroupIntent(),
+            phrases: ["Open a group in \(.applicationName)", "Open groups in \(.applicationName)"],
+            shortTitle: "Open a group",
+            systemImageName: "person.3"
         )
     }
 }

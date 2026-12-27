@@ -196,16 +196,20 @@ struct PhotoChooserSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Button { fromIPhone = true } label: {
-                        Label("From iPhone", systemImage: "iphone")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, Space.s3)
-                            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    // UI-03: unified source switch at the top instead of a separate detour button.
+                    Picker("Photo source", selection: Binding(
+                        get: { fromIPhone ? 1 : 0 },
+                        set: { value in
+                            Haptics.play(.toggle)
+                            fromIPhone = (value == 1)
+                        }
+                    )) {
+                        Text("Totality Photos").tag(0)
+                        Text("iPhone").tag(1)
                     }
-                    .buttonStyle(SoftPress())
+                    .pickerStyle(.segmented)
                     .disabled(working)
+                    .accessibilityLabel("Photo source")
                     Toggle("Also keep copies in Photos", isOn: $saveCopies)
                         .font(Typeface.callout)
                         .tint(theme.accent.color)
