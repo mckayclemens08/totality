@@ -680,8 +680,13 @@ extension ModelTests {
         await model.useAutomaticLocation()
         #expect(location.askedToRead == 0 && !target.item.contains(alert.id))
         model.endPresentation()
-        model.requestedAlert = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: "expired").item
-        #expect(model.takeRequestedAlert() == nil && model.notice != nil)
+        let expired = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: "expired").item
+        model.requestedAlert = expired
+        // Under the approved no-timeout waiting design (HOME-18, alerts-check cause 3), missing cached
+        // alerts stay pending until a fresh forecast confirms expiry or the person dismisses them.
+        #expect(model.takeRequestedAlert() == nil && model.requestedAlert == expired && model.notice == nil)
+        model.dismissRequestedAlert()
+        #expect(model.requestedAlert == nil)
         await model.useAutomaticLocation()
         #expect(location.askedToRead == 0)
         model.endPresentation()
