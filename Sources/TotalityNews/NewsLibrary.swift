@@ -77,10 +77,22 @@ public actor NewsLibrary {
         )
     }
 
+    /// Seeds `news_library` once from an untouched legacy `.news` file so existing subscriptions and saved
+    /// stories upload before the first sync and are never overwritten by an incoming record (NEWS-01).
+    @discardableResult
+    private func ensureChoicesSeeded(now: Date = Date()) throws -> NewsChoicesRecord? {
+        if let existing = try synced.load() { return existing }
+        guard try store.exists(name) else { return nil }
+        let local = try readLocal()
+        let choices = Self.seededChoices(from: local, now: now)
+        try synced.write(choices)
+        return choices
+    }
+
     func read() throws -> NewsRecord {
         guard !closed else { throw CancellationError() }
         var local = try readLocal()
-        if let choices = try synced.load() {
+        if let choices = try ensureChoicesSeeded() {
             let activeSources = choices.sources.values
                 .sorted { $0.source.name.localizedCaseInsensitiveCompare($1.source.name) == .orderedAscending }
                 .map(\.source)
@@ -162,7 +174,10 @@ public actor NewsLibrary {
 extension NewsLibrary: SyncArea {
     public nonisolated var kinds: Set<ContentKind> { [.newsLibrary] }
 
-    public func sealedObjectIDs() throws -> [UUID] { try synced.ids() }
+    public func sealedObjectIDs() throws -> [UUID] {
+        try? ensureChoicesSeeded()
+        return try synced.ids()
+    }
 
     public func sealedHash(of id: UUID) throws -> String? { try synced.object(id)?.hash }
 
@@ -171,6 +186,25 @@ extension NewsLibrary: SyncArea {
     public func verifiedObject(_ id: UUID) throws -> SealedObject? { try synced.verified(id) }
 
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
+        // Before accepting the very first remote record, merge any untouched legacy local choices so
+        // subscriptions and saved stories are never wiped out.
+        if expected == nil, try synced.load() == nil, try store.exists(name) {
+            guard object.kind == .newsLibrary else { throw CryptoError.authenticationFailed }
+            guard try sealedHash(of: object.id) == expected else { throw SyncError.changedLocally }
+            let key = rootKey.objectKey(for: object.id, purpose: .news)
+            let incoming = try JSONDecoder().decode(
+                NewsChoicesRecord.self,
+                from: ContentCipher.open(object.meta, key: key, objectID: object.id)
+            )
+            let localChoices = Self.seededChoices(from: try readLocal(), now: .distantPast)
+            let merged = NewsChoicesRecord.merged(localChoices, incoming)
+            if merged == incoming {
+                try store.write(object.meta, as: object.id.uuidString.lowercased() + Self.syncSuffix)
+            } else {
+                try synced.write(merged)
+            }
+            return
+        }
         try synced.take(object, ifLocalHash: expected, pending: &pending)
     }
 

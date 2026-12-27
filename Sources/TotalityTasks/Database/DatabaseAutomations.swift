@@ -62,6 +62,8 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
     public var updatedAt: Date?
     /// Name of the device that created/runs this rule, preserved across sync (GAP-38).
     public var executionDevice: String?
+    /// Stable per-install identifier of the owning execution device (GAP-38).
+    public var executionDeviceID: String?
 
     /// Filled in with how many rows have each value of the watched property.
     public static let summaryToken = "{Summary}"
@@ -69,12 +71,14 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
 
     public init(id: UUID = UUID(), name: String, docID: UUID, property: UUID, value: String, channelRoom: String,
                 channelName: String, template: String, enabled: Bool = true, trigger: Trigger = .rowChange,
-                schedule: DBSchedule? = nil, changeTo: String? = nil, updatedAt: Date? = nil, executionDevice: String? = nil) {
+                schedule: DBSchedule? = nil, changeTo: String? = nil, updatedAt: Date? = nil,
+                executionDevice: String? = nil, executionDeviceID: String? = nil) {
         self.trigger = trigger
         self.schedule = schedule
         self.changeTo = changeTo
         self.updatedAt = updatedAt
         self.executionDevice = executionDevice
+        self.executionDeviceID = executionDeviceID
         self.id = id
         self.name = name
         self.docID = docID
@@ -103,6 +107,7 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
         changeTo = try c.decodeIfPresent(String.self, forKey: .changeTo)
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt)
         executionDevice = try c.decodeIfPresent(String.self, forKey: .executionDevice)
+        executionDeviceID = try c.decodeIfPresent(String.self, forKey: .executionDeviceID)
     }
 
     /// The post for a scheduled run: "4 To do · 2 Ready", in the order the property lists its choices.
@@ -234,9 +239,23 @@ public final class DatabaseAutomations {
     @ObservationIgnored public var rulesBook: DatabaseRulesBook?
     @ObservationIgnored private var removedRules: [String: Date] = [:]
     @ObservationIgnored public var currentDeviceName: String = "this iPhone"
+    @ObservationIgnored public var currentDeviceID: String
 
-    public init(folder: URL = URL.applicationSupportDirectory.appending(path: "DatabaseAutomations", directoryHint: .isDirectory)) {
+    private static let deviceIDKey = "database.automations.deviceID"
+
+    private static func stableDeviceID(defaults: UserDefaults = .standard) -> String {
+        if let existing = defaults.string(forKey: deviceIDKey), !existing.isEmpty { return existing }
+        let created = UUID().uuidString
+        defaults.set(created, forKey: deviceIDKey)
+        return created
+    }
+
+    public init(
+        folder: URL = URL.applicationSupportDirectory.appending(path: "DatabaseAutomations", directoryHint: .isDirectory),
+        deviceID: String? = nil
+    ) {
         self.folder = folder
+        self.currentDeviceID = deviceID ?? Self.stableDeviceID()
     }
 
     public func open(owner: String) {
@@ -282,18 +301,49 @@ public final class DatabaseAutomations {
         handled = [:]
     }
 
+    /// Attaches the sealed sync book and merges/seeds existing untouched legacy rules before initial sync (GAP-38).
+    public func attachRulesBook(_ book: DatabaseRulesBook, now: Date = Date()) async {
+        rulesBook = book
+        await migrateAndReloadFromSync(now: now)
+    }
+
     /// Merges synced rule definitions from `rulesBook` into this device while keeping local runs & snapshots.
+    /// Seeds untouched legacy rules into `rulesBook` if they aren't present there yet.
     public func reloadFromSync() async {
+        await migrateAndReloadFromSync(now: Date())
+    }
+
+    private func migrateAndReloadFromSync(now: Date) async {
         guard let rulesBook, owner != nil else { return }
-        guard let record = try? await rulesBook.load() else { return }
-        var local = DatabaseRulesRecord(
+        // Stamp legacy rules that have no timestamp or owning device ID so they survive sync deterministically.
+        var stampedAny = false
+        for idx in rules.indices {
+            if rules[idx].updatedAt == nil {
+                rules[idx].updatedAt = now
+                stampedAny = true
+            }
+            if rules[idx].executionDeviceID == nil {
+                rules[idx].executionDeviceID = currentDeviceID
+                if rules[idx].executionDevice == nil || rules[idx].executionDevice?.isEmpty == true {
+                    rules[idx].executionDevice = currentDeviceName
+                }
+                stampedAny = true
+            }
+        }
+        let localRecord = DatabaseRulesRecord(
             rules: Dictionary(uniqueKeysWithValues: rules.map { ($0.id.uuidString, $0) }),
             removed: removedRules
         )
-        local = DatabaseRulesRecord.merged(local, record)
-        removedRules = local.removed
-        rules = local.rules.values.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
-        write()
+        let remoteRecord = (try? await rulesBook.load()) ?? DatabaseRulesRecord()
+        let merged = DatabaseRulesRecord.merged(localRecord, remoteRecord)
+        removedRules = merged.removed
+        rules = merged.rules.values.sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        if stampedAny || rules.count != localRecord.rules.count || merged != localRecord {
+            write()
+        }
+        if merged != remoteRecord {
+            _ = try? await rulesBook.save(merged)
+        }
     }
 
     private func pushSyncedRules() {
@@ -318,6 +368,9 @@ public final class DatabaseAutomations {
         guard owner != nil else { return }
         var rule = rule
         rule.updatedAt = now
+        if rule.executionDeviceID == nil || rule.executionDeviceID?.isEmpty == true {
+            rule.executionDeviceID = currentDeviceID
+        }
         if rule.executionDevice == nil || rule.executionDevice?.isEmpty == true {
             rule.executionDevice = currentDeviceName
         }
@@ -358,6 +411,10 @@ public final class DatabaseAutomations {
         guard owner != nil else { return }
         var changed = false
         for rule in rules(for: docID) {
+            // Only the owning execution device evaluates automatic triggers, preventing duplicate approval drafts.
+            if rule.trigger != .button, let ownerDevice = rule.executionDeviceID, !ownerDevice.isEmpty, ownerDevice != currentDeviceID {
+                continue
+            }
             let key = rule.id.uuidString
             for (row, from) in DBAutomationTrigger.fired(rule, rows: rows, seen: seen[key]) {
                 // The title property is the first text one, as `DBSchema.titleProperty` defines it.

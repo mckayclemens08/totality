@@ -38,10 +38,43 @@ public actor ClockBook {
     }
 
     public func loadDevice() throws -> ClockDevice? {
+        try migrateLegacyAlarmsIfNeeded()
         let local = try device.load()
         guard let remote = try syncedAlarms.load() else { return local }
         let base = local ?? ClockDevice()
         return remote.applied(to: base)
+    }
+
+    /// Seeds `clock_alarms` once from untouched legacy `ClockDevice` alarms/bedtime with valid timestamps,
+    /// so upgrading and switching phones never loses alarms the user didn't edit (CLK-02, GAP-38).
+    private func migrateLegacyAlarmsIfNeeded(now: Date = Date()) throws {
+        guard try syncedAlarms.load() == nil, let local = try device.load() else { return }
+        let hasSleep = local.sleep.isOn || local.sleep != SleepSchedule()
+        guard !local.alarms.isEmpty || hasSleep else { return }
+        let stamp = local.updatedAt > .distantPast ? local.updatedAt : now
+        let seededAlarms = local.alarms.map { alarm -> ClockAlarm in
+            var copy = alarm
+            copy.updatedAt = alarm.updatedAt ?? stamp
+            return copy
+        }
+        var seededSleep: SleepSchedule?
+        var sleepStamp = Date.distantPast
+        if hasSleep {
+            var sleep = local.sleep
+            sleepStamp = sleep.updatedAt ?? stamp
+            sleep.updatedAt = sleepStamp
+            seededSleep = sleep
+        }
+        try syncedAlarms.write(ClockAlarmsRecord(
+            alarms: seededAlarms,
+            sleep: seededSleep,
+            sleepUpdatedAt: sleepStamp
+        ))
+        // Persist valid timestamps on local device too so future edits compare accurately.
+        var updatedLocal = local
+        updatedLocal.alarms = seededAlarms
+        if let seededSleep { updatedLocal.sleep = seededSleep }
+        try device.write(updatedLocal)
     }
 
     /// Adds `value` to what's kept and returns the result, so another device's changes are never lost.
@@ -70,7 +103,8 @@ extension ClockBook: SyncArea {
     public nonisolated var kinds: Set<ContentKind> { [.clockItems, .clockAlarms] }
 
     public func sealedObjectIDs() throws -> [UUID] {
-        try items.ids() + syncedAlarms.ids()
+        try? migrateLegacyAlarmsIfNeeded()
+        return try items.ids() + syncedAlarms.ids()
     }
 
     public func sealedHash(of id: UUID) throws -> String? {

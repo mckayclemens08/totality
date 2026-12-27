@@ -233,6 +233,7 @@ enum ContentSetup {
         let taskVault = TaskVault(store: stores.tasks, rootKey: rootKey)
         let dbRulesBook = DatabaseRulesBook(store: stores.tasks, rootKey: rootKey)
         DatabaseAutomations.shared.rulesBook = dbRulesBook
+        Task { @MainActor in await DatabaseAutomations.shared.attachRulesBook(dbRulesBook) }
         let devices = SystemCalendarSource()
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)

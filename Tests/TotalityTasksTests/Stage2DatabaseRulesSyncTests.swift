@@ -62,4 +62,48 @@ struct Stage2DatabaseRulesSyncTests {
         let engineOther = SyncEngine(areas: [bookOther], remote: remote, state: Stage2RulesState())
         #expect(try await engineOther.sync().rejected == 1)
     }
+
+    @Test @MainActor func legacyRulesSeedOnAttachAndOnlyOwningDeviceEvaluatesTriggers() async throws {
+        let key = try ContentRootKey.generate()
+        let remote = Stage2RulesRemote()
+        let docID = UUID()
+        let prop = DBProperty(name: "Status", kind: .select, options: ["To do", "Ready"])
+        let row = DBRow(id: UUID(), order: 1, values: [prop.id.uuidString: "To do"])
+        let legacyRule = DBAutomation(
+            name: "Notify ready", docID: docID, property: prop.id, value: "Ready",
+            channelRoom: "!room:usetotality.com", channelName: "general", template: "{Title} ready"
+        )
+        let dir1 = FileManager.default.temporaryDirectory.appendingPathComponent("db-rules-1-\(UUID().uuidString)")
+        let dir2 = FileManager.default.temporaryDirectory.appendingPathComponent("db-rules-2-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir1); try? FileManager.default.removeItem(at: dir2) }
+
+        let auto1 = DatabaseAutomations(folder: dir1, deviceID: "device-one")
+        auto1.currentDeviceName = "Phone One"
+        auto1.open(owner: "owner-1")
+        auto1.save(legacyRule, rows: [row])
+
+        // Attaching book seeds existing rule into sealed sync before initial sync.
+        let book1 = DatabaseRulesBook(store: Stage2RulesStore(), rootKey: key)
+        await auto1.attachRulesBook(book1)
+        let engine1 = SyncEngine(areas: [book1], remote: remote, state: Stage2RulesState())
+        #expect(try await engine1.sync().uploaded == 1)
+
+        // Second device pulls rule with distinct device ID.
+        let auto2 = DatabaseAutomations(folder: dir2, deviceID: "device-two")
+        auto2.currentDeviceName = "Phone Two"
+        auto2.open(owner: "owner-1")
+        let book2 = DatabaseRulesBook(store: Stage2RulesStore(), rootKey: key)
+        let engine2 = SyncEngine(areas: [book2], remote: remote, state: Stage2RulesState())
+        #expect(try await engine2.sync().downloaded == 1)
+        await auto2.attachRulesBook(book2)
+        #expect(auto2.rules.first?.executionDeviceID == "device-one")
+
+        // Change row to "Ready": ONLY owning device-one drafts a waiting post!
+        var changedRow = row
+        changedRow.values[prop.id.uuidString] = "Ready"
+        auto1.observe(docID: docID, rows: [changedRow], properties: [prop])
+        auto2.observe(docID: docID, rows: [changedRow], properties: [prop])
+        #expect(auto1.runs.count == 1)
+        #expect(auto2.runs.isEmpty)
+    }
 }

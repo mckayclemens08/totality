@@ -223,6 +223,8 @@ public final class ClockModel {
     }
 
     /// Another device's cities, presets, stopwatch, alarms or bedtime may have come in through sync.
+    /// Reconciles the OS scheduler so deleted or rescheduled alarms never ring at old times, while
+    /// preserving each phone's own on/off switches.
     public func reload() async {
         guard let book, phase == .ready, !hasLeft else { return }
         if let stored = try? await book.loadItems() {
@@ -230,10 +232,26 @@ public final class ClockModel {
             if merged != items { items = merged }
         }
         if let synced = try? await book.loadAlarmsRecord() {
+            let oldAlarms = device.alarms
+            let oldSleep = device.sleep
             let updated = synced.applied(to: device)
             if updated != device {
+                let removedIDs = Set(oldAlarms.map(\.id)).subtracting(updated.alarms.map(\.id))
                 device = updated
                 await keepDevice()
+                for id in removedIDs {
+                    failed.remove(id)
+                    await scheduler.cancelAlarm(id)
+                }
+                if access == .allowed {
+                    let oldByID = Dictionary(uniqueKeysWithValues: oldAlarms.map { ($0.id, $0) })
+                    for alarm in updated.alarms where oldByID[alarm.id] != alarm {
+                        await place(alarm)
+                    }
+                    if updated.sleep != oldSleep {
+                        await placeSleep()
+                    }
+                }
             }
         }
     }

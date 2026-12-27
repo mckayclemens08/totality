@@ -64,4 +64,39 @@ struct Stage2NewsSyncTests {
         let engineOther = SyncEngine(areas: [libOther], remote: remote, state: Stage2NewsState())
         #expect(try await engineOther.sync().rejected == 1)
     }
+
+    @Test func legacyUntouchedLibraryMergesWithFirstRemoteRecordWithoutLoss() async throws {
+        let key = try ContentRootKey.generate()
+        let remote = Stage2NewsRemote()
+        let storeA = Stage2NewsStore()
+        let legacySource = NewsSource(name: "Legacy Feed", url: URL(string: "https://legacy.example/rss")!)
+        let legacyStory = NewsArticle(title: "Legacy Saved", summary: "Kept", source: "Legacy Feed", url: URL(string: "https://legacy.example/s1")!, date: Date())
+        let remoteSource = NewsSource(name: "Remote Feed", url: URL(string: "https://remote.example/rss")!)
+
+        // Write a pre-sync `.news` blob directly (no `.news-sync` file).
+        let legacyID = UUID(uuidString: "5AC06741-B38B-4670-A59B-ACCD67AB39CC")!
+        let legacyRecord = NewsRecord(sources: [legacySource], saved: [legacyStory], latest: [])
+        let sealedLegacy = try ContentCipher.seal(
+            JSONEncoder().encode(legacyRecord),
+            key: key.objectKey(for: legacyID, purpose: .news),
+            objectID: legacyID
+        )
+        try storeA.write(sealedLegacy, as: legacyID.uuidString.lowercased() + ".news")
+
+        // Seed remote from Device B first (without Device A having synced yet).
+        let libB = NewsLibrary(store: Stage2NewsStore(), rootKey: key)
+        _ = try await libB.update { $0.sources = [remoteSource] }
+        let engineB = SyncEngine(areas: [libB], remote: remote, state: Stage2NewsState())
+        #expect(try await engineB.sync().uploaded == 1)
+
+        // Device A syncs for the first time — must merge, preserving BOTH legacy and remote choices.
+        let libA = NewsLibrary(store: storeA, rootKey: key)
+        let engineA = SyncEngine(areas: [libA], remote: remote, state: Stage2NewsState())
+        _ = try await engineA.sync()
+        _ = try await engineA.sync()
+        let merged = try await libA.read()
+        #expect(merged.sources.contains { $0.url == legacySource.url })
+        #expect(merged.sources.contains { $0.url == remoteSource.url })
+        #expect(merged.saved.contains { $0.url == legacyStory.url })
+    }
 }
