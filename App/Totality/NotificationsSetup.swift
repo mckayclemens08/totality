@@ -28,7 +28,9 @@ enum NotificationsSetup {
         // Messages alerts come straight from pushes now, which the phone can't hide once they arrive, so
         // turning them off stops the pushes instead.
         hub.preferencesChanged["matrix.pusher"] = { Task { await syncMessagesPusher() } }
-        if let owner = SignedInAccount.shared.id { RemindMe.shared.open(owner: owner) }
+        if let owner = SignedInAccount.shared.id {
+            Task { await RemindMe.shared.openAsync(owner: owner) }
+        }
     }
 
     /// Register after the account's mailbox has been installed, so a cold tap reaches that model.

@@ -211,6 +211,8 @@ struct RootView: View {
     #if DEBUG
     @State private var debugLaunch = DebugScreenLaunch.parse()
     @State private var debugApplied = false
+    @State private var showingNotificationsDebug = false
+    @State private var showingReportDebug = false
     #endif
     /// Shown once when an alert target ended with `.gone(words)`.
     @State private var alertGoneNotice: String?
@@ -1354,12 +1356,24 @@ struct RootView: View {
             #if DEBUG
             if let debugLaunch, !debugApplied {
                 debugApplied = true
-                if debugLaunch.screen == "notifications" {
-                    showingAccount = true
-                } else if let targetModule = debugLaunch.module {
+                switch debugLaunch.screen {
+                case "search":
                     prepareContent()
-                    applyDebugState(debugLaunch)
-                    open = targetModule
+                    showingSearch = true
+                case "activity":
+                    showingActivity = true
+                case "outbox":
+                    showingOutbox = true
+                case "notifications":
+                    showingNotificationsDebug = true
+                case "report":
+                    showingReportDebug = true
+                default:
+                    if let targetModule = debugLaunch.module {
+                        prepareContent()
+                        applyDebugState(debugLaunch)
+                        open = targetModule
+                    }
                 }
             }
             #endif
@@ -1400,14 +1414,33 @@ struct RootView: View {
 
     private var alertRetryObservers: AlertRetryObservers {
         AlertRetryObservers(
-            messagesKey: messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" },
-            readerKey: reader?.library.items.map { "\($0.id):\($0.title):\($0.kind.rawValue)" },
-            tasksKey: tasks?.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted)" },
-            calendarKey: calendar?.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.start.timeIntervalSince1970)" },
-            groupsKey: groups?.groups.map(\.room),
-            invitesKey: groups?.invites.map(\.room),
-            mailCount: mail.current.mailbox.messages.count,
-            followRequests: social?.followRequests,
+            messagesKey: "\(messages.phase)|\(messages.openChatRevision)|\(messages.messageRequests.map(\.id).joined(separator: ","))|\(messages.mutedChats.sorted().joined(separator: ","))|" + messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastEventID ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }.joined(separator: ";"),
+            readerKey: reader.map { r in
+                "\(r.phase)|\(r.shared?.docs.map(\.room).joined(separator: ",") ?? "")|"
+                + r.library.folders.map { "\($0.id):\($0.title):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ",") + "|"
+                + r.library.items.map { "\($0.id):\($0.title):\($0.kind.rawValue):\($0.folderID?.uuidString ?? ""):\($0.listenPosition):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
+            } ?? "",
+            tasksKey: tasks.map { t in
+                "\(t.phase)|\(sharedLists?.lists.map(\.room).joined(separator: ",") ?? "")|"
+                + t.lists.map { "\($0.id):\($0.displayName)" }.joined(separator: ",") + "|"
+                + t.tasks.map { "\($0.id):\($0.title):\($0.notes):\($0.isCompleted):\($0.when?.year ?? 0)-\($0.when?.month ?? 0)-\($0.when?.day ?? 0):\($0.deadline?.year ?? 0)-\($0.deadline?.month ?? 0)-\($0.deadline?.day ?? 0):\($0.place.rawValue):\($0.listID?.uuidString ?? ""):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
+            } ?? "",
+            calendarKey: calendar.map { c in
+                "\(c.phase)|" + c.events.map { "\($0.id):\($0.displayTitle):\($0.location):\($0.notes):\($0.isAllDay):\($0.start.timeIntervalSince1970):\($0.end.timeIntervalSince1970):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ";")
+            } ?? "",
+            groupsKey: groups.map { g in
+                "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarItemsCount)"
+            } ?? "",
+            mailKey: "\(mail.current.phase)|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
+            socialKey: social.map { s in
+                "\(s.phase)|\(s.followRequests.joined(separator: ","))|\(s.posts.count)"
+            } ?? "",
+            clockKey: clock.map { "\($0.phase)|\($0.alarms.count)|\($0.timers.count)" } ?? "",
+            weatherKey: weather.map { w in
+                "\(w.phase)|" + w.forecasts.map { "\($0.key):\($0.value.forecast.fetchedAt.timeIntervalSince1970)" }.sorted().joined(separator: ",")
+            } ?? "",
+            healthKey: health.map { "\($0.phase)|\($0.contents.workouts.count)" } ?? "",
+            aiKey: ai.map { "\($0.phase)|\($0.schedules.followUps.count)|\($0.messages.count)" } ?? "",
             onMessages: {
                 groups?.privateMessageRevision = UUID()
                 if messages.phase == .ready { saveModuleSnapshot(.messages) }
@@ -1430,19 +1463,26 @@ struct RootView: View {
             },
             onGroups: { retryAlert(for: .groups) },
             onMail: { retryAlert(for: .mail) },
-            onSocial: { retryAlert(for: .social) }
+            onSocial: { retryAlert(for: .social) },
+            onClock: { retryAlert(for: .clock) },
+            onWeather: { retryAlert(for: .weather) },
+            onHealth: { retryAlert(for: .health) },
+            onAI: { retryAlert(for: .ai) }
         )
     }
 
     private struct AlertRetryObservers: ViewModifier {
-        let messagesKey: [String]
-        let readerKey: [String]?
-        let tasksKey: [String]?
-        let calendarKey: [String]?
-        let groupsKey: [String]?
-        let invitesKey: [String]?
-        let mailCount: Int
-        let followRequests: [String]?
+        let messagesKey: String
+        let readerKey: String
+        let tasksKey: String
+        let calendarKey: String
+        let groupsKey: String
+        let mailKey: String
+        let socialKey: String
+        let clockKey: String
+        let weatherKey: String
+        let healthKey: String
+        let aiKey: String
         let onMessages: () -> Void
         let onPlacement: () -> Void
         let onReader: () -> Void
@@ -1451,6 +1491,10 @@ struct RootView: View {
         let onGroups: () -> Void
         let onMail: () -> Void
         let onSocial: () -> Void
+        let onClock: () -> Void
+        let onWeather: () -> Void
+        let onHealth: () -> Void
+        let onAI: () -> Void
 
         func body(content: Content) -> some View {
             content
@@ -1460,9 +1504,12 @@ struct RootView: View {
                 .onChange(of: tasksKey) { onTasks() }
                 .onChange(of: calendarKey) { onCalendar() }
                 .onChange(of: groupsKey) { onGroups() }
-                .onChange(of: invitesKey) { onGroups() }
-                .onChange(of: mailCount) { onMail() }
-                .onChange(of: followRequests) { onSocial() }
+                .onChange(of: mailKey) { onMail() }
+                .onChange(of: socialKey) { onSocial() }
+                .onChange(of: clockKey) { onClock() }
+                .onChange(of: weatherKey) { onWeather() }
+                .onChange(of: healthKey) { onHealth() }
+                .onChange(of: aiKey) { onAI() }
         }
     }
 
@@ -1789,6 +1836,17 @@ struct RootView: View {
                     contentMessage { showingSearch = false }
                 }
             }
+            #if DEBUG
+            .sheet(isPresented: $showingNotificationsDebug) {
+                NavigationStack {
+                    NotificationsSettingsView(hub: .shared)
+                        .sheetHeader("Notifications", onClose: { showingNotificationsDebug = false }) { EmptyView() }
+                }
+            }
+            .sheet(isPresented: $showingReportDebug) {
+                UnifiedReportSheet(target: .chat(name: "Trail Crew"), onReport: { _ in true }, onClose: { showingReportDebug = false })
+            }
+            #endif
             .modifier(contentSheets(presenter: presenter))
     }
 
@@ -2224,6 +2282,45 @@ struct RootView: View {
         router.roomResolver = { target in
             await resolveRoomTarget(target)
         }
+        router.onCancel = { target in
+            switch target.module {
+            case .messages:
+                messages.requestedChat = nil
+                messages.searchTarget = nil
+                messages.openAtFirstUnreadChat = nil
+            case .groups:
+                groups?.requestedInviteRoom = nil
+                groups?.requestedCalendarEvent = nil
+                groups?.requestedChannelEvent = nil
+            case .reader:
+                reader?.requestedItem = nil
+                reader?.shared?.requestedLinkedRoom = nil
+            case .tasks:
+                tasks?.dismissRequestedTask()
+                tasks?.requestedSharedRoom = nil
+            case .calendar:
+                calendar?.dismissRequestedHit()
+            case .mail:
+                mail.current.dismissRequestedMessage()
+                mail.current.requestedConversation = nil
+            case .social:
+                social?.requestedPost = nil
+                social?.requestedProfile = nil
+                social?.requestedComment = nil
+                social?.requestedFollowRequest = nil
+                social?.requestedSharedRoom = nil
+            case .weather:
+                weather?.dismissRequestedAlert()
+            case .clock:
+                clock?.clearRequestedDestination()
+            case .health:
+                _ = health?.takeRequestedGoal()
+            case .ai:
+                ai?.requestedReminder = nil
+            default:
+                break
+            }
+        }
         router.onPresent = { target in
             guard contentSession == session else { return }
             if target.module == .groups {
@@ -2421,6 +2518,9 @@ struct RootView: View {
             web = content.web
             tasks = content.tasks
             weather = content.weather
+            content.tasks.sharedListsLookup = { [weak sharedLists] room in
+                sharedLists?.lists.contains(where: { $0.room == room }) == true
+            }
             #if DEBUG
             if let debugLaunch, debugLaunch.state != .normal {
                 switch debugLaunch.module {
@@ -3192,6 +3292,9 @@ struct RootView: View {
         )
         model.settlesRoles = true
         model.movesGroups = true
+        #if os(iOS)
+        AlertRouter.shared.register(model)
+        #endif
         if let config = AccountSetup.config, let token = AccountSetup.searchToken {
             model.groupPages = RestGroupPages(base: config.url, publishableKey: config.publishableKey, token: token)
             model.settlesPages = true

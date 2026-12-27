@@ -96,7 +96,15 @@ struct DebugScreenLaunch: Equatable, Sendable {
     }
 
     var module: ModuleID? {
-        ModuleID(rawValue: screen)
+        if let direct = ModuleID(rawValue: screen) { return direct }
+        // Support ContentRef-style strings (`module:kind:id`).
+        let parts = screen.split(separator: ":")
+        if let first = parts.first { return ModuleID(rawValue: String(first)) }
+        return nil
+    }
+
+    var isSpecialScreen: Bool {
+        ["search", "activity", "outbox", "notifications", "report"].contains(screen)
     }
 }
 #endif
