@@ -150,7 +150,7 @@ public final class HikingModel {
             here = cached.around
             nearbyState = .ready
         }
-        if recording == nil {
+        if recording == nil, recoverableRecording == nil {
             recoverableRecording = await log.loadDraft()
         }
         phase = .ready
@@ -241,8 +241,8 @@ public final class HikingModel {
     public var locationAccess: HikeLocationAccess { location?.access ?? .denied }
 
     public func startRecording(on trail: Trail? = nil) {
-        guard recording == nil, let location else { return }
-        recoverableRecording = nil
+        // Never overwrite an unresolved recovered hike draft (GAP-75).
+        guard recording == nil, recoverableRecording == nil, let location else { return }
         recording = Recording(startedAt: now(), trail: trail)
         if let trail, let climb = TimedClimb.of(self.trail(trail.id) ?? trail) {
             recording?.timer = ClimbTimer(climb: climb)
@@ -337,6 +337,13 @@ public final class HikingModel {
             return nil
         }
     }
+
+    #if DEBUG
+    /// Injects an in-memory recovered recording preview for `-show hiking:recovery` without touching disk.
+    public func setDebugRecoverable(_ draft: RecordingDraft?) {
+        recoverableRecording = draft
+    }
+    #endif
 
     public func discardRecoveredRecording() {
         recoverableRecording = nil

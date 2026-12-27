@@ -86,6 +86,11 @@ struct Stage2HikingSyncTests {
         #expect(recovered.kept.flatMap { $0 }.count >= 5)
         #expect(recovered.movingSeconds >= 40)
 
+        // Starting another hike must be blocked until the recovered hike is resolved.
+        model2.startRecording()
+        #expect(model2.recording == nil)
+        #expect(model2.recoverableRecording == recovered)
+
         let saved = try #require(await model2.finishRecoveredRecording())
         #expect(model2.recoverableRecording == nil)
         #expect(model2.hikes.contains { $0.id == saved.id })

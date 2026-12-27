@@ -234,24 +234,46 @@ public struct HikingHomeView: View {
                 Text("\(draft.title) · \(model.units.distance(draft.metres)) · \(HikeUnits.shortDuration(draft.movingSeconds)) saved")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                HStack(spacing: Space.s2) {
-                    HeaderPill("Carry on", systemImage: "play.fill", isProminent: true) {
-                        model.resumeRecoveredRecording()
-                    }
-                    HeaderPill("Save") {
-                        Task {
-                            if let hike = await model.finishRecoveredRecording() {
-                                section = .hikes
-                                openHike = hike
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        HeaderPill("Carry on", systemImage: "play.fill", isProminent: true) {
+                            model.resumeRecoveredRecording()
+                        }
+                        HeaderPill("Save") {
+                            Task {
+                                if let hike = await model.finishRecoveredRecording() {
+                                    section = .hikes
+                                    openHike = hike
+                                }
                             }
                         }
+                        Spacer(minLength: 0)
+                        Button("Discard", role: .destructive) {
+                            model.discardRecoveredRecording()
+                        }
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.danger.color)
                     }
-                    Spacer(minLength: 0)
-                    Button("Discard", role: .destructive) {
-                        model.discardRecoveredRecording()
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        HeaderPill("Carry on", systemImage: "play.fill", isProminent: true, expands: true) {
+                            model.resumeRecoveredRecording()
+                        }
+                        HeaderPill("Save", expands: true) {
+                            Task {
+                                if let hike = await model.finishRecoveredRecording() {
+                                    section = .hikes
+                                    openHike = hike
+                                }
+                            }
+                        }
+                        Button("Discard", role: .destructive) {
+                            model.discardRecoveredRecording()
+                        }
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.danger.color)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, Space.s1)
                     }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
                 }
             }
         }
@@ -271,6 +293,8 @@ public struct HikingHomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if model.recording != nil {
                     HeaderPill("View recording", systemImage: "record.circle", isProminent: true) { showsRecording = true }
+                } else if model.recoverableRecording != nil {
+                    HeaderPill("Carry on", systemImage: "play.fill", isProminent: true) { model.resumeRecoveredRecording() }
                 } else {
                     StartHikePill(model: model, title: "Start", systemImage: "figure.hiking") { model.startRecording() }
                         .accessibilityLabel(model.locationAccess == .denied ? "Open Settings to allow location" : "Start recording a hike")
@@ -281,6 +305,7 @@ public struct HikingHomeView: View {
 
     private var recordStatus: String {
         if model.recording != nil { return "Hike in progress" }
+        if model.recoverableRecording != nil { return "Unfinished hike waiting above" }
         switch model.locationAccess {
         case .allowed: return "GPS ready"
         case .notAsked: return "Uses your location"
@@ -626,6 +651,8 @@ public struct HikingHomeView: View {
             ) {
                 if model.recording != nil {
                     HeaderPill("View recording", isProminent: true) { showsRecording = true }
+                } else if model.recoverableRecording != nil {
+                    HeaderPill("Carry on", systemImage: "play.fill", isProminent: true) { model.resumeRecoveredRecording() }
                 } else {
                     StartHikePill(model: model, title: "Start recording") { model.startRecording() }
                 }
