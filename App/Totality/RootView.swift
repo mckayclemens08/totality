@@ -214,6 +214,8 @@ struct RootView: View {
     @State private var showingNotificationsDebug = false
     @State private var showingReportDebug = false
     #endif
+    /// True when a Home refresh failed, shown as an inline recovery card above saved tiles.
+    @State private var homeRefreshFailed = false
     /// Shown once when an alert target ended with `.gone(words)`.
     @State private var alertGoneNotice: String?
     /// Someone's profile, opened from their link.
@@ -1217,9 +1219,15 @@ struct RootView: View {
         #endif
         let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
         let telling = isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
-        guard offline || inviting != nil || arriving != nil || telling != nil else { return nil }
+        let failed = !offline && homeRefreshFailed
+        guard offline || failed || inviting != nil || arriving != nil || telling != nil else { return nil }
         return AnyView(VStack(spacing: Space.s3) {
             if offline { OfflineLine() }
+            if failed {
+                FailedRefreshCard {
+                    Task { await refreshAhead(force: true) }
+                }
+            }
             if let arriving {
                 stillArrivingBanner(arriving)
             }
@@ -1294,19 +1302,21 @@ struct RootView: View {
                 if let groups, let homeGroup {
                     await groups.refreshOpenGroup(homeGroup)
                 } else {
-                    await refreshAhead()
+                    await refreshAhead(force: true)
                 }
             },
             onLeaveGroup: { homeGroup = nil },
             onOutbox: { showingOutbox = true }
         ) { module in
             AlertRouter.shared.navigateManually()
+            AppTiming.shared.begin(module: module)
             if module == .groups {
                 homeGroup = groups?.openHomeTile()
+                AppTiming.shared.end(module: .groups)
                 return
             }
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
-            bringUp(module)
+            bringUp(module, alreadyTimed: true)
         } onSearch: {
             AlertRouter.shared.navigateManually()
             prepareContent()
@@ -1368,11 +1378,14 @@ struct RootView: View {
                     showingNotificationsDebug = true
                 case "report":
                     showingReportDebug = true
+                case "home":
+                    if debugLaunch.state == .failed { homeRefreshFailed = true }
                 default:
-                    if let targetModule = debugLaunch.module {
+                    if let target = debugLaunch.contentTarget {
                         prepareContent()
                         applyDebugState(debugLaunch)
-                        open = targetModule
+                        routeDebugContentTarget(target)
+                        open = target.module
                     }
                 }
             }
@@ -1414,7 +1427,7 @@ struct RootView: View {
 
     private var alertRetryObservers: AlertRetryObservers {
         AlertRetryObservers(
-            messagesKey: "\(messages.phase)|\(messages.openChatRevision)|\(messages.messageRequests.map(\.id).joined(separator: ","))|\(messages.mutedChats.sorted().joined(separator: ","))|" + messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastEventID ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }.joined(separator: ";"),
+            messagesKey: "\(messages.phase)|\(messages.openChatRevision)|\(messages.messageRequests.map(\.id).joined(separator: ","))|\(messages.requests.map(\.id).joined(separator: ","))|\(messages.mutedChats.sorted().joined(separator: ","))|" + messages.chats.map { "\($0.id):\($0.title):\($0.lastMessage ?? ""):\($0.lastEventID ?? ""):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }.joined(separator: ";"),
             readerKey: reader.map { r in
                 "\(r.phase)|\(r.shared?.docs.map(\.room).joined(separator: ",") ?? "")|"
                 + r.library.folders.map { "\($0.id):\($0.title):\($0.updatedAt.timeIntervalSince1970)" }.joined(separator: ",") + "|"
@@ -2291,15 +2304,23 @@ struct RootView: View {
     private func openRequestedNotificationIfReady() {
         guard !launching, let session = contentSession else { return }
         let hub = NotificationHub.shared
-        // Monitoring alerts open Activity directly (cause 13).
+        // Monitoring alerts open Activity directly (cause 13) and cancel any earlier waiting alert.
         if hub.requestedActivity {
             hub.requestedActivity = false
+            AlertRouter.shared.navigateManually()
             showingActivity = true
             return
         }
         let router = AlertRouter.shared
         router.roomResolver = { target in
             await resolveRoomTarget(target)
+        }
+        router.shouldPresentArriving = { target in
+            guard target.module == .messages,
+                  let event = target.event, !event.isEmpty else { return false }
+            let roomKnown = messages.chats.contains(where: { $0.id == target.item })
+                || messages.managedChats[target.item] != nil
+            return roomKnown && messages.openedChat != target.item && messages.requestedChat != target.item
         }
         router.onCancel = { target in
             switch target.module {
@@ -2349,18 +2370,18 @@ struct RootView: View {
                     if let channelEvent = groups.requestedChannelEvent {
                         groups.requestedChannelEvent = nil
                         messages.searchTarget = (room: channelEvent.room, event: channelEvent.event, thread: target.thread)
+                        messages.requestedChat = channelEvent.room
+                        bringUp(.messages, fromAlert: true)
+                        return
                     }
                     if let calEvent = groups.requestedCalendarEvent {
-                        groups.requestedCalendarEvent = nil
                         homeGroup = calEvent.group
                         open = nil
                         return
                     }
-                    if let inviteRoom = groups.requestedInviteRoom {
-                        groups.requestedInviteRoom = nil
+                    if groups.requestedInviteRoom != nil {
                         homeGroup = nil
                         groups.answeringInvites = true
-                        _ = inviteRoom
                         open = nil
                         return
                     }
@@ -2420,9 +2441,9 @@ struct RootView: View {
         AlertRouter.shared.navigateManually()
     }
 
-    private func bringUp(_ module: ModuleID, fromAlert: Bool = false) {
+    private func bringUp(_ module: ModuleID, fromAlert: Bool = false, alreadyTimed: Bool = false) {
         if !fromAlert { AlertRouter.shared.navigateManually() }
-        AppTiming.shared.begin(module: module)
+        if !alreadyTimed { AppTiming.shared.begin(module: module) }
         recentModule = module
         if showingSearch {
             pendingOpen = module
@@ -2433,6 +2454,46 @@ struct RootView: View {
     }
 
     #if DEBUG
+    /// Routes a full `#if DEBUG` `module:kind:id` launch target into its owning model.
+    private func routeDebugContentTarget(_ target: (module: ModuleID, kind: String?, id: String?)) {
+        guard let id = target.id, !id.isEmpty else { return }
+        switch target.module {
+        case .messages:
+            if target.kind == "request" {
+                messages.requestedRequestID = id
+            } else {
+                messages.requestedChat = id
+            }
+        case .reader:
+            if let uuid = UUID(uuidString: id) { reader?.requestedItem = uuid }
+        case .tasks:
+            if target.kind == "room" {
+                tasks?.requestedSharedRoom = id
+            } else if let uuid = UUID(uuidString: id) {
+                tasks?.requestedTask = uuid
+            }
+        case .calendar:
+            calendar?.requestedHit = SearchHit(module: .calendar, itemID: id, title: "")
+        case .social:
+            if target.kind == "room" {
+                social?.requestedSharedRoom = id
+            } else if target.kind == "profile" {
+                social?.requestedProfile = id
+            } else if let uuid = UUID(uuidString: id) {
+                social?.requestedPost = uuid
+            }
+        case .groups:
+            if target.kind == "invite" {
+                groups?.requestedInviteRoom = id
+                groups?.answeringInvites = true
+            } else {
+                homeGroup = id
+            }
+        default:
+            break
+        }
+    }
+
     /// Feeds a `-show NAME -as STATE` launch flag straight into the real model (no overlays).
     private func applyDebugState(_ launch: DebugScreenLaunch) {
         switch launch.state {
@@ -2889,12 +2950,23 @@ struct RootView: View {
     }
 
     /// Each module that keeps itself up to date fetches what's new, quietly.
-    private func refreshAhead() async {
+    /// Pass `force: true` on explicit pull-to-refresh or Retry to bypass automatic intervals.
+    private func refreshAhead(force: Bool = false) async {
         sharedAccess.beat = UUID()
-        await AppRefresh.shared.refresh()
+        await AppRefresh.shared.refresh(force: force)
         await refreshVisibleHomeFeeds()
         // A sync may have brought another device's choices.
         await homeChoices.reload()
+        let moduleFailed = reader?.libraryRefreshFailed == true
+            || tasks?.refreshFailed == true
+            || calendar?.refreshFailed == true
+            || messages.refreshFailed
+        #if DEBUG
+        let debugHomeFailed = debugLaunch?.screen == "home" && debugLaunch?.state == .failed
+        homeRefreshFailed = !effectiveIsOffline && (moduleFailed || debugHomeFailed)
+        #else
+        homeRefreshFailed = !effectiveIsOffline && moduleFailed
+        #endif
     }
 
     private func refreshVisibleHomeFeeds() async {
@@ -3021,7 +3093,10 @@ struct RootView: View {
         model.receiver = registry?.receiver(for: .social)
         model.sharedRoomLookup = { [weak model] room in
             guard let model else { return false }
-            return model.posts.contains(where: { $0.id.uuidString == room }) || model.followingSet.contains(room)
+            return model.hasSharedRoom(room)
+        }
+        model.isRequestCurrent = { request in
+            AlertRouter.shared.current?.id == request
         }
         model.onOpenInReader = { [weak model] ref in
             guard let model, social === model, open == .social else { return }
@@ -3388,6 +3463,20 @@ struct RootView: View {
             messages.managedChats[room] = name
             messages.requestedChat = room
             bringUp(.messages)
+        }
+        model.channelMessageOpener = { [messages] msgTarget, reqID, name in
+            messages.managedChats[msgTarget.item] = name
+            let result = await messages.open(msgTarget, request: reqID)
+            let roomKnown = messages.chats.contains(where: { $0.id == msgTarget.item })
+                || messages.managedChats[msgTarget.item] != nil
+            if result == .opened || (result == .notHere && roomKnown) {
+                if let event = msgTarget.event, !event.isEmpty {
+                    messages.searchTarget = (room: msgTarget.item, event: event, thread: msgTarget.thread)
+                }
+                messages.requestedChat = msgTarget.item
+                bringUp(.messages, fromAlert: true)
+            }
+            return result
         }
         messages.backToGroup = { [weak model] channel in
             guard let model else { return }
