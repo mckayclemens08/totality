@@ -97,7 +97,7 @@ struct GroupsAlertTests {
         router.activate(owner: owner)
         router.register(model)
         router.request(NotificationTarget(
-            module: .groups, kind: "group", item: channel.room,
+            module: .groups, kind: "part", item: channel.room,
             owner: owner, event: "$evt99", thread: "$root1"
         ))
         #expect(await router.resolveNow() == .notHere)
@@ -108,9 +108,30 @@ struct GroupsAlertTests {
         #expect(model.requestedChannelEvent == nil)
 
         ready = true
-        await router.retry(module: .groups)
+        await router.retry(module: .messages)
         #expect(router.current == nil)
         #expect(model.requestedChannelEvent?.room == channel.room)
         #expect(model.requestedChannelEvent?.event == "$evt99")
+    }
+
+    @Test("Group doc alert awaits openDocLink and respects cancellation")
+    func groupDocAlertAwaitsLookup() async throws {
+        let owner = "mckay"
+        let rooms = FakeRooms(me: owner)
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "DocsCrew", template: .empty, showStatus: false))
+        let group = try #require(model.group(room))
+        #expect(await model.topUpDocPool(in: group))
+        let updatedGroup = try #require(model.group(room))
+        let doc = try #require(await model.createDoc(kind: .reader, in: updatedGroup))
+
+        let router = AlertRouter()
+        router.activate(owner: owner)
+        model.isRequestCurrent = { req in router.current?.id == req }
+        router.register(model)
+
+        router.request(NotificationTarget(module: .groups, kind: "part", item: doc, owner: owner))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.linkedDoc?.doc == doc)
     }
 }

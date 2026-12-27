@@ -354,15 +354,15 @@ struct AlertMatrixTests {
                 var wrongMsg = msg
                 wrongMsg.outsideAccount = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "other@gmail.com")
 
-                let initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : []), settings: MailSettings(), isFull: true, drafts: [])
+                let initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : [msg]), settings: MailSettings(), isFull: true, drafts: [])
                 let store = MemoryMailStore(mailbox: initialBox)
                 let model = MailModel(store: store, now: { now })
                 router.register(model)
                 await model.refresh()
 
                 if phase == .gone {
-                    router.request(NotificationTarget(module: .mail, kind: "invalid", item: mailConvID.uuidString, owner: owner))
-                    return (await router.resolveNow(), nil)
+                    await model.deleteForever(model.conversations)
+                    #expect(model.deletedMessageIDs.contains(mailMsgID))
                 }
                 router.request(NotificationTarget(module: .mail, kind: "conversation", item: mailConvID.uuidString, owner: owner, event: mailMsgID.uuidString, mailbox: mailboxID.uuidString))
                 var res = await router.resolveNow()
@@ -385,7 +385,12 @@ struct AlertMatrixTests {
                 module: .social
             ) { router, phase in
                 let post = SocialPost(id: postID, author: "dana", audience: .everyone, body: "Sunset", date: now)
-                let server = MemorySocialServer(me: owner, posts: phase == .alreadyHere ? [postID: post] : [:])
+                let comment = SocialComment(id: commentID, parent: nil, author: "ben", body: "Great shot!", date: now)
+                let server = MemorySocialServer(
+                    me: owner,
+                    posts: phase == .alreadyHere ? [postID: post] : [:],
+                    commentsByPost: phase == .alreadyHere ? [postID: [comment]] : [:]
+                )
                 let model = SocialModel(server: server)
                 model.isRequestCurrent = { req in router.current?.id == req }
                 router.register(model)
@@ -396,7 +401,13 @@ struct AlertMatrixTests {
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
+                    #expect(model.requestedPost == nil)
                     await server.setPost(post)
+                    // Post alone without the exact comment MUST stay `.notHere`!
+                    await router.retry(module: .social)
+                    #expect(router.current?.state == .arriving)
+                    #expect(model.requestedComment == nil)
+                    await server.setComments([comment], for: postID)
                     await router.retry(module: .social)
                     res = router.current == nil ? .opened : .notHere
                 }
@@ -796,6 +807,53 @@ struct AlertMatrixTests {
         await appRefresh.refresh(force: true)
         #expect(refresher.count == 2)
     }
+
+    @Test("Google Calendar alert is never rejected by denied iPhone Calendar permission")
+    func googleCalendarAlertIgnoresDevicePermission() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let model = CalendarModel(
+            vault: CalendarVault(store: MemoryBlobStore(), rootKey: try! ContentRootKey.generate()),
+            devices: DeniedDeviceCalendars(), reminders: NoopReminders(),
+            registry: try! ModuleRegistry(handlers: []), defaults: UserDefaults(suiteName: "cal.google.\(UUID().uuidString)")!
+        )
+        model.applyEmptyReadyState()
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(model)
+        let item = "device-google-acct1-evt1-\(Int(now.timeIntervalSince1970))"
+        router.request(NotificationTarget(module: .calendar, kind: "event", item: item, owner: "u1"))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(router.takeGoneNotice() == nil)
+    }
+
+    @Test("Messages retries delegated group channel alert requests")
+    func delegatedGroupChannelRetriedByMessages() async {
+        final class TrackingGroupOpener: AlertOpening {
+            let module = ModuleID.groups
+            private var attempts = 0
+            func open(_ target: NotificationTarget, request: UUID) async -> AlertOpenResult {
+                attempts += 1
+                return attempts >= 2 ? .opened : .notHere
+            }
+        }
+        let opener = TrackingGroupOpener()
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(opener)
+        router.request(NotificationTarget(module: .groups, kind: "part", item: "!chan:test", owner: "u1", event: "$e1", thread: "$t1"))
+        #expect(await router.resolveNow() == .notHere)
+        #expect(router.current?.state == .arriving)
+        await router.retry(module: .messages)
+        #expect(router.current == nil)
+    }
+
+    @Test("Social hasSharedRoom rejects empty room timelines")
+    func emptySharedFeedDoesNotOpen() {
+        let server = MemorySocialServer(me: "u1", posts: [:])
+        let model = SocialModel(server: server)
+        #expect(!model.hasSharedRoom("!empty:test"))
+        #expect(!model.hasSharedRoom(""))
+    }
 }
 
 // MARK: - Minimal test doubles
@@ -812,6 +870,14 @@ private final class MemoryBlobStore: BlobStore, @unchecked Sendable {
 private struct NoDeviceCalendars: DeviceCalendarSource {
     func access() -> DeviceCalendarAccess { .allowed }
     func requestAccess() async -> Bool { true }
+    func calendars() -> [DeviceCalendar] { [] }
+    func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
+    func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
+}
+
+private struct DeniedDeviceCalendars: DeviceCalendarSource {
+    func access() -> DeviceCalendarAccess { .denied }
+    func requestAccess() async -> Bool { false }
     func calendars() -> [DeviceCalendar] { [] }
     func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
     func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
@@ -867,16 +933,19 @@ private actor MemoryMailStore: MailStore {
 private actor MemorySocialServer: SocialServer {
     private let username: String
     private var postsByID: [UUID: SocialPost]
+    private var commentsByPost: [UUID: [SocialComment]]
     private let delayPostID: UUID?
     private var gate: CheckedContinuation<Void, Never>?
 
-    init(me: String, posts: [UUID: SocialPost], delayPostID: UUID? = nil) {
+    init(me: String, posts: [UUID: SocialPost], commentsByPost: [UUID: [SocialComment]] = [:], delayPostID: UUID? = nil) {
         self.username = me
         self.postsByID = posts
+        self.commentsByPost = commentsByPost
         self.delayPostID = delayPostID
     }
 
     func setPost(_ post: SocialPost) { postsByID[post.id] = post }
+    func setComments(_ comments: [SocialComment], for postID: UUID) { commentsByPost[postID] = comments }
     func releaseDelayed() { gate?.resume(); gate = nil }
 
     func me() async throws -> String { username }
@@ -898,7 +967,7 @@ private actor MemorySocialServer: SocialServer {
     func removeMedia(_ items: [PostMedia]) async throws {}
     func delete(_ id: UUID) async throws {}
     func setLiked(_ liked: Bool, post: UUID) async throws {}
-    func comments(on post: UUID) async throws -> [SocialComment] { [] }
+    func comments(on post: UUID) async throws -> [SocialComment] { commentsByPost[post] ?? [] }
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws {}
     func profile(_ username: String) async throws -> SocialProfile? { nil }
     func setFollowing(_ follow: Bool, _ username: String) async throws {}

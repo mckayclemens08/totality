@@ -109,7 +109,7 @@ struct NotificationHubTests {
         let poster = FakePoster()
         let hub = NotificationHub(
             store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults),
-            poster: poster, clearDelivered: clearDelivered
+            poster: poster, alertRouter: AlertRouter(), clearDelivered: clearDelivered
         )
         let source = FakeSource()
         hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
