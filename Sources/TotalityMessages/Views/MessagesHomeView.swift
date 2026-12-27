@@ -29,6 +29,7 @@ public struct MessagesHomeView: View {
     @State private var showingBlocked = false
     @State private var fixingBackup = false
     @State private var showingPrivacy = false
+    @State private var highlightedRequestID: String?
 
     private let onOpenAccount: (() -> Void)?
 
@@ -162,11 +163,12 @@ public struct MessagesHomeView: View {
         .task { await model.connect() }
         .onAppear(perform: openRequested)
         .onChange(of: model.requestedChat) { openRequested() }
-        .onChange(of: model.requestedRequestID) { _, id in
-            guard id != nil else { return }
-            model.requestedRequestID = nil
+        .onChange(of: model.requestedRequestID, initial: true) { _, id in
+            guard let id else { return }
+            opened = nil
             query = ""
             showingArchived = false
+            highlightedRequestID = id
         }
         .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
@@ -240,154 +242,204 @@ public struct MessagesHomeView: View {
         let theme = Theme.current
         let arranged = ChatPlacement.arrange(model.filtered(query), pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
         let chats = arranged.main
-        return List {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                if isOffline || model.connection == .offline {
-                    OfflineLine()
-                }
-                if model.refreshFailed {
-                    FailedRefreshCard { Task { await model.connect() } }
-                }
-                if let notice = model.notice {
-                    Banner(text: notice)
-                }
-                if model.keys == .doesntOpen {
-                    BackupPausedCard { fixingBackup = true }
-                } else if model.keys != .backedUp, let summary = model.keys.summary {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        Text(summary)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if model.keys == .needsRecoveryKey, let onOpenAccount {
-                            // A raised pill, so it reads as something to tap rather than a heading.
-                            HeaderPill("Recovery key", systemImage: "key", action: onOpenAccount)
-                        } else if model.keys == .canRestore, let onOpenAccount {
-                            HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
-                        }
-                        if backupCheckFailed {
-                            HeaderPill("Try the history backup again", systemImage: "arrow.clockwise") {
-                                Task { await model.settleKeys() }
+        return ScrollViewReader { proxy in
+            List {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if isOffline || model.connection == .offline {
+                        OfflineLine()
+                    }
+                    if model.refreshFailed {
+                        FailedRefreshCard { Task { await model.connect() } }
+                    }
+                    if let notice = model.notice {
+                        Banner(text: notice)
+                    }
+                    if model.keys == .doesntOpen {
+                        BackupPausedCard { fixingBackup = true }
+                    } else if model.keys != .backedUp, let summary = model.keys.summary {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            Text(summary)
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if model.keys == .needsRecoveryKey, let onOpenAccount {
+                                // A raised pill, so it reads as something to tap rather than a heading.
+                                HeaderPill("Recovery key", systemImage: "key", action: onOpenAccount)
+                            } else if model.keys == .canRestore, let onOpenAccount {
+                                HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
+                            }
+                            if backupCheckFailed {
+                                HeaderPill("Try the history backup again", systemImage: "arrow.clockwise") {
+                                    Task { await model.settleKeys() }
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .itemCard()
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .itemCard()
+                    if !composing {
+                        RequestOffer(model: model)
+                    }
+                    SearchBox("Search messages", text: $query)
                 }
-                if !composing {
-                    RequestOffer(model: model)
-                }
-                SearchBox("Search messages", text: $query)
+                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
                 if (!model.requests.isEmpty || !model.messageRequests.isEmpty) && query.isEmpty {
                     SectionTitle("Requests")
+                        .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                     ForEach(model.messageRequests) { request in
                         MessageRequestRow(request: request, model: model)
+                            .id("req-\(request.id)")
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                    .stroke(
+                                        highlightedRequestID == request.id || highlightedRequestID == request.username
+                                            ? theme.accent.color : Color.clear,
+                                        lineWidth: 2
+                                    )
+                            )
+                            .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     ForEach(model.requests) { request in
                         RequestRow(request: request, model: model)
+                            .id("req-\(request.id)")
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                    .stroke(
+                                        highlightedRequestID == request.id ? theme.accent.color : Color.clear,
+                                        lineWidth: 2
+                                    )
+                            )
+                            .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     SectionTitle("Chats")
+                        .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
                 }
-                if model.chats.isEmpty {
-                    MessagesStateView(
-                        systemImage: "bubble.left.and.bubble.right",
-                        title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
-                        detail: model.connection == .offline
-                            ? "When you're back online, your conversations can load again."
-                            : "",
-                        action: .init(label: "New message") { composing = true }
-                    )
-                    .frame(minHeight: Space.s8 * 5)
-                } else if chats.isEmpty {
-                    Text("Nothing matches “\(query)”.")
-                        .font(Typeface.body)
+
+                if model.chats.isEmpty || chats.isEmpty {
+                    Group {
+                        if model.chats.isEmpty {
+                            MessagesStateView(
+                                systemImage: "bubble.left.and.bubble.right",
+                                title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
+                                detail: model.connection == .offline
+                                    ? "When you're back online, your conversations can load again."
+                                    : "",
+                                action: .init(label: "New message") { composing = true }
+                            )
+                            .frame(minHeight: Space.s8 * 5)
+                        } else {
+                            Text("Nothing matches “\(query)”.")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .padding(.top, Space.s4)
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                }
+
+                ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                    swipeableRow(chat, position: GlassGroupPosition(index: index, count: chats.count))
+                }
+
+                if !arranged.archived.isEmpty {
+                    Button {
+                        showingArchived.toggle()
+                    } label: {
+                        HStack(spacing: Space.s2) {
+                            Image(systemName: "archivebox").accessibilityHidden(true)
+                            Text("Archived").font(Typeface.body)
+                            Spacer()
+                            Text("\(arranged.archived.count)").font(Typeface.caption).monospacedDigit()
+                            Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
+                                .font(Typeface.caption).accessibilityHidden(true)
+                        }
                         .foregroundStyle(theme.textSecondary.color)
-                        .padding(.top, Space.s4)
-                }
-            }
-            .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-
-            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
-                swipeableRow(chat, position: GlassGroupPosition(index: index, count: chats.count))
-            }
-
-            if !arranged.archived.isEmpty {
-                Button {
-                    showingArchived.toggle()
-                } label: {
-                    HStack(spacing: Space.s2) {
-                        Image(systemName: "archivebox").accessibilityHidden(true)
-                        Text("Archived").font(Typeface.body)
-                        Spacer()
-                        Text("\(arranged.archived.count)").font(Typeface.caption).monospacedDigit()
-                        Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
-                            .font(Typeface.caption).accessibilityHidden(true)
+                        .frame(minHeight: Space.s7)
+                        .contentShape(Rectangle())
                     }
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(minHeight: Space.s7)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Archived, \(arranged.archived.count)")
-                .accessibilityHint(showingArchived ? "Hides archived chats" : "Shows archived chats")
-                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s5, bottom: Space.s1, trailing: Space.s5))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Archived, \(arranged.archived.count)")
+                    .accessibilityHint(showingArchived ? "Hides archived chats" : "Shows archived chats")
+                    .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s5, bottom: Space.s1, trailing: Space.s5))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
 
-                if showingArchived {
-                    ForEach(Array(arranged.archived.enumerated()), id: \.element.id) { index, chat in
-                        swipeableRow(chat, position: GlassGroupPosition(index: index, count: arranged.archived.count))
+                    if showingArchived {
+                        ForEach(Array(arranged.archived.enumerated()), id: \.element.id) { index, chat in
+                            swipeableRow(chat, position: GlassGroupPosition(index: index, count: arranged.archived.count))
+                        }
                     }
                 }
-            }
 
-            // Group names and photos aren't encrypted, so this says messages, not everything.
-            Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
-                .labelStyle(.snug)
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textPrimary.color)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s1)
-                .frame(minHeight: Space.s5)
-                .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                .frame(maxWidth: .infinity)
-                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .topScrollFade()
-        .confirmationDialog(
-            deleting.map { "Delete \($0.title)?" } ?? "",
-            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-            titleVisibility: .visible,
-            presenting: deleting
-        ) { chat in
-            Button("Delete", role: .destructive) {
-                Task {
-                    if await model.leave(chat.id) {
-                        ChatPlacement.setPinned(chat.id, false)
-                        ChatPlacement.setArchived(chat.id, false)
+                // Group names and photos aren't encrypted, so this says messages, not everything.
+                Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
+                    .labelStyle(.snug)
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s3)
+                    .padding(.vertical, Space.s1)
+                    .frame(minHeight: Space.s5)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                    .frame(maxWidth: .infinity)
+                    .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .topScrollFade()
+            .onChange(of: highlightedRequestID, initial: true) { _, target in
+                guard let target else { return }
+                let rowID = model.messageRequests.first(where: { $0.id == target || $0.username == target })?.id
+                    ?? model.requests.first(where: { $0.id == target })?.id
+                guard let rowID else { return }
+                withMotion(Motion.smooth) {
+                    proxy.scrollTo("req-\(rowID)", anchor: .center)
+                }
+                model.requestedRequestID = nil
+            }
+            .confirmationDialog(
+                deleting.map { "Delete \($0.title)?" } ?? "",
+                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                titleVisibility: .visible,
+                presenting: deleting
+            ) { chat in
+                Button("Delete", role: .destructive) {
+                    Task {
+                        if await model.leave(chat.id) {
+                            ChatPlacement.setPinned(chat.id, false)
+                            ChatPlacement.setArchived(chat.id, false)
+                        }
                     }
                 }
+                Button("Cancel", role: .cancel) {}
+            } message: { chat in
+                Text("You'll leave this chat and it goes from your list.")
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { chat in
-            Text("You'll leave this chat and it goes from your list.")
+            .environment(\.defaultMinListRowHeight, 0)
+            .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+                let pinned = ChatPlacement.pinned()
+                if pinnedChats != pinned { pinnedChats = pinned }
+                let archived = ChatPlacement.archived()
+                if archivedChats != archived { archivedChats = archived }
+            }
+            .motion(Motion.snappy, value: model.requests)
+            .motion(Motion.snappy, value: model.messageRequests)
+            .motion(Motion.snappy, value: model.connection)
         }
-        .environment(\.defaultMinListRowHeight, 0)
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            let pinned = ChatPlacement.pinned()
-            if pinnedChats != pinned { pinnedChats = pinned }
-            let archived = ChatPlacement.archived()
-            if archivedChats != archived { archivedChats = archived }
-        }
-        .motion(Motion.snappy, value: model.requests)
-        .motion(Motion.snappy, value: model.messageRequests)
-        .motion(Motion.snappy, value: model.connection)
     }
 
     /// As on the glass canvas: back, "Messages" in the middle, then More (settings, camera, Ask) and New.

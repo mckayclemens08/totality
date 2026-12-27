@@ -101,6 +101,14 @@ public final class SocialModel {
     public var requestedSharedRoom: String?
     /// Optional lookup injected by the app to check whether a shared feed room exists locally.
     @ObservationIgnored public var sharedRoomLookup: (@MainActor (String) -> Bool)?
+    /// Optional guard letting `AlertOpening` drop stale selections if a request was replaced mid-await.
+    @ObservationIgnored public var isRequestCurrent: (@MainActor (UUID) -> Bool)?
+    /// True when this model already holds an authorized private feed room matching `room`.
+    public func hasSharedRoom(_ room: String) -> Bool {
+        guard !room.isEmpty else { return false }
+        if privatePosts?.timelines[room] != nil { return true }
+        return posts.contains(where: { $0.room == room })
+    }
     public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?

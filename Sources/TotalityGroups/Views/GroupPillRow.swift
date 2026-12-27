@@ -152,12 +152,21 @@ public struct GroupPillRow: View {
         } message: {
             Text(explaining ?? "")
         }
-        .sheet(isPresented: Binding(get: { model.answeringInvites }, set: { model.answeringInvites = $0 })) {
-            GroupInvitesView(model: model) { model.answeringInvites = false }
+        .sheet(isPresented: Binding(get: { model.answeringInvites }, set: {
+            model.answeringInvites = $0
+            if !$0 { model.requestedInviteRoom = nil }
+        })) {
+            GroupInvitesView(model: model) {
+                model.answeringInvites = false
+                model.requestedInviteRoom = nil
+            }
                 .halfSheet()
                 // Answering the last one closes the sheet.
                 .onChange(of: model.invites.isEmpty && model.joining == nil) { _, answered in
-                    if answered { model.answeringInvites = false }
+                    if answered {
+                        model.answeringInvites = false
+                        model.requestedInviteRoom = nil
+                    }
                 }
         }
         .onChange(of: model.groups.map(\.room)) { _, rooms in
@@ -189,15 +198,33 @@ struct GroupInvitesView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if model.invites.isEmpty {
-                        EmptyCard("No invites", systemImage: "person.3")
-                    } else {
-                        ForEach(model.invites) { GroupInviteCard(model: model, invite: $0) }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        if model.invites.isEmpty {
+                            EmptyCard("No invites", systemImage: "person.3")
+                        } else {
+                            ForEach(model.invites) { invite in
+                                GroupInviteCard(model: model, invite: invite)
+                                    .id("invite-\(invite.room)")
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                                            .stroke(
+                                                model.requestedInviteRoom == invite.room ? theme.accent.color : Color.clear,
+                                                lineWidth: 2
+                                            )
+                                    )
+                            }
+                        }
+                    }
+                    .padding(Space.s4)
+                }
+                .onChange(of: model.requestedInviteRoom, initial: true) { _, room in
+                    guard let room else { return }
+                    withMotion(Motion.smooth) {
+                        proxy.scrollTo("invite-\(room)", anchor: .center)
                     }
                 }
-                .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
             .sheetHeader("Group invites", close: "Done", onClose: onDone)

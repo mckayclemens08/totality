@@ -188,6 +188,9 @@ public final class GroupsModel {
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
+    /// Opens a channel alert directly through Messages' alert opener so the request stays arriving
+    /// until the exact message event or thread exists and is selected.
+    @ObservationIgnored public var channelMessageOpener: (@MainActor (NotificationTarget, UUID, String) async -> AlertOpenResult)?
 
     @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
     public var searchStorage: (() -> GroupSearchStore?)?

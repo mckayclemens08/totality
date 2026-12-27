@@ -41,6 +41,13 @@ struct GroupCalendarView: View {
         .sheet(isPresented: $making) {
             GroupEventEditor(model: model, group: group, date: day ?? month)
         }
+        .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
+            guard let req = model.requestedCalendarEvent, req.group == group.room else { return }
+            guard let item = model.calendars[group.room]?.items.values.first(where: { $0.id.uuidString == req.event }) else { return }
+            if let begins = item.post.begins { month = begins }
+            opened = item
+            model.requestedCalendarEvent = nil
+        }
     }
 
     private var settings: some View {

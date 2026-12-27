@@ -201,7 +201,9 @@ public struct SocialHomeView: View {
         model.requestedSharedRoom = nil
         tab = .feed
         model.feed = .following
-        if let match = model.posts.first(where: { $0.id.uuidString == room }) {
+        if let match = model.posts.first(where: { $0.room == room })
+            ?? model.privatePosts?.timelines[room]?.posts.first
+            ?? model.posts.first(where: { $0.id.uuidString == room }) {
             open(.post(match.id))
         }
     }

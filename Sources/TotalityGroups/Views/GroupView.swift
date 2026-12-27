@@ -192,6 +192,14 @@ public struct GroupView: View {
             agentsRoom = nil
             docsRoom = group.room
         }
+        .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
+            guard model.requestedCalendarEvent?.group == group.room else { return }
+            model.showingForum = nil
+            wikiRoom = nil
+            agentsRoom = nil
+            docsRoom = nil
+            calendarRoom = group.room
+        }
         .sheet(isPresented: Binding(get: { model.eventDraft?.room == group.room }, set: { if !$0 { model.eventDraft = nil } })) {
             GroupEventEditor(model: model, group: group, title: model.eventDraft?.title ?? "")
         }

@@ -41,6 +41,17 @@ extension GroupsModel: AlertOpening {
         }
         for group in groups {
             if let channel = channels(of: group).first(where: { $0.room == room }) {
+                if channel.kind == .text, let channelMessageOpener {
+                    let messageTarget = NotificationTarget(
+                        module: .messages, kind: "chat", item: room,
+                        owner: target.owner, event: target.event, thread: target.thread, call: target.call
+                    )
+                    let result = await channelMessageOpener(messageTarget, request, "#\(channel.name)")
+                    if result == .opened {
+                        requestedChannelEvent = target.event.map { (room: room, event: $0) }
+                    }
+                    return result
+                }
                 if let event = target.event, !event.isEmpty {
                     requestedChannelEvent = (room: room, event: event)
                 }

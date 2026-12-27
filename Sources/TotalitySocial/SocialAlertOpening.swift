@@ -12,7 +12,8 @@ extension SocialModel: AlertOpening {
         case "room":
             let room = target.item
             guard !room.isEmpty else { return .gone("This shared feed is no longer available.") }
-            if sharedRoomLookup?(room) == true {
+            if hasSharedRoom(room) || sharedRoomLookup?(room) == true {
+                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedSharedRoom = room
                 return .opened
             }
@@ -20,6 +21,7 @@ extension SocialModel: AlertOpening {
         case "request", "followRequest":
             guard !target.item.isEmpty else { return .gone("This request is no longer here.") }
             if followRequests.contains(target.item) {
+                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedFollowRequest = target.item
                 homeRequest = .followRequests
                 return .opened
@@ -27,6 +29,7 @@ extension SocialModel: AlertOpening {
             return .notHere
         case "profile":
             guard !target.item.isEmpty else { return .gone("This profile isn't available.") }
+            guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
             requestedProfile = target.item
             return .opened
         case "post":
@@ -36,11 +39,13 @@ extension SocialModel: AlertOpening {
             }
             if post(id) == nil {
                 await fetchPost(id)
+                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 if deletedPostIDs.contains(id) {
                     return .gone("This post was deleted.")
                 }
             }
             if post(id) != nil {
+                guard !Task.isCancelled, isRequestCurrent?(request) ?? true else { return .notHere }
                 requestedPost = id
                 requestedComment = target.comment.flatMap(UUID.init(uuidString:))
                 return .opened

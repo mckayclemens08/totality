@@ -436,6 +436,7 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         // Monitoring alerts carry no incident ID and open Activity directly (cause 13).
         if (content.userInfo["totality.open"] as? String) == "activity" {
             Task { @MainActor in
+                AlertRouter.shared.navigateManually()
                 self.requestedActivity = true
                 self.routingRevision = UUID()
                 completionHandler()

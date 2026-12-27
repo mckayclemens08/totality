@@ -67,6 +67,9 @@ public final class AlertRouter {
     /// Invoked when the active request is dropped by explicit Close or manual navigation so modules
     /// clear any request-owned selection immediately.
     @ObservationIgnored public var onCancel: (@MainActor (NotificationTarget) -> Void)?
+    /// Returns true if an already-`.arriving` request now needs its destination screen opened
+    /// (for example, a late chat whose summary just arrived while we still wait for an older event).
+    @ObservationIgnored public var shouldPresentArriving: (@MainActor (NotificationTarget) -> Bool)?
     /// Reclassifies a Messages chat room into its real target (shared list, doc, feed, group, invite, or layer)
     /// before opening it through the owning module.
     @ObservationIgnored public var roomResolver: (@MainActor (NotificationTarget) async -> NotificationTarget?)?
@@ -144,6 +147,9 @@ public final class AlertRouter {
             return UUID()
         }
         activeTask?.cancel()
+        if let previous = current {
+            onCancel?(previous.target)
+        }
         let req = Request(id: UUID(), owner: resolvedOwner, target: target, state: .finding)
         current = req
         goneNotice = nil
@@ -272,7 +278,7 @@ public final class AlertRouter {
             let wasArriving = current?.state == .arriving
             current?.state = .arriving
             lastResult = .notHere
-            if !wasArriving {
+            if !wasArriving || (shouldPresentArriving?(req.target) ?? false) {
                 onPresent?(req.target)
             }
         case .gone(let words):
