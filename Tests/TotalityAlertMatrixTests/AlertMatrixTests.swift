@@ -176,7 +176,7 @@ struct AlertMatrixTests {
                     await router.retry(module: .messages)
                     res = router.current == nil ? .opened : .notHere
                 }
-                return (res, model.requestedChat)
+                return (res, model.requestedRequestID)
             },
             Row(
                 name: "Messages: shared room reclassified to Tasks uses real TasksModel",
@@ -651,6 +651,68 @@ struct AlertMatrixTests {
         #expect(messages.chats == payload.chats)
         #expect(tasks.tasks == payload.tasks)
         #expect(calendar.events == payload.events)
+    }
+
+    @Test("Archived muted chat with unread messages is excluded from Home glance and tap destinations")
+    func archivedChatExcludedFromHomeGlance() {
+        let defaults = UserDefaults.standard
+        let archivedID = "!archived-muted-\(UUID().uuidString)"
+        let visibleID = "!visible-\(UUID().uuidString)"
+        ChatPlacement.setArchived(archivedID, true, defaults)
+        defer { ChatPlacement.setArchived(archivedID, false, defaults) }
+
+        let model = MessagesModel(account: { "u1" }, connector: nil, defaults: defaults)
+        model.mutedChats = [archivedID]
+        model.applySavedChats(
+            [
+                ChatSummary(id: archivedID, title: "Secret Archive", lastMessage: "Unread", unread: 4),
+                ChatSummary(id: visibleID, title: "Dana", lastMessage: "Trailhead at 7", unread: 0),
+            ],
+            archived: ChatPlacement.archived(defaults)
+        )
+        let lines = model.glance.lines.joined(separator: " ")
+        #expect(!lines.contains("Secret Archive"))
+        #expect(!lines.contains("1 unread"))
+        #expect(model.chats.map(\.id) == [visibleID])
+    }
+
+    @Test("Finished timer alert opens during 5-minute retention and reports gone after expiry")
+    func finishedTimerAlertOpensDuringRetention() async {
+        final class ClockBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Date
+            init(_ value: Date) { self.value = value }
+            func get() -> Date { lock.withLock { value } }
+            func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+        }
+        let clock = ClockBox(Date(timeIntervalSince1970: 1_760_000_000))
+        let book = ClockBook(store: MemoryBlobStore(), rootKey: try! ContentRootKey.generate())
+        let model = ClockModel(
+            book: book, scheduler: NoopAlarms(),
+            defaults: UserDefaults(suiteName: "clk.fin.\(UUID().uuidString)")!,
+            now: { clock.get() }
+        )
+        await model.load()
+        await model.startTimer(seconds: 60, label: "Tea")
+        let timerID = try! #require(model.timers.first?.id)
+
+        // Advance 90s: timer finished 30s ago (inside 5-minute retention).
+        clock.advance(90)
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(model)
+        router.request(NotificationTarget(module: .clock, kind: "timer", item: timerID.uuidString, owner: "u1"))
+        #expect(await router.resolveNow() == .opened)
+        #expect(model.hasRequestedRow)
+
+        // Advance past 5-minute retention: timer is now gone.
+        clock.advance(600)
+        router.request(NotificationTarget(module: .clock, kind: "timer", item: timerID.uuidString, owner: "u1"))
+        if case .gone = await router.resolveNow() {
+            #expect(router.takeGoneNotice() != nil)
+        } else {
+            Issue.record("Expected expired timer after retention window to return .gone")
+        }
     }
 }
 
