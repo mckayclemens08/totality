@@ -43,18 +43,18 @@ final class PushSetup {
         #if canImport(MatrixRustSDK) && canImport(WebRTC)
         CallRinger.shared.start()
         #endif
-        if let device = Self.device { Task { await refreshDevice(device) } }
+        if let device = Self.device { Task { await refreshDevice(device, force: true) } }
     }
 
     func registered(_ device: Data) {
         Self.device = device
-        Task { await refreshDevice(device) }
+        Task { await refreshDevice(device, force: true) }
     }
 
-    private func refreshDevice(_ device: Data) async {
+    private func refreshDevice(_ device: Data, force: Bool = false) async {
         #if canImport(MatrixRustSDK)
         if let matrix = MatrixMessagesService.latest {
-            await matrix.setPusher(device: device)
+            await matrix.setPusher(device: device, force: force)
             return
         }
         #endif
@@ -130,6 +130,8 @@ final class PushSetup {
             try? await Task.sleep(for: .milliseconds(100))
         }
         let posted = await hub.collect()
+        // Renew pusher on wake so a previous-key silent wake rotates cleanly onto the new server key.
+        if let device = Self.device { await refreshDevice(device, force: true) }
         if GmailPushSettings.shared.isOn { await keepWatching?() }
         return posted > 0 ? .newData : .noData
     }

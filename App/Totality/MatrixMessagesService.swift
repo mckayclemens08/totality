@@ -222,7 +222,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     /// Registers this phone with the homeserver as a pusher (issue 232), so a new message or Friends post
     /// wakes it through `server/push`. `event_id_only` keeps message text out of the note.
-    func setPusher(device: Data) async {
+    /// Pass `force: true` on launch or push wake to bypass the throttle after a server gate-key rotation.
+    func setPusher(device: Data, force: Bool = false) async {
         guard await MainActor.run(body: { NotificationsSetup.messagesAlertsOn }) else {
             await removePusher(device: device)
             return
@@ -230,7 +231,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let hex = PushClient.hex(device)
         let shouldRegister = lock.withLock {
             guard !registeringPusher else { return false }
-            if let registered = pusherRegistration, registered.key == hex,
+            if !force, let registered = pusherRegistration, registered.key == hex,
                Date().timeIntervalSince(registered.at) < Self.pusherInterval { return false }
             registeringPusher = true
             return true

@@ -480,15 +480,15 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, alertSecret = null, mailSecret = null, callSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, previousPushGate = null, alertSecret = null, mailSecret = null, callSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
     // Visible alerts each phone got in the last minute: `{ at, count }`. Memory only.
     this.visible = new Map()
     // Non-identifying counts only (no tokens, room IDs, or usernames) since the container has logging off.
-    this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
+    this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, previousStamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
   }
 
   async respond({ method, path, headers = {}, body }) {
@@ -622,6 +622,11 @@ export class PushGate {
             this.matrixStats.rejected += 1
             continue
           }
+        } else if (typeof stamp === 'string' && this.previousPushGate && sameSecret(stamp, this.previousPushGate)) {
+          // A pusher signed with the previous gate key during rotation: wake silently so the phone renews
+          // its pusher with the current key, and track separately from forged requests.
+          this.matrixStats.previousStamped += 1
+          stamped = false
         } else if (typeof stamp !== 'string' || !sameSecret(stamp, this.pushGate)) {
           // Not from the homeserver. Nothing wakes, and the answer says nothing about the token.
           this.matrixStats.forged += 1
@@ -816,10 +821,11 @@ function liveGate() {
   // Usernames are hashed with a key made from the address key, when there is one, so they last restarts.
   const nameKey = addressKey && addressKey.length >= 32 ? createHmac('sha256', addressKey).update('push names').digest() : null
   const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
+  const previousPushGate = process.env.PUSH_GATE_PREVIOUS && process.env.PUSH_GATE_PREVIOUS.length >= 32 ? process.env.PUSH_GATE_PREVIOUS : null
   const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
   const mailSecret = process.env.MAIL_PUSH_SECRET && process.env.MAIL_PUSH_SECRET.length >= 32 ? process.env.MAIL_PUSH_SECRET : null
   const callSecret = process.env.CALL_PUSH_SECRET && process.env.CALL_PUSH_SECRET.length >= 32 ? process.env.CALL_PUSH_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, alertSecret, mailSecret, callSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

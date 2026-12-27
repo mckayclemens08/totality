@@ -21,17 +21,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let room = info["room_id"] as? String
         let event = info["event_id"] as? String
         let recipient = info["recipient"] as? String
-        // Reject enrichment if the push carries a recipient binding that doesn't match this phone's registration.
-        if let recipient, let account = SharedContainer.account {
-            let reg = PushRegistration.current()
-            if let pushID = UUID(uuidString: recipient), reg?.isFor(pushID, account: account) != true {
-                let quiet = UNMutableNotificationContent()
-                quiet.title = "Totality"
-                quiet.body = "New message"
-                quiet.interruptionLevel = .passive
-                handler(quiet)
-                return
-            }
+        // Require a valid UUID recipient matching this phone's active registration BEFORE fetching
+        // or attaching any destination. Missing, malformed, or mismatched pushes stay generic and quiet.
+        guard let recipient,
+              let pushID = UUID(uuidString: recipient),
+              let account = SharedContainer.account,
+              PushRegistration.current()?.isFor(pushID, account: account) == true else {
+            let generic = UNMutableNotificationContent()
+            generic.title = "Totality"
+            generic.body = "New message"
+            generic.interruptionLevel = .passive
+            handler(generic)
+            return
         }
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
         let original = ContentBox(Self.fallback(from: request.content, room: room, event: event))
@@ -88,15 +89,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     // MARK: Words
 
-    private static func fill(room: String?, event: String?, recipient: String? = nil) async -> UNNotificationContent? {
-        guard let room, let event, let account = SharedContainer.account else { return nil }
-        if let recipient, let pushID = UUID(uuidString: recipient) {
-            guard PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
-        }
+    private static func fill(room: String?, event: String?, recipient: String) async -> UNNotificationContent? {
+        guard let room, let event, let account = SharedContainer.account,
+              let pushID = UUID(uuidString: recipient),
+              PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
         guard let item = await fetch(room: room, event: event, account: account),
               !Task.isCancelled,
               // Signed out or switched account while this was being fetched: show nothing of theirs.
-              SharedContainer.account == account else { return nil }
+              SharedContainer.account == account,
+              PushRegistration.current()?.isFor(pushID, account: account) == true else { return nil }
         if item.replacement {
             // Never fall through to the audible fallback. iOS shows the push's own "New message" when it's handed
             // nothing to say, so this says what happened, without a sound, while preserving the target.
