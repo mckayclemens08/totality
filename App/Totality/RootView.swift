@@ -1433,7 +1433,7 @@ struct RootView: View {
             } ?? "",
             mailKey: "\(mail.current.phase)|" + mail.current.mailbox.messages.map { "\($0.id):\($0.conversationID):\($0.outsideAccount?.id.uuidString ?? "")" }.joined(separator: ","),
             socialKey: social.map { s in
-                "\(s.phase)|\(s.followRequests.joined(separator: ","))|\(s.posts.count)"
+                "\(s.phase)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
             } ?? "",
             clockKey: clock.map { "\($0.phase)|\($0.alarms.count)|\($0.timers.count)" } ?? "",
             weatherKey: weather.map { w in
@@ -1564,7 +1564,7 @@ struct RootView: View {
         switch id {
         case .reader:
             if let reader {
-                ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
+                ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer, onClose: closeModule)
                     .environment(\.openURL, contentLinkAction)
                     .onAppear { if reader.phase == .ready { AppTiming.shared.end(module: .reader) } }
                     .onChange(of: messages.sharedContentRevision) { Task { await reader.shared?.refresh() } }
@@ -1582,7 +1582,7 @@ struct RootView: View {
             }
         case .calendar:
             if let calendar {
-                CalendarHomeView(model: calendar, onClose: { open = nil }, onOpen: { ref in
+                CalendarHomeView(model: calendar, onClose: closeModule, onOpen: { ref in
                     guard self.calendar === calendar, open == .calendar else { return }
                     show(ref)
                 })
@@ -1609,7 +1609,7 @@ struct RootView: View {
             }
         case .tasks:
             if let tasks {
-                TasksHomeView(model: tasks, shared: sharedLists) { open = nil }
+                TasksHomeView(model: tasks, shared: sharedLists, onClose: closeModule)
                     .onAppear { if tasks.phase == .ready { AppTiming.shared.end(module: .tasks) } }
                     // Someone was asked in, joined or left.
                     .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
@@ -1627,7 +1627,7 @@ struct RootView: View {
             }
         case .clock:
             if let clock {
-                ClockHomeView(model: clock) { open = nil }
+                ClockHomeView(model: clock, onClose: closeModule)
                     .onAppear { if clock.phase == .ready { AppTiming.shared.end(module: .clock) } }
                     .onChange(of: clock.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .clock) } }
             } else {
@@ -1635,7 +1635,7 @@ struct RootView: View {
             }
         case .weather:
             if let weather {
-                WeatherHomeView(model: weather) { open = nil }
+                WeatherHomeView(model: weather, onClose: closeModule)
                     .onAppear { if weather.phase == .ready { AppTiming.shared.end(module: .weather) } }
                     .onChange(of: weather.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .weather) } }
             } else {
@@ -1643,7 +1643,7 @@ struct RootView: View {
             }
         case .contacts:
             if let contacts {
-                ContactsHomeView(model: contacts) { open = nil }
+                ContactsHomeView(model: contacts, onClose: closeModule)
                     .onAppear { if contacts.phase == .ready { AppTiming.shared.end(module: .contacts) } }
                     .onChange(of: contacts.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .contacts) } }
             } else {
@@ -1651,20 +1651,20 @@ struct RootView: View {
             }
         case .news:
             if let news {
-                NewsHomeView(model: news, onClose: { open = nil }, onOpen: show, listenBar: newsListenBar)
+                NewsHomeView(model: news, onClose: closeModule, onOpen: show, listenBar: newsListenBar)
                     .onAppear { AppTiming.shared.end(module: .news) }
             }
             else { contentMessage { open = nil } }
         case .hiking:
             if let hiking {
-                HikingHomeView(model: hiking) { open = nil }
+                HikingHomeView(model: hiking, onClose: closeModule)
                     .onAppear { AppTiming.shared.end(module: .hiking) }
             } else {
                 contentMessage { open = nil }
             }
         case .health:
             if let health {
-                HealthHomeView(model: health) { open = nil }
+                HealthHomeView(model: health, onClose: closeModule)
                     .onAppear { if health.phase == .ready { AppTiming.shared.end(module: .health) } }
                     .onChange(of: health.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .health) } }
             } else {
@@ -1675,21 +1675,21 @@ struct RootView: View {
                 AIHomeView(model: ai, onOpenActivitySource: { source in
                     guard self.ai === ai else { return }
                     show(source)
-                }, onClose: { open = nil })
+                }, onClose: closeModule)
                 .onAppear { AppTiming.shared.end(module: .ai) }
             } else {
                 contentMessage { open = nil }
             }
         case .player:
             if let music {
-                MusicHomeView(model: music) { open = nil }
+                MusicHomeView(model: music, onClose: closeModule)
                     .onAppear { AppTiming.shared.end(module: .player) }
             } else {
                 contentMessage { open = nil }
             }
         case .mail:
             MailHomeView(
-                model: mail.current, onClose: { open = nil }, onOpenLink: openMailLink,
+                model: mail.current, onClose: closeModule, onOpenLink: openMailLink,
                 loadArticles: {
                     guard let server = makeArticleServer() else { return [] }
                     return try await server.articleMail()
@@ -1707,12 +1707,15 @@ struct RootView: View {
             )
                 .id(ObjectIdentifier(mail.current))
                 .environment(\.contactEditor, suggestedContactEditor)
+                .onAppear { if mail.current.phase == .ready { AppTiming.shared.end(module: .mail) } }
+                .onChange(of: mail.current.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .mail) } }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil) { open = nil }
+            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil, close: closeModule)
+                .onAppear { AppTiming.shared.end(module: .calls) }
         #endif
         case .messages:
-            MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
+            MessagesHomeView(model: messages, onClose: closeModule, onOpenAccount: { showingAccount = true })
                 .environment(\.openURL, contentLinkAction)
                 .environment(\.contactEditor, suggestedContactEditor)
                 .onAppear { if messages.phase == .ready { AppTiming.shared.end(module: .messages) } }
@@ -1726,13 +1729,19 @@ struct RootView: View {
                     if failed { Haptics.play(.fail) }
                 }
         case .photos:
-            PhotosHomeView(model: photos, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
+            PhotosHomeView(model: photos, onClose: closeModule, onOpenAccount: { showingAccount = true })
                 .id(ObjectIdentifier(photos))
+                .onAppear { if photos.phase == .ready { AppTiming.shared.end(module: .photos) } }
+                .onChange(of: photos.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .photos) } }
         case .social:
             if let social = social ?? makeSocial() {
-                SocialHomeView(model: social, sharedRevision: { contentSession == nil ? nil : sharedAccessRevision }, onClose: { open = nil })
+                SocialHomeView(model: social, sharedRevision: { contentSession == nil ? nil : sharedAccessRevision }, onClose: closeModule)
                     .environment(\.openURL, socialLinkAction)
-                    .onAppear { if self.social == nil { self.social = social } }
+                    .onAppear {
+                        if self.social == nil { self.social = social }
+                        if social.phase == .ready { AppTiming.shared.end(module: .social) }
+                    }
+                    .onChange(of: social.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .social) } }
             } else {
                 ModuleMessage(
                     systemImage: "person.crop.circle.badge.exclamationmark",
@@ -1840,7 +1849,11 @@ struct RootView: View {
             .sheet(isPresented: $showingNotificationsDebug) {
                 NavigationStack {
                     NotificationsSettingsView(hub: .shared)
-                        .sheetHeader("Notifications", onClose: { showingNotificationsDebug = false }) { EmptyView() }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close") { showingNotificationsDebug = false }
+                            }
+                        }
                 }
             }
             .sheet(isPresented: $showingReportDebug) {
@@ -1987,6 +2000,9 @@ struct RootView: View {
     }
 
     private func saveHomeSnapshot() {
+        #if DEBUG
+        if debugLaunch?.state == .empty || debugLaunch?.state == .loading { return }
+        #endif
         guard let session = contentSession, let store = snapshotStore else { return }
         var lines: [String: [String]] = [:]
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
@@ -2003,6 +2019,9 @@ struct RootView: View {
     }
 
     private func saveModuleSnapshot(_ module: ModuleID) {
+        #if DEBUG
+        if debugLaunch?.state == .empty || debugLaunch?.state == .loading { return }
+        #endif
         guard let session = contentSession, let store = snapshotStore else { return }
         let storeID = ObjectIdentifier(store)
         switch module {
@@ -2327,6 +2346,24 @@ struct RootView: View {
                 if groups == nil { groups = makeGroups() }
                 if let groups {
                     let room = groups.latestRoom(target.item)
+                    if let channelEvent = groups.requestedChannelEvent {
+                        groups.requestedChannelEvent = nil
+                        messages.searchTarget = (room: channelEvent.room, event: channelEvent.event, thread: target.thread)
+                    }
+                    if let calEvent = groups.requestedCalendarEvent {
+                        groups.requestedCalendarEvent = nil
+                        homeGroup = calEvent.group
+                        open = nil
+                        return
+                    }
+                    if let inviteRoom = groups.requestedInviteRoom {
+                        groups.requestedInviteRoom = nil
+                        homeGroup = nil
+                        groups.answeringInvites = true
+                        _ = inviteRoom
+                        open = nil
+                        return
+                    }
                     if let group = groups.groups.first(where: { $0.room == room || $0.docs.contains { $0.room == room } }) {
                         homeGroup = group.room
                         open = nil
@@ -2337,6 +2374,13 @@ struct RootView: View {
                     }
                 }
                 return
+            }
+            // For an arriving Messages alert with an exact event ID, open the known chat immediately
+            // so its live timeline loads and triggers retry once the target event arrives.
+            if target.module == .messages, let event = target.event, !event.isEmpty,
+               messages.chats.contains(where: { $0.id == target.item }) {
+                messages.searchTarget = (room: target.item, event: event, thread: target.thread)
+                messages.requestedChat = target.item
             }
             if target.module == .social, social == nil { social = makeSocial() }
             if target.module != .social, target.module != .messages { prepareContent() }
@@ -2369,6 +2413,11 @@ struct RootView: View {
         }
         if target.module != .social, target.module != .messages { prepareContent() }
         bringUp(target.module)
+    }
+
+    private func closeModule() {
+        open = nil
+        AlertRouter.shared.navigateManually()
     }
 
     private func bringUp(_ module: ModuleID, fromAlert: Bool = false) {
@@ -2518,8 +2567,9 @@ struct RootView: View {
             web = content.web
             tasks = content.tasks
             weather = content.weather
-            content.tasks.sharedListsLookup = { [weak sharedLists] room in
-                sharedLists?.lists.contains(where: { $0.room == room }) == true
+            content.tasks.sharedListsLookup = { [weak contentTasks = content.tasks] room in
+                _ = contentTasks
+                return self.sharedLists?.lists.contains(where: { $0.room == room }) == true
             }
             #if DEBUG
             if let debugLaunch, debugLaunch.state != .normal {
@@ -2969,6 +3019,10 @@ struct RootView: View {
         })
         model.taskMaker = registry?.taskMaker
         model.receiver = registry?.receiver(for: .social)
+        model.sharedRoomLookup = { [weak model] room in
+            guard let model else { return false }
+            return model.posts.contains(where: { $0.id.uuidString == room }) || model.followingSet.contains(room)
+        }
         model.onOpenInReader = { [weak model] ref in
             guard let model, social === model, open == .social else { return }
             show(ref)

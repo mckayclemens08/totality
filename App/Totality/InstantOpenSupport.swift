@@ -95,12 +95,15 @@ struct DebugScreenLaunch: Equatable, Sendable {
         return DebugScreenLaunch(screen: name, state: state)
     }
 
+    /// Parses a full `ContentRef`-style target (`module:kind:id`) when supplied.
+    var contentTarget: (module: ModuleID, kind: String?, id: String?)? {
+        let parts = screen.split(separator: ":", maxSplits: 2).map(String.init)
+        guard let first = parts.first, let mod = ModuleID(rawValue: first) else { return nil }
+        return (mod, parts.count > 1 ? parts[1] : nil, parts.count > 2 ? parts[2] : nil)
+    }
+
     var module: ModuleID? {
-        if let direct = ModuleID(rawValue: screen) { return direct }
-        // Support ContentRef-style strings (`module:kind:id`).
-        let parts = screen.split(separator: ":")
-        if let first = parts.first { return ModuleID(rawValue: String(first)) }
-        return nil
+        contentTarget?.module
     }
 
     var isSpecialScreen: Bool {
