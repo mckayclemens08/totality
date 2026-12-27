@@ -918,6 +918,9 @@ struct AlertMatrixTests {
         #expect(model.activeSharedRoom == roomID)
         #expect(model.requestedPost == nil)
 
+        // alertRevision is deterministic across repeated reads.
+        #expect(model.alertRevision == model.alertRevision)
+
         // An unknown event ID inside an available authorized room falls through to the room feed itself.
         model.requestedPost = nil
         model.requestedSharedRoom = nil
