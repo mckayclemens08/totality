@@ -787,20 +787,34 @@ struct RootView: View {
             return
         }
         if url.isFileURL {
-            guard url.pathExtension.lowercased() == "gpx" else {
-                gpxNotice = GPXError.notGPX.detail
+            let ext = url.pathExtension.lowercased()
+            if ext == "gpx" {
+                if launching {
+                    launchGPXURL = url
+                    return
+                }
+                guard let pending = PendingGPXImport(file: url, session: contentSession) else {
+                    gpxNotice = "Open Hiking after signing in, then choose the GPX file again."
+                    return
+                }
+                pendingGPX = pending
+                deliverGPX()
                 return
             }
-            if launching {
-                launchGPXURL = url
+            if ["pdf", "epub", "txt", "md", "markdown"].contains(ext) {
+                prepareContent()
+                bringUp(.reader)
+                if let reader {
+                    Task { await reader.importFiles([url]) }
+                }
                 return
             }
-            guard let pending = PendingGPXImport(file: url, session: contentSession) else {
-                gpxNotice = "Open Hiking after signing in, then choose the GPX file again."
+            if ext == "vcf" {
+                prepareContent()
+                bringUp(.contacts)
                 return
             }
-            pendingGPX = pending
-            deliverGPX()
+            gpxNotice = GPXError.notGPX.detail
             return
         }
         if let username = ProfileLink.username(in: url) { linkedProfile = LinkedProfile(username: username) }
@@ -1355,8 +1369,22 @@ struct RootView: View {
             }
             guard let target = ModuleID(rawValue: raw) else { return }
             prepareContent()
-            if target == .tasks { quickAddingTask = true }
-            bringUp(target)
+            switch target {
+            case .tasks:
+                quickAddingTask = true
+                bringUp(.tasks)
+            case .calendar:
+                calendar?.mode = .day
+                bringUp(.calendar)
+            case .clock:
+                clock?.requestedTab = .timers
+                bringUp(.clock)
+            case .player:
+                music?.togglePlayback()
+                bringUp(.player)
+            default:
+                bringUp(target)
+            }
         }
         #endif
         .onAppear {
@@ -1386,17 +1414,17 @@ struct RootView: View {
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif
-        .onChange(of: messages.chats.map(\.lastActivity)) {
+        .onChange(of: messages.chats.map { "\($0.id):\($0.title):\($0.lastActivity?.timeIntervalSince1970 ?? 0)" }) {
             groups?.privateMessageRevision = UUID()
             if messages.phase == .ready { saveModuleSnapshot(.messages) }
         }
-        .onChange(of: reader?.library.items.count) { _, _ in
+        .onChange(of: reader?.library.items.map { "\($0.id):\($0.title)" }) { _, _ in
             if reader?.phase == .ready { saveModuleSnapshot(.reader) }
         }
-        .onChange(of: tasks?.tasks.count) { _, _ in
+        .onChange(of: tasks?.tasks.map { "\($0.id):\($0.title):\($0.isCompleted)" }) { _, _ in
             if tasks?.phase == .ready { saveModuleSnapshot(.tasks) }
         }
-        .onChange(of: calendar?.events.count) { _, _ in
+        .onChange(of: calendar?.events.map { "\($0.id):\($0.displayTitle):\($0.start.timeIntervalSince1970)" }) { _, _ in
             if calendar?.phase == .ready { saveModuleSnapshot(.calendar) }
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
@@ -1476,7 +1504,8 @@ struct RootView: View {
                     hasFailed: reader.phase == .failed || reader.libraryRefreshFailed,
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.reader],
-                    onRetry: { Task { await reader.load() } }
+                    onRetry: { Task { await reader.load() } },
+                    onSelectRow: { id in reader.requestedItem = UUID(uuidString: id) }
                 ) {
                     ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
                         .environment(\.openURL, contentLinkAction)
@@ -1539,7 +1568,8 @@ struct RootView: View {
                     hasFailed: tasks.phase == .failed,
                     isOffline: NetworkMonitor.shared.isOffline,
                     savedSnapshot: moduleSnapshots[.tasks],
-                    onRetry: { Task { await tasks.load() } }
+                    onRetry: { Task { await tasks.load() } },
+                    onSelectRow: { id in tasks.requestedTask = UUID(uuidString: id) }
                 ) {
                     TasksHomeView(model: tasks, shared: sharedLists) { open = nil }
                         // Someone was asked in, joined or left.
@@ -1562,6 +1592,7 @@ struct RootView: View {
             if let clock {
                 ClockHomeView(model: clock) { open = nil }
                     .onAppear { if clock.phase == .ready { AppTiming.shared.end(module: .clock) } }
+                    .onChange(of: clock.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .clock) } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1569,6 +1600,7 @@ struct RootView: View {
             if let weather {
                 WeatherHomeView(model: weather) { open = nil }
                     .onAppear { if weather.phase == .ready { AppTiming.shared.end(module: .weather) } }
+                    .onChange(of: weather.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .weather) } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1576,6 +1608,7 @@ struct RootView: View {
             if let contacts {
                 ContactsHomeView(model: contacts) { open = nil }
                     .onAppear { if contacts.phase == .ready { AppTiming.shared.end(module: .contacts) } }
+                    .onChange(of: contacts.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .contacts) } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1596,6 +1629,7 @@ struct RootView: View {
             if let health {
                 HealthHomeView(model: health) { open = nil }
                     .onAppear { if health.phase == .ready { AppTiming.shared.end(module: .health) } }
+                    .onChange(of: health.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .health) } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1647,7 +1681,8 @@ struct RootView: View {
                 hasFailed: { if case .failed = messages.phase { return true } else { return false } }(),
                 isOffline: NetworkMonitor.shared.isOffline,
                 savedSnapshot: moduleSnapshots[.messages],
-                onRetry: { Task { await messages.connect() } }
+                onRetry: { Task { await messages.connect() } },
+                onSelectRow: { id in messages.requestedChat = id }
             ) {
                 MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
                     .environment(\.openURL, contentLinkAction)
@@ -1919,7 +1954,7 @@ struct RootView: View {
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
         }
-        guard !lines.isEmpty else { return }
+        // Always overwrite (including empty) so obsolete saved glances never resurrect after deletion (#7).
         let snapshot = HomeSnapshot(linesByModule: lines, savedAt: Date())
         homeSnapshot = snapshot
         let storeID = ObjectIdentifier(store)
@@ -2191,7 +2226,20 @@ struct RootView: View {
         switch target.module {
         case .social:
             if social == nil { social = makeSocial() }
-        case .mail, .calendar, .tasks, .weather, .clock, .reader, .ai, .health:
+        case .calendar:
+            prepareContent()
+            // Group calendar reminders use `group:<layer>:<event>-<ts>`; route directly to the group (#6).
+            if target.item.hasPrefix("group:") {
+                let parts = target.item.dropFirst("group:".count).split(separator: ":", maxSplits: 1)
+                if let layerID = parts.first.map(String.init), !layerID.isEmpty {
+                    let eventPart = parts.count > 1 ? String(parts[1]) : nil
+                    hub.markArriving(request.id)
+                    activeOpenRequestID = request.id
+                    openRoom(layerID, .group, eventID: eventPart)
+                    return
+                }
+            }
+        case .mail, .tasks, .weather, .clock, .reader, .ai, .health:
             prepareContent()
         case .messages:
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }

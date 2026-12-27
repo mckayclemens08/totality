@@ -67,6 +67,7 @@ struct InstantOpenContainer<Content: View>: View {
     let isOffline: Bool
     let savedSnapshot: ModuleSnapshotSummary?
     let onRetry: () -> Void
+    var onSelectRow: ((String) -> Void)? = nil
     @ViewBuilder let content: () -> Content
 
     @State private var didEndTiming = false
@@ -108,18 +109,24 @@ struct InstantOpenContainer<Content: View>: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             ForEach(savedSnapshot.rows) { row in
-                                VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                                    Text(row.title)
-                                        .font(Typeface.body)
-                                        .foregroundStyle(Theme.current.textPrimary.color)
-                                    if let detail = row.detail, !detail.isEmpty {
-                                        Text(detail)
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(Theme.current.textSecondary.color)
+                                Button {
+                                    onSelectRow?(row.id)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                                        Text(row.title)
+                                            .font(Typeface.body)
+                                            .foregroundStyle(Theme.current.textPrimary.color)
+                                        if let detail = row.detail, !detail.isEmpty {
+                                            Text(detail)
+                                                .font(Typeface.caption)
+                                                .foregroundStyle(Theme.current.textSecondary.color)
+                                        }
                                     }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .itemCard()
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .itemCard()
+                                .buttonStyle(SoftPress())
+                                .disabled(onSelectRow == nil)
                             }
                         }
                         .padding(.horizontal, Space.s4)
