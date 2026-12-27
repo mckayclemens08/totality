@@ -58,7 +58,7 @@ public final class HealthModel {
     public func requestGoal(_ kind: String, date: Date? = nil) {
         requestedGoal = kind
         requestedGoalDate = date
-        if let date, kind == "calories" || kind == "protein" {
+        if let date {
             foodDate = date
         }
         switch kind {

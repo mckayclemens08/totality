@@ -89,6 +89,10 @@ public struct CalendarHomeView: View {
             guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }
+        .onChange(of: model.events.count) {
+            guard hasLoaded, model.requestedHit != nil, let entry = model.takeRequestedEntry() else { return }
+            path = [entry]
+        }
         .task(id: ForecastRequest(day: model.selectedDay, locations: model.forecastLocations)) { await model.reloadDayForecast() }
         // The app keeps every source fresh before the Calendar opens. Pulling down asks straight away.
         .pullsToRefresh(with: model.refresher)

@@ -265,11 +265,14 @@ struct ChatView: View {
             .onOwnScroll { settlesUntil = nil }
             .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
             .bottomScrollFade()
-            .task(id: model.loaded) {
+            .task(id: "\(model.loaded)-\(searchEvent ?? "")-\(model.messages.count)") {
                 guard model.loaded, !jumped, let searchEvent else { return }
                 if let searchThread {
                     threadSheet = ThreadDestination(root: searchThread, event: searchEvent)
                     jumped = true
+                    if messages.searchTarget?.room == model.chatID && messages.searchTarget?.event == searchEvent {
+                        messages.searchTarget = nil
+                    }
                     return
                 }
                 do {

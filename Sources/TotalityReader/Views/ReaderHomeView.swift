@@ -168,7 +168,7 @@ public struct ReaderHomeView: View {
         )) { copy in
             ConflictReviewSheet(model: model, copy: copy) { model.requestedConflict = nil }
         }
-        .task(id: model.requestedItem) {
+        .task(id: "\(model.requestedItem?.uuidString ?? "")-\(model.library.items.count)") {
             guard let id = model.requestedItem else { return }
             // A linked Drive folder, or a file opened from one, on the home tile.
             if let route = await model.openDriveShelfEntry(id) {
@@ -201,8 +201,8 @@ public struct ReaderHomeView: View {
                     path = [.item(item)]
                 }
             } else {
+                // Keep pending across cache misses so refreshed library data retries automatically (#5).
                 model.listenWhenOpened = false
-                model.notice = ReaderError.notFound.message
             }
         }
         .task(id: model.requestedDriveHit) {

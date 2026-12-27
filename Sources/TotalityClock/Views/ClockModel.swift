@@ -84,6 +84,12 @@ public final class ClockModel {
         return requestedSection
     }
 
+    /// Explicitly drops any pending alarm, timer, bedtime, or focus open request.
+    public func clearRequestedDestination() {
+        requestedRow = nil
+        requestedSection = nil
+    }
+
     /// Inspects currently alerting alarms (e.g. when foregrounding during a snoozable AlarmKit ring)
     /// and selects the matching alarm row so opening Totality lands on it (alerts-check.md cause 12).
     public func openAlertingAlarmIfNeeded() async -> Bool {
