@@ -50,7 +50,6 @@ h1 i,footer b i{font-style:normal;letter-spacing:.015em}
 .next small{display:block;margin-bottom:clamp(24px,3vw,44px);font-size:14px;color:var(--grey)}
 .glasses{position:static;display:block;height:clamp(300px,46vw,620px);touch-action:pan-y;cursor:grab}
 .glasses:active{cursor:grabbing}
-.day>p{margin-top:clamp(40px,5vw,70px);padding-top:28px;border-top:1px solid currentColor;font-size:clamp(18px,1.6vw,23px)}
 
 footer{position:relative;overflow:hidden;padding:clamp(70px,9vw,140px) var(--gut) 0;background:var(--night)}
 footer>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:40px}
