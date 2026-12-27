@@ -1453,9 +1453,7 @@ struct RootView: View {
                 "\(g.groups.map(\.room).joined(separator: ","))|\(g.invites.map(\.room).joined(separator: ","))|\(g.calendarRevision)"
             } ?? "",
             mailKey: "\(mail.current.alertRevision)",
-            socialKey: social.map { s in
-                "\(s.phase)|\(s.commentRevision)|\(s.privateTimelinesRevision)|\(s.followRequests.joined(separator: ","))|\(s.posts.map(\.id.uuidString).joined(separator: ","))"
-            } ?? "",
+            socialKey: social.map { "\($0.alertRevision)" } ?? "",
             clockKey: clock.map { c in
                 "\(c.phase)|" + c.alarms.map { "\($0.id.uuidString):\($0.isOn):\($0.hour):\($0.minute)" }.joined(separator: ",")
                 + "|" + c.timers.map { "\($0.id.uuidString):\($0.startedAt?.timeIntervalSince1970 ?? 0):\($0.seconds):\($0.banked)" }.joined(separator: ",")

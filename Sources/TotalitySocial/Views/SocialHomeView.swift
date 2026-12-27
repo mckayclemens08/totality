@@ -163,7 +163,7 @@ public struct SocialHomeView: View {
         func body(content: Content) -> some View {
             content
                 .onChange(of: model.requestedPost, initial: true) { _, id in
-                    guard let id else { return }
+                    guard let id, model.requestedSharedRoom == nil else { return }
                     model.requestedPost = nil
                     onOpen(.post(id))
                 }
@@ -198,11 +198,16 @@ public struct SocialHomeView: View {
     }
 
     private func handleSharedRoom(_ room: String) {
+        let targetPost = model.requestedPost
         model.requestedSharedRoom = nil
+        model.requestedPost = nil
         model.activeSharedRoom = room
         path = NavigationPath()
         tab = .feed
         model.feed = .following
+        if let targetPost {
+            open(.post(targetPost))
+        }
     }
 
     private func openPublishedPost() {

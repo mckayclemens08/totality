@@ -135,6 +135,26 @@ public final class SocialModel {
             privateTimelinesRevision = privateTimelinesTracker.revision
         }
     }
+    /// Single deterministic alert revision covering BOTH For You and Following feeds, private timelines,
+    /// changed comments, follow requests, and phase (never misses background feed updates, never random).
+    public var alertRevision: UInt64 {
+        var hash: UInt64 = 14_695_981_039_346_656_037
+        func feed(_ text: String) {
+            for byte in text.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1_099_511_628_211
+            }
+            hash ^= 0xFF
+            hash &*= 1_099_511_628_211
+        }
+        feed(phase == .ready ? "1" : "0")
+        feed(String(commentRevision))
+        feed(String(privateTimelinesRevision))
+        for name in followRequests.sorted() { feed(name) }
+        for id in forYou.map(\.id.uuidString) { feed("fy:\(id)") }
+        for id in following.map(\.id.uuidString) { feed("fw:\(id)") }
+        return hash
+    }
     /// True when this model already holds usable posts in an authorized private feed room matching `room`.
     /// Empty timelines never qualify as ready so alerts wait until real room data arrives.
     public func hasSharedRoom(_ room: String) -> Bool {

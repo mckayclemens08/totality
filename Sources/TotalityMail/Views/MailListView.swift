@@ -39,15 +39,18 @@ struct MailListView: View {
             MailSampleNote(model: model)
             MailAccountChips(model: model)
             if refresher.problem != Refresher.offlineLine || model.waiting == 0 {
-                RefreshStatusLine(refresher)
+                if !model.checkFailed && model.outsideProblems.isEmpty {
+                    RefreshStatusLine(refresher)
+                }
             }
             if conversations.isEmpty, drafts.isEmpty, visibleArticles.isEmpty {
+                let pullFailed = refresher.problem != nil && refresher.problem != Refresher.offlineLine
                 // Still a scroll, so a pull checks for mail here too.
                 GeometryReader { space in
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            if !model.checkFailed && model.phase != .failed { empty }
+                            if !model.checkFailed && model.phase != .failed && model.outsideProblems.isEmpty && !pullFailed { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
@@ -451,9 +454,9 @@ struct MailMailboxNotes: View {
     }
 
     private var showsServerProblem: Bool {
-        model.checkFailed && pullProblem == nil
+        model.checkFailed || (pullProblem != nil && pullProblem != Refresher.offlineLine)
     }
-    private var outsideProblems: [String] { model.lastingOutsideProblems.filter { $0 != pullProblem } }
+    private var outsideProblems: [String] { model.outsideProblems }
 
     var isVisible: Bool {
         showsOffline || showsServerProblem || !outsideProblems.isEmpty || model.mailbox.isFull
@@ -482,7 +485,7 @@ struct MailMailboxNotes: View {
                 .padding(.horizontal, Space.s4)
             }
             ForEach(outsideProblems, id: \.self) { problem in
-                StateBanner(problem, systemImage: "exclamationmark.triangle") {
+                FailedRefreshCard(hasSaved: hasSaved, problem) {
                     Task { await model.refresh() }
                 }
                 .padding(.horizontal, Space.s4)
