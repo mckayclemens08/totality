@@ -25,7 +25,7 @@ extension ClockModel: AlertOpening {
             guard let id = UUID(uuidString: target.item) else {
                 return .gone("This timer has ended.")
             }
-            if timers.contains(where: { $0.id == id }) {
+            if timers.contains(where: { $0.id == id }) || recentlyFinishedTimer(id, at: now) != nil {
                 requestRow("timer:\(id.uuidString)")
                 return .opened
             }

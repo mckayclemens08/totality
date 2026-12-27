@@ -34,6 +34,12 @@ extension SocialModel: AlertOpening {
             if deletedPostIDs.contains(id) {
                 return .gone("This post was deleted.")
             }
+            if post(id) == nil {
+                await fetchPost(id)
+                if deletedPostIDs.contains(id) {
+                    return .gone("This post was deleted.")
+                }
+            }
             if post(id) != nil {
                 requestedPost = id
                 requestedComment = target.comment.flatMap(UUID.init(uuidString:))

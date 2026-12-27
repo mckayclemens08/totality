@@ -124,7 +124,7 @@ public final class MessagesNotifications: NotificationSource {
             notes.append(AppNotification(
                 id: "messages.request.\(chat.id)", kind: request, title: "Message request from \(who)",
                 body: "Open Messages to accept or decline.", thread: chat.id,
-                target: NotificationTarget(module: .messages, kind: "chat", item: chat.id), date: at
+                target: NotificationTarget(module: .messages, kind: "request", item: chat.id), date: at
             ))
         }
         return notes

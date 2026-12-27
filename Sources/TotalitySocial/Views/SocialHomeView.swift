@@ -148,34 +148,61 @@ public struct SocialHomeView: View {
             }
         }
         .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
-        .onChange(of: model.requestedPost, initial: true) { _, id in
-            guard let id else { return }
-            model.requestedPost = nil
-            open(.post(id))
+        .modifier(RequestedNavObservers(
+            model: model,
+            onOpen: open,
+            onSharedRoom: handleSharedRoom
+        ))
+    }
+
+    private struct RequestedNavObservers: ViewModifier {
+        let model: SocialModel
+        let onOpen: (Route) -> Void
+        let onSharedRoom: (String) -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .onChange(of: model.requestedPost, initial: true) { _, id in
+                    guard let id else { return }
+                    model.requestedPost = nil
+                    onOpen(.post(id))
+                }
+                .onChange(of: model.requestedPublicPost, initial: true) { _, id in
+                    guard let id else { return }
+                    model.requestedPublicPost = nil
+                    onOpen(.publicPost(id))
+                }
+                .onChange(of: model.requestedSearchPost, initial: true) { _, id in
+                    guard let id else { return }
+                    model.requestedSearchPost = nil
+                    guard model.searchablePost(id) != nil else {
+                        model.notice = "This post is no longer available."
+                        return
+                    }
+                    onOpen(.searchPost(id))
+                }
+                .onChange(of: model.requestedSharedPost, initial: true) { _, shared in
+                    guard let shared else { return }
+                    model.requestedSharedPost = nil
+                    onOpen(.sharedPost(shared))
+                }
+                .onChange(of: model.requestedProfile, initial: true) { _, name in
+                    guard let name else { return }
+                    model.requestedProfile = nil
+                    onOpen(.profile(name))
+                }
+                .onChange(of: model.requestedSharedRoom, initial: true) { _, room in
+                    if let room { onSharedRoom(room) }
+                }
         }
-        .onChange(of: model.requestedPublicPost, initial: true) { _, id in
-            guard let id else { return }
-            model.requestedPublicPost = nil
-            open(.publicPost(id))
-        }
-        .onChange(of: model.requestedSearchPost, initial: true) { _, id in
-            guard let id else { return }
-            model.requestedSearchPost = nil
-            guard model.searchablePost(id) != nil else {
-                model.notice = "This post is no longer available."
-                return
-            }
-            open(.searchPost(id))
-        }
-        .onChange(of: model.requestedSharedPost, initial: true) { _, shared in
-            guard let shared else { return }
-            model.requestedSharedPost = nil
-            open(.sharedPost(shared))
-        }
-        .onChange(of: model.requestedProfile, initial: true) { _, name in
-            guard let name else { return }
-            model.requestedProfile = nil
-            open(.profile(name))
+    }
+
+    private func handleSharedRoom(_ room: String) {
+        model.requestedSharedRoom = nil
+        tab = .feed
+        model.feed = .following
+        if let match = model.posts.first(where: { $0.id.uuidString == room }) {
+            open(.post(match.id))
         }
     }
 

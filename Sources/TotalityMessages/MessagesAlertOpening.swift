@@ -15,10 +15,13 @@ extension MessagesModel: AlertOpening {
         if removedRooms.contains(room) {
             return .gone("This conversation is no longer available.")
         }
-        if target.kind == "request" {
+        if target.kind == "request"
+            || messageRequests.contains(where: { $0.id == room || $0.username == room })
+            || requests.contains(where: { $0.id == room }) {
             if messageRequests.contains(where: { $0.id == room || $0.username == room })
                 || requests.contains(where: { $0.id == room }) {
-                requestedChat = room
+                requestedRequestID = room
+                requestedChat = nil
                 searchTarget = nil
                 openAtFirstUnreadChat = nil
                 return .opened

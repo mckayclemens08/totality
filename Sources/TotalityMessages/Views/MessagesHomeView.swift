@@ -162,6 +162,12 @@ public struct MessagesHomeView: View {
         .task { await model.connect() }
         .onAppear(perform: openRequested)
         .onChange(of: model.requestedChat) { openRequested() }
+        .onChange(of: model.requestedRequestID) { _, id in
+            guard id != nil else { return }
+            model.requestedRequestID = nil
+            query = ""
+            showingArchived = false
+        }
         .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
             guard model.notice != nil else { return }

@@ -803,6 +803,11 @@ public final class MessagesModel {
         }
     }
 
+    /// Visible chats after applying the same archive/mute rule used on Messages' list and saved copy.
+    private var visibleChatsForGlance: [ChatSummary] {
+        ChatPlacement.arrange(chats, pinned: [], archived: ChatPlacement.archived(defaults), muted: mutedChats).main
+    }
+
     /// The home tile: requests and unread chats first, then who they're from. Never message text,
     /// so nothing private shows on the home screen.
     public var glance: ModuleGlance {
@@ -810,7 +815,8 @@ public final class MessagesModel {
             if phase == .loading { return ModuleGlance(lines: ["Loading messages…"], isQuiet: true) }
             return ModuleGlance(lines: ["View chats"], isQuiet: true)
         }
-        let unread = chats.filter { $0.unread > 0 }
+        let visible = visibleChatsForGlance
+        let unread = visible.filter { $0.unread > 0 }
         var lines: [String] = []
         if !requests.isEmpty { lines.append(requests.count == 1 ? "1 request" : "\(requests.count) requests") }
         lines.append(unread.isEmpty ? "No unread messages" : unread.count == 1 ? "1 unread chat" : "\(unread.count) unread chats")
@@ -820,8 +826,9 @@ public final class MessagesModel {
 
     /// The chats named on the tile, in order.
     private var glanceChats: [ChatSummary] {
-        let unread = chats.filter { $0.unread > 0 }
-        return Array((unread.isEmpty ? chats : unread).prefix(3))
+        let visible = visibleChatsForGlance
+        let unread = visible.filter { $0.unread > 0 }
+        return Array((unread.isEmpty ? visible : unread).prefix(3))
     }
 
     /// Which chat a line of the tile opens. The count lines at the top open Messages itself.
@@ -836,6 +843,8 @@ public final class MessagesModel {
     /// A chat another part of the app asked to open, such as the home tile or search.
     public var searchTarget: (room: String, event: String, thread: String?)?
     public var requestedChat: String?
+    /// Exact pending message request selected by an alert (never pushed as a regular chat).
+    public var requestedRequestID: String?
 
     /// Populates the live Messages list from its encrypted saved copy, strictly filtering out archived
     /// chats using the live `ChatPlacement.arrange` rule so they never reappear during instant opening.
