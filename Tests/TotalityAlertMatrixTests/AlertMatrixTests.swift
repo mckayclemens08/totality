@@ -354,7 +354,9 @@ struct AlertMatrixTests {
                 var wrongMsg = msg
                 wrongMsg.outsideAccount = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "other@gmail.com")
 
-                let initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : [msg]), settings: MailSettings(), isFull: true, drafts: [])
+                let acct = OutsideAccount(id: mailboxID, provider: .gmail, address: "me@gmail.com", addedAt: now)
+                var initialBox = Mailbox(address: "me@example.com", messages: phase == .alreadyHere ? [msg] : (phase == .arrivesLater ? [wrongMsg] : [msg]), settings: MailSettings(), isFull: true, drafts: [])
+                initialBox.outsideAccounts = [acct]
                 let store = MemoryMailStore(mailbox: initialBox)
                 let model = MailModel(store: store, now: { now })
                 router.register(model)
@@ -368,7 +370,9 @@ struct AlertMatrixTests {
                 var res = await router.resolveNow()
                 if phase == .arrivesLater {
                     #expect(res == .notHere)
-                    await store.setMailbox(Mailbox(address: "me@example.com", messages: [msg], settings: MailSettings(), isFull: true, drafts: []))
+                    var nextBox = Mailbox(address: "me@example.com", messages: [msg], settings: MailSettings(), isFull: true, drafts: [])
+                    nextBox.outsideAccounts = [acct]
+                    await store.setMailbox(nextBox)
                     await model.refresh()
                     await router.retry(module: .mail)
                     res = router.current == nil ? .opened : .notHere
@@ -866,32 +870,86 @@ struct AlertMatrixTests {
         #expect(model.commentRevision > r1)
     }
 
-    @Test("Social shared room alert opens exact event or feed itself, never an arbitrary first post")
+    @Test("Social shared room alert resolves Matrix event ID to exact post or opens the room feed itself")
     func socialSharedRoomSelectsExactEventOrFeed() async {
         let now = Date(timeIntervalSince1970: 1_760_000_000)
         let roomID = "!feed:test"
-        let p1 = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "First", date: now, room: roomID)
-        let p2 = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "Second", date: now, room: roomID)
-        let model = SocialModel(server: MemorySocialServer(me: "u1", posts: [p1.id: p1, p2.id: p2]))
-        try? await model.loadFollowing()
+        let p1ID = UUID()
+        let p2ID = UUID()
+        let history = SharedRoomHistory(
+            events: [
+                .roles(["ana": SharedRole.owner.rawValue, "u1": SharedRole.viewer.rawValue]),
+                .post(id: "$m_timeline", sender: "ana", date: now, body: RoomMessage.timeline(.friends).encoded),
+                .post(id: "$m_post1", sender: "ana", date: now, body: RoomMessage.post(id: p1ID, title: nil, body: "First", tags: [], date: now).encoded),
+                .post(id: "$m_post2", sender: "ana", date: now.addingTimeInterval(10), body: RoomMessage.post(id: p2ID, title: nil, body: "Second", tags: [], date: now.addingTimeInterval(10)).encoded),
+            ],
+            members: [
+                SharedRoomMember(username: "ana", role: .owner, isInvited: false),
+                SharedRoomMember(username: "u1", role: .viewer, isInvited: false),
+            ],
+            isEncrypted: true
+        )
+        let rooms = MemorySharedRooms(me: "u1", roomHistories: [roomID: history])
+        let server = MemorySocialServer(me: "u1", posts: [:], followedUsernames: ["ana"])
+        let model = SocialModel(server: server, privateRooms: rooms)
+        await model.load()
+        model.feed = .following
+
         let router = AlertRouter()
         router.activate(owner: "u1")
         model.isRequestCurrent = { req in router.current?.id == req }
         router.register(model)
 
-        // With an exact event ID, open THAT post (not p1).
-        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: p2.id.uuidString))
+        // Distinct Matrix event ID "$m_post2" resolves to p2ID (NOT p1ID!).
+        router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1", event: "$m_post2"))
         #expect(await router.resolveNow() == .opened)
         #expect(model.requestedSharedRoom == roomID)
-        #expect(model.requestedPost == p2.id)
+        #expect(model.activeSharedRoom == roomID)
+        #expect(model.requestedPost == p2ID)
+        #expect(model.privateTimelinesRevision > 0)
 
-        // Without an event ID, open the feed itself (requestedPost must remain nil).
+        // Without an event ID, open the requested room feed itself (requestedPost stays nil).
         model.requestedPost = nil
         model.requestedSharedRoom = nil
+        model.activeSharedRoom = nil
         router.request(NotificationTarget(module: .social, kind: "room", item: roomID, owner: "u1"))
         #expect(await router.resolveNow() == .opened)
         #expect(model.requestedSharedRoom == roomID)
+        #expect(model.activeSharedRoom == roomID)
         #expect(model.requestedPost == nil)
+    }
+
+    @Test("Mail resolves disconnected last outside account and authoritative remote deletion as gone")
+    func mailDisconnectedLastOutsideAccountAndAuthoritativeMissing() async {
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let acctID = UUID()
+        let msgID = UUID()
+        var box = Mailbox(address: "me@example.com", messages: [], settings: MailSettings(), isFull: false, drafts: [])
+        box.outsideAccounts = []
+        let model = MailModel(store: MemoryMailStore(mailbox: box), now: { now })
+        await model.refresh()
+        #expect(model.outsideAccountsKnown == true)
+        #expect(model.alertRevision > 0)
+
+        let router = AlertRouter()
+        router.activate(owner: "u1")
+        router.register(model)
+        router.request(NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "u1", event: msgID.uuidString, mailbox: acctID.uuidString))
+        if case .gone = await router.resolveNow() {
+            #expect(router.takeGoneNotice() != nil)
+        } else {
+            Issue.record("Expected disconnected last outside account alert to return .gone")
+        }
+
+        // Authoritative server deletion check on an ordinary mailbox returns .gone and records deletion.
+        model.authoritativeMessageExists = { _ in false }
+        router.request(NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "u1", event: msgID.uuidString))
+        if case .gone = await router.resolveNow() {
+            #expect(model.deletedMessageIDs.contains(msgID))
+            #expect(router.takeGoneNotice() != nil)
+        } else {
+            Issue.record("Expected authoritatively missing message to return .gone")
+        }
     }
 
     @Test("Mail storage quota (isFull) never declares a missing message deleted")
@@ -1005,13 +1063,15 @@ private actor MemorySocialServer: SocialServer {
     private let username: String
     private var postsByID: [UUID: SocialPost]
     private var commentsByPost: [UUID: [SocialComment]]
+    private let followedUsernames: [String]
     private let delayPostID: UUID?
     private var gate: CheckedContinuation<Void, Never>?
 
-    init(me: String, posts: [UUID: SocialPost], commentsByPost: [UUID: [SocialComment]] = [:], delayPostID: UUID? = nil) {
+    init(me: String, posts: [UUID: SocialPost], commentsByPost: [UUID: [SocialComment]] = [:], followedUsernames: [String] = [], delayPostID: UUID? = nil) {
         self.username = me
         self.postsByID = posts
         self.commentsByPost = commentsByPost
+        self.followedUsernames = followedUsernames
         self.delayPostID = delayPostID
     }
 
@@ -1044,8 +1104,13 @@ private actor MemorySocialServer: SocialServer {
     func setFollowing(_ follow: Bool, _ username: String) async throws {}
     func friends() async throws -> [String] { [] }
     func followers(of username: String) async throws -> [String] { [] }
-    func followed(by username: String) async throws -> [String] { [] }
-    func people(of username: String, followers: Bool, query: String?, after: PeopleCursor?, limit: Int) async throws -> [SocialPerson] { [] }
+    func followed(by username: String) async throws -> [String] { followedUsernames }
+    func people(of username: String, followers: Bool, query: String?, after: PeopleCursor?, limit: Int) async throws -> [SocialPerson] {
+        guard !followers else { return [] }
+        return followedUsernames.map { name in
+            SocialPerson(username: name, displayName: name, photoKey: nil, followedAt: "2026-12-01T00:00:00Z")
+        }
+    }
     func markSeen(_ posts: [UUID], notInterested: Bool) async throws {}
     func topTags() async throws -> [String] { [] }
     func searchPeople(_ query: String) async throws -> [SocialProfile] { [] }
@@ -1069,4 +1134,40 @@ private actor MemorySocialServer: SocialServer {
     func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] { [] }
     func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {}
     func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {}
+}
+
+@MainActor
+private final class MemorySharedRooms: SharedRooms {
+    let me: String
+    var roomHistories: [String: SharedRoomHistory]
+    var unavailableReason: String?
+
+    init(me: String, roomHistories: [String: SharedRoomHistory]) {
+        self.me = me
+        self.roomHistories = roomHistories
+    }
+
+    var ownUsername: String? { get async { me } }
+    func rooms() async throws -> [String] { Array(roomHistories.keys).sorted() }
+    func localMembership(in room: String, for username: String) -> Bool? {
+        roomHistories[room]?.members.contains { $0.username == username && !$0.isInvited }
+    }
+    func invites() async throws -> [SharedRoomInvite] { [] }
+    func create(inviting people: [String: SharedRole]) async throws -> String { throw SharedRoomError.notAllowed }
+    func invite(_ username: String, as role: SharedRole, to room: String) async throws {}
+    func setRole(_ role: SharedRole, for username: String, in room: String) async throws {}
+    func remove(_ username: String, from room: String) async throws {}
+    func accept(_ room: String) async throws {}
+    func decline(_ room: String) async throws {}
+    func leave(_ room: String) async throws {}
+    func history(of room: String) async throws -> SharedRoomHistory {
+        guard let history = roomHistories[room] else { throw SharedRoomError.notAllowed }
+        return history
+    }
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        try await history(of: room)
+    }
+    func post(_ body: String, to room: String) async throws {}
+    func chatPartners() async -> [String] { [] }
+    func message(_ text: String, to username: String) async throws {}
 }
