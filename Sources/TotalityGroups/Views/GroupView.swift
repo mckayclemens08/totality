@@ -106,6 +106,9 @@ public struct GroupView: View {
                 channelList
             }
         }
+        .onChange(of: model.requestedHandover, initial: true) {
+            if model.takeHandoverRequest(for: group) { sheet = .newOwner }
+        }
         .sheet(item: $sheet, onDismiss: {
             if let linkOpens {
                 self.linkOpens = nil

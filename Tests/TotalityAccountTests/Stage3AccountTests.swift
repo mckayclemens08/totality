@@ -8,6 +8,15 @@ actor Stage3DeletionFakeService: AccountService {
     var scheduled: AccountDeletionStatus?
     var requestedUsernames: [String] = []
     var cancelCount = 0
+    var devices: [AccountDevice] = []
+    var revocations: [UUID] = []
+    func setDevices(_ rows: [AccountDevice]) { devices = rows }
+    func listDevices() async throws -> [AccountDevice] { devices }
+    func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws {
+        guard devices.contains(where: { $0.id == id && $0.binding == binding }) else { throw AccountError.failed }
+        revocations.append(id)
+        if finish { devices.removeAll { $0.id == id } }
+    }
 
     func currentUsername() async -> String? { username }
     func signUp(username: Username, password: String) async throws { self.username = username.value }
@@ -150,6 +159,16 @@ struct Stage3AccountTests {
         #expect(!sync.isNearlyFull)
         #expect(sync.unresolvedCount == 1)
         #expect(AccountPage.syncHeadline(sync, failedCount: sync.unresolvedCount) == "1 thing didn’t sync")
+    }
+
+    @Test("Cancellation closes at the deadline and cannot resume a partially purged account")
+    func deletionDeadline() {
+        let deadline = Date(timeIntervalSince1970: 1_800_000_000)
+        let status = AccountDeletionStatus(scheduledFor: deadline)
+        #expect(status.canCancel(at: deadline.addingTimeInterval(-1)))
+        #expect(!status.canCancel(at: deadline))
+        let started = AccountDeletionStatus(scheduledFor: deadline, completedSteps: [.sealedFiles])
+        #expect(!started.canCancel(at: deadline.addingTimeInterval(-1)))
     }
 
     @Test("Only a server-confirmed date starts the deletion countdown")

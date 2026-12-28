@@ -49,7 +49,8 @@ Deno.serve(async (request) => {
         return json(formatStatus(status as { scheduledFor: string; completedSteps: DeletionStep[] }));
       }
       if (body.action === "cancel") {
-        await userRpc(authHeader, "cancel_account_deletion");
+        const cancelled = await userRpc(authHeader, "cancel_account_deletion");
+        if (cancelled !== true) return json({ error: "not_cancelled" }, 409);
         return new Response(null, { status: 204 });
       }
       return json({ error: "unknown action" }, 400);

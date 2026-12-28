@@ -56,10 +56,15 @@ begin
     raise exception 'username mismatch' using errcode = '22023';
   end if;
 
+  if exists (select 1 from public.group_pages where owner_id = me) then
+    raise exception 'hand over group pages first' using errcode = '42501';
+  end if;
   insert into private.account_deletions (owner_id, username, requested_at, scheduled_for, cancelled_at, completed_steps, last_error, updated_at)
   values (me, actual, now(), now() + interval '7 days', null, '{}', null, now())
   on conflict (owner_id) do update
     set cancelled_at = null,
+        requested_at = case when private.account_deletions.cancelled_at is not null
+                            then now() else private.account_deletions.requested_at end,
         scheduled_for = case
           when private.account_deletions.cancelled_at is not null then now() + interval '7 days'
           else private.account_deletions.scheduled_for
@@ -83,7 +88,8 @@ begin
   end if;
   update private.account_deletions
   set cancelled_at = now(), updated_at = now()
-  where owner_id = me and cancelled_at is null;
+  where owner_id = me and cancelled_at is null and scheduled_for > clock_timestamp()
+    and cardinality(completed_steps) = 0;
   return found;
 end $$;
 
@@ -91,23 +97,27 @@ end $$;
 create or replace function public.account_deletion_mark_step(p_owner uuid, p_step text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
+  if p_step is null or p_step not in ('account_database', 'matrix_account', 'sealed_files',
+      'social_media', 'mailbox', 'profile_and_photo', 'push_tokens', 'group_invites', 'saved_keys') then
+    raise exception 'unknown step' using errcode = '22023';
+  end if;
   update private.account_deletions
   set completed_steps = (
         select array_agg(distinct s) from unnest(array_append(completed_steps, p_step)) as s
       ),
       last_error = null,
       updated_at = now()
-  where owner_id = p_owner and cancelled_at is null;
+  where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
+  if not found then raise exception 'deletion not due' using errcode = '42501'; end if;
 end $$;
 
 -- Deletes database-side group invites, saved keys, and user-owned records idempotently (service_role only).
 create or replace function public.account_deletion_purge_db(p_owner uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  if not exists (
-    select 1 from private.account_deletions
-    where owner_id = p_owner and cancelled_at is null and scheduled_for <= now()
-  ) then
+  perform 1 from private.account_deletions
+    where owner_id = p_owner and cancelled_at is null and scheduled_for <= now() for update;
+  if not found or exists (select 1 from public.group_pages where owner_id = p_owner) then
     raise exception 'deletion not due' using errcode = '42501';
   end if;
 
@@ -118,6 +128,8 @@ begin
   delete from public.web_browsers where owner_id = p_owner;
   delete from public.devices where owner_id = p_owner;
   delete from private.password_resets where owner_id = p_owner;
+  delete from private.password_reset_uses where owner_id = p_owner;
+  delete from private.two_factor_challenges where owner_id = p_owner;
   delete from private.two_factor_resets where owner_id = p_owner;
 end $$;
 

@@ -218,6 +218,7 @@ public final class GroupsModel {
     public var linkedDoc: GroupDocLink?
     /// A doc the Docs tab should open as soon as it appears, from a link that turned out readable.
     public var openingDoc: String?
+    public var requestedHandover: String?
     /// The link it came from, which may name one file of a folder.
     @ObservationIgnored var openingFile: GroupDocLink?
     var linkedReply: UUID?

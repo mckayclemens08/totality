@@ -57,8 +57,8 @@ export async function runIdempotentPurge(
     if (done.has(step)) continue;
     try {
       await runners[step]();
-      done.add(step);
       await markDone(record.ownerId, step);
+      done.add(step);
     } catch {
       const completedSteps = DELETION_STEPS.filter((s) => done.has(s));
       const pendingSteps = DELETION_STEPS.filter((s) => !done.has(s));

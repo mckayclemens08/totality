@@ -58,6 +58,23 @@ private extension Crew {
 struct GroupHandoverMoveTests {
     // MARK: The whole of it
 
+    @Test func accountDeletionOpensTheOwnersHandoverOnce() async throws {
+        let crew = try await Crew()
+        let owner = await crew.turn("mckay")
+        let group = try crew.group("mckay")
+        #expect(owner.accountDeletionBlockers(for: "mckay")?.map(\.id) == [group.room])
+        #expect(owner.accountDeletionBlockers(for: "sam") == nil)
+        owner.requestedHandover = group.room
+        #expect(owner.takeHandoverRequest(for: group))
+        #expect(!owner.takeHandoverRequest(for: group))
+        owner.stale.insert(group.room)
+        #expect(owner.accountDeletionBlockers(for: "mckay") == nil)
+        let member = await crew.turn("sam")
+        member.requestedHandover = group.room
+        #expect(!member.takeHandoverRequest(for: group))
+        #expect(member.accountDeletionBlockers(for: "sam") == [])
+    }
+
     @Test func theNewOwnerGetsTheSameGroupInNewRooms() async throws {
         let crew = try await Crew()
         let old = crew.room, names = Set(try crew.group("mckay").channels.map(\.name))

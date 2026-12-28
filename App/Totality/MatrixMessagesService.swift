@@ -19,6 +19,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     let userID: String
     /// Shared task lists reach it from `MatrixTaskRooms`, in the app.
     let client: Client
+    var registrationDeviceID: String? { try? client.session().deviceId }
     private let sync: SyncService
     let composerStore: ComposerStore?
     let searchStore: GroupSearchStore
@@ -682,7 +683,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     /// The device list belongs to the SDK session, never to a browser-supplied account or device.
     static func revokeOtherSessions(
-        account: String, connected: MatrixMessagesService?, pass: @Sendable () async throws -> String
+        account: String, connected: MatrixMessagesService?, only target: String? = nil,
+        pass: @Sendable () async throws -> String
     ) async throws {
         struct Device: Decodable { let device_id: String }
         struct ListResponse: Decodable { let devices: [Device] }
@@ -706,8 +708,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let ids = try JSONDecoder().decode(ListResponse.self, from: data).devices.map(\.device_id)
+        var ids = try JSONDecoder().decode(ListResponse.self, from: data).devices.map(\.device_id)
         guard ids.contains(session.deviceId) else { throw URLError(.badServerResponse) }
+        guard target != session.deviceId else { throw URLError(.userAuthenticationRequired) }
+        if let target { ids = ids.filter { $0 == target } }
         let others = ids.filter { $0 != session.deviceId }
         guard !others.isEmpty else { return }
 

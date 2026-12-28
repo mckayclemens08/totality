@@ -28,10 +28,13 @@ import TotalityWeb
 /// after the person goes back to the home screen.
 struct RootView: View {
     @State private var openModule: ModuleID?
+    @State private var homeLaunch: HomeLaunch?
+    @State private var homeNotice: ToastNotice?
     private var open: ModuleID? {
         get { openModule }
         nonmutating set {
             guard newValue != openModule else { return }
+            homeLaunch = nil
             clearShareAndAsk()
             if newValue != .web { webReturn = nil }
             openModule = newValue
@@ -103,6 +106,7 @@ struct RootView: View {
     /// Groups (issue 350), over Messages' Matrix connection, and the one shown on Home, if any.
     @State private var groups: GroupsModel?
     @State private var homeGroup: String?
+    @State private var handoverAfterAccount: String?
     /// The latest alert or link still looking for the group it's about.
     @State private var roomRequest: UUID?
     /// The last one whose groups have all been looked at again.
@@ -646,6 +650,14 @@ struct RootView: View {
             if let groups { ShareSetup.writeDirectory(groups) }
         }
         // The extension's account is named once Messages connects.
+        #if canImport(MatrixRustSDK)
+        .task(id: messages.connectedService.map { ObjectIdentifier($0) }) {
+            guard let service = messages.connectedService as? MatrixMessagesService,
+                  let owner = UUID(uuidString: service.account),
+                  let device = service.registrationDeviceID else { return }
+            try? await AccountSetup.bindMessagesDevice?(owner, device)
+        }
+        #endif
         .onChange(of: messages.phase == .ready) { _, ready in
             if ready, let groups = groups?.groups { ShareSetup.writeDirectory(groups) }
             if ready { (messages.blockList as? AppBlockList)?.catchUp() }
@@ -1065,6 +1077,7 @@ struct RootView: View {
                                 .padding(.top, Space.s2)
                         }
                         rootSheets(withMiniPlayer(module(openModule), inside: openModule), presenter: openModule)
+                            .environment(\.homeLaunch, homeLaunch)
                     }
                     .background(Theme.current.bg.color.ignoresSafeArea())
                 }
@@ -1086,7 +1099,7 @@ struct RootView: View {
             withMiniPlayer(
                 ZStack {
                     if let open {
-                        module(open).transition(.opacity)
+                        module(open).environment(\.homeLaunch, homeLaunch).transition(.opacity)
                     } else {
                         home.transition(.opacity)
                     }
@@ -1256,10 +1269,7 @@ struct RootView: View {
                 AnyView(GroupPillRow(
                     model: $0,
                     selected: $homeGroup,
-                    onNewMessage: {
-                        AlertRouter.shared.navigateManually()
-                        bringUp(.messages)
-                    },
+                    onNewMessage: { openHomeShortcut(.newMessage) },
                     dismissedInvites: $dismissedGroupInvites
                 ))
             },
@@ -1313,6 +1323,7 @@ struct RootView: View {
             showingActivity = true
         }
         .placesOfferedAdd(above: Metric.tabBar)
+        .toastNotice($homeNotice, bottomInset: Metric.tabBar + Space.s4, onUndo: homeMailUndo)
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: .totalityOpenShortcut)) { note in
             guard let raw = note.object as? String else { return }
@@ -1685,6 +1696,15 @@ struct RootView: View {
                 #if DEBUG
                 debugAccountRoute = nil
                 #endif
+                if let room = handoverAfterAccount {
+                    handoverAfterAccount = nil
+                    guard let groups, let group = groups.group(room), groups.ownRole(in: group) == .owner else { return }
+                    AlertRouter.shared.navigateManually()
+                    open = nil
+                    homeGroup = room
+                    groups.requestedHandover = room
+                    return
+                }
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
                 bringUp(module)
@@ -1880,33 +1900,72 @@ struct RootView: View {
         return glances
     }
 
+    private var homeMailUndo: (() -> Void)? {
+        let inbox = mail.current
+        guard let id = homeNotice?.id, inbox.undo?.id == id else { return nil }
+        return {
+            Task { @MainActor in
+                guard mail.current === inbox, inbox.undo?.id == id else { return }
+                await inbox.undoLast()
+            }
+        }
+    }
+
+    private func showHomeUndo(_ inbox: MailModel) {
+        guard mail.current === inbox, let undo = inbox.undo else { return }
+        homeNotice = ToastNotice(id: undo.id, message: undo.label, hasUndo: true)
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(NoticeDuration.undo))
+            inbox.dismissUndo(undo.id)
+        }
+    }
+
+    private func openHomeShortcut(_ shortcut: HomeShortcut) {
+        prepareContent()
+        bringUp(shortcut.module)
+        homeLaunch = HomeLaunch(shortcut)
+    }
+
     private func homeTileActions(_ module: ModuleID) -> [HomeTileAction] {
         switch module {
         case .reader:
-            return [
-                HomeTileAction("Listen", systemImage: "play.fill") {
-                    prepareContent()
-                    bringUp(.reader)
-                },
-                HomeTileAction("Open Reader", systemImage: "book") {
-                    prepareContent()
-                    bringUp(.reader)
-                },
-            ]
+            var actions = [HomeTileAction("Open Reader", systemImage: "book") {
+                prepareContent()
+                bringUp(.reader)
+            }]
+            if let reader, reader.homeOffersListen {
+                let playing = reader.homeIsListening && !reader.listen.isPaused
+                actions.insert(HomeTileAction(playing ? "Pause" : "Listen", systemImage: playing ? "pause.fill" : "play.fill") {
+                    guard self.reader === reader else { return }
+                    if playing {
+                        if reader.homeIsListening && !reader.listen.isPaused { reader.listen.togglePause() }
+                    } else if reader.homeCanListen {
+                        Task { await reader.playFromHome() }
+                    } else if let front = reader.frontOfShelf, reader.homeOffersListen {
+                        reader.listenWhenOpened = true
+                        reader.requestedItem = front.id
+                        bringUp(.reader)
+                    }
+                }, at: 0)
+            }
+            return actions
         case .messages:
             return [
-                HomeTileAction("New message", systemImage: "bubble.left") { bringUp(.messages) },
-                HomeTileAction("Search", systemImage: "magnifyingglass") {
-                    prepareContent()
-                    showingSearch = true
+                HomeShortcut.newMessage.action(open: openHomeShortcut),
+                HomeTileAction("Mark all read", systemImage: "checkmark") {
+                    guard let service = messages.connectedService else { return }
+                    Task { @MainActor in
+                        guard messages.connectedService === service else { return }
+                        let complete = await messages.markAllReadFromHome()
+                        guard messages.connectedService === service else { return }
+                        homeNotice = ToastNotice(message: complete ? "All read" : "Some chats couldn’t be marked read")
+                    }
                 },
+                HomeShortcut.searchMessages.action(open: openHomeShortcut),
             ]
         case .calendar:
             return [
-                HomeTileAction("New event", systemImage: "plus") {
-                    prepareContent()
-                    bringUp(.calendar)
-                },
+                HomeShortcut.newEvent.action(open: openHomeShortcut),
                 HomeTileAction("Today", systemImage: "calendar") {
                     prepareContent()
                     calendar?.showToday()
@@ -1920,14 +1979,20 @@ struct RootView: View {
                     prepareContent()
                     quickAddingTask = true
                 },
-                HomeTileAction("Open Tasks", systemImage: "checklist") {
-                    prepareContent()
-                    bringUp(.tasks)
-                },
+                HomeShortcut.upcoming.action(open: openHomeShortcut),
             ]
         case .mail:
             let inbox = mail.current
-            var actions = [HomeTileAction("Open Mail", systemImage: "envelope") { bringUp(.mail) }]
+            var actions = [HomeShortcut.write.action(open: openHomeShortcut)]
+            if !inbox.homeUnreadConversations.isEmpty {
+                actions.append(HomeTileAction("Mark all read", systemImage: "checkmark") {
+                    Task { @MainActor in
+                        guard mail.current === inbox else { return }
+                        await inbox.markAllReadFromHome()
+                        showHomeUndo(inbox)
+                    }
+                })
+            }
             if let target = inbox.homeOpen {
                 for (title, icon, operation) in [
                     ("Mark read", "envelope.open", MailHomeAction.markRead),
@@ -1939,6 +2004,7 @@ struct RootView: View {
                                   let current = inbox.homeUnreadConversations.first(where: { $0.id == target.id }),
                                   current.latest.id == target.latest.id else { return }
                             await inbox.performFromHome(operation, on: current)
+                            showHomeUndo(inbox)
                         }
                     })
                 }
@@ -1957,21 +2023,25 @@ struct RootView: View {
             ]
         case .photos:
             return [
-                HomeTileAction("Add photos", systemImage: "plus") {
-                    prepareContent()
-                    bringUp(.photos)
-                },
-                HomeTileAction("Albums", systemImage: "square.stack") {
-                    prepareContent()
-                    bringUp(.photos)
-                },
+                HomeShortcut.addPhotos.action(open: openHomeShortcut),
+                HomeShortcut.albums.action(open: openHomeShortcut),
             ]
         case .contacts:
+            #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
+            if let contacts, let call = contacts.homeCallback(in: Set(voiceChats.map(\.id))) {
+                return [
+                    HomeShortcut.addPerson.action(open: openHomeShortcut),
+                    HomeTileAction("Call \(call.name)", systemImage: "phone") {
+                        guard self.contacts === contacts,
+                              contacts.homeCallback(in: Set(voiceChats.map(\.id))) == call else { return }
+                        AlertRouter.shared.navigateManually()
+                        contacts.onCallBack?(call)
+                    }
+                ]
+            }
+            #endif
             return [
-                HomeTileAction("Add a person", systemImage: "plus") {
-                    prepareContent()
-                    bringUp(.contacts)
-                },
+                HomeShortcut.addPerson.action(open: openHomeShortcut),
                 HomeTileAction("Open People", systemImage: "person.crop.circle") {
                     prepareContent()
                     bringUp(.contacts)
@@ -1979,65 +2049,45 @@ struct RootView: View {
             ]
         case .weather:
             return [
-                HomeTileAction("Add a place", systemImage: "plus") {
-                    prepareContent()
-                    bringUp(.weather)
-                },
+                HomeShortcut.addPlace.action(open: openHomeShortcut),
                 HomeTileAction("Refresh forecast", systemImage: "arrow.clockwise") {
                     Task { await weather?.load() }
                 },
             ]
         case .hiking:
             return [
-                HomeTileAction("Find trails", systemImage: "figure.hiking") {
-                    prepareContent()
-                    bringUp(.hiking)
-                },
-                HomeTileAction("Record hike", systemImage: "record.circle") {
-                    prepareContent()
-                    bringUp(.hiking)
-                },
+                HomeShortcut.findTrails.action(open: openHomeShortcut),
+                HomeShortcut.recordHike.action(open: openHomeShortcut),
             ]
         case .health:
             return [
-                HomeTileAction("Add food", systemImage: "plus") {
-                    prepareContent()
-                    bringUp(.health)
-                },
-                HomeTileAction("Start a workout", systemImage: "dumbbell") {
-                    prepareContent()
-                    bringUp(.health)
-                },
+                HomeShortcut.addFood.action(open: openHomeShortcut),
+                HomeShortcut.workout.action(open: openHomeShortcut),
             ]
         case .player:
             return [
                 HomeTileAction("Play", systemImage: "play.fill") {
                     prepareContent()
-                    music?.resumePlayback()
+                    if let music, music.nowPlaying != nil {
+                        music.resumePlayback()
+                    } else if let music, let first = music.catalog.tracks.first {
+                        Task { await music.play(first, in: music.catalog.tracks) }
+                    } else {
+                        bringUp(.player)
+                    }
                 },
-                HomeTileAction("Open Music", systemImage: "music.note") {
-                    prepareContent()
-                    bringUp(.player)
-                },
+                HomeShortcut.liked.action(open: openHomeShortcut),
+                HomeShortcut.upNext.action(open: openHomeShortcut),
             ]
         case .news:
             return [
-                HomeTileAction("Open News", systemImage: "newspaper") {
-                    prepareContent()
-                    bringUp(.news)
-                },
+                HomeShortcut.savedNews.action(open: openHomeShortcut),
+                HomeShortcut.searchNews.action(open: openHomeShortcut),
             ]
         case .clock:
             return [
-                HomeTileAction("New alarm", systemImage: "alarm") {
-                    prepareContent()
-                    bringUp(.clock)
-                },
-                HomeTileAction("New timer", systemImage: "timer") {
-                    prepareContent()
-                    clock?.requestedTab = .timers
-                    bringUp(.clock)
-                },
+                HomeShortcut.newAlarm.action(open: openHomeShortcut),
+                HomeShortcut.newTimer.action(open: openHomeShortcut),
             ]
         default:
             return []
@@ -2050,16 +2100,12 @@ struct RootView: View {
         account.unsentOutboxCount = { Outbox.shared.waitingCount }
         account.onSendOutboxFirst = { showingOutbox = true }
         account.ownedGroups = { [weak account] in
-            guard let account, case .signedIn(let username) = account.phase,
-                  let groups, groups.phase == .ready, !groups.isIncomplete else { return nil }
-            let lower = username.lowercased()
-            return groups.groups
-                .filter { $0.owner?.lowercased() == lower }
-                .map { OwnedGroupBlocker(id: $0.room, name: $0.name) }
+            guard let account, case .signedIn(let username) = account.phase else { return nil }
+            return groups?.accountDeletionBlockers(for: username)
         }
         account.onOpenGroup = { room in
+            handoverAfterAccount = room
             showingAccount = false
-            homeGroup = room
         }
         account.connectedAccounts = {
             var rows: [ConnectedAccountSummary] = []
@@ -3498,6 +3544,21 @@ struct RootView: View {
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
+        account?.revokeMatrixDevice = { username, device in
+            #if canImport(MatrixRustSDK)
+            guard let id = await AccountSetup.accountID?(), id == SignedInAccount.shared.id,
+                  let pass = AccountSetup.matrixPass, account?.phase == .signedIn(username: username) else { return false }
+            do {
+                try await MatrixMessagesService.revokeOtherSessions(
+                    account: id, connected: messages.connectedService as? MatrixMessagesService,
+                    only: device, pass: pass
+                )
+                return true
+            } catch { return false }
+            #else
+            return false
+            #endif
+        }
         account?.revokeOtherMatrixSessions = { username in
             #if canImport(MatrixRustSDK)
             guard let id = await AccountSetup.accountID?(), id == SignedInAccount.shared.id,

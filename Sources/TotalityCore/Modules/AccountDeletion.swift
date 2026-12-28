@@ -39,7 +39,7 @@ public enum AccountDeletionStep: String, CaseIterable, Codable, Sendable {
     }
 }
 
-/// A deletion request scheduled on the server with a 7-day grace period so signing back in cancels it.
+/// The server enforces the deadline even if the phone's clock is wrong.
 public struct AccountDeletionStatus: Codable, Equatable, Sendable {
     public let scheduledFor: Date
     public let completedSteps: [AccountDeletionStep]
@@ -56,6 +56,9 @@ public struct AccountDeletionStatus: Codable, Equatable, Sendable {
     }
 
     public static let gracePeriodDays = 7
+    public func canCancel(at date: Date) -> Bool {
+        date < scheduledFor && completedSteps.isEmpty
+    }
     public static let backupRetentionNote = "Backups let go of deleted data about a week later."
     public static let othersCopyNote = "Messages you already sent stay on other people’s phones."
 

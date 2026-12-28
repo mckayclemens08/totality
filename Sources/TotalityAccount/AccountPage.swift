@@ -143,16 +143,17 @@ struct AccountPage: View {
             // ACC-10: One clean line on Account ("Everything's synced" or "N things didn't sync").
             GlassGroup {
                 NavigationLink { SyncScreen(model: model) } label: {
+                    let syncAvailable = model.sync?.isAvailable == true
                     HStack(spacing: Space.s3) {
-                        Image(systemName: syncFailed ? "arrow.triangle.2.circlepath" : "checkmark")
+                        Image(systemName: !syncAvailable ? "icloud.slash" : (syncFailed ? "arrow.triangle.2.circlepath" : "checkmark"))
                             .font(Typeface.callout.weight(.semibold))
-                            .foregroundStyle(syncFailed ? theme.clay.color : theme.pine.color)
+                            .foregroundStyle(!syncAvailable ? theme.textSecondary.color : (syncFailed ? theme.clay.color : theme.pine.color))
                             .accessibilityHidden(true)
                         Text(Self.syncHeadline(model.sync, failedCount: failedSyncCount))
                             .font(Typeface.tileRow)
                             .foregroundStyle(theme.textPrimary.color)
                         Spacer(minLength: 0)
-                        if syncFailed { Chevron() }
+                        if syncFailed || !syncAvailable { Chevron() }
                     }
                     .frame(minHeight: Metric.headerButton)
                     .padding(.vertical, Space.s1)
@@ -577,7 +578,7 @@ private struct DevicesScreen: View {
                                 .foregroundStyle(theme.blue.color)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                Text(device.isThisDevice ? "\(device.name) (This device)" : device.name)
+                                Text(device.displayName)
                                     .font(Typeface.callout)
                                     .foregroundStyle(theme.textPrimary.color)
                                 if let createdAt = device.createdAt {
@@ -588,7 +589,8 @@ private struct DevicesScreen: View {
                             }
                             Spacer(minLength: Space.s2)
                             if !device.isThisDevice {
-                                HeaderPill("Remove") { confirmingDevice = device }
+                                HeaderPill(device.binding == nil ? "Remove" : "Sign out") { confirmingDevice = device }
+                                    .disabled(model.isWorking)
                             }
                         }
                         .padding(.vertical, Space.s2)
@@ -627,11 +629,19 @@ private struct DevicesScreen: View {
             await model.loadDevices()
             await model.browsers?.load()
         }
-        .confirmationDialog("Remove \(confirmingDevice?.name ?? "device")?", isPresented: Binding(get: { confirmingDevice != nil }, set: { if !$0 { confirmingDevice = nil } }), titleVisibility: .visible, presenting: confirmingDevice) { device in
-            Button("Remove", role: .destructive) { Task { await model.removeDevice(device) } }
+        .confirmationDialog(confirmingDevice?.displayName ?? "Device", isPresented: Binding(get: { confirmingDevice != nil }, set: { if !$0 { confirmingDevice = nil } }), titleVisibility: .visible, presenting: confirmingDevice) { device in
+            Button(device.binding == nil ? "Remove" : "Sign out", role: .destructive) {
+                Task { await model.removeDevice(device) }
+            }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Removes this device record from your account list.")
+        } message: { device in
+            if device.binding == nil {
+                Text("This only removes the registration. Use Sign out all the others to end older sessions.")
+            } else if device.matrixDevice == nil {
+                Text("This ends the account session. Messages isn’t linked to this registration. Use Sign out all the others to end other Messages sessions.")
+            } else {
+                Text("This signs out the account and Messages on this device. Saved copies may remain on it.")
+            }
         }
         .confirmationDialog("Sign out all other devices?", isPresented: $confirmingSignOutOthers, titleVisibility: .visible) {
             Button("Sign out other devices", role: .destructive) {

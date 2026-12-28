@@ -27,8 +27,9 @@ struct DeleteAccountView: View {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 if let status = model.deletionStatus {
                     scheduledCard(status)
+                    if let notice = model.notice { ProblemText(notice) }
                 } else {
-                    Text("Everything on our servers goes after \(AccountDeletionStatus.gracePeriodDays) days: messages, files, mail, posts and your address. Until then you can sign in to stop it.")
+                    Text("After \(AccountDeletionStatus.gracePeriodDays) days, we delete your messages, files, mail, posts and address from our servers. Until then, return here and tap Cancel deletion to keep your account.")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -164,7 +165,7 @@ struct DeleteAccountView: View {
         return VStack(alignment: .leading, spacing: Space.s4) {
             StepCard(
                 "Scheduled for deletion",
-                detail: "Your account and server data go on \(status.scheduledFor.formatted(date: .long, time: .omitted)). Sign in before then to cancel.",
+                detail: "Deletion starts \(status.scheduledFor.formatted(date: .long, time: .shortened)). Tap Cancel deletion before then to keep your account.",
                 systemImage: "trash",
                 tint: theme.danger.color
             ) {
@@ -175,7 +176,7 @@ struct DeleteAccountView: View {
                 ) {
                     Task { await model.cancelAccountDeletion() }
                 }
-                .disabled(model.isWorking)
+                .disabled(model.isWorking || !status.canCancel(at: Date()))
             }
             Text(AccountDeletionStatus.backupRetentionNote)
                 .font(Typeface.caption)

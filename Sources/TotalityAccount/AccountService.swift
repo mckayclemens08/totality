@@ -72,13 +72,21 @@ public struct AccountDevice: Identifiable, Equatable, Sendable {
     public let platform: String
     public let isThisDevice: Bool
     public let createdAt: Date?
+    public let binding: UUID?
+    public let matrixDevice: String?
+    public var displayName: String {
+        "\(isThisDevice ? "This " : "")\(name) · \(id.uuidString.prefix(6))"
+    }
 
-    public init(id: UUID, name: String, platform: String, isThisDevice: Bool, createdAt: Date? = nil) {
+    public init(id: UUID, name: String, platform: String, isThisDevice: Bool, createdAt: Date? = nil,
+                binding: UUID? = nil, matrixDevice: String? = nil) {
         self.id = id
         self.name = name
         self.platform = platform
         self.isThisDevice = isThisDevice
         self.createdAt = createdAt
+        self.binding = binding
+        self.matrixDevice = matrixDevice
     }
 }
 
@@ -140,6 +148,7 @@ public protocol AccountService: Sendable {
     func listDevices() async throws -> [AccountDevice]
     /// Removes a registered device entry.
     func removeDevice(id: UUID) async throws
+    func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws
     /// Schedules account deletion after the 7-day grace period (GAP-05 / D5).
     func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus
     /// Cancels a pending account deletion request during the 7-day grace period.
@@ -151,6 +160,7 @@ public protocol AccountService: Sendable {
 public extension AccountService {
     func listDevices() async throws -> [AccountDevice] { [] }
     func removeDevice(id: UUID) async throws { throw AccountError.failed }
+    func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws { throw AccountError.failed }
     func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus { throw AccountError.failed }
     func cancelAccountDeletion() async throws { throw AccountError.failed }
     func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? { nil }
@@ -315,21 +325,28 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     public func listDevices() async throws -> [AccountDevice] {
         try await mapErrors {
             let owner = try await client.auth.session.user.id
-            let key = try? DeviceKey.publicKey(in: deviceStore)
-            let localHex = key.map { "\\x" + $0.map { String(format: "%02x", $0) }.joined() }
-            let rows: [DeviceRow] = try await client.from("devices")
-                .select("id, name, platform, device_pub, created_at")
-                .eq("owner_id", value: owner.uuidString.lowercased())
-                .order("created_at", ascending: false)
-                .execute()
-                .value
+            let key = try DeviceKey.publicKey(in: deviceStore)
+            let localHex = "\\x" + key.map { String(format: "%02x", $0) }.joined()
+            func fetch(_ columns: String) async throws -> [DeviceRow] {
+                try await client.from("devices").select(columns)
+                    .eq("owner_id", value: owner.uuidString.lowercased())
+                    .order("created_at", ascending: false).execute().value
+            }
+            let columns = "id, name, platform, device_pub, created_at"
+            let rows: [DeviceRow]
+            do {
+                rows = try await fetch(columns + ", native_binding, native_matrix")
+            } catch let error as PostgrestError where error.code == "42703" {
+                rows = try await fetch(columns)
+            }
             return rows.map { row in
                 AccountDevice(
                     id: row.id,
                     name: row.name,
                     platform: row.platform,
-                    isThisDevice: localHex != nil && row.device_pub == localHex,
-                    createdAt: row.created_at.flatMap(Self.parseISO8601)
+                    isThisDevice: row.device_pub == localHex,
+                    createdAt: row.created_at.flatMap(Self.parseISO8601),
+                    binding: row.native_binding, matrixDevice: row.native_matrix
                 )
             }
         }
@@ -338,11 +355,32 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     public func removeDevice(id: UUID) async throws {
         try await mapErrors {
             let owner = try await client.auth.session.user.id
-            try await client.from("devices")
-                .delete()
-                .eq("id", value: id.uuidString.lowercased())
-                .eq("owner_id", value: owner.uuidString.lowercased())
-                .execute()
+            func remove(legacyServer: Bool) async throws -> [Registered] {
+                let request = client.from("devices").delete()
+                    .eq("id", value: id.uuidString.lowercased())
+                    .eq("owner_id", value: owner.uuidString.lowercased())
+                if !legacyServer { _ = request.is("native_binding", value: nil) }
+                return try await request.select("id").execute().value
+            }
+            let removed: [Registered]
+            do {
+                removed = try await remove(legacyServer: false)
+            } catch let error as PostgrestError where error.code == "42703" {
+                removed = try await remove(legacyServer: true)
+            }
+            guard removed.first?.id == id else { throw AccountError.failed }
+        }
+    }
+
+    public func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws {
+        struct Request: Encodable {
+            let p_id: UUID
+            let p_binding: UUID
+            let p_finish: Bool
+        }
+        try await mapErrors {
+            let params = Request(p_id: id, p_binding: binding, p_finish: finish)
+            _ = try await client.rpc("revoke_native_device", params: params).execute()
         }
     }
 
@@ -354,7 +392,9 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     }
 
     public func cancelAccountDeletion() async throws {
-        _ = try await callDeletionFunction(method: "POST", body: ["action": "cancel"])
+        guard try await callDeletionFunction(method: "POST", body: ["action": "cancel"]) == nil else {
+            throw AccountError.failed
+        }
     }
 
     public func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? {
@@ -395,10 +435,25 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         )
     }
 
-    /// Adds this device once. The row-level rules tie it to the signed-in user.
+    public func bindNativeDevice(owner: UUID, matrix: String?) async throws {
+        let key = try DeviceKey.publicKey(in: deviceStore)
+        var params = [
+            "p_owner": owner.uuidString.lowercased(),
+            "p_key": "\\x" + key.map { String(format: "%02x", $0) }.joined(),
+            "p_name": await Self.deviceName, "p_platform": Self.platform
+        ]
+        params["p_matrix"] = matrix
+        _ = try await client.rpc("bind_native_device", params: params).execute()
+    }
+
+    /// Older servers still accept the original registration before the migration lands.
     public func registerDevice() async throws {
         try await mapErrors {
             let owner = try await client.auth.session.user.id
+            do {
+                try await bindNativeDevice(owner: owner, matrix: nil)
+                return
+            } catch let error as PostgrestError where error.code == "PGRST202" {}
             let key = try DeviceKey.publicKey(in: deviceStore)
             let encoded = "\\x" + key.map { String(format: "%02x", $0) }.joined()
             let existing: [Registered] = try await client.from("devices")
@@ -780,6 +835,8 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         let platform: String
         let device_pub: String
         let created_at: String?
+        let native_binding: UUID?
+        let native_matrix: String?
     }
 
     private struct NewDevice: Encodable {

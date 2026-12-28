@@ -27,6 +27,8 @@ public final class AccountModel {
         didSet {
             if case .signedIn = phase, !hasSignedInHere { rememberSignedInHere(true) }
             guard case .signedIn(let old) = oldValue, phase != oldValue else { return }
+            deviceRevision += 1
+            registeredDevices = []
             onAccountLeft?(old)
         }
     }
@@ -44,6 +46,7 @@ public final class AccountModel {
     @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
     @ObservationIgnored public var signOutFailed: (@MainActor () -> Void)?
     @ObservationIgnored public var revokeOtherMatrixSessions: (@MainActor (_ username: String) async -> Bool)?
+    @ObservationIgnored public var revokeMatrixDevice: (@MainActor (_ username: String, _ device: String) async -> Bool)?
     public private(set) var isWorking = false
     /// False after sign-in if this device could not be added. Signing in still counts.
     public private(set) var deviceRegistered = false
@@ -595,19 +598,42 @@ public final class AccountModel {
         twoFactor?.forget()
     }
 
+    @ObservationIgnored private var deviceRevision = 0
+
     public func loadDevices() async {
         let requestedFor = phase
         guard case .signedIn = requestedFor else { return }
-        if let list = try? await service.listDevices(), phase == requestedFor {
+        deviceRevision += 1
+        let revision = deviceRevision
+        if let list = try? await service.listDevices(), phase == requestedFor, revision == deviceRevision {
             registeredDevices = list
         }
     }
 
     @discardableResult
     public func removeDevice(_ device: AccountDevice) async -> Bool {
+        guard let name = currentName, !isWorking, !device.isThisDevice,
+              registeredDevices.contains(device) else { return false }
         var ok = false
         await run {
-            try await service.removeDevice(id: device.id)
+            if let binding = device.binding {
+                try await service.revokeDevice(id: device.id, binding: binding, finish: false)
+                guard currentName == name else { return }
+                if let matrix = device.matrixDevice {
+                    guard await revokeMatrixDevice?(name, matrix) == true else {
+                        if currentName == name {
+                            notice = "Account signed out. Messages couldn’t be signed out. Try again."
+                        }
+                        return
+                    }
+                }
+                guard currentName == name else { return }
+                try await service.revokeDevice(id: device.id, binding: binding, finish: true)
+            } else {
+                try await service.removeDevice(id: device.id)
+            }
+            guard currentName == name else { return }
+            deviceRevision += 1
             registeredDevices.removeAll { $0.id == device.id }
             ok = true
         }
@@ -660,6 +686,7 @@ public final class AccountModel {
 
     @discardableResult
     public func cancelAccountDeletion() async -> Bool {
+        guard !isWorking, deletionStatus?.canCancel(at: Date()) == true else { return false }
         var ok = false
         await run {
             let requestedFor = phase

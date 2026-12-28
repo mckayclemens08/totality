@@ -8,6 +8,22 @@ import TotalityCore
 extension GroupsModel {
     // MARK: Asking and answering
 
+    public func accountDeletionBlockers(for username: String) -> [OwnedGroupBlocker]? {
+        guard phase == .ready, !isIncomplete, ownUsername?.lowercased() == username.lowercased(),
+              groups.allSatisfy({ !stale.contains($0.room) && !$0.listingIncomplete && $0.owner != nil }) else {
+            return nil
+        }
+        return groups.filter { ownRole(in: $0) == .owner }
+            .map { OwnedGroupBlocker(id: $0.room, name: $0.name) }
+    }
+
+    func takeHandoverRequest(for group: Group) -> Bool {
+        guard requestedHandover == group.room else { return false }
+        requestedHandover = nil
+        guard let current = self.group(group.room) else { return false }
+        return canHandOver(current)
+    }
+
     func canHandOver(_ group: Group) -> Bool {
         guard ownRole(in: group) == .owner, !group.listingIncomplete, !stale.contains(group.room), group.handover?.lent == nil, lending[group.room] == nil else { return false }
         return switch group.handover?.phase {

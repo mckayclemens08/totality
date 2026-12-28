@@ -23,6 +23,18 @@ function makeExecutors(calls: string[], failOnce?: DeletionStep): PurgeExecutors
   };
 }
 
+Deno.test("a failed checkpoint leaves the step pending for retry", async () => {
+  const calls: string[] = [];
+  const result = await runIdempotentPurge(
+    { ownerId: "throwaway-user", username: "throwaway", scheduledFor: "2027-01-04T00:00:00Z", completedSteps: [] },
+    makeExecutors(calls),
+    async () => { throw new Error("checkpoint unavailable"); },
+  );
+  assertEquals(calls, ["account_database"]);
+  assertEquals(result.completedSteps, []);
+  assertEquals(result.pendingSteps, [...DELETION_STEPS]);
+});
+
 Deno.test("runs every deletion step once and completes cleanly", async () => {
   const calls: string[] = [];
   const marked: DeletionStep[] = [];
