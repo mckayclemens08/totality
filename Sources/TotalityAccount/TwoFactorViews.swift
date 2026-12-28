@@ -7,6 +7,8 @@ import UIKit
 /// Two-factor, from Account (mockup approved 2026-12-23). One page that moves through its steps.
 struct TwoFactorScreen: View {
     let model: TwoFactorModel
+    var startsMove = false
+    @State private var opened = false
     @Environment(\.dismiss) private var dismiss
     @State private var makingKey = false
     @State private var typedKey = ""
@@ -32,7 +34,11 @@ struct TwoFactorScreen: View {
         .sheetHeader("Two-factor", close: "Back", isCloseDisabled: model.isWorking, onClose: back)
         .edgeSwipeBack(swipeBack)
         .navigationDestination(isPresented: $makingKey) { BackupView(model: model.backup) }
-        .task { await model.load() }
+        .task {
+            guard !opened else { return }
+            await model.openFromAccount(startsMove: startsMove)
+            if !Task.isCancelled { opened = true }
+        }
         .onChange(of: makingKey) {
             guard !makingKey, model.step == .makeRecoveryKey, case .ready = model.backup.phase else { return }
             Task { await model.turnOn() }
@@ -83,7 +89,7 @@ struct TwoFactorScreen: View {
             SmallText("It gets you back in if you lose your codes. Totality’s servers never receive the key itself.")
         case .scan(let setup): scan(setup)
         case .newCode:
-            CodeEntry(text: "Enter the code Passwords shows for Totality.", notice: model.notice, isWorking: model.isWorking) {
+            CodeEntry(text: "Enter the 6-digit code your code app shows for Totality.", notice: model.notice, isWorking: model.isWorking) {
                 model.notice = nil
             } submit: { code in Task { await model.confirm(code) } }
         case .currentCode(let purpose):
@@ -128,7 +134,7 @@ struct TwoFactorScreen: View {
                 }
             }
             GlassGroup {
-                Button { Task { await model.move() } } label: { SettingsRow("Move to another app") }
+                Button { Task { await model.move() } } label: { SettingsRow("Move to another code app") }
                 NavigationLink { BackupView(model: model.backup) } label: {
                     SettingsRow("Recovery key", value: AccountPage.recoveryValue(model.backup))
                 }
@@ -229,7 +235,7 @@ struct SignInSecondStep: View {
                     SmallText("Two-factor turns off so you can set it up again. Totality’s servers never receive the key itself.")
                     if let notice = model.notice { ProblemText(notice) }
                 } else {
-                    CodeEntry(text: "Open Passwords, or the app that makes your codes.", notice: model.notice, isWorking: model.isWorking) {
+                    CodeEntry(text: "Open your code app, or Passwords, for your 6-digit code.", notice: model.notice, isWorking: model.isWorking) {
                         model.notice = nil
                     } submit: { code in Task { await model.enterCode(code) } }
                     HeaderPill("Use recovery key", systemImage: "key", expands: true) { model.useRecoveryKey() }

@@ -7,14 +7,23 @@ import TotalityUI
 public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
+    var onNewMessage: (() -> Void)? = nil
+    var dismissedInvites: Binding<Set<String>>? = nil
     @State private var joiningWithLink = false
     /// Where they were when they pressed Join.
     @State private var joinedFrom: String?
     @State private var explaining: String?
 
-    public init(model: GroupsModel, selected: Binding<String?>) {
+    public init(
+        model: GroupsModel,
+        selected: Binding<String?>,
+        onNewMessage: (() -> Void)? = nil,
+        dismissedInvites: Binding<Set<String>>? = nil
+    ) {
         self.model = model
         _selected = selected
+        self.onNewMessage = onNewMessage
+        self.dismissedInvites = dismissedInvites
     }
 
     public var body: some View {
@@ -115,11 +124,31 @@ public struct GroupPillRow: View {
                     // or joins a group, so there's no empty-state tile (owner, 2026-12-18).
                     EmptyView()
                 }
-                // The same pill as the rest of the row, so they line up (mockup screen 1).
+                // The same pill as the rest of the row, so they line up (HOME-10, HOME-11).
                 Menu {
                     Button("New group", systemImage: "person.3") { model.makingGroup = true }
                     Button("Join with a link", systemImage: "link") {
                         joiningWithLink = true
+                    }
+                    if let onNewMessage {
+                        Button("New message", systemImage: "bubble.left", action: onNewMessage)
+                    }
+                    let hiddenGroups = model.groups.filter { model.hiddenRooms.contains($0.room) }
+                    if !hiddenGroups.isEmpty {
+                        Section("Hidden groups") {
+                            ForEach(hiddenGroups) { group in
+                                Button("Show \(group.name)", systemImage: "eye") {
+                                    model.setHidden(false, room: group.room)
+                                }
+                            }
+                        }
+                    }
+                    let hiddenInvites = model.invites.filter { dismissedInvites?.wrappedValue.contains($0.room) == true }
+                    if !hiddenInvites.isEmpty {
+                        Button("Show dismissed invites (\(hiddenInvites.count))", systemImage: "envelope") {
+                            dismissedInvites?.wrappedValue.removeAll()
+                            model.answeringInvites = true
+                        }
                     }
                 } label: {
                     Text("+")
@@ -132,7 +161,7 @@ public struct GroupPillRow: View {
                         .neumorphic(.subtle, in: Capsule())
                         .contentShape(Capsule())
                 }
-                .accessibilityLabel("Add group")
+                .accessibilityLabel("Add")
             }
             // Room for the pills' shadows above and below only, so the first one starts where the tiles do.
             .padding(.vertical, Space.s2)

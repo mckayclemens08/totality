@@ -50,7 +50,18 @@ public final class SyncModel {
         lastRun = defaults.object(forKey: Self.lastRunKey) as? Date
     }
 
+    var storage: StorageModel?
+
+    var unresolvedCount: Int {
+        guard let lastReport else { return 0 }
+        return lastReport.failed + lastReport.rejected + lastReport.heldRemovals
+    }
+
     public var isNearlyFull: Bool {
+        if let storage {
+            guard let quota = storage.combinedQuota else { return false }
+            return quota.level != .fine
+        }
         guard let lastReport else { return false }
         return Double(lastReport.byteCount) >= Double(Self.storageLimit) * Self.warningShare
     }
@@ -126,7 +137,7 @@ public final class SyncModel {
                 text += " \(lastReport.heldRemovals) items were deleted somewhere else. They stay here until you agree."
             }
         }
-        if isNearlyFull { text += " Your free storage is over 80% full." }
+        if isNearlyFull { text += " Your storage is at least 80% full." }
         return text
     }
 

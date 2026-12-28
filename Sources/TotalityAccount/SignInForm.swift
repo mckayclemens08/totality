@@ -95,7 +95,11 @@ struct SignInFlow: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 UsernameField(text: $username, isBad: model.problemField == .username)
                 if model.problemField == .username { problem }
-                PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                    SmallText("At least \(AccountModel.minimumPasswordLength) characters. Made and saved by your iPhone.")
+                        .padding(.horizontal, Space.s3)
+                }
                 if model.problemField != .username { problem }
             }
             .disabled(model.isWorking)
@@ -244,6 +248,72 @@ public struct SignInPage: View {
     }
 
     public var body: some View {
-        SignInFlow(model: model, hasInvite: hasInvite)
+        if model.showsSetupWelcome {
+            NavigationStack {
+                YoureInView(model: model, onStart: model.finishWelcome)
+            }
+        } else {
+            SignInFlow(model: model, hasInvite: hasInvite)
+        }
+    }
+}
+
+/// Post-signup confirmation matching the approved mockup (`D('made', ...)`):
+/// offers optional two-factor setup and resets navigation so Back cannot resubmit signup.
+struct YoureInView: View {
+    let model: AccountModel
+    let onStart: () -> Void
+    @State private var settingUpTwoFactor = false
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(spacing: Space.s4) {
+                Image(systemName: "checkmark")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(width: Space.s8, height: Space.s8)
+                    .background(theme.chip.color, in: Circle())
+                    .accessibilityHidden(true)
+                Text("You’re in")
+                    .font(Typeface.display)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text(model.backup?.isKeyHere == true
+                     ? "Your recovery key is saved on this iPhone. You’ll need it for a new phone or a forgotten password."
+                     : "Check Recovery key in Account before switching phones. You’ll also need it if you forget your password.")
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.twoFactor != nil {
+                    HeaderPill("Set up two-factor", isProminent: true, expands: true) {
+                        settingUpTwoFactor = true
+                    }
+                    HeaderPill("Not now", expands: true, action: onStart)
+                } else {
+                    HeaderPill("Start", isProminent: true, expands: true, action: onStart)
+                }
+            }
+            .padding(Space.s5)
+            .itemCard()
+            .padding(Space.s4)
+            .frame(maxWidth: Metric.formWidth)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .navigationDestination(isPresented: $settingUpTwoFactor) {
+            if let twoFactor = model.twoFactor {
+                TwoFactorScreen(model: twoFactor)
+            }
+        }
+        .onChange(of: settingUpTwoFactor) { _, showing in
+            if !showing, case .on = model.twoFactor?.phase {
+                onStart()
+            }
+        }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
     }
 }

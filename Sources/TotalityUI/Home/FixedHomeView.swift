@@ -1,0 +1,305 @@
+import SwiftUI
+import TotalityCore
+
+/// One action in a Home tile's contextual hold menu (HOME-07).
+public struct HomeTileAction: Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let systemImage: String
+    public let isDestructive: Bool
+    public let action: @MainActor () -> Void
+
+    public init(
+        _ title: String,
+        systemImage: String,
+        isDestructive: Bool = false,
+        action: @escaping @MainActor () -> Void
+    ) {
+        self.id = title
+        self.title = title
+        self.systemImage = systemImage
+        self.isDestructive = isDestructive
+        self.action = action
+    }
+}
+
+/// The single fixed Home arrangement approved by the owner on 2026-12-26 (HOME-01).
+/// Reader hero first, then Today, Friends, Outside, and Anytime. Web and Ask live in the bottom bar;
+/// Groups live in the pill bar at the top. No editing, no sizes, no hidden tiles.
+public enum FixedHomeLayout {
+    public struct Section: Equatable, Sendable, Identifiable {
+        public let title: String
+        public let rows: [Row]
+        public var id: String { title }
+    }
+
+    public enum Row: Equatable, Sendable, Identifiable {
+        case full(ModuleID, height: CGFloat)
+        case pair(ModuleID, ModuleID, height: CGFloat)
+
+        public var id: String {
+            switch self {
+            case .full(let id, _): id.rawValue
+            case .pair(let left, let right, _): "\(left.rawValue)+\(right.rawValue)"
+            }
+        }
+
+        public var modules: [ModuleID] {
+            switch self {
+            case .full(let id, _): [id]
+            case .pair(let left, let right, _): [left, right]
+            }
+        }
+    }
+
+    public static let hero = ModuleID.reader
+    public static let heroHeight: CGFloat = 224
+
+    public static let sections: [Section] = [
+        Section(title: "Today", rows: [
+            .full(.messages, height: 158),
+            .pair(.calendar, .tasks, height: 172),
+            .full(.mail, height: 154),
+        ]),
+        Section(title: "Friends", rows: [
+            .full(.social, height: 224),
+            .pair(.photos, .contacts, height: 172),
+        ]),
+        Section(title: "Outside", rows: [
+            .full(.weather, height: 224),
+            .pair(.hiking, .health, height: 172),
+        ]),
+        Section(title: "Anytime", rows: [
+            .full(.player, height: 112),
+            .full(.news, height: 118),
+            .full(.clock, height: 112),
+        ]),
+    ]
+
+    /// Every module shown on Home, in exact fixed order.
+    public static let allModules: [ModuleID] = [hero] + sections.flatMap { $0.rows.flatMap(\.modules) }
+}
+
+/// Renders the fixed Home sections and tiles with per-module hold menus, live content, and calm first-use states.
+struct FixedHomeGrid: View {
+    let modules: [ModuleEntry]
+    let glances: [ModuleID: ModuleGlance]
+    let bigTile: (ModuleID, TileSize) -> AnyView?
+    let lineLink: (ModuleID, Int) -> (@MainActor () -> Void)?
+    let tileActions: (ModuleID) -> [HomeTileAction]
+    let width: CGFloat
+    let onOpen: (ModuleID) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private static let tileShape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Metric.tileGap) {
+            heroTile
+            ForEach(FixedHomeLayout.sections) { section in
+                Text(section.title)
+                    .font(Typeface.title)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .padding(.top, Space.s3)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(section.rows) { row in
+                    switch row {
+                    case .full(let id, let height):
+                        tileView(id, size: .medium, height: height, width: width)
+                    case .pair(let left, let right, let height):
+                        let cellWidth = max(0, (width - Metric.tileGap) / 2)
+                        if typeSize.isAccessibilitySize {
+                            VStack(spacing: Metric.tileGap) {
+                                tileView(left, size: .small, height: height, width: width)
+                                tileView(right, size: .small, height: height, width: width)
+                            }
+                        } else {
+                            HStack(spacing: Metric.tileGap) {
+                                tileView(left, size: .small, height: height, width: cellWidth)
+                                tileView(right, size: .small, height: height, width: cellWidth)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: width, alignment: .leading)
+    }
+
+    @ViewBuilder private var heroTile: some View {
+        let entry = entry(for: FixedHomeLayout.hero)
+        let glance = glances[FixedHomeLayout.hero]
+        let isQuiet = glance == nil || glance?.isQuiet == true
+        let content = isQuiet ? nil : bigTile(FixedHomeLayout.hero, .large)
+        if let content {
+            tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        } else {
+            tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
+                ReaderFirstUseCard(onAdd: { onOpen(.reader) })
+            }
+        }
+    }
+
+    private func tileView(_ id: ModuleID, size: TileSize, height: CGFloat, width: CGFloat) -> some View {
+        let entry = entry(for: id)
+        let glance = glances[id]
+        let isQuiet = glance == nil || glance?.isQuiet == true
+        let content = isQuiet ? nil : bigTile(id, size)
+        return tileContainer(entry: entry, height: height, width: width) {
+            if let content {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if let lines = glance?.lines, !lines.isEmpty, !(glance?.isQuiet ?? true) {
+                TileLabel(
+                    module: entry, glance: glance, size: size,
+                    content: nil, isEditing: false, lineLink: { lineLink(id, $0) },
+                    layoutHeight: height
+                )
+            } else {
+                FirstUseTile(module: entry)
+            }
+        }
+    }
+
+    private func tileContainer<Content: View>(
+        entry: ModuleEntry,
+        height: CGFloat,
+        width: CGFloat,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let actions = tileActions(entry.id)
+        return Button { onOpen(entry.id) } label: {
+            content()
+                .frame(width: width, alignment: .topLeading)
+                .frame(minHeight: height, maxHeight: typeSize.isAccessibilitySize ? nil : height, alignment: .topLeading)
+                .clipShape(Self.tileShape)
+                .neumorphic(.raised, in: Self.tileShape)
+                .contentShape(Self.tileShape)
+        }
+        .buttonStyle(SoftPress())
+        .overlayPreferenceValue(TileLinkKey.self) { links in
+            GeometryReader { proxy in
+                ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+                    let frame = proxy[link.bounds]
+                    Button(action: link.action) {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(link.name)
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                }
+            }
+        }
+        .reportTileFrame(id: entry.id.rawValue)
+        .contextMenu {
+            ForEach(actions) { item in
+                Button(role: item.isDestructive ? .destructive : nil, action: item.action) {
+                    Label(item.title, systemImage: item.systemImage)
+                }
+            }
+            if actions.isEmpty {
+                Button { onOpen(entry.id) } label: {
+                    Label("Open \(entry.name)", systemImage: entry.systemImage)
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(entry.name)
+    }
+
+    private func entry(for id: ModuleID) -> ModuleEntry {
+        modules.first { $0.id == id } ?? ModuleEntry(id: id, name: id.rawValue.capitalized, systemImage: "square.grid.2x2")
+    }
+}
+
+/// First-use Reader hero card matching `homeNew()` in the approved mockup.
+private struct ReaderFirstUseCard: View {
+    let onAdd: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(spacing: Space.s3) {
+            Image(systemName: "book")
+                .font(.title2)
+                .foregroundStyle(theme.textPrimary.color)
+                .frame(width: Space.s8, height: Space.s8)
+                .background(theme.chip.color, in: Circle())
+                .accessibilityHidden(true)
+            Text("Start reading")
+                .font(Typeface.title)
+                .foregroundStyle(theme.textPrimary.color)
+            HeaderPill("Add a book or file", isProminent: true, action: onAdd)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(Space.s4)
+    }
+}
+
+/// Calm first-use content for every non-hero tile on a new account (HOME-04, approved mockup).
+private struct FirstUseTile: View {
+    let module: ModuleEntry
+
+    var body: some View {
+        let theme = Theme.current
+        let spec = firstUse(for: module.id, theme: theme)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            TileHeader(module.name, systemImage: module.systemImage)
+            if module.id == .calendar {
+                TimelineView(.everyMinute) { context in
+                    let day = Calendar.current.component(.day, from: context.date)
+                    Text("\(day)")
+                        .font(Typeface.number)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: Space.s1)
+                Text("Nothing today")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+            } else if module.id == .clock {
+                TimelineView(.everyMinute) { context in
+                    Text(context.date.formatted(.dateTime.hour().minute()))
+                        .font(Typeface.number)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .monospacedDigit()
+                }
+            } else {
+                Spacer(minLength: 0)
+                VStack(spacing: Space.s2) {
+                    Image(systemName: spec.icon)
+                        .font(.title2)
+                        .foregroundStyle(spec.color)
+                        .accessibilityHidden(true)
+                    Text(spec.label)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                Spacer(minLength: 0)
+            }
+        }
+        .tilePadding()
+    }
+
+    private func firstUse(for id: ModuleID, theme: Theme) -> (icon: String, color: Color, label: String) {
+        switch id {
+        case .messages: ("bubble.left", theme.blue.color, "Message someone")
+        case .tasks: ("checklist", theme.teal.color, "Add a task")
+        case .mail: ("envelope", theme.blue.color, "Your address is ready")
+        case .social: ("person.2", theme.clay.color, "Find people")
+        case .photos: ("photo.on.rectangle", theme.gold.color, "Add photos")
+        case .contacts: ("person.crop.circle", theme.plum.color, "Add a person")
+        case .weather: ("cloud.sun", theme.blue.color, "Add a place")
+        case .hiking: ("figure.hiking", theme.pine.color, "Find trails")
+        case .health: ("heart", theme.clay.color, "Set a goal")
+        case .player: ("music.note", theme.plum.color, "Add music")
+        case .news: ("newspaper", theme.pine.color, "Choose sources")
+        default: (module.systemImage, theme.textSecondary.color, "Open \(module.name)")
+        }
+    }
+}

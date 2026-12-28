@@ -30,18 +30,31 @@ public struct SearchView: View {
     @State private var undoCleared: [SearchRecent]?
 
     public init(
-        search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
+        model: SearchModel, modules: [ModuleEntry] = ModuleEntry.all,
         isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
         create: SearchCreate? = nil, recents: SearchRecents? = nil,
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
-        _model = State(initialValue: SearchModel(search: search))
+        _model = State(initialValue: model)
         self.create = create
         self.recents = recents
         self.modules = modules
         self.isHitVisible = isHitVisible
         self.onOpen = onOpen
         self.onClose = onClose
+    }
+
+    public init(
+        search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
+        isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
+        create: SearchCreate? = nil, recents: SearchRecents? = nil,
+        onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
+    ) {
+        self.init(
+            model: SearchModel(search: search), modules: modules,
+            isHitVisible: isHitVisible, create: create, recents: recents,
+            onOpen: onOpen, onClose: onClose
+        )
     }
 
     public var body: some View {
@@ -64,7 +77,9 @@ public struct SearchView: View {
         #if os(macOS)
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif
-        .onAppear { isTyping = true }
+        .onAppear {
+            if model.query.isEmpty { isTyping = true }
+        }
     }
 
     private var header: some View {
@@ -171,21 +186,28 @@ public struct SearchView: View {
                 .statePage(top: 0)
             }
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s5) {
-                    if !results.failed.isEmpty {
-                        Text(missing(results.failed))
-                            .font(Typeface.caption)
-                            .foregroundStyle(Theme.current.textSecondary.color)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Space.s5) {
+                        if !results.failed.isEmpty {
+                            Text(missing(results.failed))
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        ForEach(results.groups) { group in
+                            groupView(group)
+                        }
                     }
-                    ForEach(results.groups) { group in
-                        groupView(group)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s6)
+                }
+                .scrollDismissesKeyboard(.immediately)
+                .onAppear {
+                    if let last = model.lastScrollID {
+                        proxy.scrollTo(last, anchor: .center)
                     }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s6)
             }
-            .scrollDismissesKeyboard(.immediately)
         }
     }
 
@@ -199,8 +221,12 @@ public struct SearchView: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(group.hits) { hit in
                     SearchRow(hit: hit, terms: model.terms) {
-                        if isHitVisible(hit) { onOpen(hit) }
+                        if isHitVisible(hit) {
+                            model.lastScrollID = hit.id
+                            onOpen(hit)
+                        }
                     }
+                    .id(hit.id)
                 }
             }
             .padding(.vertical, Space.s2)

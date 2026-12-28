@@ -11,6 +11,9 @@ struct BackupView: View {
     @State private var problem: String?
     @State private var copied = false
     @State private var isSaving = false
+    @State private var checkingCopy = false
+    @State private var copyToCheck = ""
+    @State private var copyCheckResult: String?
     @State private var sharing: Shared?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -77,6 +80,9 @@ struct BackupView: View {
     }
 
     private func hide() {
+        checkingCopy = false
+        copyToCheck = ""
+        copyCheckResult = nil
         shown = nil
         copied = false
     }
@@ -159,6 +165,34 @@ struct BackupView: View {
             if model.isKeyHere {
                 StepCard("Saved on this iPhone", detail: "iCloud Keychain can bring it to your next iPhone", systemImage: "lock")
                 keyCard
+                GlassGroup {
+                    Button {
+                        checkingCopy.toggle()
+                        copyToCheck = ""
+                        copyCheckResult = nil
+                    } label: {
+                        SettingsRow("Check a copy", value: nil)
+                    }
+                    .buttonStyle(.plain)
+                    if checkingCopy {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            RecoveryKeyField(typed: $copyToCheck)
+                                .onChange(of: copyToCheck) { copyCheckResult = nil }
+                            HeaderPill("Check", isProminent: true, expands: true) {
+                                copyCheckResult = model.verify(copyToCheck)
+                                    ? "Matches your recovery key."
+                                    : AccountError.wrongRecoveryKey.message
+                            }
+                            .disabled(copyToCheck.isEmpty)
+                            if let copyCheckResult {
+                                Text(copyCheckResult)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(copyCheckResult.hasPrefix("Matches") ? Theme.current.success.color : Theme.current.danger.color)
+                            }
+                        }
+                        .padding(.bottom, Space.s2)
+                    }
+                }
                 if model.canResetPassword == false {
                     ProblemText("This key can’t replace a forgotten password right now. Changing your password fixes that.")
                 }

@@ -539,8 +539,10 @@ actor FakeAccountService: AccountService {
     @Test func theShortestAndLongestPasswordsPass() async {
         let service = FakeAccountService()
         let model = AccountModel(service: service)
-        let shortest = String(repeating: "a", count: AccountModel.minimumPasswordLength)
-        let longest = String(repeating: "a", count: 72)
+        // Approved ACC-01 rejects single repeated characters as common passwords.
+        let shortest = String("k7!mP2#qR9@z".prefix(AccountModel.minimumPasswordLength))
+        let longest = String(repeating: "k7!mP2#qR9@z", count: 6)
+        #expect(longest.utf8.count == 72)
         await model.signUp(username: "first", password: shortest)
         await model.signUp(username: "second", password: longest)
         #expect(await service.signUps == ["first", "second"])

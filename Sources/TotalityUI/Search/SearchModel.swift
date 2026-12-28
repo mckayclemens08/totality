@@ -2,8 +2,8 @@ import Foundation
 import Observation
 import TotalityCore
 
-/// What the search screen shows. It lives and dies with the screen, and nothing here is written
-/// anywhere, so a search leaves no trace once the screen closes.
+/// What the search screen shows. Kept in memory for the signed-in session so returning from a hit
+/// restores your words, results, and scroll place (Stage 3 carry). Nothing is written to disk.
 @MainActor
 @Observable
 public final class SearchModel {
@@ -19,6 +19,8 @@ public final class SearchModel {
     public private(set) var phase = Phase.waiting
     /// Stay on screen during the next search, so results don't blink away between keystrokes.
     public private(set) var results = SearchResults()
+    /// The last result row scrolled to or opened, so returning to Search keeps its place.
+    public var lastScrollID: String?
 
     private let search: UniversalSearch
     private let pause: Duration
@@ -31,9 +33,19 @@ public final class SearchModel {
 
     public var terms: [String] { SearchText.terms(in: query) }
 
+    public func reset() {
+        running?.cancel()
+        running = nil
+        query = ""
+        results = SearchResults()
+        phase = .waiting
+        lastScrollID = nil
+    }
+
     private func start() {
         running?.cancel()
         running = nil
+        lastScrollID = nil
         guard !terms.isEmpty else {
             results = SearchResults()
             phase = .waiting

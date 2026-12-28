@@ -170,9 +170,6 @@ struct RootView: View {
     @State private var photosWiring = PhotosWiring()
     /// Counts each change of who Photos is for, so an older one that finishes late is ignored.
     @State private var photosTurn = 0
-    /// Whichever Photos is current, for settings' storage bars.
-    /// Modules taken off Home, which also skip refresh, reminders and search.
-    @State private var homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
     /// The account whose space is open, and its own settings.
     @State private var followedAccount: String?
     /// Whose alarms still ring after their session lapsed here.
@@ -197,6 +194,13 @@ struct RootView: View {
     @State private var activityTarget: NotificationTarget?
     @State private var moduleAfterAccount: ModuleID?
     @State private var showingSearch = false
+    /// Preserved across opening a search hit and returning, reset on sign-out/account switch (Stage 3 carry).
+    @State private var searchModel: SearchModel?
+    /// Home group invitations dismissed from the Home notice slot (still pending in `+` menu, HOME-12).
+    @State private var dismissedGroupInvites: Set<String> = []
+    #if DEBUG
+    @State private var debugAccountRoute: String?
+    #endif
     /// Tile frames captured from the living Home grid so `ModuleOpenContainer` grows from the tapped tile.
     @State private var tileFrames: [String: CGRect] = [:]
     /// Encrypted per-account snapshot store created on content open and wiped on sign-out (Ruling A1).
@@ -232,8 +236,6 @@ struct RootView: View {
     @State private var launching = true
     /// Counts each launch screen, so a later launch overrides an earlier one.
     @State private var launchTurn = 0
-    /// Incremented when a sign-in-linked layout arrives from the server so Home reloads immediately.
-    @State private var homeLayoutRevision = 0
     private static let launchLog = Logger(subsystem: "app.totality.client", category: "launch")
 
     init() {
@@ -276,7 +278,7 @@ struct RootView: View {
 
     private var launchAndSignIn: some View {
         ZStack {
-            if account?.showsSignInPage == true {
+            if account?.showsSignInPage == true || (account?.showsSetupWelcome == true && !showingAccount) {
                 if let account { SignInPage(model: account, hasInvite: launchInviteURL != nil).transition(.opacity) }
             } else {
                 screens
@@ -323,19 +325,15 @@ struct RootView: View {
             guard signedIn, !wasSignedIn, !showingAccount, !launching else { return }
             Task { await openAfterSignIn() }
         }
-        .onChange(of: account?.syncedHomeLayout) { _, remote in
-            guard let remote, let session = contentSession else { return }
-            Task {
-                guard contentSession == session else { return }
-                await applySyncedHomeLayout(remote)
-            }
-        }
         // Signing out brings the sign-in page back, with nothing of the account left open over it.
         .onChange(of: account?.showsSignInPage) {
             guard account?.showsSignInPage == true else { return }
             showingAccount = false
             askingForKey = false
             showingSearch = false
+            searchModel?.reset()
+            searchModel = nil
+            dismissedGroupInvites = []
             quickAddingTask = false
             showingOutbox = false
             pendingCreate = nil
@@ -343,6 +341,11 @@ struct RootView: View {
             linkedProfile = nil
             clearContentPresentations()
             open = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppUnits.changedNotification)) { _ in
+            weather?.units = WeatherUnits.stored(in: accountDefaults)
+            health?.units = HealthUnits.stored(in: accountDefaults)
+            hiking?.units = HikeUnits.stored(in: accountDefaults)
         }
     }
 
@@ -636,20 +639,7 @@ struct RootView: View {
         .onChange(of: ObjectIdentifier(photos), initial: true) {
             refreshers[.photos] = photos.refresher
         }
-        .onChange(of: homeChoices.removed, initial: true) { old, removed in
-            // Fixed Home (A5, GAP-67): AppRefresh keeps every module ready instead of skipping removed ones.
-            AppRefresh.shared.removed = []
-            // Calendar coming off Home clears the reminders already waiting.
-            if removed.contains(.calendar), !old.contains(.calendar) || old == removed {
-                let owner = NotificationHub.shared.owner
-                let revision = NotificationHub.shared.accountRevision
-                Task { await SystemReminders.clearPendingForHiddenModule(groups: false, expectedOwner: owner, expectedRevision: revision) }
-            }
-            // Tasks coming off Home clears its reminders; coming back plans them again.
-            if removed.contains(.tasks) != old.contains(.tasks) || old == removed {
-                Task { await tasks?.planReminders() }
-            }
-        }
+        .onAppear { AppRefresh.shared.removed = [] }
         .modifier(WidgetFollower(tasks: tasks, messages: messages, groups: groups, hiking: hiking))
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
@@ -700,7 +690,6 @@ struct RootView: View {
                     if await clock?.openAlertingAlarmIfNeeded() == true {
                         bringUp(.clock)
                     }
-                    await syncHomeLayoutFromAccount()
                     await account?.sync?.syncNow()
                     // Left again while that ran: the sync is paused by now and stays so.
                     #if os(iOS)
@@ -859,7 +848,7 @@ struct RootView: View {
             || contacts?.phase == .loading
             || hiking?.phase == .loading
             || health?.phase == .loading
-            || (social == nil && !homeChoices.removed.contains(.social))
+            || social == nil
     }
 
     private var isSignedIn: Bool {
@@ -1015,13 +1004,8 @@ struct RootView: View {
         connectSync()
         // All local & network warm-ups race together under `LaunchView.limit` so nothing hangs launch.
         var jobs: [@MainActor () async -> Void] = []
-        var needsMessages = !homeChoices.removed.contains(.messages)
-        #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-        needsMessages = needsMessages || !homeChoices.removed.contains(.contacts)
-        #endif
         jobs.append { await openContentForHome(loadPhotos: false) }
-        jobs.append { await syncHomeLayoutFromAccount() }
-        if needsMessages { jobs.append { await messages.connect() } }
+        jobs.append { await messages.connect() }
         jobs.append { await warmMailForHome() }
         jobs.append { await openSocialForHome() }
         if photos.phase == .loading { jobs.append { await photos.load() } }
@@ -1205,9 +1189,9 @@ struct RootView: View {
 
     private var isBringingOver: Bool { account.map { AccountHomeNotices.isBringingOver($0) } ?? false }
 
-    /// Invitations first, offline line when disconnected, then "Still arriving" for an unresolved alert tap, then Account notices.
+    /// One notice at a time in the fixed slot below the subtle offline line (HOME-13).
     private var homeNotices: AnyView? {
-        let inviting = groups.flatMap { GroupInviteCards.shows($0) ? $0 : nil }
+        let inviting = groups.flatMap { GroupInviteCards.shows($0, dismissed: dismissedGroupInvites) ? $0 : nil }
         let offline = effectiveIsOffline
         #if os(iOS)
         let arriving: AlertRouter.Request? = {
@@ -1227,12 +1211,13 @@ struct RootView: View {
                 FailedRefreshCard {
                     Task { await refreshAhead(force: true) }
                 }
-            }
-            if let arriving {
+            } else if let arriving {
                 stillArrivingBanner(arriving)
-            }
-            if let inviting { GroupInviteCards(model: inviting) }
-            if let telling {
+            } else if let inviting {
+                GroupInviteCards(model: inviting, dismissed: dismissedGroupInvites) { room in
+                    withMotion(Motion.smooth) { dismissedGroupInvites.insert(room) }
+                }
+            } else if let telling {
                 AccountHomeNotices(model: telling, hasSomethingToLose: hasThings) {
                     showingRecoveryKey = true
                     showingAccount = true
@@ -1265,34 +1250,19 @@ struct RootView: View {
 
     private var home: some View {
         HomeView(
-            glances: glances, bigTile: bigTile, lineLink: lineLink,
-            removed: homeChoices.removed,
-            onRemove: { module in
-                let session = contentSession
-                Task {
-                    guard contentSession == session else { return }
-                    await homeChoices.remove(module)
-                    guard contentSession == session else { return }
-                    await pushLocalHomeLayout()
-                }
+            glances: homeGlancesForDisplay, bigTile: bigTile, lineLink: lineLink,
+            tileActions: homeTileActions,
+            groupBar: groups.map {
+                AnyView(GroupPillRow(
+                    model: $0,
+                    selected: $homeGroup,
+                    onNewMessage: {
+                        AlertRouter.shared.navigateManually()
+                        bringUp(.messages)
+                    },
+                    dismissedInvites: $dismissedGroupInvites
+                ))
             },
-            onRestore: { module in
-                let session = contentSession
-                Task {
-                    guard contentSession == session else { return }
-                    await homeChoices.restore(module)
-                    guard contentSession == session else { return }
-                    await pushLocalHomeLayout()
-                }
-            },
-            onLayoutChanged: { data in
-                let session = contentSession
-                Task {
-                    guard contentSession == session else { return }
-                    await pushLocalHomeLayout(data)
-                }
-            },
-            groupBar: groups.map { AnyView(GroupPillRow(model: $0, selected: $homeGroup)) },
             groupScreen: groups.flatMap { model in
                 homeGroup.flatMap(model.group).map {
                     AnyView(GroupView(model: model, group: $0).onAppear { AppTiming.shared.end(module: .groups) })
@@ -1321,7 +1291,14 @@ struct RootView: View {
         } onSearch: {
             AlertRouter.shared.navigateManually()
             prepareContent()
+            if searchModel == nil, let registry {
+                searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+            }
             showingSearch = true
+        } onWeb: {
+            AlertRouter.shared.navigateManually()
+            prepareContent()
+            bringUp(.web)
         } onAsk: {
             AlertRouter.shared.navigateManually()
             guard open == nil, contentSession != nil else { return }
@@ -1329,6 +1306,7 @@ struct RootView: View {
             askTarget = AskTotalityTarget(context: nil, summarizes: false)
         } onAccount: {
             AlertRouter.shared.navigateManually()
+            wireAccountHooks()
             showingAccount = true
         } onActivity: {
             AlertRouter.shared.navigateManually()
@@ -1372,26 +1350,36 @@ struct RootView: View {
             #if DEBUG
             if let debugLaunch, !debugApplied {
                 debugApplied = true
-                switch debugLaunch.screen {
-                case "search":
-                    prepareContent()
-                    showingSearch = true
-                case "activity":
-                    showingActivity = true
-                case "outbox":
-                    showingOutbox = true
-                case "notifications":
-                    showingNotificationsDebug = true
-                case "report":
-                    showingReportDebug = true
-                case "home":
-                    if debugLaunch.state == .failed { homeRefreshFailed = true }
-                default:
-                    if let target = debugLaunch.contentTarget {
+                if debugLaunch.screen == "account" || debugLaunch.screen.hasPrefix("account:") {
+                    wireAccountHooks()
+                    let parts = debugLaunch.screen.split(separator: ":", maxSplits: 1).map(String.init)
+                    debugAccountRoute = parts.count > 1 ? parts[1] : nil
+                    showingAccount = true
+                } else {
+                    switch debugLaunch.screen {
+                    case "search":
                         prepareContent()
-                        applyDebugState(debugLaunch)
-                        if !routeDebugContentTarget(target) {
-                            open = target.module
+                        if searchModel == nil, let registry {
+                            searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                        }
+                        showingSearch = true
+                    case "activity":
+                        showingActivity = true
+                    case "outbox":
+                        showingOutbox = true
+                    case "notifications":
+                        showingNotificationsDebug = true
+                    case "report":
+                        showingReportDebug = true
+                    case "home":
+                        if debugLaunch.state == .failed { homeRefreshFailed = true }
+                    default:
+                        if let target = debugLaunch.contentTarget {
+                            prepareContent()
+                            applyDebugState(debugLaunch)
+                            if !routeDebugContentTarget(target) {
+                                open = target.module
+                            }
                         }
                     }
                 }
@@ -1429,7 +1417,7 @@ struct RootView: View {
         }
         // Home's layout is the signed-in account's own, and a new account's Home starts fresh.
         .defaultAppStorage(accountDefaults)
-        .id("\(followedAccount ?? "")-\(homeLayoutRevision)")
+        .id(followedAccount)
         .alert("Messages", isPresented: Binding(
             get: { homeChatNotice != nil },
             set: { if !$0 { homeChatNotice = nil } }
@@ -1472,46 +1460,6 @@ struct RootView: View {
         let phase: String
         let revision: UUID
         let model: ObjectIdentifier?
-    }
-
-    private static let homeLayoutStampKey = "home.layoutUpdatedAt"
-
-    private func syncHomeLayoutFromAccount() async {
-        guard let session = contentSession else { return }
-        await account?.loadHomeLayout()
-        guard contentSession == session else { return }
-        if let remote = account?.syncedHomeLayout {
-            await applySyncedHomeLayout(remote)
-        } else if accountDefaults.data(forKey: "home.layout") != nil || !homeChoices.removed.isEmpty {
-            await pushLocalHomeLayout()
-        }
-    }
-
-    private func applySyncedHomeLayout(_ remote: SyncedHomeLayout) async {
-        guard contentSession != nil else { return }
-        let localData = accountDefaults.data(forKey: "home.layout")
-        let localStamp = accountDefaults.object(forKey: Self.homeLayoutStampKey) as? Date
-        let localTiles = localData.map(HomeLayout.syncedTiles(from:)) ?? []
-        if remote.prefersTiles(over: localTiles, updatedAt: localStamp), let data = HomeLayout.savedData(from: remote.tiles) {
-            accountDefaults.set(remote.updatedAt, forKey: Self.homeLayoutStampKey)
-            if data != localData {
-                accountDefaults.set(data, forKey: "home.layout")
-                homeLayoutRevision += 1
-            }
-        }
-        await homeChoices.applySynced(remote.choices)
-    }
-
-    private func pushLocalHomeLayout(_ layoutData: Data? = nil) async {
-        guard contentSession != nil else { return }
-        let saved = accountDefaults.data(forKey: "home.layout")
-        if let layoutData, layoutData != saved { return }
-        let data = saved ?? Data()
-        let tiles = HomeLayout.syncedTiles(from: data)
-        if let remote = account?.syncedHomeLayout, remote.tiles == tiles, remote.choices == homeChoices.choices { return }
-        let now = Date()
-        accountDefaults.set(now, forKey: Self.homeLayoutStampKey)
-        await account?.saveHomeLayout(SyncedHomeLayout(tiles: tiles, choices: homeChoices.choices, updatedAt: now))
     }
 
     @ViewBuilder
@@ -1734,16 +1682,27 @@ struct RootView: View {
             }
             .modifier(KeyRequest(isPresented: gate($askingForKey), backup: account?.backup, onDone: finishAskingForKey))
             .sheet(isPresented: gate($showingAccount), onDismiss: {
+                #if DEBUG
+                debugAccountRoute = nil
+                #endif
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
                 bringUp(module)
             }) {
                 if let account {
+                    #if DEBUG
+                    AccountView(model: account, activity: activity, onOpenActivity: { module in
+                        moduleAfterAccount = module
+                        showingAccount = false
+                    }, opensRecoveryKey: showingRecoveryKey, debugRoute: debugAccountRoute) { showingAccount = false }
+                    .environment(\.openURL, socialLinkAction)
+                    #else
                     AccountView(model: account, activity: activity, onOpenActivity: { module in
                         moduleAfterAccount = module
                         showingAccount = false
                     }, opensRecoveryKey: showingRecoveryKey) { showingAccount = false }
                     .environment(\.openURL, socialLinkAction)
+                    #endif
                 } else {
                     ModuleMessage(
                         systemImage: "person.crop.circle.badge.exclamationmark",
@@ -1791,8 +1750,10 @@ struct RootView: View {
             }
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
+                    let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
                     // FIND-01: Search always covers every module regardless of legacy Home visibility.
-                    SearchView(search: UniversalSearch(searchers: allSearchers(registry)), isHitVisible: isHomeSearchHitVisible,
+                    // Stage 3 carry: reusing `searchModel` keeps query, results, and scroll place on return.
+                    SearchView(model: activeModel, isHitVisible: isHomeSearchHitVisible,
                                create: searchCreate, recents: .shared, onOpen: show) {
                         showingSearch = false
                     }
@@ -1907,6 +1868,232 @@ struct RootView: View {
         } else if let pendingOpen {
             self.pendingOpen = nil
             open = pendingOpen
+        }
+    }
+
+    private var homeGlancesForDisplay: [ModuleID: ModuleGlance] {
+        #if DEBUG
+        if debugLaunch?.screen == "home", debugLaunch?.state == .empty {
+            return [:]
+        }
+        #endif
+        return glances
+    }
+
+    private func homeTileActions(_ module: ModuleID) -> [HomeTileAction] {
+        switch module {
+        case .reader:
+            return [
+                HomeTileAction("Listen", systemImage: "play.fill") {
+                    prepareContent()
+                    bringUp(.reader)
+                },
+                HomeTileAction("Open Reader", systemImage: "book") {
+                    prepareContent()
+                    bringUp(.reader)
+                },
+            ]
+        case .messages:
+            return [
+                HomeTileAction("New message", systemImage: "bubble.left") { bringUp(.messages) },
+                HomeTileAction("Search", systemImage: "magnifyingglass") {
+                    prepareContent()
+                    showingSearch = true
+                },
+            ]
+        case .calendar:
+            return [
+                HomeTileAction("New event", systemImage: "plus") {
+                    prepareContent()
+                    bringUp(.calendar)
+                },
+                HomeTileAction("Today", systemImage: "calendar") {
+                    prepareContent()
+                    calendar?.showToday()
+                    calendar?.mode = .day
+                    bringUp(.calendar)
+                },
+            ]
+        case .tasks:
+            return [
+                HomeTileAction("Add a task", systemImage: "plus") {
+                    prepareContent()
+                    quickAddingTask = true
+                },
+                HomeTileAction("Open Tasks", systemImage: "checklist") {
+                    prepareContent()
+                    bringUp(.tasks)
+                },
+            ]
+        case .mail:
+            let inbox = mail.current
+            var actions = [HomeTileAction("Open Mail", systemImage: "envelope") { bringUp(.mail) }]
+            if let target = inbox.homeOpen {
+                for (title, icon, operation) in [
+                    ("Mark read", "envelope.open", MailHomeAction.markRead),
+                    ("Archive", "archivebox", MailHomeAction.archive)
+                ] {
+                    actions.append(HomeTileAction(title, systemImage: icon) {
+                        Task { @MainActor in
+                            guard mail.current === inbox,
+                                  let current = inbox.homeUnreadConversations.first(where: { $0.id == target.id }),
+                                  current.latest.id == target.latest.id else { return }
+                            await inbox.performFromHome(operation, on: current)
+                        }
+                    })
+                }
+            }
+            return actions
+        case .social:
+            return [
+                HomeTileAction("New post", systemImage: "plus") {
+                    if social == nil { social = makeSocial() }
+                    social?.homeRequest = .compose
+                    bringUp(.social)
+                },
+                HomeTileAction("Open Social", systemImage: "person.2") {
+                    bringUp(.social)
+                },
+            ]
+        case .photos:
+            return [
+                HomeTileAction("Add photos", systemImage: "plus") {
+                    prepareContent()
+                    bringUp(.photos)
+                },
+                HomeTileAction("Albums", systemImage: "square.stack") {
+                    prepareContent()
+                    bringUp(.photos)
+                },
+            ]
+        case .contacts:
+            return [
+                HomeTileAction("Add a person", systemImage: "plus") {
+                    prepareContent()
+                    bringUp(.contacts)
+                },
+                HomeTileAction("Open People", systemImage: "person.crop.circle") {
+                    prepareContent()
+                    bringUp(.contacts)
+                },
+            ]
+        case .weather:
+            return [
+                HomeTileAction("Add a place", systemImage: "plus") {
+                    prepareContent()
+                    bringUp(.weather)
+                },
+                HomeTileAction("Refresh forecast", systemImage: "arrow.clockwise") {
+                    Task { await weather?.load() }
+                },
+            ]
+        case .hiking:
+            return [
+                HomeTileAction("Find trails", systemImage: "figure.hiking") {
+                    prepareContent()
+                    bringUp(.hiking)
+                },
+                HomeTileAction("Record hike", systemImage: "record.circle") {
+                    prepareContent()
+                    bringUp(.hiking)
+                },
+            ]
+        case .health:
+            return [
+                HomeTileAction("Add food", systemImage: "plus") {
+                    prepareContent()
+                    bringUp(.health)
+                },
+                HomeTileAction("Start a workout", systemImage: "dumbbell") {
+                    prepareContent()
+                    bringUp(.health)
+                },
+            ]
+        case .player:
+            return [
+                HomeTileAction("Play", systemImage: "play.fill") {
+                    prepareContent()
+                    music?.resumePlayback()
+                },
+                HomeTileAction("Open Music", systemImage: "music.note") {
+                    prepareContent()
+                    bringUp(.player)
+                },
+            ]
+        case .news:
+            return [
+                HomeTileAction("Open News", systemImage: "newspaper") {
+                    prepareContent()
+                    bringUp(.news)
+                },
+            ]
+        case .clock:
+            return [
+                HomeTileAction("New alarm", systemImage: "alarm") {
+                    prepareContent()
+                    bringUp(.clock)
+                },
+                HomeTileAction("New timer", systemImage: "timer") {
+                    prepareContent()
+                    clock?.requestedTab = .timers
+                    bringUp(.clock)
+                },
+            ]
+        default:
+            return []
+        }
+    }
+
+    private func wireAccountHooks() {
+        guard let account else { return }
+        account.unitsDefaults = accountDefaults
+        account.unsentOutboxCount = { Outbox.shared.waitingCount }
+        account.onSendOutboxFirst = { showingOutbox = true }
+        account.ownedGroups = { [weak account] in
+            guard let account, case .signedIn(let username) = account.phase,
+                  let groups, groups.phase == .ready, !groups.isIncomplete else { return nil }
+            let lower = username.lowercased()
+            return groups.groups
+                .filter { $0.owner?.lowercased() == lower }
+                .map { OwnedGroupBlocker(id: $0.room, name: $0.name) }
+        }
+        account.onOpenGroup = { room in
+            showingAccount = false
+            homeGroup = room
+        }
+        account.connectedAccounts = {
+            var rows: [ConnectedAccountSummary] = []
+            let googleConnected = !(calendar?.googleAccounts.isEmpty ?? true)
+                || mail.current.mailbox.outsideAccounts.contains { $0.provider == .gmail }
+            rows.append(ConnectedAccountSummary(
+                id: "google", name: "Google",
+                detail: "Mail, Calendar, Photos, Drive",
+                status: googleConnected ? "On" : "Off",
+                icon: "globe"
+            ))
+            let icloudOn = mail.current.mailbox.outsideAccounts.contains { $0.provider == .icloud }
+            rows.append(ConnectedAccountSummary(
+                id: "icloud", name: "iCloud Mail",
+                detail: "App password",
+                status: icloudOn ? "On" : "Off",
+                icon: "envelope"
+            ))
+            rows.append(ConnectedAccountSummary(
+                id: "spotify", name: "Spotify",
+                detail: "Music connection",
+                status: music?.connections.contains { $0.provider == .spotify && $0.isConnected } == true ? "On" : "Off",
+                icon: "music.note"
+            ))
+            rows.append(ConnectedAccountSummary(
+                id: "bluesky", name: "Bluesky",
+                detail: "Temporary feed",
+                status: social?.blueskyConnected == true ? "On" : "Off",
+                icon: "cloud"
+            ))
+            return rows
+        }
+        account.onClearCache = {
+            URLCache.shared.removeAllCachedResponses()
         }
     }
 
@@ -2184,6 +2371,9 @@ struct RootView: View {
     private func clearContentPresentations() {
         contentRevision = UUID()
         clearShareAndAsk()
+        searchModel?.reset()
+        searchModel = nil
+        dismissedGroupInvites = []
         calendarPresentation = nil
         messages.clearAppointmentRequest()
         pendingGPX = nil
@@ -2655,6 +2845,7 @@ struct RootView: View {
             contacts = content.contacts
             refreshers[.contacts] = content.contacts.refresher
             connectContacts(content.contacts, registry: content.registry)
+            content.hiking.units = HikeUnits.stored(in: accountDefaults)
             hiking = content.hiking
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
@@ -2808,7 +2999,7 @@ struct RootView: View {
             refreshers[.calendar] = content.calendar.refresher
             refreshers[.web] = content.web.refresher
             AppRefresh.shared.extras["social"] = { @MainActor in
-                guard scenePhase == .active, !homeChoices.removed.contains(.social) else { return }
+                guard scenePhase == .active, !AppRefresh.shared.removed.contains(.social) else { return }
                 await social?.refreshForHome()
             }
             refreshers[.messages] = messages.refresher
@@ -2874,7 +3065,6 @@ struct RootView: View {
                 _ = routeDebugContentTarget(target)
             }
             #endif
-            Task { await homeChoices.open(content.home) }
             refreshRecoveryLabels()
             contentProblem = nil
             if tellOwner { Task { await tellWhoIsHere() } }
@@ -2897,17 +3087,14 @@ struct RootView: View {
         let needsReader = reader?.phase == .loading
         let needsCalendar = calendar?.phase == .loading
         let needsTasks = tasks?.phase == .loading
-        // Modules that schedule reminders or alarms always load, and News, which doesn't load on opening.
-        // The rest load here only when their tile is on Home; otherwise they load when opened, so hidden
-        // ones don't slow the first screen.
-        let onHome = { (id: ModuleID) in !homeChoices.removed.contains(id) }
-        let needsWeather = weather?.phase == .loading && onHome(.weather)
+        // Every fixed tile loads, even on a phone with an older hidden-module list.
+        let needsWeather = weather?.phase == .loading
         let needsClock = clock?.phase == .loading
-        let needsContacts = contacts?.phase == .loading && onHome(.contacts)
-        let needsHiking = hiking?.phase == .loading && onHome(.hiking)
-        let needsHealth = health?.phase == .loading && onHome(.health)
+        let needsContacts = contacts?.phase == .loading
+        let needsHiking = hiking?.phase == .loading
+        let needsHealth = health?.phase == .loading
         let needsAI = ai?.phase == .idle
-        let needsMusic = music?.phase == .idle && onHome(.player)
+        let needsMusic = music?.phase == .idle
         async let ownerReady: Void = tellWhoIsHere(loadPhotos: loadPhotos)
         async let readerLoad: Void = { @MainActor in if needsReader { await reader?.load() } }()
         async let calendarLoad: Void = { @MainActor in if needsCalendar { await calendar?.load() } }()
@@ -2951,7 +3138,7 @@ struct RootView: View {
     }
 
     private func warmMailForHome(waitForCheck: Bool = true) async {
-        guard reader != nil, !homeChoices.removed.contains(.mail) else { return }
+        guard reader != nil else { return }
         let mail = mail.current
         await mail.showStored()
         // The check behind it isn't waited for past what's saved, unless nothing is.
@@ -2964,8 +3151,6 @@ struct RootView: View {
         sharedAccess.beat = UUID()
         await AppRefresh.shared.refresh(force: force)
         await refreshVisibleHomeFeeds()
-        // A sync may have brought another device's choices.
-        await homeChoices.reload()
         let moduleFailed = reader?.libraryRefreshFailed == true
             || tasks?.refreshFailed == true
             || calendar?.refreshFailed == true
@@ -2987,11 +3172,11 @@ struct RootView: View {
         #endif
         async let topStories: Void = {
             @MainActor in
-            if !homeChoices.removed.contains(.news) { await news?.refreshHomeTopStories() }
+            await news?.refreshHomeTopStories()
         }()
         async let socialFeed: Void = {
             @MainActor in
-            if !homeChoices.removed.contains(.social) { await social?.refreshForHome() }
+            await social?.refreshForHome()
         }()
         _ = await (topStories, socialFeed)
     }
@@ -3060,7 +3245,6 @@ struct RootView: View {
         // Made even when its tile is off Home, so likes, follows and comments still notify. It loads
         // its feed only for the tile, or when opened.
         if social == nil { social = makeSocial() }
-        guard !homeChoices.removed.contains(.social) else { return }
         await social?.load()
     }
 
@@ -3217,7 +3401,6 @@ struct RootView: View {
         await photosWiring.disconnect()
         photos = PhotosModel(library: nil)
         registry = nil
-        homeChoices.close()
         messages.people.directory = nil
         messages.people.followers = nil
         messages.taskMaker = nil
@@ -3284,10 +3467,9 @@ struct RootView: View {
         } else {
             followedUsername = nil
         }
-        homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
         accountDefaults = ContentSetup.defaults()
         guard now != nil else { return }
-        await startNewHome()
+        account?.startedNewAccount()
         #if os(iOS)
         if let owner = SignedInAccount.shared.id {
             NotificationHub.shared.activate(owner: owner)
@@ -3297,16 +3479,6 @@ struct RootView: View {
         await account?.backup?.settleDevice()
         if reader == nil { prepareContent(tellOwner: false) }
         if loadContent { await openContentForHome(loadPhotos: loadPhotos) }
-    }
-
-    /// An account made just now starts with a few small tiles. One that already exists keeps the Home it has.
-    private func startNewHome() async {
-        guard let account, account.isNewAccount else { return }
-        account.startedNewAccount()
-        guard accountDefaults.data(forKey: "home.layout") == nil, homeChoices.removed.isEmpty else { return }
-        let layout = HomeLayout.forNewAccount(modules: ModuleEntry.onHome.map(\.id))
-        accountDefaults.set(layout.saved, forKey: "home.layout")
-        await homeChoices.remove(layout.hidden)
     }
 
     private func clearGroupSearch(for previous: String) {
@@ -3584,7 +3756,6 @@ struct RootView: View {
         }
         sync.onFinished = {
             refreshRecoveryLabels()
-            Task { await homeChoices.reload() }
         }
         sync.onChanged = {
             await reader?.load()
@@ -4394,7 +4565,7 @@ struct RootView: View {
             show(ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title)))
             return
         case .social:
-            guard !homeChoices.removed.contains(.social), let social else { return }
+            guard let social else { return }
             social.requestedSearchPost = UUID(uuidString: hit.itemID)
         case .web:
             guard let url = URL(string: hit.itemID) else { return }

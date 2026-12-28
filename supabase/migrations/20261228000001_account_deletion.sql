@@ -1,0 +1,143 @@
+-- In-app account deletion with a 7-day grace period (GAP-05 / D5).
+-- Undeployed: apply only after PR merge and passing scripts/check-schema-invariants.sql.
+-- Covers every server store idempotently so a failed step can be retried safely without partial corruption.
+-- Backups let go of deleted data about a week after removal completes.
+
+create table if not exists private.account_deletions (
+  owner_id         uuid primary key references auth.users(id) on delete cascade,
+  visibility       public.visibility_t not null default 'private' check (visibility = 'private'),
+  username         text not null,
+  requested_at     timestamptz not null default now(),
+  scheduled_for    timestamptz not null default (now() + interval '7 days'),
+  cancelled_at     timestamptz,
+  completed_steps  text[] not null default '{}',
+  last_error       text,
+  updated_at       timestamptz not null default now()
+);
+
+alter table private.account_deletions enable row level security;
+drop policy if exists account_deletions_no_direct_access on private.account_deletions;
+create policy account_deletions_no_direct_access on private.account_deletions
+  for all to authenticated using (false) with check (false);
+revoke all on private.account_deletions from public, anon, authenticated, service_role;
+
+-- Returns the caller's pending deletion status, if any.
+create or replace function public.account_deletion_status() returns jsonb
+language plpgsql stable security definer set search_path = '' as $$
+declare
+  me uuid := auth.uid();
+  rec private.account_deletions%rowtype;
+begin
+  if me is null or not gate.session_ok() then
+    raise exception 'not signed in' using errcode = '42501';
+  end if;
+  select * into rec from private.account_deletions
+  where owner_id = me and cancelled_at is null;
+  if not found then return null; end if;
+  return jsonb_build_object(
+    'scheduledFor', rec.scheduled_for,
+    'completedSteps', rec.completed_steps
+  );
+end $$;
+
+-- Schedules deletion 7 days out for the signed-in user. Safe to repeat (keeps existing scheduled_for).
+create or replace function public.request_account_deletion(p_username text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+  me uuid := auth.uid();
+  actual text;
+  rec private.account_deletions%rowtype;
+begin
+  if me is null or not gate.session_ok() then
+    raise exception 'not signed in' using errcode = '42501';
+  end if;
+  select split_part(email, '@', 1) into actual from auth.users where id = me;
+  if actual is null or lower(trim(p_username)) is distinct from lower(actual) then
+    raise exception 'username mismatch' using errcode = '22023';
+  end if;
+
+  insert into private.account_deletions (owner_id, username, requested_at, scheduled_for, cancelled_at, completed_steps, last_error, updated_at)
+  values (me, actual, now(), now() + interval '7 days', null, '{}', null, now())
+  on conflict (owner_id) do update
+    set cancelled_at = null,
+        scheduled_for = case
+          when private.account_deletions.cancelled_at is not null then now() + interval '7 days'
+          else private.account_deletions.scheduled_for
+        end,
+        updated_at = now()
+  returning * into rec;
+
+  return jsonb_build_object(
+    'scheduledFor', rec.scheduled_for,
+    'completedSteps', rec.completed_steps
+  );
+end $$;
+
+-- Cancels a pending deletion during the 7-day grace period.
+create or replace function public.cancel_account_deletion() returns boolean
+language plpgsql security definer set search_path = '' as $$
+declare me uuid := auth.uid();
+begin
+  if me is null or not gate.session_ok() then
+    raise exception 'not signed in' using errcode = '42501';
+  end if;
+  update private.account_deletions
+  set cancelled_at = now(), updated_at = now()
+  where owner_id = me and cancelled_at is null;
+  return found;
+end $$;
+
+-- Records one completed deletion step (service_role only, called by delete-account edge function).
+create or replace function public.account_deletion_mark_step(p_owner uuid, p_step text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update private.account_deletions
+  set completed_steps = (
+        select array_agg(distinct s) from unnest(array_append(completed_steps, p_step)) as s
+      ),
+      last_error = null,
+      updated_at = now()
+  where owner_id = p_owner and cancelled_at is null;
+end $$;
+
+-- Deletes database-side group invites, saved keys, and user-owned records idempotently (service_role only).
+create or replace function public.account_deletion_purge_db(p_owner uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if not exists (
+    select 1 from private.account_deletions
+    where owner_id = p_owner and cancelled_at is null and scheduled_for <= now()
+  ) then
+    raise exception 'deletion not due' using errcode = '42501';
+  end if;
+
+  delete from private.group_join_requests where owner_id = p_owner;
+  delete from private.group_invite_links where owner_id = p_owner;
+  delete from public.key_backups where owner_id = p_owner;
+  delete from public.account_home_layouts where owner_id = p_owner;
+  delete from public.web_browsers where owner_id = p_owner;
+  delete from public.devices where owner_id = p_owner;
+  delete from private.password_resets where owner_id = p_owner;
+  delete from private.two_factor_resets where owner_id = p_owner;
+end $$;
+
+revoke all on function
+  public.account_deletion_status(),
+  public.request_account_deletion(text),
+  public.cancel_account_deletion(),
+  public.account_deletion_mark_step(uuid, text),
+  public.account_deletion_purge_db(uuid)
+  from public, anon, authenticated, service_role;
+
+grant execute on function
+  public.account_deletion_status(),
+  public.request_account_deletion(text),
+  public.cancel_account_deletion()
+  to authenticated;
+
+grant execute on function
+  public.account_deletion_mark_step(uuid, text),
+  public.account_deletion_purge_db(uuid)
+  to service_role;
+
+select gate.guard_tables();

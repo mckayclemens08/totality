@@ -78,13 +78,44 @@ public final class AccountModel {
     public let sync: SyncModel?
     public let syncRemote: (any SyncRemote)?
     /// Settings' storage bars. The app sets it, since it reads what other modules hold.
-    public var storage: StorageModel?
+    public var storage: StorageModel? {
+        didSet { sync?.storage = storage }
+    }
     /// Adds a browser to the account. The app sets it, since it holds the content key.
     public var pairing: PairBrowserModel?
     /// Opens your profile in Social, the one public profile. The app sets it, so Account never imports Social.
     public var onOpenSocialProfile: (@MainActor () -> Void)?
+    /// Groups owned by this person that must be handed over before deleting the account (GAP-05 / D5).
+    @ObservationIgnored public var ownedGroups: (@MainActor () -> [OwnedGroupBlocker]?)?
+    /// Opens a specific group so the owner can hand it over from Delete account.
+    @ObservationIgnored public var onOpenGroup: (@MainActor (String) -> Void)?
+    /// Starts exporting a copy of data before deleting the account.
+    @ObservationIgnored public var onExportData: (@MainActor () -> Void)?
+    /// Unsent outbox items count for the Sign out warning (ACC-14).
+    @ObservationIgnored public var unsentOutboxCount: (@MainActor () -> Int)?
+    /// Opens Outbox from the Sign out sheet so the person can send waiting items first.
+    @ObservationIgnored public var onSendOutboxFirst: (@MainActor () -> Void)?
+    /// Connected outside accounts summary (Google, iCloud Mail, Spotify, Bluesky).
+    @ObservationIgnored public var connectedAccounts: (@MainActor () -> [ConnectedAccountSummary])?
+    /// Clears safe re-downloadable caches (Storage screen).
+    @ObservationIgnored public var onClearCache: (@MainActor () async -> Void)?
+    /// Optional defaults suite for unified Units (ACC).
+    @ObservationIgnored public var unitsDefaults: UserDefaults = .standard
     /// Browsers paired with the website, listed under Devices with Remove.
     public var browsers: BrowsersModel?
+    /// Registered phones/Macs for Account → Devices.
+    public private(set) var registeredDevices: [AccountDevice] = []
+    /// Active account deletion schedule, if one exists (GAP-05 / D5).
+    public private(set) var deletionStatus: AccountDeletionStatus?
+    /// True after sign-up until the user taps Start or Set up two-factor on the `You're in` screen.
+    public var showWelcomeAfterSignUp = false
+
+    public var showsSetupWelcome: Bool {
+        guard case .signedIn = phase else { return false }
+        return showWelcomeAfterSignUp
+    }
+
+    public func finishWelcome() { showWelcomeAfterSignUp = false }
     /// Nil when this build has nothing to back up with.
     public var twoFactor: TwoFactorModel? {
         didSet { twoFactor?.endingOthers = { [weak self] change in try await self?.endingOtherSessions(change) ?? false } }
@@ -246,6 +277,10 @@ public final class AccountModel {
             tell("That password is too long. Use a shorter one.", .password)
             return false
         }
+        guard !CommonPasswords.isCommon(password) else {
+            tell(CommonPasswords.message, .password)
+            return false
+        }
         return true
     }
 
@@ -342,6 +377,7 @@ public final class AccountModel {
             try await service.signUp(username: name, password: password)
             isNewAccount = true
             signedIn(as: name.value)
+            showWelcomeAfterSignUp = true
         }
         await waitForSignIn()
     }
@@ -388,6 +424,10 @@ public final class AccountModel {
         }
         guard new.utf8.count <= Self.maximumPasswordBytes else {
             notice = "That password is too long. Use a shorter one."
+            return false
+        }
+        guard !CommonPasswords.isCommon(new) else {
+            notice = CommonPasswords.message
             return false
         }
         guard new == confirmation else {
@@ -543,12 +583,95 @@ public final class AccountModel {
     }
 
     private func forgetProfile() {
+        deletionRevision += 1
         profile = nil
         profileFailed = false
         webPage = nil
         webPageProblem = nil
         syncedHomeLayout = nil
+        registeredDevices = []
+        deletionStatus = nil
+        showWelcomeAfterSignUp = false
         twoFactor?.forget()
+    }
+
+    public func loadDevices() async {
+        let requestedFor = phase
+        guard case .signedIn = requestedFor else { return }
+        if let list = try? await service.listDevices(), phase == requestedFor {
+            registeredDevices = list
+        }
+    }
+
+    @discardableResult
+    public func removeDevice(_ device: AccountDevice) async -> Bool {
+        var ok = false
+        await run {
+            try await service.removeDevice(id: device.id)
+            registeredDevices.removeAll { $0.id == device.id }
+            ok = true
+        }
+        return ok
+    }
+
+    @ObservationIgnored private var deletionRevision = 0
+
+    public func loadDeletionStatus() async {
+        let revision = deletionRevision
+        let requestedFor = phase
+        guard case .signedIn = requestedFor else { return }
+        do {
+            let status = try await service.fetchAccountDeletionStatus()
+            guard phase == requestedFor, revision == deletionRevision else { return }
+            deletionStatus = status
+        } catch {
+            // Keep the last confirmed date when the server cannot be reached.
+        }
+    }
+
+    @discardableResult
+    public func requestAccountDeletion(typedUsername: String) async -> Bool {
+        guard case .signedIn(let username) = phase else { return false }
+        guard !isWorking, deletionStatus == nil else { return false }
+        guard let blockers = ownedGroups?() else {
+            notice = "Couldn’t check which groups you own. Wait for Groups to finish loading and try again."
+            return false
+        }
+        guard blockers.isEmpty else {
+            notice = "Hand over your groups before deleting your account."
+            return false
+        }
+        guard AccountDeletionStatus.usernameMatches(typedUsername, expected: username),
+              let name = Username(username) else {
+            notice = "Type your username exactly to delete your account."
+            return false
+        }
+        var ok = false
+        await run {
+            deletionRevision += 1
+            let status = try await service.requestAccountDeletion(username: name)
+            guard phase == .signedIn(username: username) else { return }
+            deletionRevision += 1
+            deletionStatus = status
+            ok = true
+        }
+        return ok
+    }
+
+    @discardableResult
+    public func cancelAccountDeletion() async -> Bool {
+        var ok = false
+        await run {
+            let requestedFor = phase
+            guard case .signedIn = requestedFor else { return }
+            deletionRevision += 1
+            try await service.cancelAccountDeletion()
+            guard phase == requestedFor else { return }
+            deletionRevision += 1
+            deletionStatus = nil
+            ok = true
+        }
+        return ok
     }
 
     /// Reads the sign-in-linked Home layout from the account server (no recovery key needed).

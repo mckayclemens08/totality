@@ -88,17 +88,26 @@ public final class OpenedInviteLink {
 /// 2026-12-25).
 public struct GroupInviteCards: View {
     private let model: GroupsModel
+    private let dismissed: Set<String>
+    private let onDismiss: ((String) -> Void)?
 
-    public init(model: GroupsModel) { self.model = model }
+    public init(model: GroupsModel, dismissed: Set<String> = [], onDismiss: ((String) -> Void)? = nil) {
+        self.model = model
+        self.dismissed = dismissed
+        self.onDismiss = onDismiss
+    }
 
-    public static func shows(_ model: GroupsModel) -> Bool {
-        !model.invites.isEmpty || model.openedLink?.shown != nil
+    public static func shows(_ model: GroupsModel, dismissed: Set<String> = []) -> Bool {
+        let visibleInvites = model.invites.contains { !dismissed.contains($0.room) }
+        return visibleInvites || model.openedLink?.shown != nil
     }
 
     public var body: some View {
         VStack(spacing: Space.s3) {
             if let opened = model.openedLink, let step = opened.shown, !isListed(opened) { card(opened, step) }
-            ForEach(model.invites) { GroupInviteCard(model: model, invite: $0) }
+            ForEach(model.invites.filter { !dismissed.contains($0.room) }) { invite in
+                GroupInviteCard(model: model, invite: invite, onDismiss: onDismiss.map { fn in { fn(invite.room) } })
+            }
         }
     }
 
@@ -140,6 +149,7 @@ struct InviteCard<Answers: View>: View {
     let name: String?
     let title: String
     let detail: String
+    var onDismiss: (() -> Void)? = nil
     @ViewBuilder let answers: Answers
 
     var body: some View {
@@ -157,8 +167,19 @@ struct InviteCard<Answers: View>: View {
                 }
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if let onDismiss {
+                    Button(action: onDismiss) {
+                        Image(systemName: "xmark")
+                            .font(Typeface.caption.weight(.semibold))
+                            .foregroundStyle(theme.textSecondary.color)
+                            .touchTarget()
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss invitation")
+                }
             }
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             if Answers.self != EmptyView.self {
                 HStack(spacing: Space.s2) { answers }
             }
@@ -172,6 +193,7 @@ struct InviteCard<Answers: View>: View {
 struct GroupInviteCard: View {
     let model: GroupsModel
     let invite: SharedRoomInvite
+    var onDismiss: (() -> Void)? = nil
 
     var body: some View {
         let link = model.verifiedLinkInvites[invite]
@@ -184,7 +206,8 @@ struct GroupInviteCard: View {
         InviteCard(
             name: invite.inviter ?? link?.creatorHandle,
             title: link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
-            detail: detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining)
+            detail: detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining),
+            onDismiss: isJoining ? nil : onDismiss
         ) {
             if isJoining {
                 ProgressView()
@@ -199,6 +222,16 @@ struct GroupInviteCard: View {
                 if !partial {
                     HeaderPill("Decline", expands: true) { Task { await model.decline(invite) } }
                 }
+            }
+        }
+        .contextMenu {
+            if let onDismiss {
+                Button("Dismiss", systemImage: "eye.slash", action: onDismiss)
+            }
+        }
+        .swipeActions(edge: .trailing) {
+            if let onDismiss {
+                Button("Dismiss", action: onDismiss)
             }
         }
         .disabled(model.isWorking || model.joining != nil || model.refreshing)

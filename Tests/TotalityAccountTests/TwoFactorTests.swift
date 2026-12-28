@@ -305,6 +305,19 @@ struct TwoFactorModelTests {
         #expect(await parts.server.confirmed.isEmpty)
     }
 
+    @Test func accountMoveShortcutRequiresRecoveryAndCurrentCode() async throws {
+        let parts = try await made(isOn: true)
+        await parts.model.openFromAccount(startsMove: true)
+        #expect(parts.model.step == .enterRecoveryKey)
+        await parts.model.enterRecoveryKey(parts.recovery.encoded)
+        #expect(parts.model.step == .currentCode(.move))
+        #expect(await parts.server.made == 0)
+        let off = try await made(isOn: false)
+        await off.model.openFromAccount(startsMove: true)
+        #expect(off.model.step == .status)
+        #expect(await off.server.made == 0)
+    }
+
     @Test func movingNeedsACodeAndEndsTheOldAuthenticator() async throws {
         let parts = try await made(isOn: true)
         try await startMoving(parts)

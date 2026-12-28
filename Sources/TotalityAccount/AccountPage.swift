@@ -2,18 +2,26 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// The private Account page, with a link to the public profile and grouped settings.
+/// The private Account page matching the approved mockup (2026-12-26).
 struct AccountPage: View {
     let model: AccountModel
     let username: String
     let activity: AccountActivity?
     let onOpenActivity: ((ModuleID) -> Void)?
     var opensRecoveryKey = false
+    #if DEBUG
+    var debugRoute: String? = nil
+    #endif
     let onClose: () -> Void
+    @State private var units = AppUnits()
     @State private var editing = false
     @State private var settingUpTwoFactor = false
     @State private var showingRecoveryKey = false
     @State private var openedRecoveryKey = false
+    @State private var confirmingSignOut = false
+    #if DEBUG
+    @State private var debugDestination: String?
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,6 +49,10 @@ struct AccountPage: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        .onAppear { units = AppUnits.stored(in: model.unitsDefaults) }
+        .onReceive(NotificationCenter.default.publisher(for: AppUnits.changedNotification)) { _ in
+            units = AppUnits.stored(in: model.unitsDefaults)
+        }
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
         }
@@ -50,12 +62,74 @@ struct AccountPage: View {
         .navigationDestination(isPresented: $showingRecoveryKey) {
             if let backup = model.backup { BackupView(model: backup) }
         }
-        .onAppear { if opensRecoveryKey, !openedRecoveryKey { openedRecoveryKey = true; showingRecoveryKey = true } }
-        .task { await model.twoFactor?.load() }
+        #if DEBUG
+        .navigationDestination(item: $debugDestination) { route in
+            switch route {
+            case "units": UnitsPickerView(defaults: model.unitsDefaults)
+            case "delete": DeleteAccountView(model: model, username: username)
+            case "appearance": ThemePickerView()
+            case "storage":
+                if let storage = model.storage {
+                    StorageScreen(model: storage, onClearCache: model.onClearCache)
+                }
+            case "sync": SyncScreen(model: model)
+            case "privacy": AccountPrivacyPreviewScreen()
+            case "connected": ConnectedAccountsScreen(accounts: model.connectedAccounts?() ?? [])
+            case "devices": DevicesScreen(model: model)
+            case "security": PasswordAndTwoFactorScreen(model: model)
+            case "profile": ProfileScreen(model: model)
+            default: EmptyView()
+            }
+        }
+        #endif
+        .sheet(isPresented: $confirmingSignOut) {
+            SignOutConfirmSheet(
+                unsentCount: model.unsentOutboxCount?() ?? 0,
+                isWorking: model.isWorking,
+                onSendFirst: {
+                    confirmingSignOut = false
+                    onClose()
+                    model.onSendOutboxFirst?()
+                },
+                onSignOut: {
+                    confirmingSignOut = false
+                    Task { await model.signOut() }
+                },
+                onCancel: { confirmingSignOut = false }
+            )
+            .presentationDetents([.medium])
+        }
+        .onAppear {
+            if opensRecoveryKey, !openedRecoveryKey {
+                openedRecoveryKey = true
+                showingRecoveryKey = true
+            }
+            #if DEBUG
+            if let debugRoute, debugDestination == nil {
+                if debugRoute == "welcome" {
+                    model.showWelcomeAfterSignUp = true
+                } else {
+                    debugDestination = debugRoute
+                }
+            }
+            #endif
+        }
+        .task {
+            await model.twoFactor?.load()
+            await model.loadDevices()
+            _ = await model.browsers?.load()
+            await model.loadDeletionStatus()
+        }
     }
 
     private var settings: some View {
         let theme = Theme.current
+        let unitsSummary = units.fullSummary
+        let readingWeek = activity.map { Self.weeklyDuration(for: $0) }
+        let deviceCount = max(model.deviceRegistered ? 1 : 0, model.registeredDevices.count) + (model.browsers?.count ?? 0)
+        let failedSyncCount = model.sync?.unresolvedCount ?? 0
+        let syncFailed = model.sync?.status == .failed || failedSyncCount > 0
+
         return VStack(alignment: .leading, spacing: Metric.tileGap) {
             NavigationLink { ProfileScreen(model: model) } label: {
                 ProfileCard(profile: model.profile, username: username)
@@ -66,56 +140,87 @@ struct AccountPage: View {
                 TwoFactorPrompt(model: twoFactor) { settingUpTwoFactor = true }
             }
 
-            SettingsGroup("Security") {
+            // ACC-10: One clean line on Account ("Everything's synced" or "N things didn't sync").
+            GlassGroup {
+                NavigationLink { SyncScreen(model: model) } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: syncFailed ? "arrow.triangle.2.circlepath" : "checkmark")
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(syncFailed ? theme.clay.color : theme.pine.color)
+                            .accessibilityHidden(true)
+                        Text(Self.syncHeadline(model.sync, failedCount: failedSyncCount))
+                            .font(Typeface.tileRow)
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                        if syncFailed { Chevron() }
+                    }
+                    .frame(minHeight: Metric.headerButton)
+                    .padding(.vertical, Space.s1)
+                    .contentShape(Rectangle())
+                }
+            }
+
+            GlassGroup {
                 if let backup = model.backup {
                     NavigationLink { BackupView(model: backup) } label: {
                         SettingsRow("Recovery key", value: Self.recoveryValue(backup))
                     }
                 }
+                NavigationLink { PasswordAndTwoFactorScreen(model: model) } label: {
+                    SettingsRow("Password and two-factor", value: model.twoFactor?.statusLabel)
+                }
                 NavigationLink { DevicesScreen(model: model) } label: {
-                    SettingsRow("Devices", value: model.deviceRegistered ? "This device added" : "Not added")
+                    SettingsRow("Devices and browsers", value: deviceCount > 0 ? "\(deviceCount)" : nil)
                 }
-                NavigationLink { SyncScreen(model: model) } label: {
-                    SettingsRow("Sync", value: Self.syncValue(model.sync))
-                }
-                NavigationLink { ChangePasswordScreen(model: model) } label: {
-                    SettingsRow("Change password", value: nil)
-                }
-                if let twoFactor = model.twoFactor {
-                    NavigationLink { TwoFactorScreen(model: twoFactor) } label: {
-                        SettingsRow("Two-factor authentication", value: twoFactor.statusLabel)
+                if let storage = model.storage {
+                    NavigationLink { StorageScreen(model: storage, onClearCache: model.onClearCache) } label: {
+                        SettingsRow("Storage", value: Self.unifiedStorageLine(storage))
                     }
                 }
             }
 
-            SettingsGroup("App") {
-                NavigationLink { ThemePickerView() } label: {
-                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
-                }
+            GlassGroup {
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
                 }
+                NavigationLink { ThemePickerView() } label: {
+                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
+                }
                 OpenLinksRow()
-            }
-
-            if let storage = model.storage {
-                SettingsGroup("Storage") {
-                    NavigationLink { StorageScreen(model: storage) } label: {
-                        SettingsRow("Used", value: storage.sealed.quota?.line)
+                NavigationLink { UnitsPickerView(defaults: model.unitsDefaults) } label: {
+                    SettingsRow("Units", value: unitsSummary)
+                }
+                NavigationLink { ConnectedAccountsScreen(accounts: model.connectedAccounts?() ?? []) } label: {
+                    let count = model.connectedAccounts?().filter { $0.status == "On" }.count ?? 0
+                    SettingsRow("Connected accounts", value: count > 0 ? "\(count)" : nil)
+                }
+                if let activity {
+                    NavigationLink {
+                        AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity)
+                    } label: {
+                        SettingsRow("Time reading and listening", value: readingWeek)
                     }
                 }
             }
 
-            if let activity {
-                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
-                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
+            GlassGroup {
+                NavigationLink { AccountPrivacyPreviewScreen() } label: {
+                    SettingsRow("Privacy", value: nil)
+                }
             }
 
-            Label("Only you see this page", systemImage: "lock.fill")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
+            SignOutButton(isWorking: model.isWorking) { confirmingSignOut = true }
 
-            SignOutButton(isWorking: model.isWorking) { Task { await model.signOut() } }
+            NavigationLink {
+                DeleteAccountView(model: model, username: username)
+            } label: {
+                Text(model.deletionStatus != nil ? "Deletion scheduled" : "Delete account")
+                    .font(Typeface.caption.weight(.medium))
+                    .foregroundStyle(model.deletionStatus != nil ? theme.danger.color : theme.textSecondary.color)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(TextPress())
 
             if let notice = model.notice {
                 Text(notice)
@@ -130,7 +235,7 @@ struct AccountPage: View {
     private static let noticeID = "notice"
 
     static func recoveryValue(_ backup: BackupModel) -> String? {
-        if backup.isKeyHere, backup.phase != .notSetUp { return "On this iPhone" }
+        if backup.isKeyHere, backup.phase != .notSetUp { return "Saved" }
         return switch backup.phase {
         case .ready: "Not on this iPhone"
         case .notSetUp: "Not backed up"
@@ -140,15 +245,196 @@ struct AccountPage: View {
         }
     }
 
-    private static func syncValue(_ sync: SyncModel?) -> String {
-        guard let sync, sync.isAvailable else { return "Off" }
-        switch sync.status {
-        case .syncing: return "Syncing"
-        case .failed: return "Didn't finish"
-        case .idle:
-            guard let last = sync.lastSynced else { return "Not yet" }
-            return last.ago()
+    static func syncHeadline(_ sync: SyncModel?, failedCount: Int) -> String {
+        guard let sync, sync.isAvailable else { return "Sync off" }
+        if sync.status == .syncing { return "Syncing…" }
+        if failedCount == 1 { return "1 thing didn’t sync" }
+        if failedCount > 1 { return "\(failedCount) things didn’t sync" }
+        if sync.status == .failed { return "Sync didn’t finish" }
+        return "Everything’s synced"
+    }
+
+    static func unifiedStorageLine(_ storage: StorageModel) -> String? {
+        storage.combinedQuota?.line
+    }
+
+    private static func weeklyDuration(for activity: AccountActivity) -> String {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        let total = (0..<7).reduce(0.0) { sum, offset in
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return sum }
+            let day = activity.days[AccountActivity.dayKey(date, calendar: calendar)]
+            return sum + (day?.reading ?? 0) + (day?.listening ?? 0)
         }
+        guard total >= 60 else { return "0m this week" }
+        let minutes = Int(total / 60)
+        if minutes < 60 { return "\(minutes)m this week" }
+        let hours = minutes / 60
+        return "\(hours) hr this week"
+    }
+}
+
+private extension BrowsersModel {
+    var count: Int {
+        if case .loaded(let list) = phase { return list.count }
+        return 0
+    }
+}
+
+/// Sign out confirmation sheet warning about unsent outbox items (ACC-14).
+private struct SignOutConfirmSheet: View {
+    let unsentCount: Int
+    let isWorking: Bool
+    let onSendFirst: () -> Void
+    let onSignOut: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            VStack(spacing: Space.s4) {
+                Text(unsentCount > 0
+                     ? "Your things stay in your account, encrypted. This iPhone forgets them. \(unsentCount == 1 ? "1 item hasn’t been sent yet." : "\(unsentCount) items haven’t been sent yet.")"
+                     : "Your things stay in your account, encrypted. This iPhone forgets them.")
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.s2)
+                Spacer(minLength: 0)
+                if unsentCount > 0 {
+                    HeaderPill("Send it first", isProminent: true, expands: true, action: onSendFirst)
+                }
+                HeaderPill(isWorking ? "Signing out…" : (unsentCount > 0 ? "Sign out anyway" : "Sign out"), expands: true, isDestructive: true, action: onSignOut)
+                    .disabled(isWorking)
+                HeaderPill("Stay signed in", expands: true, action: onCancel)
+            }
+            .padding(Space.s4)
+            .background(Backdrop())
+            .sheetHeader("Sign out?", onClose: onCancel)
+        }
+    }
+}
+
+/// Combined Password and two-factor screen matching the approved mockup.
+private struct PasswordAndTwoFactorScreen: View {
+    let model: AccountModel
+
+    var body: some View {
+        DetailScreen(title: "Password and two-factor") {
+            GlassGroup {
+                NavigationLink { ChangePasswordScreen(model: model) } label: {
+                    SettingsRow("Change password", value: nil)
+                }
+            }
+            .buttonStyle(.plain)
+            if let twoFactor = model.twoFactor {
+                GlassGroup {
+                    NavigationLink { TwoFactorScreen(model: twoFactor) } label: {
+                        SettingsRow("Two-factor", value: twoFactor.statusLabel)
+                    }
+                    if case .on = twoFactor.phase {
+                        NavigationLink { TwoFactorScreen(model: twoFactor, startsMove: true) } label: {
+                            SettingsRow("Move to another code app", value: nil)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Account → Connected accounts (Google, iCloud Mail, Spotify, Bluesky).
+private struct ConnectedAccountsScreen: View {
+    let accounts: [ConnectedAccountSummary]
+
+    var body: some View {
+        let theme = Theme.current
+        DetailScreen(title: "Connected accounts") {
+            if accounts.isEmpty {
+                EmptyCard("No connected accounts", systemImage: "link", detail: "Connect Google, iCloud Mail, Spotify, or Bluesky from Mail, Reader, Music, or Social.")
+            } else {
+                GlassGroup {
+                    ForEach(accounts) { item in
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: item.icon)
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .frame(width: Space.s6)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(item.name)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                Text(item.detail)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                            Spacer(minLength: 0)
+                            Text(item.status)
+                                .font(Typeface.caption)
+                                .foregroundStyle(item.status == "On" ? theme.success.color : theme.textSecondary.color)
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Brief privacy summary reachable from Account; Stage 9 expands the full external-services disclosure.
+private struct AccountPrivacyPreviewScreen: View {
+    var body: some View {
+        DetailScreen(title: "Privacy") {
+            AccountDetail(text: "What we can’t read: messages, files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and personal music files.")
+            AccountDetail(text: "Outside email is readable briefly in memory when it arrives or leaves, then sealed on arrival. Public profile details, articles, and published docs are unencrypted by choice.")
+            GlassGroup {
+                SectionLabel("Who else this iPhone talks to")
+                    .padding(.top, Space.s2)
+                ForEach([
+                    ("Apple", "Weather, Music, alerts"),
+                    ("Open-Meteo", "Your area, for the forecast"),
+                    ("National Weather Service", "Approximate US coordinates for weather alerts"),
+                    ("OpenStreetMap", "Your area, for trails"),
+                    ("Wikidata and GDELT", "Words you search news for"),
+                    ("Google", "What you connect"),
+                    ("iCloud Mail", "Your mailbox directly when connected"),
+                    ("Spotify, YouTube", "What you play there"),
+                    ("Bluesky", "Posts you see and like"),
+                    ("Open Food Facts", "Foods you look up, through our server"),
+                    ("Cloudflare", "Both phones’ addresses in some calls, never the sound"),
+                ], id: \.0) { name, detail in
+                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                        Text(name)
+                            .font(Typeface.callout)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Text(detail)
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                    .padding(.vertical, Space.s2)
+                }
+            }
+        }
+    }
+}
+
+private struct AccountActivityDetailHost: View {
+    let activity: AccountActivity
+    let onOpenActivity: ((ModuleID) -> Void)?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: Metric.tileGap) {
+                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
+                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop())
+        .pushedHeader("Reading and listening")
     }
 }
 
@@ -172,7 +458,6 @@ private struct ProfileCard: View {
                     Text(profile?.displayName ?? "Your profile")
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
-                    // Two lines: joined with a dot, the address wrapped and left the dot hanging (sim walkthrough).
                     Group {
                         Text("@\(username)")
                         Text(MailDomain.address(for: username))
@@ -193,27 +478,7 @@ private struct ProfileCard: View {
     }
 }
 
-/// A titled, raised group of rows.
-private struct SettingsGroup<Content: View>: View {
-    let title: String
-    @ViewBuilder let content: Content
-
-    init(_ title: String, @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.content = content()
-    }
-
-    var body: some View {
-        GlassGroup {
-            SectionLabel(title)
-                .padding(.top, Space.s2)
-            content
-        }
-    }
-}
-
 private struct OpenLinksRow: View {
-
     var body: some View {
         let theme = Theme.current
         let preferences = Bindable(LinkPreferences.shared)
@@ -236,7 +501,6 @@ private struct OpenLinksRow: View {
     }
 }
 
-/// The full-width glass action at the bottom of Account.
 private struct SignOutButton: View {
     let isWorking: Bool
     let action: () -> Void
@@ -252,7 +516,7 @@ private struct SignOutButton: View {
                 }
             }
             .font(Typeface.callout)
-            .foregroundStyle(theme.textPrimary.color)
+            .foregroundStyle(theme.danger.color)
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
             .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
@@ -264,9 +528,8 @@ private struct SignOutButton: View {
     }
 }
 
-// MARK: - The screens the rows open
+// MARK: - Pushed screens
 
-/// The public profile's photo, name and bio, with Edit and Share, and a way to see it as others do in Social.
 struct ProfileScreen: View {
     let model: AccountModel
     @State private var editing = false
@@ -298,28 +561,59 @@ private struct DevicesScreen: View {
     let model: AccountModel
     @State private var confirmingSignOutOthers = false
     @State private var signedOutOthers = false
+    @State private var confirmingDevice: AccountDevice?
 
     var body: some View {
-        DetailScreen(title: "Devices") {
-            if case .signedIn(let username) = model.phase {
-                AccountDetail(text: "Signed in as \(username).")
+        let theme = Theme.current
+        DetailScreen(title: "Devices and browsers") {
+            if !model.registeredDevices.isEmpty {
+                GlassGroup {
+                    SectionLabel("Phones and Macs")
+                        .padding(.top, Space.s2)
+                    ForEach(model.registeredDevices) { device in
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: device.platform == "macos" ? "laptopcomputer" : "iphone")
+                                .font(Typeface.headline)
+                                .foregroundStyle(theme.blue.color)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(device.isThisDevice ? "\(device.name) (This device)" : device.name)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                if let createdAt = device.createdAt {
+                                    Text("Added \(createdAt.ago())")
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            Spacer(minLength: Space.s2)
+                            if !device.isThisDevice {
+                                HeaderPill("Remove") { confirmingDevice = device }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                }
+            } else {
+                AccountDetail(text: model.deviceRegistered ? "This device is added to your account." : "This device isn't added to your account yet.")
             }
-            AccountDetail(text: model.deviceRegistered ? "This device is added to your account." : "This device isn't added to your account yet.")
+
             if let browsers = model.browsers {
                 BrowsersSection(model: browsers)
             }
             if let pairing = model.pairing {
                 GlassGroup {
                     NavigationLink { PairBrowserScreen(model: pairing) } label: {
-                        SettingsRow("Pair a browser", value: nil)
+                        SettingsRow("Add a browser", value: nil)
                     }
                     .buttonStyle(.plain)
                 }
             }
             HeaderPill(
-                signedOutOthers ? "Other devices signed out" : "Sign out all other devices",
+                signedOutOthers ? "Other devices signed out" : "Sign out all the others",
                 systemImage: "rectangle.portrait.and.arrow.right",
-                expands: true
+                expands: true,
+                isDestructive: true
             ) {
                 confirmingSignOutOthers = true
             }
@@ -328,7 +622,17 @@ private struct DevicesScreen: View {
                 AccountDetail(text: notice)
             }
         }
-        .refreshable { await model.browsers?.load() }
+        .task { await model.loadDevices() }
+        .refreshable {
+            await model.loadDevices()
+            await model.browsers?.load()
+        }
+        .confirmationDialog("Remove \(confirmingDevice?.name ?? "device")?", isPresented: Binding(get: { confirmingDevice != nil }, set: { if !$0 { confirmingDevice = nil } }), titleVisibility: .visible, presenting: confirmingDevice) { device in
+            Button("Remove", role: .destructive) { Task { await model.removeDevice(device) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Removes this device record from your account list.")
+        }
         .confirmationDialog("Sign out all other devices?", isPresented: $confirmingSignOutOthers, titleVisibility: .visible) {
             Button("Sign out other devices", role: .destructive) {
                 Task {
@@ -358,19 +662,15 @@ private struct ChangePasswordScreen: View {
                 StateBanner("Password updated", systemImage: "checkmark.circle")
                 HeaderPill("Done", isProminent: true, expands: true) { dismiss() }
             } else {
-                SecureField("", text: $current, prompt: placeholder("Current password"))
-                    .font(Typeface.body)
-                    .raisedField()
-                SecureField("", text: $next, prompt: placeholder("New password"))
-                    .font(Typeface.body)
-                    .raisedField()
-                SecureField("", text: $confirm, prompt: placeholder("Confirm new password"))
-                    .font(Typeface.body)
-                    .raisedField()
-                Toggle("Sign out other devices", isOn: $signOutOthers)
+                PasswordField(title: "Current password", text: $current)
+                PasswordField(title: "New password", text: $next, isNew: true)
+                SmallText("At least \(AccountModel.minimumPasswordLength) characters.")
+                    .padding(.horizontal, Space.s3)
+                PasswordField(title: "Confirm new password", text: $confirm, isNew: true)
+                Toggle("Sign out my other devices", isOn: $signOutOthers)
                     .font(Typeface.body)
                     .itemCard()
-                AccountDetail(text: "Your password only signs you in. It never unlocks or derives your encryption keys.")
+                AccountDetail(text: "Your messages and files stay open. A password only signs you in.")
                 if let notice = model.notice {
                     StateBanner(notice, systemImage: "exclamationmark.circle")
                 }
@@ -390,7 +690,6 @@ private struct ChangePasswordScreen: View {
     }
 }
 
-/// Devices › Browsers: every browser paired with the website, each with Remove (mockup approved direction, 2026-11-19).
 private struct BrowsersSection: View {
     let model: BrowsersModel
     @State private var confirming: WebBrowser?
@@ -401,7 +700,7 @@ private struct BrowsersSection: View {
                 SectionLabel("Browsers")
                 switch model.phase {
                 case .loading:
-                    LoadingCard("Browsers", status: "Loading connected browsers")
+                    SkeletonList(rows: 2)
                 case .failed(let text):
                     AccountDetail(text: text)
                 case .loaded(let list) where list.isEmpty:
@@ -428,9 +727,9 @@ private struct BrowsersSection: View {
     private func row(_ browser: WebBrowser) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
-            Image(systemName: "laptopcomputer")
+            Image(systemName: "globe")
                 .font(Typeface.headline)
-                .foregroundStyle(theme.accent.color)
+                .foregroundStyle(theme.pine.color)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(browser.label).font(Typeface.body.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
@@ -455,41 +754,100 @@ private struct BrowsersSection: View {
 private struct SyncScreen: View {
     let model: AccountModel
     @State private var settingUp = false
+    @State private var confirmingRemovals = false
+    @State private var lookingAtRemovals = false
 
     var body: some View {
+        let theme = Theme.current
         DetailScreen(title: "Sync") {
-            AccountDetail(text: model.sync?.isAvailable == true
-                ? "Your notes, files, and events sync between your devices, encrypted. Signing out leaves them on this device, and event reminders keep showing."
-                : "Set up your recovery key to sync your notes, files, and events. Signing out leaves them on this device, and event reminders keep showing.")
-            if model.sync?.isAvailable != true, let backup = model.backup {
-                HeaderPill("Recovery key", systemImage: "key", isProminent: true, expands: true) { settingUp = true }
-                    .navigationDestination(isPresented: $settingUp) { BackupView(model: backup) }
-            }
-            if let sync = model.sync, let summary = sync.summary {
-                AccountDetail(text: summary)
+            if let sync = model.sync, sync.isAvailable {
+                let failed = sync.unresolvedCount
+                StepCard(
+                    AccountPage.syncHeadline(sync, failedCount: failed),
+                    detail: sync.lastSynced.map { $0.ago() } ?? "Not finished yet",
+                    systemImage: failed > 0 || sync.status == .failed ? "arrow.triangle.2.circlepath" : "checkmark",
+                    tint: failed > 0 || sync.status == .failed ? theme.clay.color : theme.pine.color
+                )
+                HeaderPill(sync.status == .syncing ? "Syncing…" : "Sync now", expands: true) {
+                    Task { await sync.syncNow() }
+                }
+                .disabled(sync.status == .syncing)
+
+                if let rejected = sync.lastReport?.rejected, rejected > 0 {
+                    Text(rejected == 1 ? "One item couldn’t be opened and was left unchanged." : "\(rejected) items couldn’t be opened and were left unchanged.")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+
                 ForEach(Array(sync.failureDetails.enumerated()), id: \.offset) { _, line in
                     Text(line)
                         .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .foregroundStyle(theme.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                AccountButton(title: "Sync now", isWorking: sync.status == .syncing) { Task { await sync.syncNow() } }
+
                 if sync.heldRemovals > 0 {
-                    HeaderPill("Remove those \(sync.heldRemovals) items here too", expands: true) { Task { await sync.applyHeldRemovals() } }
-                        .disabled(sync.status == .syncing)
+                    StepCard(
+                        "\(sync.heldRemovals) items were deleted on your other phone",
+                        detail: "Kept here until you say",
+                        systemImage: "trash"
+                    ) {
+                        HStack(spacing: Space.s2) {
+                            HeaderPill(lookingAtRemovals ? "Hide" : "Look", expands: true) {
+                                withMotion(Motion.snappy) { lookingAtRemovals.toggle() }
+                            }
+                            HeaderPill("Remove \(sync.heldRemovals)", expands: true, isDestructive: true) {
+                                confirmingRemovals = true
+                            }
+                            .disabled(sync.status == .syncing)
+                        }
+                        if lookingAtRemovals {
+                            Text("Your other device deleted \(sync.heldRemovals) synced items. Confirm to apply those deletions here too.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            } else {
+                AccountDetail(text: "Set up your recovery key to sync your notes, files, and events.")
+                if let backup = model.backup {
+                    HeaderPill("Recovery key", systemImage: "key", isProminent: true, expands: true) { settingUp = true }
+                        .navigationDestination(isPresented: $settingUp) { BackupView(model: backup) }
                 }
             }
+
+            GlassGroup {
+                SectionLabel("Stays on this iPhone")
+                    .padding(.top, Space.s2)
+                SettingsRow("Ask’s conversations", value: nil)
+                SettingsRow("Apple Health", value: nil)
+                SettingsRow("Recently opened", value: nil)
+            }
+        }
+        .confirmationDialog(
+            "Remove \(model.sync?.heldRemovals ?? 0) items here too?",
+            isPresented: $confirmingRemovals,
+            titleVisibility: .visible
+        ) {
+            Button("Remove \(model.sync?.heldRemovals ?? 0) items", role: .destructive) {
+                Task { await model.sync?.applyHeldRemovals() }
+            }
+            Button("Keep them here", role: .cancel) {}
+        } message: {
+            Text("These items were deleted on another device. Removing them updates this iPhone to match.")
         }
     }
 }
 
 private struct StorageScreen: View {
     let model: StorageModel
+    var onClearCache: (() async -> Void)? = nil
 
     var body: some View {
         DetailScreen(title: "Storage") {
-            StorageSection(model: model)
+            StorageSection(model: model, onClearCache: onClearCache)
         }
     }
 }

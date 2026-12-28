@@ -100,6 +100,12 @@ public final class TwoFactorModel {
         }
     }
 
+    func openFromAccount(startsMove: Bool) async {
+        await load()
+        guard startsMove, !Task.isCancelled, case .on = phase, step == .status else { return }
+        await move()
+    }
+
     public func tryAgain() async {
         phase = .loading
         await load()

@@ -65,6 +65,40 @@ extension AccountError {
     }
 }
 
+/// A registered phone or Mac on this account, for Account → Devices (ACC-07).
+public struct AccountDevice: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let name: String
+    public let platform: String
+    public let isThisDevice: Bool
+    public let createdAt: Date?
+
+    public init(id: UUID, name: String, platform: String, isThisDevice: Bool, createdAt: Date? = nil) {
+        self.id = id
+        self.name = name
+        self.platform = platform
+        self.isThisDevice = isThisDevice
+        self.createdAt = createdAt
+    }
+}
+
+/// Summary row for Account → Connected accounts.
+public struct ConnectedAccountSummary: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let detail: String
+    public let status: String
+    public let icon: String
+
+    public init(id: String, name: String, detail: String, status: String, icon: String) {
+        self.id = id
+        self.name = name
+        self.detail = detail
+        self.status = status
+        self.icon = icon
+    }
+}
+
 /// What the account screens need from a backend.
 public protocol AccountService: Sendable {
     func currentUsername() async -> String?
@@ -102,9 +136,24 @@ public protocol AccountService: Sendable {
     func cancelSignIn() async
     /// Whether this device's session was ended somewhere else. False when it can't tell, as when offline.
     func sessionEnded() async -> Bool
+    /// Lists registered devices for Account → Devices (ACC-07).
+    func listDevices() async throws -> [AccountDevice]
+    /// Removes a registered device entry.
+    func removeDevice(id: UUID) async throws
+    /// Schedules account deletion after the 7-day grace period (GAP-05 / D5).
+    func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus
+    /// Cancels a pending account deletion request during the 7-day grace period.
+    func cancelAccountDeletion() async throws
+    /// Checks whether an account deletion request is currently scheduled.
+    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus?
 }
 
 public extension AccountService {
+    func listDevices() async throws -> [AccountDevice] { [] }
+    func removeDevice(id: UUID) async throws { throw AccountError.failed }
+    func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus { throw AccountError.failed }
+    func cancelAccountDeletion() async throws { throw AccountError.failed }
+    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? { nil }
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout? { nil }
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws {}
     func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
@@ -261,6 +310,89 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
             _ = try await client.auth.user()
             try await client.auth.signOut(scope: .others)
         }
+    }
+
+    public func listDevices() async throws -> [AccountDevice] {
+        try await mapErrors {
+            let owner = try await client.auth.session.user.id
+            let key = try? DeviceKey.publicKey(in: deviceStore)
+            let localHex = key.map { "\\x" + $0.map { String(format: "%02x", $0) }.joined() }
+            let rows: [DeviceRow] = try await client.from("devices")
+                .select("id, name, platform, device_pub, created_at")
+                .eq("owner_id", value: owner.uuidString.lowercased())
+                .order("created_at", ascending: false)
+                .execute()
+                .value
+            return rows.map { row in
+                AccountDevice(
+                    id: row.id,
+                    name: row.name,
+                    platform: row.platform,
+                    isThisDevice: localHex != nil && row.device_pub == localHex,
+                    createdAt: row.created_at.flatMap(Self.parseISO8601)
+                )
+            }
+        }
+    }
+
+    public func removeDevice(id: UUID) async throws {
+        try await mapErrors {
+            let owner = try await client.auth.session.user.id
+            try await client.from("devices")
+                .delete()
+                .eq("id", value: id.uuidString.lowercased())
+                .eq("owner_id", value: owner.uuidString.lowercased())
+                .execute()
+        }
+    }
+
+    public func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus {
+        guard let status = try await callDeletionFunction(method: "POST", body: ["action": "request", "username": username.value]) else {
+            throw AccountError.failed
+        }
+        return status
+    }
+
+    public func cancelAccountDeletion() async throws {
+        _ = try await callDeletionFunction(method: "POST", body: ["action": "cancel"])
+    }
+
+    public func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? {
+        try await callDeletionFunction(method: "GET", body: nil)
+    }
+
+    private func callDeletionFunction(method: String, body: [String: String]?) async throws -> AccountDeletionStatus? {
+        try await mapErrors {
+            let token = try await accessToken()
+            let url = config.url.appendingPathComponent("functions/v1/delete-account")
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.timeoutInterval = 15
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
+            if let body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = try JSONEncoder().encode(body)
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let status = (response as? HTTPURLResponse)?.statusCode else { throw AccountError.failed }
+            if status == 204 { return nil }
+            guard status == 200 else { throw AccountError.failed }
+            return try Self.decodeDeletionStatus(data)
+        }
+    }
+
+    static func decodeDeletionStatus(_ data: Data) throws -> AccountDeletionStatus {
+        struct Payload: Decodable {
+            let scheduledFor: String
+            let completedSteps: [AccountDeletionStep]
+            let pendingSteps: [AccountDeletionStep]
+        }
+        let payload = try JSONDecoder().decode(Payload.self, from: data)
+        guard let date = parseISO8601(payload.scheduledFor) else { throw AccountError.failed }
+        return AccountDeletionStatus(
+            scheduledFor: date, completedSteps: payload.completedSteps, pendingSteps: payload.pendingSteps
+        )
     }
 
     /// Adds this device once. The row-level rules tie it to the signed-in user.
@@ -640,6 +772,14 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
 
     private struct Registered: Decodable {
         let id: UUID
+    }
+
+    private struct DeviceRow: Decodable {
+        let id: UUID
+        let name: String
+        let platform: String
+        let device_pub: String
+        let created_at: String?
     }
 
     private struct NewDevice: Encodable {

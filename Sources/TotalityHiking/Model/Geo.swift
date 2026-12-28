@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// A point on a trail or a track, with its height in metres when it's known.
 public struct GeoPoint: Codable, Hashable, Sendable {
@@ -142,6 +143,11 @@ public struct HikeUnits: Sendable, Equatable {
 
     public init(locale: Locale) {
         metric = locale.measurementSystem != .us
+    }
+
+    public static func stored(in defaults: UserDefaults = .standard, locale: Locale = .autoupdatingCurrent) -> HikeUnits {
+        let app = AppUnits.stored(in: defaults, locale: locale)
+        return HikeUnits(metric: app.distance == .kilometers)
     }
 
     public func distance(_ metres: Double) -> String {
