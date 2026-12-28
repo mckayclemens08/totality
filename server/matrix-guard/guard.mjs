@@ -1528,8 +1528,18 @@ export function guard({
           signal: AbortSignal.timeout(15_000),
         })
         if (!resUpstream.ok) return jsonReply(res, 503, { error: 'matrix_deactivate_failed' })
+        // Read back the account state so we never rely on Synapse-only `id_server_unbind_result`.
         const body = await resUpstream.json().catch(() => null)
-        if (!body || (body.id_server_unbind_result === undefined && body.deactivated !== true)) {
+        let confirmed = body?.deactivated === true || body?.id_server_unbind_result === 'success'
+        if (!confirmed) {
+          const checkRes = await fetch(new URL(`/_synapse/admin/v2/users/${encodeURIComponent(mxid)}`, target), {
+            headers: { Authorization: `Bearer ${matrixAdminToken}` },
+            signal: AbortSignal.timeout(10_000),
+          })
+          const userData = checkRes.ok ? await checkRes.json().catch(() => null) : null
+          confirmed = userData?.deactivated === true
+        }
+        if (!confirmed) {
           return jsonReply(res, 503, { error: 'matrix_deactivate_unconfirmed' })
         }
         return jsonReply(res, 200, { deleted: true, store: 'matrix', mxid })
