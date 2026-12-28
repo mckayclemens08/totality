@@ -295,8 +295,8 @@ private struct SignOutConfirmSheet: View {
         NavigationStack {
             VStack(spacing: Space.s4) {
                 Text(unsentCount > 0
-                     ? "Your things stay in your account, encrypted. This iPhone forgets them. \(unsentCount == 1 ? "1 item hasn’t been sent yet." : "\(unsentCount) items haven’t been sent yet.")"
-                     : "Your things stay in your account, encrypted. This iPhone forgets them.")
+                     ? "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here. \(unsentCount == 1 ? "1 item hasn’t been sent yet." : "\(unsentCount) items haven’t been sent yet.")"
+                     : "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here.")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .multilineTextAlignment(.center)

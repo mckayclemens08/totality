@@ -90,6 +90,8 @@ public final class AccountModel {
     public var onOpenSocialProfile: (@MainActor () -> Void)?
     /// Groups owned by this person that must be handed over before deleting the account (GAP-05 / D5).
     @ObservationIgnored public var ownedGroups: (@MainActor () -> [OwnedGroupBlocker]?)?
+    /// Retries loading owned groups when Delete account is waiting on Groups (ACC-14 / GAP-05).
+    @ObservationIgnored public var onCheckOwnedGroups: (@MainActor () async -> Void)?
     /// Opens a specific group so the owner can hand it over from Delete account.
     @ObservationIgnored public var onOpenGroup: (@MainActor (String) -> Void)?
     /// Starts exporting a copy of data before deleting the account.

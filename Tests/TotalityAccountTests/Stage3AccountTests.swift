@@ -189,4 +189,16 @@ struct Stage3AccountTests {
         #expect(!AccountDeletionStatus.usernameMatches("mckay@", expected: "mckay"))
         #expect(!AccountDeletionStatus.usernameMatches("other", expected: "mckay"))
     }
+
+    @Test("readableModelName maps hardware identifiers cleanly without exposing raw personal names")
+    func readableDeviceModelNames() {
+        #expect(SupabaseAccountService.readableModelName("iPhone16,1") == "iPhone 15 Pro")
+        #expect(SupabaseAccountService.readableModelName("iPhone17,2") == "iPhone 16 Pro Max")
+        #expect(SupabaseAccountService.readableModelName("iPhone14,5") == "iPhone 13")
+        #if canImport(UIKit)
+        #expect(SupabaseAccountService.readableModelName("arm64").contains("Simulator"))
+        #else
+        #expect(SupabaseAccountService.readableModelName("arm64") == "Mac")
+        #endif
+    }
 }

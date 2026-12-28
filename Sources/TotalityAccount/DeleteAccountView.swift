@@ -6,10 +6,12 @@ import TotalityUI
 /// Blocks deletion until every owned group is handed over and the exact username is typed.
 /// States plainly what goes after 7 days, when backups let go, and what stays on other phones.
 struct DeleteAccountView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let model: AccountModel
     let username: String
     @State private var typedUsername = ""
     @State private var confirming = false
+    @State private var checkingGroups = false
 
     private var blockers: [OwnedGroupBlocker] {
         model.ownedGroups?() ?? []
@@ -40,7 +42,21 @@ struct DeleteAccountView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if model.ownedGroups?() == nil {
-                        ProblemText("Waiting for Groups to check which groups you own. If you’re offline, reconnect and try again.")
+                        GlassGroup {
+                            ProblemText("Waiting for Groups to check which groups you own. If you’re offline, reconnect and try again.")
+                                .padding(.top, Space.s2)
+                            if let check = model.onCheckOwnedGroups {
+                                HeaderPill(checkingGroups ? "Checking…" : "Try again", isProminent: true) {
+                                    checkingGroups = true
+                                    Task {
+                                        await check()
+                                        checkingGroups = false
+                                    }
+                                }
+                                .disabled(checkingGroups)
+                                .padding(.bottom, Space.s2)
+                            }
+                        }
                     } else if !blockers.isEmpty {
                         GlassGroup {
                             SectionLabel("Hand over groups you own first")
@@ -122,6 +138,11 @@ struct DeleteAccountView: View {
                     if let notice = model.notice {
                         ProblemText(notice)
                     }
+
+                    if dynamicTypeSize.isAccessibilitySize {
+                        deleteSubmitButton
+                            .padding(.top, Space.s2)
+                    }
                 }
             }
             .padding(Space.s4)
@@ -129,18 +150,9 @@ struct DeleteAccountView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            if model.deletionStatus == nil {
-                VStack(spacing: Space.s2) {
-                    HeaderPill(
-                        model.isWorking ? "Scheduling…" : "Delete in \(AccountDeletionStatus.gracePeriodDays) days",
-                        expands: true,
-                        isDestructive: true
-                    ) {
-                        confirming = true
-                    }
-                    .disabled(!canSubmit)
-                }
-                .padding(Space.s4)
+            if model.deletionStatus == nil, !dynamicTypeSize.isAccessibilitySize {
+                deleteSubmitButton
+                    .padding(Space.s4)
             }
         }
         .background(Backdrop())
@@ -158,6 +170,17 @@ struct DeleteAccountView: View {
         } message: {
             Text("\(AccountDeletionStatus.othersCopyNote) \(AccountDeletionStatus.backupRetentionNote)")
         }
+    }
+
+    private var deleteSubmitButton: some View {
+        HeaderPill(
+            model.isWorking ? "Scheduling…" : "Delete in \(AccountDeletionStatus.gracePeriodDays) days",
+            expands: true,
+            isDestructive: true
+        ) {
+            confirming = true
+        }
+        .disabled(!canSubmit)
     }
 
     private func scheduledCard(_ status: AccountDeletionStatus) -> some View {

@@ -5,6 +5,7 @@ import TotalityUI
 /// One shared Units setting for Weather, Hiking, and Health (Account → Units, approved mockup).
 /// Saves to the device defaults and notifies every module immediately.
 public struct UnitsPickerView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let defaults: UserDefaults
     @State private var units: AppUnits
 
@@ -55,27 +56,40 @@ public struct UnitsPickerView: View {
 
     private func unitRow<P: View>(_ title: String, value: String, @ViewBuilder picker: () -> P) -> some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s3) {
-            Text(title)
-                .font(Typeface.tileRow)
-                .foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: Space.s2)
-            Menu {
-                picker()
-            } label: {
-                HStack(spacing: Space.s1) {
-                    Text(value)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textTertiary.color)
-                        .accessibilityHidden(true)
-                }
-                .padding(.vertical, Space.s2)
-                .contentShape(Rectangle())
+        let menu = Menu {
+            picker()
+        } label: {
+            HStack(spacing: Space.s1) {
+                Text(value)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textTertiary.color)
+                    .accessibilityHidden(true)
             }
-            .accessibilityLabel("\(title), \(value)")
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(title), \(value)")
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(title)
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
+                    menu
+                }
+            } else {
+                HStack(spacing: Space.s3) {
+                    Text(title)
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Spacer(minLength: Space.s2)
+                    menu
+                }
+            }
         }
         .frame(minHeight: Metric.headerButton)
         .padding(.vertical, Space.s1)

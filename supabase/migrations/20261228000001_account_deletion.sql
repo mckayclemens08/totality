@@ -123,14 +123,111 @@ begin
 
   delete from private.group_join_requests where owner_id = p_owner;
   delete from private.group_invite_links where owner_id = p_owner;
+  delete from public.invites where owner_id = p_owner;
   delete from public.key_backups where owner_id = p_owner;
+  delete from public.push_tokens where owner_id = p_owner;
   delete from public.account_home_layouts where owner_id = p_owner;
   delete from public.web_browsers where owner_id = p_owner;
   delete from public.devices where owner_id = p_owner;
+  delete from public.identity_keys where user_id = p_owner;
+  delete from public.contacts where owner_id = p_owner;
+  delete from public.content_shares where owner_id = p_owner;
+  delete from public.notifications where owner_id = p_owner;
+  delete from public.ai_grants where owner_id = p_owner;
   delete from private.password_resets where owner_id = p_owner;
   delete from private.password_reset_uses where owner_id = p_owner;
   delete from private.two_factor_challenges where owner_id = p_owner;
   delete from private.two_factor_resets where owner_id = p_owner;
+end $$;
+
+-- Runs one database-backed deletion step independently so retries never repeat completed work (service_role only).
+create or replace function public.account_deletion_purge_step(p_owner uuid, p_step text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform 1 from private.account_deletions
+    where owner_id = p_owner and cancelled_at is null and scheduled_for <= now() for update;
+  if not found or exists (select 1 from public.group_pages where owner_id = p_owner) then
+    raise exception 'deletion not due' using errcode = '42501';
+  end if;
+
+  case p_step
+    when 'account_database' then
+      delete from public.account_home_layouts where owner_id = p_owner;
+      delete from public.web_browsers where owner_id = p_owner;
+      delete from public.devices where owner_id = p_owner;
+      delete from public.identity_keys where user_id = p_owner;
+      delete from public.contacts where owner_id = p_owner;
+      delete from public.content_shares where owner_id = p_owner;
+      delete from public.notifications where owner_id = p_owner;
+      delete from public.ai_grants where owner_id = p_owner;
+      delete from private.password_resets where owner_id = p_owner;
+      delete from private.password_reset_uses where owner_id = p_owner;
+      delete from private.two_factor_challenges where owner_id = p_owner;
+      delete from private.two_factor_resets where owner_id = p_owner;
+    when 'push_tokens' then
+      delete from public.push_tokens where owner_id = p_owner;
+    when 'group_invites' then
+      delete from private.group_join_requests where owner_id = p_owner;
+      delete from private.group_invite_links where owner_id = p_owner;
+      delete from public.invites where owner_id = p_owner;
+    when 'saved_keys' then
+      delete from public.key_backups where owner_id = p_owner;
+    when 'profile_and_photo' then
+      delete from public.profiles where id = p_owner;
+    else
+      raise exception 'unknown db step' using errcode = '22023';
+  end case;
+end $$;
+
+-- Lists overdue, uncancelled deletion jobs for the scheduled purge worker (service_role only).
+create or replace function public.account_deletion_due_jobs(p_limit int default 25) returns jsonb
+language sql stable security definer set search_path = '' as $$
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'ownerId', d.owner_id,
+    'username', d.username,
+    'scheduledFor', d.scheduled_for,
+    'completedSteps', d.completed_steps
+  ) order by d.scheduled_for asc), '[]'::jsonb)
+  from (
+    select owner_id, username, scheduled_for, completed_steps
+    from private.account_deletions
+    where cancelled_at is null and scheduled_for <= now()
+    order by scheduled_for asc
+    limit greatest(1, least(coalesce(p_limit, 25), 100))
+  ) d;
+$$;
+
+-- Records a recoverable error on a due deletion job while keeping completed_steps intact (service_role only).
+create or replace function public.account_deletion_fail(p_owner uuid, p_error text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update private.account_deletions
+  set last_error = left(coalesce(p_error, 'failed'), 200),
+      updated_at = now()
+  where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
+end $$;
+
+-- Verifies every deletion step is complete before the worker deletes the Auth user last (service_role only).
+create or replace function public.account_deletion_finish(p_owner uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  done text[];
+begin
+  select completed_steps into done from private.account_deletions
+  where owner_id = p_owner and cancelled_at is null and scheduled_for <= now()
+  for update;
+  if done is null then
+    raise exception 'deletion not due' using errcode = '42501';
+  end if;
+  if not (done @> array[
+    'account_database', 'matrix_account', 'sealed_files', 'social_media',
+    'mailbox', 'profile_and_photo', 'push_tokens', 'group_invites', 'saved_keys'
+  ]) then
+    raise exception 'deletion steps incomplete' using errcode = '22023';
+  end if;
+  update private.account_deletions
+  set last_error = null, updated_at = now()
+  where owner_id = p_owner;
 end $$;
 
 revoke all on function
@@ -138,7 +235,11 @@ revoke all on function
   public.request_account_deletion(text),
   public.cancel_account_deletion(),
   public.account_deletion_mark_step(uuid, text),
-  public.account_deletion_purge_db(uuid)
+  public.account_deletion_purge_db(uuid),
+  public.account_deletion_purge_step(uuid, text),
+  public.account_deletion_due_jobs(int),
+  public.account_deletion_fail(uuid, text),
+  public.account_deletion_finish(uuid)
   from public, anon, authenticated, service_role;
 
 grant execute on function
@@ -149,7 +250,11 @@ grant execute on function
 
 grant execute on function
   public.account_deletion_mark_step(uuid, text),
-  public.account_deletion_purge_db(uuid)
+  public.account_deletion_purge_db(uuid),
+  public.account_deletion_purge_step(uuid, text),
+  public.account_deletion_due_jobs(int),
+  public.account_deletion_fail(uuid, text),
+  public.account_deletion_finish(uuid)
   to service_role;
 
 select gate.guard_tables();

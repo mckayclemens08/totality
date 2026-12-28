@@ -31,6 +31,88 @@ export interface PurgeExecutors {
   savedKeys: (ownerId: string) => Promise<void>;
 }
 
+export interface MatrixStateEvent {
+  type?: string;
+  state_key?: string;
+  sender?: string;
+  content?: Record<string, unknown>;
+}
+
+export interface OwnedGroupRoom {
+  roomId: string;
+  name?: string;
+}
+
+const GROUP_ROOM_TOPIC = "app.totality.groups.v1";
+const OWNER_POWER_LEVEL = 100;
+
+/**
+ * Matches server/matrix-guard/guard.mjs effective power semantics:
+ * room v12 creators always hold owner power even when omitted from power_levels.users.
+ */
+export function effectiveMatrixPower(
+  createEv: MatrixStateEvent | undefined,
+  powerEv: MatrixStateEvent | undefined,
+  mxid: string,
+): number {
+  const version = String(createEv?.content?.room_version ?? "");
+  if (version === "12" && createEv?.sender === mxid) {
+    return OWNER_POWER_LEVEL;
+  }
+  const users = (powerEv?.content?.users ?? {}) as Record<string, unknown>;
+  const explicit = users[mxid];
+  if (typeof explicit === "number") return explicit;
+  const fallback = powerEv?.content?.users_default;
+  return typeof fallback === "number" ? fallback : 0;
+}
+
+export function isGroupRoomState(events: MatrixStateEvent[]): boolean {
+  const createEv = events.find((e) => e.type === "m.room.create" && (e.state_key ?? "") === "");
+  const topicEv = events.find((e) => e.type === "m.room.topic" && (e.state_key ?? "") === "");
+  return createEv?.content?.type === "app.totality.group"
+    || topicEv?.content?.topic === GROUP_ROOM_TOPIC;
+}
+
+export async function checkMatrixOwnedGroups(
+  mxid: string,
+  config: { baseUrl: string; adminToken: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<OwnedGroupRoom[]> {
+  if (!mxid || !config.baseUrl || !config.adminToken) {
+    throw new Error("matrix_ownership_unavailable");
+  }
+  const headers = { Authorization: `Bearer ${config.adminToken}` };
+  const roomsRes = await fetchImpl(
+    `${config.baseUrl.replace(/\/$/, "")}/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/joined_rooms`,
+    { headers, signal: AbortSignal.timeout(10_000) },
+  );
+  if (!roomsRes.ok) throw new Error(`matrix_ownership_unavailable:${roomsRes.status}`);
+  const roomsJson = await roomsRes.json() as { joined_rooms?: unknown };
+  if (!Array.isArray(roomsJson.joined_rooms)) throw new Error("matrix_ownership_unavailable:shape");
+
+  const owned: OwnedGroupRoom[] = [];
+  for (const roomId of roomsJson.joined_rooms) {
+    if (typeof roomId !== "string") continue;
+    const stateRes = await fetchImpl(
+      `${config.baseUrl.replace(/\/$/, "")}/_synapse/admin/v1/rooms/${encodeURIComponent(roomId)}/state`,
+      { headers, signal: AbortSignal.timeout(10_000) },
+    );
+    if (!stateRes.ok) throw new Error(`matrix_ownership_unavailable:${stateRes.status}`);
+    const stateJson = await stateRes.json() as { state?: unknown };
+    if (!Array.isArray(stateJson.state)) throw new Error("matrix_ownership_unavailable:state");
+    const events = stateJson.state as MatrixStateEvent[];
+    if (!isGroupRoomState(events)) continue;
+    const createEv = events.find((e) => e.type === "m.room.create" && (e.state_key ?? "") === "");
+    const powerEv = events.find((e) => e.type === "m.room.power_levels" && (e.state_key ?? "") === "");
+    if (effectiveMatrixPower(createEv, powerEv, mxid) >= OWNER_POWER_LEVEL) {
+      const nameEv = events.find((e) => e.type === "m.room.name" && (e.state_key ?? "") === "");
+      const name = typeof nameEv?.content?.name === "string" ? nameEv.content.name : undefined;
+      owned.push({ roomId, name });
+    }
+  }
+  return owned;
+}
+
 /**
  * Runs each remaining deletion step idempotently. If any step throws, previously completed steps
  * remain recorded so a subsequent run safely resumes without repeating already-finished work.
@@ -69,6 +151,148 @@ export async function runIdempotentPurge(
   return {
     completedSteps: [...DELETION_STEPS],
     pendingSteps: [],
+  };
+}
+
+export interface DueWorkerDeps {
+  dueJobs: () => Promise<DeletionRecord[]>;
+  checkOwnership: (ownerId: string) => Promise<OwnedGroupRoom[]>;
+  executors: PurgeExecutors;
+  markDone: (ownerId: string, step: DeletionStep) => Promise<void>;
+  markFailed: (ownerId: string, error: string) => Promise<void>;
+  finish: (ownerId: string) => Promise<void>;
+  deleteAuthUser: (ownerId: string) => Promise<void>;
+}
+
+export interface DueWorkerSummary {
+  processed: number;
+  deleted: string[];
+  blocked: { ownerId: string; reason: string }[];
+  failed: { ownerId: string; step: string }[];
+}
+
+/**
+ * Processes overdue deletion requests safely:
+ * 1. Re-checks authoritative Matrix group ownership before purging (fail closed).
+ * 2. Runs remaining steps idempotently, persisting each completed step.
+ * 3. Calls finish() and deletes the authentication account strictly last.
+ */
+export async function runDueDeletions(deps: DueWorkerDeps): Promise<DueWorkerSummary> {
+  const jobs = await deps.dueJobs();
+  const summary: DueWorkerSummary = { processed: jobs.length, deleted: [], blocked: [], failed: [] };
+
+  for (const job of jobs) {
+    let owned: OwnedGroupRoom[];
+    try {
+      owned = await deps.checkOwnership(job.ownerId);
+    } catch {
+      await deps.markFailed(job.ownerId, "ownership_check_unavailable");
+      summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_check_unavailable" });
+      continue;
+    }
+    if (owned.length > 0) {
+      await deps.markFailed(job.ownerId, "owned_groups_remaining");
+      summary.blocked.push({ ownerId: job.ownerId, reason: "owned_groups_remaining" });
+      continue;
+    }
+
+    const result = await runIdempotentPurge(job, deps.executors, deps.markDone);
+    if (result.failedStep) {
+      await deps.markFailed(job.ownerId, `step_failed:${result.failedStep}`);
+      summary.failed.push({ ownerId: job.ownerId, step: result.failedStep });
+      continue;
+    }
+
+    try {
+      await deps.finish(job.ownerId);
+      await deps.deleteAuthUser(job.ownerId);
+      summary.deleted.push(job.ownerId);
+    } catch {
+      await deps.markFailed(job.ownerId, "auth_delete_failed");
+      summary.failed.push({ ownerId: job.ownerId, step: "auth_user" });
+    }
+  }
+
+  return summary;
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const left = enc.encode(a);
+  const right = enc.encode(b);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) diff |= left[i] ^ right[i];
+  return diff === 0;
+}
+
+export interface DeleteAccountHandlerDeps {
+  workerSecrets: string[];
+  userRpc: (authHeader: string, name: string, input?: Record<string, unknown>) => Promise<unknown>;
+  resolveCallerOwner: (authHeader: string) => Promise<string | null>;
+  checkOwnership: (ownerId: string) => Promise<OwnedGroupRoom[]>;
+  runDue: () => Promise<DueWorkerSummary>;
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export function createDeleteAccountHandler(deps: DeleteAccountHandlerDeps) {
+  return async (request: Request): Promise<Response> => {
+    const authHeader = request.headers.get("Authorization");
+    if (!authHeader?.startsWith("Bearer ")) return jsonResponse({ error: "unauthorized" }, 401);
+    const token = authHeader.slice("Bearer ".length);
+
+    try {
+      if (request.method === "GET") {
+        const status = await deps.userRpc(authHeader, "account_deletion_status");
+        if (!status) return new Response(null, { status: 204 });
+        return jsonResponse(formatStatus(status as { scheduledFor: string; completedSteps: DeletionStep[] }));
+      }
+
+      if (request.method === "POST") {
+        const body = await request.json() as { action?: string; username?: string };
+        if (body.action === "run_due") {
+          const allowed = deps.workerSecrets.some((s) => s.length > 0 && constantTimeEqual(token, s));
+          if (!allowed) return jsonResponse({ error: "unauthorized" }, 401);
+          const summary = await deps.runDue();
+          return jsonResponse(summary);
+        }
+        if (body.action === "request") {
+          if (!body.username) return jsonResponse({ error: "username required" }, 400);
+          const ownerId = await deps.resolveCallerOwner(authHeader);
+          if (!ownerId) return jsonResponse({ error: "unauthorized" }, 401);
+          let owned: OwnedGroupRoom[];
+          try {
+            owned = await deps.checkOwnership(ownerId);
+          } catch {
+            return jsonResponse({ error: "ownership_check_unavailable" }, 503);
+          }
+          if (owned.length > 0) {
+            return jsonResponse({ error: "owned_groups", groups: owned }, 409);
+          }
+          const status = await deps.userRpc(authHeader, "request_account_deletion", { p_username: body.username });
+          return jsonResponse(formatStatus(status as { scheduledFor: string; completedSteps: DeletionStep[] }));
+        }
+        if (body.action === "cancel") {
+          const cancelled = await deps.userRpc(authHeader, "cancel_account_deletion");
+          if (cancelled !== true) return jsonResponse({ error: "not_cancelled" }, 409);
+          return new Response(null, { status: 204 });
+        }
+        return jsonResponse({ error: "unknown action" }, 400);
+      }
+
+      return new Response(null, { status: 405 });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (message.includes(":401") || message.includes(":403")) return jsonResponse({ error: "unauthorized" }, 401);
+      if (message.includes(":400") || message.includes(":422")) return jsonResponse({ error: "bad_request" }, 400);
+      return jsonResponse({ error: "failed" }, 500);
+    }
   };
 }
 
