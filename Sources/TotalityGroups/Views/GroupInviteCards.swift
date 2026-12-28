@@ -216,7 +216,7 @@ struct GroupInviteCard: View {
             } else {
                 HeaderPill(waiting ? "Check again" : failed ? "Try again" : "Join", isProminent: true, expands: true) {
                     Task {
-                        if !verified, !partial { await model.load() } else { await model.join(invite) }
+                        if !verified, !partial { await model.load() } else { await model.join(invite, openImmediately: true) }
                     }
                 }
                 if !partial {

@@ -562,6 +562,29 @@ extension ClockModelTests {
         #expect(clock.alarms.isEmpty)
         #expect(opened == [taskSource])
     }
+
+    @Test("Home tile links request both tab and exact row destination")
+    func homeTileRequestsTabAndRow() async throws {
+        let (clock, _) = try await model(at: TestClock(friday))
+        let timerID = UUID()
+        let alarmID = UUID()
+        let cityID = UUID()
+
+        clock.request(tab: .timers, row: timerID)
+        #expect(clock.requestedTab == .timers)
+        #expect(clock.requestedRow?.tab == .timers)
+        #expect(clock.requestedRow?.row == timerID)
+
+        clock.request(tab: .alarms, row: alarmID)
+        #expect(clock.requestedTab == .alarms)
+        #expect(clock.requestedRow?.tab == .alarms)
+        #expect(clock.requestedRow?.row == alarmID)
+
+        clock.request(tab: .world, row: cityID)
+        #expect(clock.requestedTab == .world)
+        #expect(clock.requestedRow?.tab == .world)
+        #expect(clock.requestedRow?.row == cityID)
+    }
 }
 
 

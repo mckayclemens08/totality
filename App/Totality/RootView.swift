@@ -1076,7 +1076,7 @@ struct RootView: View {
                                 .padding(.horizontal, Space.s4)
                                 .padding(.top, Space.s2)
                         }
-                        rootSheets(withMiniPlayer(module(openModule), inside: openModule), presenter: openModule)
+                        rootSheets(withModuleNavBar(withMiniPlayer(module(openModule), inside: openModule), module: openModule), presenter: openModule)
                             .environment(\.homeLaunch, homeLaunch)
                     }
                     .background(Theme.current.bg.color.ignoresSafeArea())
@@ -1202,7 +1202,8 @@ struct RootView: View {
 
     private var isBringingOver: Bool { account.map { AccountHomeNotices.isBringingOver($0) } ?? false }
 
-    /// One notice at a time in the fixed slot below the subtle offline line (HOME-13).
+    /// Strict single priority order so at most ONE notice occupies the Home slot (HOME-13).
+    /// Priority: failed refresh -> still arriving alert -> group invites -> account notice -> offline line.
     private var homeNotices: AnyView? {
         let inviting = groups.flatMap { GroupInviteCards.shows($0, dismissed: dismissedGroupInvites) ? $0 : nil }
         let offline = effectiveIsOffline
@@ -1217,26 +1218,78 @@ struct RootView: View {
         let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
         let telling = isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
         let failed = !offline && homeRefreshFailed
-        guard offline || failed || inviting != nil || arriving != nil || telling != nil else { return nil }
-        return AnyView(VStack(spacing: Space.s3) {
-            if offline { OfflineLine() }
-            if failed {
-                FailedRefreshCard {
-                    Task { await refreshAhead(force: true) }
-                }
-            } else if let arriving {
-                stillArrivingBanner(arriving)
-            } else if let inviting {
-                GroupInviteCards(model: inviting, dismissed: dismissedGroupInvites) { room in
-                    withMotion(Motion.smooth) { dismissedGroupInvites.insert(room) }
-                }
-            } else if let telling {
-                AccountHomeNotices(model: telling, hasSomethingToLose: hasThings) {
-                    showingRecoveryKey = true
-                    showingAccount = true
+        let hasAny = failed || arriving != nil || inviting != nil || telling != nil || offline
+        guard hasAny else { return nil }
+        return AnyView(
+            Group {
+                if failed {
+                    FailedRefreshCard {
+                        Task { await refreshAhead(force: true) }
+                    }
+                } else if let arriving {
+                    stillArrivingBanner(arriving)
+                } else if let inviting {
+                    GroupInviteCards(model: inviting, dismissed: dismissedGroupInvites) { room in
+                        withMotion(Motion.smooth) { dismissedGroupInvites.insert(room) }
+                    }
+                } else if let telling {
+                    AccountHomeNotices(model: telling, hasSomethingToLose: hasThings) {
+                        showingRecoveryKey = true
+                        showingAccount = true
+                    }
+                } else if offline {
+                    OfflineLine()
                 }
             }
-        })
+            .frame(maxWidth: .infinity)
+        )
+    }
+
+    /// Persistent 5-icon main navigation bar on top-level module screens (HOME-15).
+    /// Uses `safeAreaInset` below the mini player so content and composers never sit underneath the bar.
+    private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
+        let current: MainNavTab = switch module {
+        case .web: .web
+        case .ai: .ask
+        default: .home
+        }
+        return content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if showsMiniPlayer {
+                MainNavBar(
+                    current: current,
+                    onHome: {
+                        AlertRouter.shared.navigateManually()
+                        open = nil
+                        coverIsUp = false
+                    },
+                    onSearch: {
+                        AlertRouter.shared.navigateManually()
+                        prepareContent()
+                        if searchModel == nil, let registry {
+                            searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                        }
+                        showingSearch = true
+                    },
+                    onWeb: {
+                        AlertRouter.shared.navigateManually()
+                        prepareContent()
+                        bringUp(.web)
+                    },
+                    onAsk: {
+                        AlertRouter.shared.navigateManually()
+                        guard contentSession != nil else { return }
+                        if reader == nil { prepareContent() }
+                        askTarget = AskTotalityTarget(context: nil, summarizes: false)
+                    },
+                    onAccount: {
+                        AlertRouter.shared.navigateManually()
+                        wireAccountHooks()
+                        showingAccount = true
+                    }
+                )
+                .padding(.vertical, Space.s2)
+            }
+        }
     }
 
     #if os(iOS)
@@ -1274,18 +1327,40 @@ struct RootView: View {
                 ))
             },
             groupScreen: groups.flatMap { model in
-                homeGroup.flatMap(model.group).map {
-                    AnyView(GroupView(model: model, group: $0).onAppear { AppTiming.shared.end(module: .groups) })
+                guard let homeGroup else { return nil }
+                if let group = model.group(homeGroup) {
+                    return AnyView(GroupView(model: model, group: group).onAppear { AppTiming.shared.end(module: .groups) })
                 }
+                let invite = model.invites.first { $0.room == homeGroup }
+                let isRetrying = invite.map { model.joining == $0 } ?? false
+                let failed = !isRetrying && (invite.map { model.failedJoins.contains($0) || model.pendingChannels.contains($0) } ?? false)
+                return AnyView(
+                    VStack(spacing: Space.s4) {
+                        ModuleHeader("Group", backTitle: "Home", onBack: { self.homeGroup = nil })
+                        if failed, let invite {
+                            ProblemCard("Couldn’t finish joining", systemImage: "exclamationmark.triangle", detail: "Try again to finish opening this group.") {
+                                HeaderPill("Try again", isProminent: true) { Task { await model.join(invite, openImmediately: true) } }
+                            }
+                        } else {
+                            LoadingCard("Joining", status: "Opening your group as soon as it’s ready")
+                        }
+                    }
+                    .padding(Space.s4)
+                )
             },
             notices: homeNotices,
             greeting: isBringingOver ? "Welcome back" : nil,
             onRefresh: {
-                if let groups, let homeGroup {
-                    await groups.refreshOpenGroup(homeGroup)
-                } else {
-                    await refreshAhead(force: true)
+                // HOME-14: bound the visible pull-to-refresh spinner while the refresh keeps running.
+                let work = Task { @MainActor in
+                    if let groups, let homeGroup {
+                        await groups.refreshOpenGroup(homeGroup)
+                    } else {
+                        await refreshAhead(force: true)
+                    }
                 }
+                try? await Task.sleep(for: .milliseconds(900))
+                if !work.isCancelled { return }
             },
             onLeaveGroup: { homeGroup = nil },
             onOutbox: { showingOutbox = true }
@@ -1358,6 +1433,7 @@ struct RootView: View {
         #endif
         .onAppear {
             AppTiming.shared.end("launch")
+            wireAccountHooks()
             #if DEBUG
             if let debugLaunch, !debugApplied {
                 debugApplied = true
@@ -1404,6 +1480,12 @@ struct RootView: View {
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif
+        .modifier(AccountHookListeners(
+            showingAccount: showingAccount,
+            contentSession: contentSession,
+            accountPhase: account?.phase,
+            onWire: wireAccountHooks
+        ))
         .onChange(of: alertRevisions) { previous, current in
             for (module, revision) in current where previous[module] != revision {
                 moduleChanged(module)
@@ -1629,7 +1711,11 @@ struct RootView: View {
                 .onAppear { AppTiming.shared.end(module: .calls) }
         #endif
         case .messages:
-            MessagesHomeView(model: messages, onClose: closeModule, onOpenAccount: { showingAccount = true })
+            MessagesHomeView(model: messages, onClose: closeModule, onOpenAccount: {
+                wireAccountHooks()
+                showingAccount = true
+            })
+                .environment(\.chatPlacementDefaults, accountDefaults)
                 .environment(\.openURL, contentLinkAction)
                 .environment(\.contactEditor, suggestedContactEditor)
                 .onAppear { if messages.phase == .ready { AppTiming.shared.end(module: .messages) } }
@@ -1643,7 +1729,10 @@ struct RootView: View {
                     if failed { Haptics.play(.fail) }
                 }
         case .photos:
-            PhotosHomeView(model: photos, onClose: closeModule, onOpenAccount: { showingAccount = true })
+            PhotosHomeView(model: photos, onClose: closeModule, onOpenAccount: {
+                wireAccountHooks()
+                showingAccount = true
+            })
                 .id(ObjectIdentifier(photos))
                 .onAppear { if photos.phase == .ready { AppTiming.shared.end(module: .photos) } }
                 .onChange(of: photos.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .photos) } }
@@ -1673,7 +1762,7 @@ struct RootView: View {
     }
 
     /// The sheets that can come up anywhere. Only the top screen presents them, since a screen under a
-    /// cover can't. Search opens only from Home.
+    /// cover can't. Search opens from Home or any module's main nav bar.
     private func rootSheets(_ content: some View, presenter: ModuleID?) -> some View {
         let isTop = open == presenter
         func gate(_ value: Binding<Bool>) -> Binding<Bool> {
@@ -2095,6 +2184,7 @@ struct RootView: View {
     }
 
     private func wireAccountHooks() {
+        messages.placementDefaults = accountDefaults
         guard let account else { return }
         account.unitsDefaults = accountDefaults
         account.unsentOutboxCount = { Outbox.shared.waitingCount }
@@ -2102,6 +2192,10 @@ struct RootView: View {
         account.ownedGroups = { [weak account] in
             guard let account, case .signedIn(let username) = account.phase else { return nil }
             return groups?.accountDeletionBlockers(for: username)
+        }
+        account.onCheckOwnedGroups = {
+            if groups == nil { prepareContent(tellOwner: false) }
+            await groups?.load()
         }
         account.onOpenGroup = { room in
             handoverAfterAccount = room
@@ -2229,8 +2323,8 @@ struct RootView: View {
             // Apply live archive visibility rules so archived chats never appear in saved copies (#2).
             let visible = ChatPlacement.arrange(
                 messages.chats,
-                pinned: ChatPlacement.pinned(),
-                archived: ChatPlacement.archived(),
+                pinned: ChatPlacement.pinned(accountDefaults),
+                archived: ChatPlacement.archived(accountDefaults),
                 muted: messages.mutedChats
             ).main
             let snapshot = MessagesSnapshot(chats: visible, savedAt: Date())
@@ -2768,7 +2862,7 @@ struct RootView: View {
                 calendar?.markRefreshFailed()
             case .messages:
                 messages.skipsAutomaticLoad = true
-                messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived())
+                messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
             default: break
             }
@@ -2833,7 +2927,7 @@ struct RootView: View {
                         self.reader?.applySavedLibrary(loadedReader.items, folders: loadedReader.folders)
                     }
                     if let loadedMessages {
-                        self.messages.applySavedChats(loadedMessages.chats, archived: ChatPlacement.archived())
+                        self.messages.applySavedChats(loadedMessages.chats, archived: ChatPlacement.archived(accountDefaults))
                     }
                     if let loadedTasks {
                         self.tasks?.applySavedSnapshot(tasks: loadedTasks.tasks, lists: loadedTasks.lists)
@@ -3514,6 +3608,8 @@ struct RootView: View {
             followedUsername = nil
         }
         accountDefaults = ContentSetup.defaults()
+        messages.placementDefaults = accountDefaults
+        wireAccountHooks()
         guard now != nil else { return }
         account?.startedNewAccount()
         #if os(iOS)
@@ -4785,5 +4881,26 @@ private struct KeyRequest: ViewModifier {
 
     @ViewBuilder private var page: some View {
         if let backup { NeedsKeyPage(model: backup, onDone: onDone) }
+    }
+}
+
+/// Wires Account callbacks whenever Account opens, the content session changes, or sign-in state flips.
+private struct AccountHookListeners: ViewModifier {
+    let showingAccount: Bool
+    let contentSession: ContentSession?
+    let accountPhase: AccountModel.Phase?
+    let onWire: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: showingAccount) { _, showing in
+                if showing { onWire() }
+            }
+            .onChange(of: contentSession) {
+                onWire()
+            }
+            .onChange(of: accountPhase) {
+                onWire()
+            }
     }
 }

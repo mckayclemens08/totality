@@ -84,6 +84,11 @@ public final class ClockModel {
         requestedRow = RowRequest(tab: tab, row: id)
     }
 
+    public func request(tab: Tab, row: UUID) {
+        requestedTab = tab
+        requestedRow = RowRequest(tab: tab, row: row)
+    }
+
     public func takeRequestedSection() -> String? {
         defer { requestedSection = nil }
         return requestedSection

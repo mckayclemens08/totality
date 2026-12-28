@@ -2136,9 +2136,13 @@ public final class GroupsModel {
         }
     }
 
-    /// Accepts, and opens the group as soon as it's listed with its channels.
-    func join(_ invite: SharedRoomInvite) async {
+    /// Accepts an invitation. When tapped directly from Home (`openImmediately`), opens the pending
+    /// "Joining" group screen at once instead of waiting on Home (HOME-12).
+    public func join(_ invite: SharedRoomInvite, openImmediately: Bool = false) async {
         joinedHere.insert(invite.room)
+        if openImmediately, groupToOpen == nil {
+            groupToOpen = invite.room
+        }
         await accept(invite)
         openJoined()
     }

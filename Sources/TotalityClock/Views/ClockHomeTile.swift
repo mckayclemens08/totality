@@ -43,8 +43,12 @@ public struct ClockHomeTile: View {
         .tilePadding()
     }
 
-    private func open(_ tab: ClockModel.Tab) {
-        model.requestedTab = tab
+    private func open(_ tab: ClockModel.Tab, row: UUID? = nil) {
+        if let row {
+            model.request(tab: tab, row: row)
+        } else {
+            model.requestedTab = tab
+        }
         onOpen()
     }
 
@@ -85,6 +89,9 @@ public struct ClockHomeTile: View {
                 if let timer = model.homeTimer {
                     Text(ClockMath.duration(timer.remaining(at: now)))
                         .font(Typeface.number).monospacedDigit()
+                        .tileLink(timer.label.isEmpty ? "Timer" : timer.label) {
+                            open(.timers, row: timer.id)
+                        }
                     Spacer(minLength: 0)
                     TileButton(timer.isPaused ? "Resume" : "Pause", systemImage: timer.isPaused ? "play.fill" : "pause.fill") {
                         Task { timer.isPaused ? await model.resume(timer.id) : await model.pause(timer.id) }
@@ -95,11 +102,17 @@ public struct ClockHomeTile: View {
                     let next = model.nextAlarm
                     Text((next?.date ?? now).formatted(.dateTime.hour().minute()))
                         .font(Typeface.number).monospacedDigit()
+                        .tileLink(next.map { "Next alarm \($0.alarm.label)" } ?? "Alarms") {
+                            open(.alarms, row: next?.alarm.id)
+                        }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: Space.s1) {
                         if let next {
                             Text("Alarm \(ClockMath.until(next.date, from: now))")
                                 .font(Typeface.tileRow)
+                                .tileLink("Alarm \(ClockMath.until(next.date, from: now))") {
+                                    open(.alarms, row: next.alarm.id)
+                                }
                         }
                         if let preset = model.homePreset {
                             TileButton("Start \(ClockMath.length(preset.seconds))", systemImage: "play.fill") {
@@ -114,6 +127,9 @@ public struct ClockHomeTile: View {
                             let parts = cityTime(city, at: now, calendar: model.calendar)
                             Text("\(city.name) \(parts.time) \(parts.suffix)")
                                 .font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                                .tileLink(city.name) {
+                                    open(.world, row: city.id)
+                                }
                         }
                     }
                 }

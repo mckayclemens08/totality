@@ -61,4 +61,27 @@ struct HomeTests {
         await other.load()
         #expect(other.visibleGroups.map(\.room) == [a, b, c])
     }
+
+    @Test("Joining an invite opens the pending group immediately before accept completes (HOME-12)")
+    func joinOpensPendingGroupBeforeAcceptReturns() async throws {
+        let rooms = FakeRooms()
+        let ownerModel = GroupsModel(rooms: rooms)
+        let room = try #require(await ownerModel.create(name: "Trail Crew", template: .club, showStatus: false))
+        #expect(try await ownerModel.invite("ana", as: .member, to: #require(ownerModel.group(room))))
+
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let invite = try #require(model.invites.first { $0.room == room })
+
+        var sawPendingOpenDuringAccept = false
+        rooms.onAccept = { accepted in
+            if accepted == room, model.groupToOpen == room, model.group(room) == nil {
+                sawPendingOpenDuringAccept = true
+            }
+        }
+        await model.join(invite, openImmediately: true)
+        #expect(sawPendingOpenDuringAccept)
+        #expect(model.group(room) != nil)
+    }
 }

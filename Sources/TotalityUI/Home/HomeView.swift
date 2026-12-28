@@ -101,7 +101,12 @@ public struct HomeView: View {
                                     .frame(width: width)
                                 if let notices {
                                     notices
-                                        .frame(width: width)
+                                        .frame(width: width, alignment: .leading)
+                                        .frame(minHeight: Space.s6)
+                                } else {
+                                    Color.clear
+                                        .frame(width: width, height: Space.s6)
+                                        .accessibilityHidden(true)
                                 }
                                 FixedHomeGrid(
                                     modules: modules,
@@ -140,7 +145,8 @@ public struct HomeView: View {
                         .ignoresSafeArea(edges: .bottom)
                     }
                     .overlay(alignment: .bottom) {
-                        HomePillBar(
+                        MainNavBar(
+                            current: .home,
                             onHome: {
                                 withMotion(Motion.smooth) {
                                     if groupScreen != nil { onLeaveGroup?() }
@@ -228,36 +234,61 @@ enum HomeGreeting {
     }
 }
 
-/// Home's floating 5-icon glass bar (HOME-15): Home, Search, Web, Ask, Account.
-struct HomePillBar: View {
-    static let height = Metric.headerButton + Space.s3 * 2
+/// Main destinations in the shared 5-icon floating bar (HOME-15).
+public enum MainNavTab: Sendable, Equatable {
+    case home, search, web, ask, account
+}
 
-    let onHome: () -> Void
-    let onSearch: () -> Void
-    let onWeb: (() -> Void)?
-    let onAsk: (() -> Void)?
-    let onAccount: (() -> Void)?
-    var isFrosted = true
+/// Shared floating 5-icon glass bar (HOME-15): Home, Search, Web, Ask, Account.
+/// Shown on Home and main module screens so navigation stays consistent everywhere.
+public struct MainNavBar: View {
+    public static let height = Metric.headerButton + Space.s3 * 2
 
-    static func isFrosted(offset: CGFloat, previous: CGFloat, wasFrosted: Bool) -> Bool {
+    public let current: MainNavTab
+    public let onHome: () -> Void
+    public let onSearch: () -> Void
+    public let onWeb: (() -> Void)?
+    public let onAsk: (() -> Void)?
+    public let onAccount: (() -> Void)?
+    public var isFrosted = true
+
+    public init(
+        current: MainNavTab = .home,
+        onHome: @escaping () -> Void,
+        onSearch: @escaping () -> Void,
+        onWeb: (() -> Void)? = nil,
+        onAsk: (() -> Void)? = nil,
+        onAccount: (() -> Void)? = nil,
+        isFrosted: Bool = true
+    ) {
+        self.current = current
+        self.onHome = onHome
+        self.onSearch = onSearch
+        self.onWeb = onWeb
+        self.onAsk = onAsk
+        self.onAccount = onAccount
+        self.isFrosted = isFrosted
+    }
+
+    public static func isFrosted(offset: CGFloat, previous: CGFloat, wasFrosted: Bool) -> Bool {
         if offset <= Space.s6 { return true }
         if offset < previous - Space.s1 { return true }
         if offset > previous + Space.s1 { return false }
         return wasFrosted
     }
 
-    var body: some View {
+    public var body: some View {
         HStack(spacing: Space.s1) {
-            item("Home", systemImage: "house.fill", isCurrent: true, action: onHome)
-            item("Search", systemImage: "magnifyingglass", action: onSearch)
+            item("Home", systemImage: "house.fill", isCurrent: current == .home, action: onHome)
+            item("Search", systemImage: "magnifyingglass", isCurrent: current == .search, action: onSearch)
             if let onWeb {
-                item("Web", systemImage: "globe", action: onWeb)
+                item("Web", systemImage: "globe", isCurrent: current == .web, action: onWeb)
             }
             if let onAsk {
-                item("Ask Totality", systemImage: "sparkles", action: onAsk)
+                item("Ask Totality", systemImage: "sparkles", isCurrent: current == .ask, action: onAsk)
             }
             if let onAccount {
-                item("Account", systemImage: "person.fill", action: onAccount)
+                item("Account", systemImage: "person.fill", isCurrent: current == .account, action: onAccount)
             }
         }
         .padding(Space.s2)
@@ -285,6 +316,9 @@ struct HomePillBar: View {
         .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 }
+
+/// Alias kept for existing internal Home tests.
+typealias HomePillBar = MainNavBar
 
 /// Reports how far a scroll view has scrolled. Before iOS 18 it reports nothing, so the pill stays frosted.
 private struct ScrollOffsetWatcher: ViewModifier {
