@@ -84,4 +84,30 @@ struct HomeTests {
         #expect(sawPendingOpenDuringAccept)
         #expect(model.group(room) != nil)
     }
+
+    @Test("GroupInviteCards advances one actionable invitation at a time after dismissal (HOME-12 / HOME-13)")
+    func inviteCardsAdvanceOneAtATimeAfterDismissal() async throws {
+        let rooms = FakeRooms()
+        let ownerModel = GroupsModel(rooms: rooms)
+        let first = try #require(await ownerModel.create(name: "First Crew", template: .club, showStatus: false))
+        let second = try #require(await ownerModel.create(name: "Second Crew", template: .club, showStatus: false))
+        #expect(try await ownerModel.invite("ana", as: .member, to: #require(ownerModel.group(first))))
+        #expect(try await ownerModel.invite("ana", as: .member, to: #require(ownerModel.group(second))))
+
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+
+        let initial = GroupInviteCards.visibleInvites(model, dismissed: [])
+        #expect(initial.count == 2)
+        let shownFirst = try #require(initial.first)
+
+        let afterDismiss = GroupInviteCards.visibleInvites(model, dismissed: [shownFirst.room])
+        #expect(afterDismiss.count == 1)
+        #expect(afterDismiss.first?.room != shownFirst.room)
+
+        let afterBoth = GroupInviteCards.visibleInvites(model, dismissed: Set(initial.map(\.room)))
+        #expect(afterBoth.isEmpty)
+        #expect(!GroupInviteCards.shows(model, dismissed: Set(initial.map(\.room))))
+    }
 }

@@ -31,6 +31,7 @@ public struct HomeView: View {
 
     private static let topBarHeight = Space.s4 + Metric.headerButton
     private static let noticeSlotHeight: CGFloat = 132
+    private static let accessibilityNoticeSlotHeight: CGFloat = 220
     private static let topID = "home.top"
 
     public init(
@@ -101,21 +102,29 @@ public struct HomeView: View {
                             } else {
                                 heading
                                     .frame(width: width)
-                                if let notices {
-                                    notices
-                                        .frame(width: width, alignment: .leading)
-                                        .frame(
-                                            height: typeSize.isAccessibilitySize ? nil : Self.noticeSlotHeight,
-                                            alignment: .center
-                                        )
-                                } else {
-                                    Color.clear
-                                        .frame(
-                                            width: width,
-                                            height: typeSize.isAccessibilitySize ? Space.s4 : Self.noticeSlotHeight
-                                        )
-                                        .accessibilityHidden(true)
+                                let slotHeight = typeSize.isAccessibilitySize
+                                    ? Self.accessibilityNoticeSlotHeight
+                                    : Self.noticeSlotHeight
+                                Group {
+                                    if let notices {
+                                        if typeSize.isAccessibilitySize {
+                                            ScrollView(.vertical, showsIndicators: true) {
+                                                notices
+                                                    .frame(width: width, alignment: .leading)
+                                            }
+                                            .accessibilityElement(children: .contain)
+                                        } else {
+                                            notices
+                                                .frame(width: width, alignment: .leading)
+                                        }
+                                    } else {
+                                        Color.clear
+                                            .frame(width: width, height: slotHeight)
+                                            .accessibilityHidden(true)
+                                    }
                                 }
+                                .frame(width: width, height: slotHeight, alignment: .center)
+                                .clipped()
                                 FixedHomeGrid(
                                     modules: modules,
                                     glances: glances,

@@ -111,7 +111,7 @@ struct AccountPage: View {
                 },
                 onCancel: { confirmingSignOut = false }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
         .onAppear {
             if opensRecoveryKey, !openedRecoveryKey {
@@ -309,24 +309,25 @@ private struct SignOutConfirmSheet: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: Space.s4) {
-                Text(unsentCount > 0
-                     ? "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here. \(unsentCount == 1 ? "1 item hasn’t been sent yet." : "\(unsentCount) items haven’t been sent yet.")"
-                     : "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here.")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Space.s2)
-                Spacer(minLength: 0)
-                if unsentCount > 0 {
-                    HeaderPill("Send it first", isProminent: true, expands: true, action: onSendFirst)
+            ScrollView {
+                VStack(spacing: Space.s4) {
+                    Text(unsentCount > 0
+                         ? "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here. \(unsentCount == 1 ? "1 item hasn’t been sent yet." : "\(unsentCount) items haven’t been sent yet.")"
+                         : "Your things stay encrypted in your account and on this iPhone. Signing out removes your sign-in, push registration, and recent search history here.")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Space.s2)
+                    if unsentCount > 0 {
+                        HeaderPill("Send it first", isProminent: true, expands: true, action: onSendFirst)
+                    }
+                    HeaderPill(isWorking ? "Signing out…" : (unsentCount > 0 ? "Sign out anyway" : "Sign out"), expands: true, isDestructive: true, action: onSignOut)
+                        .disabled(isWorking)
+                    HeaderPill("Stay signed in", expands: true, action: onCancel)
                 }
-                HeaderPill(isWorking ? "Signing out…" : (unsentCount > 0 ? "Sign out anyway" : "Sign out"), expands: true, isDestructive: true, action: onSignOut)
-                    .disabled(isWorking)
-                HeaderPill("Stay signed in", expands: true, action: onCancel)
+                .padding(Space.s4)
             }
-            .padding(Space.s4)
             .background(Backdrop())
             .sheetHeader("Sign out?", onClose: onCancel)
         }

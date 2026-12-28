@@ -97,17 +97,21 @@ public struct GroupInviteCards: View {
         self.onDismiss = onDismiss
     }
 
-    public static func shows(_ model: GroupsModel, dismissed: Set<String> = []) -> Bool {
-        let visibleInvites = model.invites.contains { !dismissed.contains($0.room) }
-        return visibleInvites || model.openedLink?.shown != nil
+    public static func visibleInvites(_ model: GroupsModel, dismissed: Set<String> = []) -> [SharedRoomInvite] {
+        model.invites.filter { !dismissed.contains($0.room) }
     }
 
+    public static func shows(_ model: GroupsModel, dismissed: Set<String> = []) -> Bool {
+        !visibleInvites(model, dismissed: dismissed).isEmpty || model.openedLink?.shown != nil
+    }
+
+    /// Shows at most one actionable invitation at a time so Home's fixed notice slot never overflows
+    /// over neighboring content (HOME-12 / HOME-13). Dismissing or resolving advances to the next.
     public var body: some View {
-        VStack(spacing: Space.s3) {
-            if let opened = model.openedLink, let step = opened.shown, !isListed(opened) { card(opened, step) }
-            ForEach(model.invites.filter { !dismissed.contains($0.room) }) { invite in
-                GroupInviteCard(model: model, invite: invite, onDismiss: onDismiss.map { fn in { fn(invite.room) } })
-            }
+        if let opened = model.openedLink, let step = opened.shown, !isListed(opened) {
+            card(opened, step)
+        } else if let invite = Self.visibleInvites(model, dismissed: dismissed).first {
+            GroupInviteCard(model: model, invite: invite, onDismiss: onDismiss.map { fn in { fn(invite.room) } })
         }
     }
 
