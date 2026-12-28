@@ -14,8 +14,9 @@ public struct MessagesHomeView: View {
     @FocusState private var searchFocused: Bool
     @State private var query = ""
     private var mutedChats: Set<String> { model.mutedChats }
-    @State private var pinnedChats = ChatPlacement.pinned()
-    @State private var archivedChats = ChatPlacement.archived()
+    @State private var pinnedChats: Set<String> = []
+    @State private var archivedChats: Set<String> = []
+    @Environment(\.chatPlacementDefaults) private var placementDefaults
     @State private var showingArchived = false
     @State private var deleting: ChatSummary?
     @State private var showingCamera = false
@@ -234,18 +235,18 @@ public struct MessagesHomeView: View {
         .glassGroupRow(position)
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
-                ChatPlacement.setPinned(chat.id, !isPinned)
-                pinnedChats = ChatPlacement.pinned()
-                archivedChats = ChatPlacement.archived()
+                ChatPlacement.setPinned(chat.id, !isPinned, placementDefaults)
+                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
             }
             .tint(theme.accent.color)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button("Delete", systemImage: "trash", role: .destructive) { deleting = chat }
             Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
-                ChatPlacement.setArchived(chat.id, !isArchived)
-                archivedChats = ChatPlacement.archived()
-                pinnedChats = ChatPlacement.pinned()
+                ChatPlacement.setArchived(chat.id, !isArchived, placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+                pinnedChats = ChatPlacement.pinned(placementDefaults)
             }
             .tint(theme.textSecondary.color)
             Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
@@ -438,8 +439,8 @@ public struct MessagesHomeView: View {
                 Button("Delete", role: .destructive) {
                     Task {
                         if await model.leave(chat.id) {
-                            ChatPlacement.setPinned(chat.id, false)
-                            ChatPlacement.setArchived(chat.id, false)
+                            ChatPlacement.setPinned(chat.id, false, placementDefaults)
+                            ChatPlacement.setArchived(chat.id, false, placementDefaults)
                         }
                     }
                 }
@@ -448,10 +449,14 @@ public struct MessagesHomeView: View {
                 Text("You'll leave this chat and it goes from your list.")
             }
             .environment(\.defaultMinListRowHeight, 0)
+            .onAppear {
+                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                archivedChats = ChatPlacement.archived(placementDefaults)
+            }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-                let pinned = ChatPlacement.pinned()
+                let pinned = ChatPlacement.pinned(placementDefaults)
                 if pinnedChats != pinned { pinnedChats = pinned }
-                let archived = ChatPlacement.archived()
+                let archived = ChatPlacement.archived(placementDefaults)
                 if archivedChats != archived { archivedChats = archived }
             }
             .motion(Motion.snappy, value: model.requests)

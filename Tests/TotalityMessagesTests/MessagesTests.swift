@@ -617,6 +617,37 @@ func pinningAndArchiving() {
 }
 
 @MainActor
+@Test("Two accounts sharing a room keep independent pins and archives (ACC-15)")
+func placementIsolatedPerAccount() {
+    let suiteA = "placement.a.\(UUID())"
+    let suiteB = "placement.b.\(UUID())"
+    let defaultsA = UserDefaults(suiteName: suiteA)!
+    let defaultsB = UserDefaults(suiteName: suiteB)!
+    defer {
+        defaultsA.removePersistentDomain(forName: suiteA)
+        defaultsB.removePersistentDomain(forName: suiteB)
+    }
+    let sharedRoom = "!shared-room:usetotality.com"
+    let chat = ChatSummary(id: sharedRoom, title: "Shared")
+
+    ChatPlacement.setPinned(sharedRoom, true, defaultsA)
+    ChatPlacement.setArchived(sharedRoom, true, defaultsB)
+
+    #expect(ChatPlacement.pinned(defaultsA) == [sharedRoom])
+    #expect(ChatPlacement.archived(defaultsA).isEmpty)
+    #expect(ChatPlacement.pinned(defaultsB).isEmpty)
+    #expect(ChatPlacement.archived(defaultsB) == [sharedRoom])
+
+    let model = MessagesModel(account: { mckay }, connector: nil, defaults: defaultsA)
+    model.applySavedChats([chat], archived: ChatPlacement.archived(defaultsA))
+    #expect(model.visibleChats(archived: ChatPlacement.archived(defaultsA)).map(\.id) == [sharedRoom])
+
+    model.placementDefaults = defaultsB
+    #expect(model.glance.lines.contains("Shared") == false)
+    #expect(model.visibleChats(archived: ChatPlacement.archived(model.placementDefaults)).isEmpty)
+}
+
+@MainActor
 @Test func blockingADeclinesAndRecordsIt() async {
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
         ChatSummary(id: "!req", title: "spammer", isRequest: true, from: "@spammer:usetotality.com"),

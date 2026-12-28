@@ -95,6 +95,8 @@ public final class MessagesModel {
     private let unavailableReason: String?
     private(set) var service: (any MessagesService)?
     let defaults: UserDefaults
+    /// Per-account defaults used for chat pins and archives (ACC-15).
+    public var placementDefaults: UserDefaults
     /// The connected person's own choices, on this device.
     private(set) var shareReadAndTyping = true
     private(set) var newChatsDisappear = Disappearing.off
@@ -128,6 +130,7 @@ public final class MessagesModel {
         defaults: UserDefaults = .standard
     ) {
         self.defaults = defaults
+        self.placementDefaults = defaults
         self.recoverySecret = recoverySecret
         self.peopleFile = peopleFile
         self.account = account
@@ -823,7 +826,7 @@ public final class MessagesModel {
 
     /// Visible chats after applying the same archive/mute rule used on Messages' list and saved copy.
     private var visibleChatsForGlance: [ChatSummary] {
-        ChatPlacement.arrange(chats, pinned: [], archived: ChatPlacement.archived(defaults), muted: mutedChats).main
+        ChatPlacement.arrange(chats, pinned: [], archived: ChatPlacement.archived(placementDefaults), muted: mutedChats).main
     }
 
     /// The home tile: requests and unread chats first, then who they're from. Never message text,
@@ -877,7 +880,7 @@ public final class MessagesModel {
     public func markAllReadFromHome() async -> Bool {
         guard let service = connectedService else { return false }
         let turn = generation
-        let unread = visibleChats(archived: ChatPlacement.archived(defaults)).filter { $0.unread > 0 }
+        let unread = visibleChats(archived: ChatPlacement.archived(placementDefaults)).filter { $0.unread > 0 }
         var complete = true
         for chat in unread {
             guard turn == generation, !Task.isCancelled else { return false }
@@ -887,7 +890,7 @@ public final class MessagesModel {
             }
             defer { channel.close() }
             guard turn == generation, !Task.isCancelled else { return false }
-            guard chats.contains(chat), !ChatPlacement.archived(defaults).contains(chat.id) else {
+            guard chats.contains(chat), !ChatPlacement.archived(placementDefaults).contains(chat.id) else {
                 complete = false
                 continue
             }

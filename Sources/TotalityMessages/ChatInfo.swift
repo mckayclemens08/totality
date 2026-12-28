@@ -179,6 +179,21 @@ public enum ChatPlacement {
     }
 }
 
+import SwiftUI
+
+private struct ChatPlacementDefaultsKey: EnvironmentKey {
+    static var defaultValue: UserDefaults { .standard }
+}
+
+extension EnvironmentValues {
+    /// Per-account defaults used for chat pins and archives so two accounts sharing a room on one phone
+    /// never inherit each other's placement choices (ACC-15).
+    public var chatPlacementDefaults: UserDefaults {
+        get { self[ChatPlacementDefaultsKey.self] }
+        set { self[ChatPlacementDefaultsKey.self] = newValue }
+    }
+}
+
 extension GroupMembers {
     /// Throws when adding `adding` people to a group of `current` would pass the limit.
     public static func check(current: Int, adding: Int) throws {
