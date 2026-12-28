@@ -243,3 +243,66 @@ describe('removing a website device', () => {
     assert.equal((await call(web.json.access_token, 'GET', '/account/whoami')).status, 401, 'the browser\'s token stops working')
   })
 })
+
+// Account deletion (GAP-05 / D5) against the real pinned Tuwunel 1.9.4 server in CI.
+// `one` is created first on a fresh throwaway database, so it holds server admin privileges unless
+// MATRIX_ADMIN_TOKEN is supplied.
+describe('deleting an account against Tuwunel', () => {
+  test('checks group ownership, deactivates the account, rejects sign-in, and removes it from rooms', async () => {
+    const adminToken = process.env.MATRIX_ADMIN_TOKEN ?? one.token
+    const leavingHandle = `del_${randomUUID().slice(0, 8)}`
+    const memberHandle = `stay_${randomUUID().slice(0, 8)}`
+    const leaving = await signIn(leavingHandle)
+    const member = await signIn(memberHandle)
+
+    // Create a Totality group room owned by `leaving`, joined by `member`.
+    const createRes = await call(leaving.token, 'POST', '/createRoom', {
+      preset: 'private_chat',
+      visibility: 'private',
+      name: 'Deletion check group',
+      topic: 'app.totality.groups.v1',
+      invite: [member.id],
+      initial_state: [
+        { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+      ],
+    })
+    assert.equal(createRes.status, 200, JSON.stringify(createRes.json))
+    const room = createRes.json.room_id
+    assert.equal((await call(member.token, 'POST', `/rooms/${encodeURIComponent(room)}/join`, {})).status, 200)
+
+    // Look up joined rooms and room state to verify `leaving` owns the group.
+    const adminHeaders = { authorization: `Bearer ${adminToken}`, 'content-type': 'application/json' }
+    const joinedRes = await fetch(`${base}/_synapse/admin/v1/users/${encodeURIComponent(leaving.id)}/joined_rooms`, { headers: adminHeaders })
+    assert.equal(joinedRes.status, 200, `joined_rooms failed: ${joinedRes.status} ${await joinedRes.clone().text()}`)
+    const joinedJson = await joinedRes.json()
+    assert.ok(joinedJson.joined_rooms.includes(room), JSON.stringify(joinedJson))
+
+    const stateRes = await fetch(`${base}/_synapse/admin/v1/rooms/${encodeURIComponent(room)}/state`, { headers: adminHeaders })
+    assert.equal(stateRes.status, 200, `room state failed: ${stateRes.status} ${await stateRes.clone().text()}`)
+    const stateJson = await stateRes.json()
+    const createEv = stateJson.state.find((e) => e.type === 'm.room.create' && (e.state_key ?? '') === '')
+    assert.equal(createEv?.sender, leaving.id, 'expected leaving user to be the group room creator')
+
+    // Deactivate `leaving` via Tuwunel's admin endpoint.
+    const deactRes = await fetch(`${base}/_synapse/admin/v1/deactivate/${encodeURIComponent(leaving.id)}`, {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ erase: true }),
+    })
+    assert.equal(deactRes.status, 200, `deactivate failed: ${deactRes.status} ${await deactRes.clone().text()}`)
+
+    // Confirm deactivation via admin user lookup, rejected existing token, rejected new login, and room removal.
+    const checkRes = await fetch(`${base}/_synapse/admin/v2/users/${encodeURIComponent(leaving.id)}`, { headers: adminHeaders })
+    assert.equal(checkRes.status, 200, `user lookup failed: ${checkRes.status}`)
+    const checkJson = await checkRes.json()
+    assert.equal(checkJson.deactivated, true, JSON.stringify(checkJson))
+
+    assert.equal((await call(leaving.token, 'GET', '/account/whoami')).status, 401, 'old token must stop working')
+    const relogin = await call(null, 'POST', '/login', { type: 'org.matrix.login.jwt', token: pass(leavingHandle) })
+    assert.notEqual(relogin.status, 200, `deactivated user must not sign in again: ${JSON.stringify(relogin.json)}`)
+
+    const membersRes = await call(member.token, 'GET', `/rooms/${encodeURIComponent(room)}/joined_members`)
+    assert.equal(membersRes.status, 200, JSON.stringify(membersRes.json))
+    assert.equal(Object.keys(membersRes.json.joined ?? {}).includes(leaving.id), false, 'deactivated user must be out of the room')
+  })
+})
