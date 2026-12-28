@@ -6,9 +6,13 @@ public struct ModuleGlance: Equatable, Sendable {
     public let lines: [String]
     /// There's nothing to show yet, so the tile says so without raising its voice.
     public let isQuiet: Bool
+    /// Restored from an encrypted saved copy while the module is still loading (HOME-17).
+    /// Distinct from quiet/empty states so returning users see saved content instead of first-use prompts.
+    public let isSaved: Bool
 
-    public init(lines: [String], isQuiet: Bool = false) {
+    public init(lines: [String], isQuiet: Bool = false, isSaved: Bool = false) {
         self.lines = lines
         self.isQuiet = isQuiet
+        self.isSaved = isSaved
     }
 }

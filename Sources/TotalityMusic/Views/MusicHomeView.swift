@@ -231,6 +231,15 @@ public struct MusicHomeView: View {
         .edgeSwipeBack(onClose)
         .onHomeShortcut(.liked, ready: model.phase == .ready) { showingLiked = true }
         .onHomeShortcut(.upNext, ready: model.phase == .ready) { showingQueue = true }
+        .onChange(of: model.phase, initial: true) { _, phase in
+            if phase == .ready { openRequestedPlayerIfNeeded() }
+        }
+        .onChange(of: model.requestedPlayerTrackID) { _, _ in
+            if model.phase == .ready { openRequestedPlayerIfNeeded() }
+        }
+        .onChange(of: model.requestedNowPlaying) { _, _ in
+            if model.phase == .ready { openRequestedPlayerIfNeeded() }
+        }
         .task(id: ObjectIdentifier(model)) {
             refresher.add("music") {
                 await model.reload()
@@ -275,6 +284,24 @@ public struct MusicHomeView: View {
         guard let selection = pendingPlayerTrack else { return }
         pendingPlayerTrack = nil
         Task { await model.play(selection.track, in: selection.queue) }
+    }
+
+    /// Consumes a one-shot open request from the Music Home tile (HOME-06).
+    private func openRequestedPlayerIfNeeded() {
+        guard let request = model.takeRequestedPlayer() else { return }
+        if let trackID = request.trackID,
+           let track = model.catalog.tracks.first(where: { $0.id == trackID }) {
+            Task {
+                await model.play(track, in: model.catalog.tracks)
+                switch track.source {
+                case .spotify: showingSpotifyPlayer = true
+                case .youTubeMusic: break // YouTube opens its sheet via activeYouTubeTrack.
+                default: showingNowPlaying = true
+                }
+            }
+        } else if request.nowPlaying, let playing = model.nowPlaying {
+            if playing.isSpotify { showingSpotifyPlayer = true } else { showingNowPlaying = true }
+        }
     }
 
     private func finishTrackShare() {

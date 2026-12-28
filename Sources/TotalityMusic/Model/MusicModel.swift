@@ -29,6 +29,28 @@ public final class MusicModel {
     public private(set) var isImporting = false
     public private(set) var isSyncing = false
     public var notice: String?
+    /// One-shot request from the Music Home tile to open a track or the active player (HOME-06).
+    public var requestedPlayerTrackID: UUID?
+    public var requestedNowPlaying = false
+
+    public func requestOpenPlayer(trackID: UUID?) {
+        if let trackID {
+            requestedPlayerTrackID = trackID
+            requestedNowPlaying = false
+        } else {
+            requestedPlayerTrackID = nil
+            requestedNowPlaying = true
+        }
+    }
+
+    public func takeRequestedPlayer() -> (trackID: UUID?, nowPlaying: Bool)? {
+        guard requestedPlayerTrackID != nil || requestedNowPlaying else { return nil }
+        defer {
+            requestedPlayerTrackID = nil
+            requestedNowPlaying = false
+        }
+        return (requestedPlayerTrackID, requestedNowPlaying)
+    }
     public var requestedItemID: String?
     @ObservationIgnored public var onSendToChat: ((ShareRequest) -> Void)?
     @ObservationIgnored public var onShareToSocial: ((PostDraft) -> Void)?

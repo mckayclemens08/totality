@@ -24,11 +24,13 @@ public struct HomeView: View {
     private let groupScreen: AnyView?
     private let onRefresh: (() async -> Void)?
     private let onLeaveGroup: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var typeSize
     /// The pill bar is frosted at the top of Home and while scrolling back up, and clear while scrolling down.
     @State private var pillFrosted = true
     @State private var lastScroll: CGFloat = 0
 
     private static let topBarHeight = Space.s4 + Metric.headerButton
+    private static let noticeSlotHeight: CGFloat = 132
     private static let topID = "home.top"
 
     public init(
@@ -102,10 +104,16 @@ public struct HomeView: View {
                                 if let notices {
                                     notices
                                         .frame(width: width, alignment: .leading)
-                                        .frame(minHeight: Space.s6)
+                                        .frame(
+                                            height: typeSize.isAccessibilitySize ? nil : Self.noticeSlotHeight,
+                                            alignment: .center
+                                        )
                                 } else {
                                     Color.clear
-                                        .frame(width: width, height: Space.s6)
+                                        .frame(
+                                            width: width,
+                                            height: typeSize.isAccessibilitySize ? Space.s4 : Self.noticeSlotHeight
+                                        )
                                         .accessibilityHidden(true)
                                 }
                                 FixedHomeGrid(

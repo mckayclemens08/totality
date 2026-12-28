@@ -129,9 +129,12 @@ struct FixedHomeGrid: View {
     @ViewBuilder private var heroTile: some View {
         let entry = entry(for: FixedHomeLayout.hero)
         let glance = glances[FixedHomeLayout.hero]
-        let isQuiet = glance == nil || glance?.isQuiet == true
-        let content = isQuiet ? nil : bigTile(FixedHomeLayout.hero, .large)
-        if let content {
+        if let glance, glance.isSaved, !glance.lines.isEmpty {
+            tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
+                ReaderSavedHeroCard(entry: entry, lines: glance.lines)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        } else if let glance, !glance.isQuiet, let content = bigTile(FixedHomeLayout.hero, .large) {
             tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -146,12 +149,19 @@ struct FixedHomeGrid: View {
     private func tileView(_ id: ModuleID, size: TileSize, height: CGFloat, width: CGFloat) -> some View {
         let entry = entry(for: id)
         let glance = glances[id]
-        let isQuiet = glance == nil || glance?.isQuiet == true
-        let content = isQuiet && id != .clock ? nil : bigTile(id, size)
+        let isSaved = glance?.isSaved == true && !(glance?.lines.isEmpty ?? true)
+        let isQuiet = glance == nil || (glance?.isQuiet == true && !isSaved)
+        let content = isSaved || (isQuiet && id != .clock) ? nil : bigTile(id, size)
         return tileContainer(entry: entry, height: height, width: width) {
             if let content {
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if isSaved, let lines = glance?.lines, !lines.isEmpty {
+                TileLabel(
+                    module: entry, glance: ModuleGlance(lines: lines, isQuiet: false, isSaved: true), size: size,
+                    content: nil, isEditing: false, lineLink: { lineLink(id, $0) },
+                    layoutHeight: height
+                )
             } else if let lines = glance?.lines, !lines.isEmpty, !(glance?.isQuiet ?? true) {
                 TileLabel(
                     module: entry, glance: glance, size: size,
@@ -224,6 +234,33 @@ struct FixedHomeGrid: View {
 
     private func entry(for id: ModuleID) -> ModuleEntry {
         modules.first { $0.id == id } ?? ModuleEntry(id: id, name: id.rawValue.capitalized, systemImage: "square.grid.2x2")
+    }
+}
+
+/// Saved Reader hero lines shown immediately while Reader finishes loading (HOME-17).
+private struct ReaderSavedHeroCard: View {
+    let entry: ModuleEntry
+    let lines: [String]
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s3) {
+            TileHeader(entry.name, systemImage: entry.systemImage)
+            if let title = lines.first {
+                Text(title)
+                    .font(Typeface.title)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+            }
+            ForEach(Array(lines.dropFirst().prefix(2)), id: \.self) { detail in
+                Text(detail)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .tilePadding()
     }
 }
 

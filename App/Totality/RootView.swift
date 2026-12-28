@@ -2274,7 +2274,7 @@ struct RootView: View {
                 default: false
                 }
                 if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
-                    glances[id] = ModuleGlance(lines: lines, isQuiet: true)
+                    glances[id] = ModuleGlance(lines: lines, isQuiet: false, isSaved: true)
                 }
             }
         }

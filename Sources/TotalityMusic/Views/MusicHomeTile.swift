@@ -36,6 +36,10 @@ public struct MusicHomeTile: View {
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
+                    .tileLink(playing.title) {
+                        model.requestOpenPlayer(trackID: nil)
+                        onOpen()
+                    }
                 HStack(spacing: Space.s2) {
                     Text(playing.sourceName)
                         .font(Typeface.caption)
@@ -49,6 +53,10 @@ public struct MusicHomeTile: View {
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
+                    .tileLink(track.title) {
+                        model.requestOpenPlayer(trackID: track.id)
+                        onOpen()
+                    }
                 HStack(spacing: Space.s2) {
                     Text(track.source.displayName)
                         .font(Typeface.caption)
@@ -82,6 +90,12 @@ public struct MusicHomeTile: View {
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .tileLink(playing.title) {
+                        model.requestOpenPlayer(trackID: nil)
+                        onOpen()
+                    }
                     Spacer(minLength: 0)
                     nowPlayingPill(playing, theme: theme)
                 }
@@ -97,6 +111,12 @@ public struct MusicHomeTile: View {
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .tileLink(track.title) {
+                        model.requestOpenPlayer(trackID: track.id)
+                        onOpen()
                     }
                     Spacer(minLength: 0)
                     playPill(for: track, theme: theme)

@@ -146,4 +146,15 @@ struct Stage3HomeTests {
         #expect(HomePillBar.isFrosted(offset: 0, previous: 120, wasFrosted: false))
         #expect(!HomePillBar.isFrosted(offset: 200, previous: 100, wasFrosted: true))
     }
+
+    @Test("Saved Home snapshot glances stay distinct from quiet/empty states (HOME-17)")
+    func savedGlanceIsNotQuietOrEmpty() {
+        let saved = ModuleGlance(lines: ["Kiln schedule", "PDF"], isQuiet: false, isSaved: true)
+        let empty = ModuleGlance(lines: ["No items"], isQuiet: true)
+        #expect(saved.isSaved)
+        #expect(!saved.isQuiet)
+        #expect(saved.lines == ["Kiln schedule", "PDF"])
+        #expect(!empty.isSaved)
+        #expect(empty.isQuiet)
+    }
 }
