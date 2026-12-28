@@ -205,3 +205,27 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
 })
+
+test('admin card deletion removes the published profile card and returns explicit ack (GAP-05)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'totality-profile-del-'))
+  const secret = 'p'.repeat(32)
+  const cards = new Cards(dir)
+  const profiles = new Profiles({
+    checkSignIn: async () => null,
+    readProfile: async () => null,
+    cards,
+    photoBase: 'https://db.example/avatars',
+    photoOrigin: 'https://db.example',
+    deletionSecret: secret,
+  })
+  try {
+    await cards.write('alice', { name: 'Alice', bio: 'Hiker' })
+    assert.equal((await profiles.respond('DELETE', '/profile/admin/cards/alice', 'Bearer wrong')).status, 401)
+    const ok = await profiles.respond('DELETE', '/profile/admin/cards/alice', `Bearer ${secret}`)
+    assert.equal(ok.status, 200)
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'profile', username: 'alice' })
+    assert.equal(await cards.read('alice'), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

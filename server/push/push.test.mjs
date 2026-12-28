@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock, pushGate, previousPushGate, refuseUnstamped, alertSecret, callSecret } = {}) {
+async function newGate({ answers, clock, pushGate, previousPushGate, refuseUnstamped, alertSecret, callSecret, deletionSecret } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(previousPushGate ? { previousPushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(previousPushGate ? { previousPushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}), ...(alertSecret ? { alertSecret } : {}), ...(callSecret ? { callSecret } : {}), ...(deletionSecret ? { deletionSecret } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -766,4 +766,20 @@ describe('calls', () => {
     assert.deepEqual((await store.devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
     assert.deepEqual((await new PushStore(root).devices(DANA.id, 'calls')).map((d) => d.token), [phone(3)])
   })
+})
+
+test('admin account deletion removes devices, call tokens, names, and gmail links with explicit ack (GAP-05)', async () => {
+  const secret = 'q'.repeat(32)
+  const { root, gate, store } = await newGate({ deletionSecret: secret })
+  await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(1), sandbox: true } })
+  await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true, registration } })
+  await store.link('gmail-hash-1', DANA.id)
+  assert.equal((await gate.respond({ method: 'DELETE', path: `/push/admin/accounts/${DANA.id}`, headers: { authorization: 'Bearer wrong' } })).status, 401)
+  const ok = await gate.respond({ method: 'DELETE', path: `/push/admin/accounts/${DANA.id}`, headers: { authorization: `Bearer ${secret}` } })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'push_tokens', account: DANA.id })
+  const reloaded = new PushStore(root)
+  assert.deepEqual(await reloaded.devices(DANA.id, 'devices'), [])
+  assert.deepEqual(await reloaded.devices(DANA.id, 'calls'), [])
+  assert.deepEqual(await reloaded.linked('gmail-hash-1'), [])
 })

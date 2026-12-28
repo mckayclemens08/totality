@@ -251,6 +251,30 @@ export class Mailboxes {
     return writeOnce(this.messageFile(mailbox, message), sealed)
   }
 
+  /** Removes a mailbox folder and every username reservation pointing at it, then verifies removal. */
+  async removeAccount(mailbox) {
+    const folder = this.folder(mailbox)
+    await rm(folder, { recursive: true, force: true })
+    const namesDir = join(this.root, 'names')
+    try {
+      for (const name of await readdir(namesDir)) {
+        if (!NAME.test(name)) continue
+        const file = join(namesDir, name)
+        const holder = (await readIfThere(file))?.toString().trim()
+        if (holder === mailbox) await rm(file, { force: true })
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    try {
+      await stat(folder)
+      throw new Error('mailbox folder remains')
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    return { deleted: true, store: 'mailbox', account: mailbox }
+  }
+
   /** Whether a mailbox has published its key, which is when it starts to exist. */
   async hasKey(mailbox) {
     return (await readIfThere(join(this.folder(mailbox), 'public.key'))) !== null
@@ -343,12 +367,17 @@ export class Arrivals {
   /** `sendOutside` hands a message to the sending Worker and returns `{ sent: true }` or `{ code }`, and
    *  throws if it can't tell whether it went. Without it, outside sending is off. `tellPush` tells the push
    *  server that a mailbox got mail, and nothing about the mail. */
-  constructor({ secret, checkSignIn, checkSpam, mailboxes, clock = Date.now, newID = randomUUID, sendOutside = null, tellPush = null }) {
+  constructor({ secret, checkSignIn, checkSpam, mailboxes, clock = Date.now, newID = randomUUID, sendOutside = null, tellPush = null, deletionSecret = null }) {
     if (!secret) throw new Error('no secret')
-    Object.assign(this, { secret, checkSignIn, checkSpam, mailboxes, clock, newID, sendOutside, tellPush })
+    Object.assign(this, { secret, checkSignIn, checkSpam, mailboxes, clock, newID, sendOutside, tellPush, deletionSecret })
     this.working = 0
     // Per sender: the day being counted, and how many messages and bytes went to other accounts.
     this.delivered = new Map()
+  }
+
+  deletionAuthorized(authorization) {
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !authorization?.startsWith('Bearer ')) return false
+    return sameSecret(authorization.slice(7), this.deletionSecret)
   }
 
   /** The status alone, for callers that only need to know how it went. */
@@ -362,6 +391,18 @@ export class Arrivals {
    *  caller is proven. */
   async respond(method, path, authorization, to, read) {
     if (method === 'GET' && path === '/mail/health') return { status: 200 }
+    const adminMailbox = /^\/mail\/admin\/mailboxes\/([^/]+)$/.exec(path)?.[1]
+    if (adminMailbox !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return { status: 404 }
+      if (method !== 'DELETE') return { status: 405 }
+      if (!this.deletionAuthorized(authorization)) return { status: 401 }
+      if (!MAILBOX.test(adminMailbox)) return { status: 400 }
+      try {
+        return json(200, await this.mailboxes.removeAccount(adminMailbox))
+      } catch {
+        return { status: 503 }
+      }
+    }
     const message = /^\/mail\/message\/([^/]*)$/.exec(path)?.[1]
     const name = /^\/mail\/recipient\/([^/]*)$/.exec(path)?.[1]
     if (message !== undefined) {
@@ -858,6 +899,9 @@ function liveArrivals() {
     checkSpam,
     sendOutside: sendURL && sendSecret ? sendOutside : null,
     tellPush: pushSecret && pushSecret.length >= 32 ? tellPush : null,
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
     mailboxes: new Mailboxes(process.env.MAILBOX_ROOT ?? '/var/lib/totality-mail'),
   })
 }

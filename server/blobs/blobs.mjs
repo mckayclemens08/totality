@@ -7,7 +7,7 @@
 // Uploads come in pieces, because Cloudflare stops any one request at 100 MB, and a piece that's cut off
 // is simply sent again: `HEAD` says how far the upload got. A blob is finished with its size and SHA-256,
 // so a file that went wrong on the way never takes a real name, and a finished blob never changes.
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { link, lstat, mkdir, open, readdir, rm, statfs, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -273,6 +273,16 @@ export class Blobs {
     return removed
   }
 
+  /** Removes every blob and unfinished upload for an account, verifies the folder is gone. */
+  async removeAccount(account) {
+    const dir = this.folder(account)
+    await rm(dir, { recursive: true, force: true })
+    this.usage.delete(account)
+    this.counts.delete(account)
+    if ((await lstatIfThere(dir)) !== null) throw new Error('account folder remains')
+    return { deleted: true, store: 'blobs', account }
+  }
+
   /** Clears uploads nobody finished within the week. */
   async sweep(now = Date.now()) {
     let folders
@@ -325,15 +335,36 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
  *  throws if it can't tell. `limitFor(account)` is the account's limit in bytes. `diskFree()` is the
  *  bytes left on the disk. */
 export class BlobGate {
-  constructor({ checkSignIn, blobs, limitFor, diskFree, floor = DISK_FLOOR }) {
-    Object.assign(this, { checkSignIn, blobs, limitFor, diskFree, floor })
+  constructor({ checkSignIn, blobs, limitFor, diskFree, floor = DISK_FLOOR, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, blobs, limitFor, diskFree, floor, deletionSecret })
     this.working = 0
+  }
+
+  deletionAuthorized(header) {
+    const token = TOKEN.exec(header ?? '')?.[1]
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !token) return false
+    const left = Buffer.from(token)
+    const right = Buffer.from(this.deletionSecret)
+    return left.length === right.length && timingSafeEqual(left, right)
   }
 
   /** `request` is `{ method, path, headers, body }`, where `body` is the request itself, read only once
    *  the caller is proven. Returns `{ status, headers, body }`, where `body` is a Buffer or a stream. */
   async respond({ method, path, headers = {}, body }) {
     if (path === '/blobs/health') return method === 'GET' ? json(200, { ok: true }) : empty(405)
+    const adminAccount = /^\/blobs\/admin\/accounts\/([^/]+)$/.exec(path)?.[1]
+    if (adminAccount !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return empty(404)
+      if (method !== 'DELETE') return empty(405)
+      if (!this.deletionAuthorized(headers.authorization)) return empty(401)
+      if (!ID.test(adminAccount)) return empty(400)
+      try {
+        const result = await this.blobs.alone(adminAccount, () => this.blobs.removeAccount(adminAccount))
+        return json(200, result)
+      } catch {
+        return empty(503)
+      }
+    }
     const id = /^\/blobs\/([^/]*)$/.exec(path)?.[1]
     if (id === undefined) return empty(404)
     const named = id !== 'usage' && id !== 'list'
@@ -504,6 +535,9 @@ function liveGate() {
     checkSignIn: rememberingSignIns(checkSignIn),
     blobs,
     limitFor: (account) => (large.has(account.name) ? LARGE_LIMIT : LIMIT),
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
     diskFree: async () => {
       const disk = await statfs(root)
       return disk.bavail * disk.bsize

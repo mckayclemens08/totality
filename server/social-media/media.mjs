@@ -16,7 +16,7 @@
 // Stories are kept on their own shelf, `/social/stories/<account>/<id>`, and every file there is deleted a
 // day after it was written (a story lasts 24 hours; an hour's grace covers the time between uploading a
 // story's file and posting the story). Until the sweep comes round, an expired file already reads as gone.
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { link, lstat, mkdir, open, readdir, rm, statfs, unlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -234,6 +234,15 @@ export class MediaStore {
     return true
   }
 
+  /** Removes every media or story file for an account and verifies the folder is gone. */
+  async removeAccount(account) {
+    const dir = this.folder(account)
+    await rm(dir, { recursive: true, force: true })
+    this.usage.delete(account)
+    this.today.delete(account)
+    if ((await lstatIfThere(dir)) !== null) throw new Error('account folder remains')
+  }
+
   /** On a shelf whose files expire, deletes every one whose time is up. Returns how many went. */
   async expire() {
     if (this.lifetime === null) return 0
@@ -306,8 +315,8 @@ export class MediaGate {
   /** `store` holds posts' files. `stories`, if given, is the shelf whose files expire. Each has its own cap
    *  and daily count; the disk floor is shared. */
   constructor({ checkSignIn, canRead, coverOf = async () => null, clock = Date.now, store, stories = null, diskFree, cap = ACCOUNT_CAP, daily = DAILY_FILES, floor = DISK_FLOOR,
-                storyCap = STORY_CAP, storyDaily = STORY_DAILY }) {
-    Object.assign(this, { checkSignIn, canRead, coverOf, clock, store, diskFree, floor })
+                storyCap = STORY_CAP, storyDaily = STORY_DAILY, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, canRead, coverOf, clock, store, diskFree, floor, deletionSecret })
     this.allowed = new Map()
     this.covers = new Map()
     this.shelves = { media: { store, cap, daily } }
@@ -315,10 +324,37 @@ export class MediaGate {
     this.working = 0
   }
 
+  deletionAuthorized(header) {
+    const token = TOKEN.exec(header ?? '')?.[1]
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !token) return false
+    const left = Buffer.from(token)
+    const right = Buffer.from(this.deletionSecret)
+    return left.length === right.length && timingSafeEqual(left, right)
+  }
+
   /** `request` is `{ method, path, headers, body }`, where `body` is the request itself, read only once
    *  the caller is proven. Returns `{ status, headers, body }`, where `body` is a Buffer or a stream. */
   async respond({ method, path, headers = {}, body }) {
     if (path === '/social/media/health') return method === 'GET' ? empty(200) : empty(405)
+    const adminAccount = /^\/social\/media\/admin\/accounts\/([^/]+)$/.exec(path)?.[1]
+    if (adminAccount !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return empty(404)
+      if (method !== 'DELETE') return empty(405)
+      if (!this.deletionAuthorized(headers.authorization)) return empty(401)
+      if (!ID.test(adminAccount)) return empty(400)
+      try {
+        for (const shelf of Object.values(this.shelves)) {
+          await shelf.store.alone(adminAccount, () => shelf.store.removeAccount(adminAccount))
+        }
+        return {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ deleted: true, store: 'social_media', account: adminAccount })),
+        }
+      } catch {
+        return empty(503)
+      }
+    }
     const article = COVER.exec(path)
     if (article) return ['GET', 'HEAD'].includes(method) ? await this.cover(article[1], article[2]) : empty(405)
     const match = PATH.exec(path)
@@ -512,6 +548,9 @@ function liveGate() {
     coverOf: articleCovers(supabase, publicKey),
     store,
     stories,
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
     diskFree: async () => {
       const disk = await statfs(root)
       return disk.bavail * disk.bsize

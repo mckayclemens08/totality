@@ -456,3 +456,19 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
 })
+
+test('admin account deletion removes posts and stories folders and returns explicit ack (GAP-05)', async () => {
+  const secret = 'm'.repeat(32)
+  const { gate, store, stories } = await newGate()
+  gate.deletionSecret = secret
+  const mediaID = randomUUID()
+  const storyID = randomUUID()
+  await put(gate, MCKAY, mediaID, jpeg(), 'image/jpeg')
+  await put(gate, MCKAY, storyID, jpeg(), 'image/jpeg', 'stories')
+  assert.equal((await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: 'wrong' })).status, 401)
+  const ok = await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: secret })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(JSON.parse((await readAll(ok.body)).toString('utf8')), { deleted: true, store: 'social_media', account: MCKAY.id })
+  assert.equal(await store.find(MCKAY.id, mediaID), null)
+  assert.equal(await stories.find(MCKAY.id, storyID), null)
+})

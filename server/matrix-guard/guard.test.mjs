@@ -1458,3 +1458,56 @@ describe('ringing', () => {
     assert.deepEqual(reached, [])
   })
 })
+
+test('internal account deletion checks Tuwunel group ownership and requires deactivation ack (GAP-05)', async () => {
+  const secret = 't'.repeat(32)
+  const mxid = '@alice:usetotality.com'
+  const upstream = createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    if (req.url.includes('/joined_rooms')) {
+      return res.end(JSON.stringify({ joined_rooms: ['!grp:usetotality.com'] }))
+    }
+    if (req.url.includes('/state')) {
+      return res.end(JSON.stringify({
+        state: [
+          { type: 'm.room.create', state_key: '', sender: mxid, content: { room_version: '12' } },
+          { type: 'm.room.topic', state_key: '', content: { topic: 'app.totality.groups.v1' } },
+          { type: 'm.room.name', state_key: '', content: { name: 'Climbing' } },
+          { type: 'm.room.power_levels', state_key: '', content: { users: {} } },
+        ],
+      }))
+    }
+    if (req.method === 'POST' && req.url.includes('/deactivate/')) {
+      return res.end(JSON.stringify({ id_server_unbind_result: 'success' }))
+    }
+    res.end(JSON.stringify({}))
+  })
+  await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+  const door = createServer(guard({
+    upstream: `http://127.0.0.1:${upstream.address().port}`,
+    serverName: 'usetotality.com',
+    gate: async () => ({}),
+    accountDeletionSecret: secret,
+    matrixAdminToken: 'tuwunel-admin-tok',
+  }))
+  await new Promise((resolve) => door.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${door.address().port}`
+  try {
+    assert.equal((await fetch(`${base}/internal/account-deletion/owned-groups/${encodeURIComponent(mxid)}`)).status, 401)
+    const ownedRes = await fetch(`${base}/internal/account-deletion/owned-groups/${encodeURIComponent(mxid)}`, {
+      headers: { Authorization: `Bearer ${secret}` },
+    })
+    assert.equal(ownedRes.status, 200)
+    assert.deepEqual(await ownedRes.json(), { ok: true, store: 'matrix', mxid, owned: [{ roomId: '!grp:usetotality.com', name: 'Climbing' }] })
+
+    const deactRes = await fetch(`${base}/internal/account-deletion/deactivate/${encodeURIComponent(mxid)}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${secret}` },
+    })
+    assert.equal(deactRes.status, 200)
+    assert.deepEqual(await deactRes.json(), { deleted: true, store: 'matrix', mxid })
+  } finally {
+    await new Promise((resolve) => door.close(resolve))
+    await new Promise((resolve) => upstream.close(resolve))
+  }
+})

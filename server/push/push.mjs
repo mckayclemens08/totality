@@ -260,6 +260,28 @@ export class PushStore {
     if (this.state.devices[account] || this.state.calls[account]) return
     for (const [name, id] of Object.entries(this.state.names)) if (id === account) delete this.state.names[name]
   }
+
+  /** Removes every device, call token, username mapping, and Gmail push link for an account. */
+  async removeAccount(account) {
+    if (!ID.test(account)) throw new Error('not an account')
+    await this.load()
+    delete this.state.devices[account]
+    delete this.state.calls[account]
+    for (const [name, id] of Object.entries(this.state.names)) {
+      if (id === account) delete this.state.names[name]
+    }
+    for (const [hash, list] of Object.entries(this.state.gmail)) {
+      const kept = list.filter((id) => id !== account)
+      if (kept.length) this.state.gmail[hash] = kept
+      else delete this.state.gmail[hash]
+    }
+    await this.save()
+    const remaining = Boolean(this.state.devices[account] || this.state.calls[account])
+      || Object.values(this.state.names).includes(account)
+      || Object.values(this.state.gmail).some((list) => list.includes(account))
+    if (remaining) throw new Error('push data remains')
+    return { deleted: true, store: 'push_tokens', account }
+  }
 }
 
 /** Apple's sign-in for its push service: a JWT signed with the team's push key (ES256). */
@@ -480,8 +502,8 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, previousPushGate = null, alertSecret = null, mailSecret = null, callSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, refuseUnstamped, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, previousPushGate = null, alertSecret = null, mailSecret = null, callSecret = null, deletionSecret = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, deletionSecret, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
@@ -493,6 +515,19 @@ export class PushGate {
 
   async respond({ method, path, headers = {}, body }) {
     if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), calls: Boolean(this.callSecret), matrix: { ...this.matrixStats } }) : empty(405)
+    const adminAccount = /^\/push\/admin\/accounts\/([^/]+)$/.exec(path)?.[1]
+    if (adminAccount !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return empty(404)
+      if (method !== 'DELETE') return empty(405)
+      const token = TOKEN.exec(headers.authorization ?? '')?.[1]
+      if (!token || !sameSecret(token, this.deletionSecret)) return empty(401)
+      if (!ID.test(adminAccount)) return empty(400)
+      try {
+        return json(200, await this.store.removeAccount(adminAccount))
+      } catch {
+        return empty(503)
+      }
+    }
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
     if (path === '/push/mail') return method === 'POST' ? this.mailArrived(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
     if (path === '/push/alert') return method === 'POST' ? this.ownerAlert(TOKEN.exec(headers.authorization ?? '')?.[1], body) : empty(405)
@@ -825,7 +860,8 @@ function liveGate() {
   const alertSecret = process.env.ALERT_SECRET && process.env.ALERT_SECRET.length >= 32 ? process.env.ALERT_SECRET : null
   const mailSecret = process.env.MAIL_PUSH_SECRET && process.env.MAIL_PUSH_SECRET.length >= 32 ? process.env.MAIL_PUSH_SECRET : null
   const callSecret = process.env.CALL_PUSH_SECRET && process.env.CALL_PUSH_SECRET.length >= 32 ? process.env.CALL_PUSH_SECRET : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
+  const deletionSecret = process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32 ? process.env.ACCOUNT_DELETION_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, previousPushGate, alertSecret, mailSecret, callSecret, deletionSecret, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

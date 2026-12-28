@@ -4,7 +4,7 @@
 // device's own sign-in, so it holds nothing it couldn't read anyway and can't be told what to say. The
 // username always comes from the account, never from the request. Only the name, photo, and bio are kept,
 // all of which are public already. Nothing here logs a request.
-import { createHash } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
@@ -206,18 +206,45 @@ export class Cards {
   }
 
   async remove(username) { await rm(this.path(username), { force: true }) }
+
+  async removeAndVerify(username) {
+    await rm(this.path(username), { force: true })
+    if ((await this.read(username)) !== null) throw new Error('profile card remains')
+    return { deleted: true, store: 'profile', username }
+  }
 }
 
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null and
  *  throws if it can't tell. `readProfile(token, account)` returns the row the owner's sign-in can read. */
 export class Profiles {
-  constructor({ checkSignIn, readProfile, cards, photoBase, photoOrigin }) {
-    Object.assign(this, { checkSignIn, readProfile, cards, photoBase, photoOrigin })
+  constructor({ checkSignIn, readProfile, cards, photoBase, photoOrigin, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, readProfile, cards, photoBase, photoOrigin, deletionSecret })
+  }
+
+  deletionAuthorized(authorization) {
+    const token = /^Bearer ([A-Za-z0-9._-]{1,4096})$/.exec(authorization ?? '')?.[1]
+    if (!this.deletionSecret || this.deletionSecret.length < 32 || !token) return false
+    const left = Buffer.from(token)
+    const right = Buffer.from(this.deletionSecret)
+    return left.length === right.length && timingSafeEqual(left, right)
   }
 
   async respond(method, url, authorization) {
     const path = new URL(url ?? '/', 'http://local').pathname
     if (path === '/profile/health') return json(200, { ok: true })
+    const adminCard = /^\/profile\/admin\/cards\/([^/]+)$/.exec(path)?.[1]
+    if (adminCard !== undefined) {
+      if (!this.deletionSecret || this.deletionSecret.length < 32) return json(404, { error: 'not found' })
+      if (method !== 'DELETE') return json(405, { error: 'method' })
+      if (!this.deletionAuthorized(authorization)) return json(401, { error: 'sign in' })
+      const username = adminCard.toLowerCase()
+      if (!USERNAME.test(username)) return json(400, { error: 'invalid username' })
+      try {
+        return json(200, await this.cards.removeAndVerify(username))
+      } catch {
+        return json(503, { error: 'busy' })
+      }
+    }
 
     const fixed = { '/': homePage, '/privacy': privacyPage }[path]
     if (fixed) {
@@ -288,6 +315,9 @@ function liveProfiles() {
     cards: new Cards(process.env.PROFILE_ROOT ?? '/var/lib/totality-profiles'),
     photoBase: `${supabase}/storage/v1/object/public/avatars`,
     photoOrigin: new URL(supabase).origin,
+    deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
+      ? process.env.ACCOUNT_DELETION_SECRET
+      : null,
   })
 }
 

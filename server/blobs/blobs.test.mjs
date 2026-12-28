@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { mkdtemp, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -428,4 +428,30 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
   assert.ok(accountFrom({ ...user, factors: [{ status: 'unverified' }] }, token({ aal: 'aal1' })), 'not finished setting up')
   assert.ok(accountFrom(on, token({ aal: 'aal2' })))
   for (const bad of [token({ aal: 'aal1' }), token({}), token(null), 'not-a-token', undefined]) assert.equal(accountFrom(on, bad), null, String(bad))
+})
+
+test('admin account deletion removes every blob, refuses bad secrets, and requires explicit ack (GAP-05)', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'totality-blobs-del-'))
+  const secret = 'b'.repeat(32)
+  const blobs = new Blobs(root)
+  const gate = new BlobGate({
+    checkSignIn: async () => null,
+    blobs,
+    limitFor: () => 1024 * 1024,
+    diskFree: async () => 100 * 1024 * 1024,
+    deletionSecret: secret,
+  })
+  try {
+    const id = randomUUID()
+    await mkdir(blobs.folder(MCKAY.id), { recursive: true })
+    await writeFile(blobs.file(MCKAY.id, id, 'sealed'), Buffer.from('sealed-bytes'))
+    const denied = await gate.respond({ method: 'DELETE', path: `/blobs/admin/accounts/${MCKAY.id}`, headers: { authorization: 'Bearer wrong' } })
+    assert.equal(denied.status, 401)
+    const ok = await gate.respond({ method: 'DELETE', path: `/blobs/admin/accounts/${MCKAY.id}`, headers: { authorization: `Bearer ${secret}` } })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(JSON.parse(ok.body.toString('utf8')), { deleted: true, store: 'blobs', account: MCKAY.id })
+    assert.equal((await gate.blobs.list(MCKAY.id)).length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

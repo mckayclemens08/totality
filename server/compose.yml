@@ -42,9 +42,13 @@ services:
       PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
       # Shared with push, so only the guard can make a phone ring. Calls don't ring a closed phone without it.
       CALL_PUSH_SECRET: ${CALL_PUSH_SECRET:-}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
       # Group invite links: shared with the group-invites edge function; receipts persist in the data dir.
       GROUP_INVITE_GUARD_SECRET: ${GROUP_INVITE_GUARD_SECRET:-}
       GROUP_INVITE_GUARD_DATA_DIR: /data
+      # Account deletion (undeployed until configured): internal-only secret shared with delete-account edge function.
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
+      MATRIX_ADMIN_TOKEN: ${MATRIX_ADMIN_TOKEN:-}
     networks: [default, matrix]
     command: node /app/guard.mjs
     depends_on: [tuwunel]
@@ -143,6 +147,7 @@ services:
       MAIL_SEND_SECRET: ${MAIL_SEND_SECRET:-}
       # Shared with push, so a phone is woken when its mailbox gets mail. 32 characters or more.
       MAIL_PUSH_SECRET: ${MAIL_PUSH_SECRET:-}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
       # Websites that may read a mailbox from a browser (read-only). Exact origins only, no wildcard.
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://app.usetotality.com}
     command: node /app/mail.mjs
@@ -175,6 +180,7 @@ services:
     environment:
       SUPABASE_URL: ${SUPABASE_URL:?}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
     command: node /app/profile.mjs
     logging:
       driver: none
@@ -205,6 +211,7 @@ services:
       SUPABASE_URL: ${SUPABASE_URL:?}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?}
       BLOB_LARGE_ACCOUNTS: ${BLOB_LARGE_ACCOUNTS:-}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
       # Websites that may read blobs from a browser. Exact origins only, no wildcard.
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://app.usetotality.com}
     command: node /app/blobs.mjs
@@ -238,6 +245,7 @@ services:
       SUPABASE_URL: ${SUPABASE_URL:?}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://app.usetotality.com}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
     command: node /app/media.mjs
     logging:
       driver: none
@@ -288,6 +296,7 @@ services:
       MAIL_PUSH_SECRET: ${MAIL_PUSH_SECRET:-}
       # Shared with matrix-guard, so only it can make a phone ring. 32 characters or more.
       CALL_PUSH_SECRET: ${CALL_PUSH_SECRET:-}
+      ACCOUNT_DELETION_SECRET: ${ACCOUNT_DELETION_SECRET:-}
     command: node /app/push.mjs
     logging:
       driver: none

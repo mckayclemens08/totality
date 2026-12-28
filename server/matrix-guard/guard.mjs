@@ -724,6 +724,8 @@ export function guard({
   clock = Date.now,
   pushGate = null,
   groupInviteSecret = null,
+  accountDeletionSecret = null,
+  matrixAdminToken = null,
   resolveMxid = null,
   dataDir = null,
   receiptTtlMs = DEFAULT_RECEIPT_TTL_MS,
@@ -1469,11 +1471,83 @@ export function guard({
     pass(req, res, checked)
   }
 
+  async function handleAccountDeletionEndpoint(req, res, decodedPath) {
+    if (!accountDeletionSecret || accountDeletionSecret.length < 32 || !matrixAdminToken) {
+      return jsonReply(res, 404, { error: 'not_found' })
+    }
+    const auth = req.headers.authorization ?? ''
+    const token = auth.startsWith('Bearer ') ? auth.slice(7) : ''
+    if (!token || !sameSecret(token, accountDeletionSecret)) {
+      return jsonReply(res, 401, { error: 'unauthorized' })
+    }
+    const ownedMatch = /^\/internal\/account-deletion\/owned-groups\/([^/]+)$/.exec(decodedPath)
+    if (ownedMatch) {
+      if (req.method !== 'GET') return jsonReply(res, 405, { error: 'method_not_allowed' })
+      const mxid = ownedMatch[1]
+      if (!localpart(mxid, serverName)) return jsonReply(res, 400, { error: 'invalid_mxid' })
+      try {
+        const headers = { Authorization: `Bearer ${matrixAdminToken}` }
+        const roomsRes = await fetch(new URL(`/_synapse/admin/v1/users/${encodeURIComponent(mxid)}/joined_rooms`, target), {
+          headers, signal: AbortSignal.timeout(10_000),
+        })
+        if (!roomsRes.ok) return jsonReply(res, 503, { error: 'matrix_unavailable' })
+        const roomsData = await roomsRes.json()
+        if (!Array.isArray(roomsData?.joined_rooms)) return jsonReply(res, 503, { error: 'matrix_unavailable' })
+        const owned = []
+        for (const roomId of roomsData.joined_rooms) {
+          if (typeof roomId !== 'string') continue
+          const stateRes = await fetch(new URL(`/_synapse/admin/v1/rooms/${encodeURIComponent(roomId)}/state`, target), {
+            headers, signal: AbortSignal.timeout(10_000),
+          })
+          if (!stateRes.ok) return jsonReply(res, 503, { error: 'matrix_unavailable' })
+          const stateData = await stateRes.json()
+          const events = Array.isArray(stateData?.state) ? stateData.state : null
+          if (!events) return jsonReply(res, 503, { error: 'matrix_unavailable' })
+          const info = inspectGroupRoom(events)
+          if (!info.isGroup) continue
+          if (effectivePower(info.createEv, info.powerEv, mxid) >= OWNER_POWER_LEVEL) {
+            const name = findState(events, 'm.room.name', '')?.content?.name
+            owned.push({ roomId, ...(typeof name === 'string' ? { name } : {}) })
+          }
+        }
+        return jsonReply(res, 200, { ok: true, store: 'matrix', mxid, owned })
+      } catch {
+        return jsonReply(res, 503, { error: 'matrix_unavailable' })
+      }
+    }
+    const deactivateMatch = /^\/internal\/account-deletion\/deactivate\/([^/]+)$/.exec(decodedPath)
+    if (deactivateMatch) {
+      if (req.method !== 'POST') return jsonReply(res, 405, { error: 'method_not_allowed' })
+      const mxid = deactivateMatch[1]
+      if (!localpart(mxid, serverName)) return jsonReply(res, 400, { error: 'invalid_mxid' })
+      try {
+        const resUpstream = await fetch(new URL(`/_synapse/admin/v1/deactivate/${encodeURIComponent(mxid)}`, target), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${matrixAdminToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ erase: true }),
+          signal: AbortSignal.timeout(15_000),
+        })
+        if (!resUpstream.ok) return jsonReply(res, 503, { error: 'matrix_deactivate_failed' })
+        const body = await resUpstream.json().catch(() => null)
+        if (!body || (body.id_server_unbind_result === undefined && body.deactivated !== true)) {
+          return jsonReply(res, 503, { error: 'matrix_deactivate_unconfirmed' })
+        }
+        return jsonReply(res, 200, { deleted: true, store: 'matrix', mxid })
+      } catch {
+        return jsonReply(res, 503, { error: 'matrix_deactivate_failed' })
+      }
+    }
+    return jsonReply(res, 404, { error: 'not_found' })
+  }
+
   return async (req, res) => {
     try {
       const rawPath = req.url.split('?')[0]
       let decodedPath = rawPath
       try { decodedPath = decodeURIComponent(rawPath) } catch { decodedPath = rawPath }
+      if (decodedPath.startsWith('/internal/account-deletion/')) {
+        return await handleAccountDeletionEndpoint(req, res, decodedPath)
+      }
       if (decodedPath === '/group-invites' || decodedPath.startsWith('/group-invites/')) {
         return await handleGroupInviteEndpoint(req, res, rawPath)
       }
@@ -1501,6 +1575,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     PUSH_URL = 'http://push:8080',
     GROUP_INVITE_GUARD_SECRET = '',
     GROUP_INVITE_GUARD_DATA_DIR = '',
+    ACCOUNT_DELETION_SECRET = '',
+    MATRIX_ADMIN_TOKEN = '',
     UPSTREAM = 'http://tuwunel:8008',
     SERVER_NAME = 'usetotality.com',
   } = process.env
@@ -1511,6 +1587,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   if (PUSH_GATE_SECRET !== undefined && PUSH_GATE_SECRET.length < 32) throw new Error('PUSH_GATE_SECRET needs 32+ characters')
   if (GROUP_INVITE_GUARD_SECRET && GROUP_INVITE_GUARD_SECRET.length < 32) {
     throw new Error('GROUP_INVITE_GUARD_SECRET needs 32+ characters')
+  }
+  if (ACCOUNT_DELETION_SECRET && ACCOUNT_DELETION_SECRET.length < 32) {
+    throw new Error('ACCOUNT_DELETION_SECRET needs 32+ characters')
   }
   if (CALL_PUSH_SECRET && CALL_PUSH_SECRET.length < 32) throw new Error('CALL_PUSH_SECRET needs 32+ characters')
   const ringPhones = CALL_PUSH_SECRET
@@ -1530,6 +1609,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     gate,
     pushGate: PUSH_GATE_SECRET || null,
     groupInviteSecret: GROUP_INVITE_GUARD_SECRET || null,
+    accountDeletionSecret: ACCOUNT_DELETION_SECRET || null,
+    matrixAdminToken: MATRIX_ADMIN_TOKEN || null,
     resolveMxid,
     dataDir: GROUP_INVITE_GUARD_DATA_DIR || null,
     ringPhones,
