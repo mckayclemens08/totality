@@ -46,6 +46,7 @@ public struct TasksHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
+        .onHomeShortcut(.upcoming, ready: model.phase == .ready) { bucket = .upcoming }
         .overlay {
             if let id = openList {
                 ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, openTask: $openTask, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)

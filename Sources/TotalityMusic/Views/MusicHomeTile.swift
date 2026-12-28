@@ -169,6 +169,7 @@ public struct MusicHomeTile: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(playing.isPlaying ? "Pause \(playing.title)" : "Play \(playing.title)")
+        .tileControl()
     }
 
     private func playPill(for track: MusicTrack, theme: Theme) -> some View {
@@ -191,5 +192,6 @@ public struct MusicHomeTile: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(isCurrentPlaying ? "Pause \(track.title)" : "Play \(track.title)")
+        .tileControl()
     }
 }

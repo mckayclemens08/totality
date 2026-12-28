@@ -76,8 +76,7 @@ public struct TasksHomeTile: View {
     // MARK: Small
 
     private var small: some View {
-        let theme = Theme.current
-        return VStack(spacing: Space.s1) {
+        VStack(spacing: Space.s1) {
             TileHeader("Tasks", systemImage: "checklist")
             if model.progress.isEmpty {
                 // The canvas's little-content tile: calm words at the bottom, not a centred message.
@@ -86,14 +85,11 @@ public struct TasksHomeTile: View {
             } else {
                 ring(diameter: Space.s8 + Space.s5, caption: "done")
                     .frame(maxHeight: .infinity)
-                Text(next.map { "Next: \($0.displayTitle)" } ?? "All done today")
-                    .font(Typeface.tileLabel)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                    .tileLink(next?.displayTitle ?? "") {
-                        if let next { model.requestedTask = next.id }
-                        onOpen()
-                    }
+                if let next {
+                    TileTaskLine(model: model, task: next, onOpen: onOpen)
+                } else {
+                    TileCalm("All done today")
+                }
             }
         }
     }
@@ -193,6 +189,7 @@ private struct TileTaskLine: View {
         let isDone = model.isDone(task.id)
         HStack(spacing: Space.s2) {
             TickMark(isDone: isDone, diameter: Space.s4 + Space.s1 / 2)
+                .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                 .contentShape(Rectangle())
                 .tileLink(isDone ? "Mark \(task.displayTitle) as not done" : "Complete \(task.displayTitle)") {
                     Task { await model.toggle(task.id) }

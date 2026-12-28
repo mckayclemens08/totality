@@ -873,6 +873,29 @@ public final class MessagesModel {
         phase = .ready
     }
 
+    /// Only joined, visible conversations. Never accept a request or cross a reconnect.
+    public func markAllReadFromHome() async -> Bool {
+        guard let service = connectedService else { return false }
+        let turn = generation
+        let unread = visibleChats(archived: ChatPlacement.archived(defaults)).filter { $0.unread > 0 }
+        var complete = true
+        for chat in unread {
+            guard turn == generation, !Task.isCancelled else { return false }
+            guard let channel = try? await service.openChat(chat.id) else {
+                complete = false
+                continue
+            }
+            defer { channel.close() }
+            guard turn == generation, !Task.isCancelled else { return false }
+            guard chats.contains(chat), !ChatPlacement.archived(defaults).contains(chat.id) else {
+                complete = false
+                continue
+            }
+            await channel.markRead(share: MessagesPreferences.shareReadAndTyping(defaults, user: service.userID))
+        }
+        return complete && turn == generation
+    }
+
     /// Re-applies archive filtering on live rows when placement changes.
     public func visibleChats(archived: Set<String>) -> [ChatSummary] {
         chats.filter { !archived.contains($0.id) }

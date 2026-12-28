@@ -6,9 +6,6 @@ import TotalityUI
 /// bar of how far along it is. Large adds the item's mark and, under it, the rest of the shelf as far
 /// as fits. Linked Google Drive folders and files sit in the same list, by when they were last opened.
 public struct ReaderHomeTile: View {
-    /// The large tile always holds the front book and this many rows, and ends under them.
-    private static let mostRows = 4
-
     private let model: ReaderModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -112,37 +109,41 @@ public struct ReaderHomeTile: View {
     private var large: some View {
         let theme = Theme.current
         let front = model.frontOfShelf
-        // One recent list, Drive folders included, so the rows run to the bottom edge.
-        let rest = Array(model.homeList(depth: Self.mostRows + 1).filter { $0.id != front?.id }.prefix(Self.mostRows))
         return VStack(alignment: .leading, spacing: Space.s3) {
             TileHeader(header, systemImage: "book", isTinted: model.homeIsListening)
             if let front {
-                HStack(alignment: .top, spacing: Space.s3) {
-                    ShelfMark(entry: front, model: model, width: Space.s8 + Space.s4 + Space.s1)
+                HStack(alignment: .top, spacing: Space.s4) {
+                    ShelfMark(entry: front, model: model, width: Space.s8 + Space.s7)
                         .tileLink(front.title) { open(front) }
-                    // As tall as the cover: the title at its top, the button's bottom on its bottom, and
-                    // the same space between title, detail and button.
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text(front.title)
-                            .font(Typeface.headline)
+                            .font(Typeface.title)
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(2)
-                        Spacer(minLength: Space.s1)
                         Text(detail(front))
-                            .font(Typeface.tileDetail)
+                            .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
-                        Spacer(minLength: Space.s1)
-                        listenRow(diameter: Space.s6 + Space.s1 / 2)
+                        Spacer(minLength: 0)
+                        if model.homeIsListening {
+                            Capsule()
+                                .fill(theme.chip.color)
+                                .frame(height: 4)
+                                .overlay(alignment: .leading) {
+                                    GeometryReader { proxy in
+                                        Capsule()
+                                            .fill(theme.accent.color)
+                                            .frame(width: max(4, proxy.size.width * min(1, max(0, model.listen.progress))))
+                                    }
+                                }
+                                .frame(height: 4)
+                        }
+                        listenRow(diameter: Space.s7)
                     }
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .tileLink(front.title) { open(front) }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                // Four rows, and the tile ends under the fourth even when fewer are filled.
-                TileList(rest, spacing: Space.s2, shrinksTile: true, holdsRows: Self.mostRows) { entry in
-                    ShelfRow(entry: entry, model: model)
-                        .tileLink(entry.title) { open(entry) }
-                }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
             } else {
                 empty
             }
@@ -182,29 +183,6 @@ private struct ShelfMark: View {
     var body: some View {
         ReaderCover(systemImage: entry.systemImage, isAccent: true, width: width, height: width * 4 / 3,
                     toneID: entry.id, item: entry.coverItem, model: model)
-    }
-}
-
-/// One more item on the shelf: its mark, title and what it is.
-private struct ShelfRow: View {
-    let entry: ShelfEntry
-    let model: ReaderModel
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Metric.tileItemGap) {
-            ShelfMark(entry: entry, model: model, width: Space.s5 + Space.s1)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(entry.title)
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(entry.typeName)
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

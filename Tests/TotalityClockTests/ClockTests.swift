@@ -362,6 +362,29 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(fake.alarms[alarm.id] != nil)
     }
 
+    @Test("Home keeps a paused timer reachable and prioritizes the soonest running countdown")
+    func homeCountdown() async throws {
+        let (clock, _) = try await model()
+        let preset = try #require(clock.homePreset)
+        await clock.start(preset)
+        #expect(clock.homePreset == nil)
+        let first = try #require(clock.homeTimer)
+        #expect(first.label == preset.name)
+        await clock.cancel(first.id)
+        await clock.startTimer(seconds: 600, label: "Bread")
+        await clock.startTimer(seconds: 90, label: "Tea")
+        let tea = try #require(clock.homeTimer)
+        #expect(tea.label == "Tea")
+        await clock.pause(tea.id)
+        let bread = try #require(clock.homeTimer)
+        #expect(bread.label == "Bread")
+        await clock.pause(bread.id)
+        #expect(clock.homeTimer?.isPaused == true)
+        #expect(clock.glance?.isQuiet == false)
+        await clock.resume(tea.id)
+        #expect(clock.homeTimer?.id == tea.id)
+    }
+
     @Test("Timers pause, resume and cancel with iOS, and a finished one is dropped")
     func timers() async throws {
         let fake = FakeAlarms()

@@ -44,6 +44,8 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var spotifyPlaylistLoad: Task<RefreshOutcome, Never>?
     @State private var showingNowPlaying = false
+    @State private var showingLiked = false
+    @State private var showingQueue = false
     @State private var showingSpotifyPlayer = false
     @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
     @State private var pendingTrackShare: (() -> Void)?
@@ -86,6 +88,34 @@ public struct MusicHomeView: View {
             }
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
+            .navigationDestination(isPresented: $showingLiked) {
+                let liked = model.catalog.tracks.filter(\.isLiked)
+                ScrollView {
+                    if liked.isEmpty {
+                        EmptyCard("No liked songs yet", systemImage: "heart")
+                    } else {
+                        LazyVStack(spacing: Space.s2) {
+                            ForEach(liked) { track in
+                                trackRow(track, theme: theme, queue: liked)
+                            }
+                        }
+                        .itemCard()
+                    }
+                }
+                .padding(Space.s4)
+                .background(Backdrop())
+                .navigationTitle("Liked")
+            }
+            .sheet(isPresented: $showingQueue, onDismiss: playPendingSelection) {
+                ScrollView {
+                    MusicUpNext(model: model) { track in
+                        pendingPlayerTrack = (track, model.queue)
+                        showingQueue = false
+                    }
+                    .padding(Space.s4)
+                }
+                .background(Backdrop())
+            }
             .picksFiles(isPresented: $showingImporter, types: Self.supportedAudioTypes, multiple: true) { urls in
                 Task { await model.importFiles(urls) }
             }
@@ -100,10 +130,7 @@ public struct MusicHomeView: View {
             }
             .sheet(isPresented: $showingNowPlaying, onDismiss: {
                 finishTrackShare()
-                if let selection = pendingPlayerTrack {
-                    pendingPlayerTrack = nil
-                    Task { await model.play(selection.track, in: selection.queue) }
-                }
+                playPendingSelection()
             }) {
                 NowPlayingSheet(model: model, onClose: { showingNowPlaying = false }, onShareHandoff: { handoff in
                     pendingTrackShare = handoff
@@ -202,6 +229,8 @@ public struct MusicHomeView: View {
             }
         }
         .edgeSwipeBack(onClose)
+        .onHomeShortcut(.liked, ready: model.phase == .ready) { showingLiked = true }
+        .onHomeShortcut(.upNext, ready: model.phase == .ready) { showingQueue = true }
         .task(id: ObjectIdentifier(model)) {
             refresher.add("music") {
                 await model.reload()
@@ -240,6 +269,12 @@ public struct MusicHomeView: View {
                 await model.playRequestedTrack()
             }
         }
+    }
+
+    private func playPendingSelection() {
+        guard let selection = pendingPlayerTrack else { return }
+        pendingPlayerTrack = nil
+        Task { await model.play(selection.track, in: selection.queue) }
     }
 
     private func finishTrackShare() {
@@ -452,7 +487,7 @@ public struct MusicHomeView: View {
         loadingSpotifySearch = false
     }
 
-    private func trackRow(_ track: MusicTrack, theme: Theme) -> some View {
+    private func trackRow(_ track: MusicTrack, theme: Theme, queue: [MusicTrack]? = nil) -> some View {
         let isActive = model.player.currentTrack?.id == track.id
         return HStack(spacing: Space.s3) {
             Button {
@@ -460,7 +495,7 @@ public struct MusicHomeView: View {
                     if isActive {
                         model.player.togglePause()
                     } else {
-                        await model.play(track)
+                        await model.play(track, in: queue)
                     }
                 }
             } label: {
@@ -476,7 +511,7 @@ public struct MusicHomeView: View {
             .buttonStyle(SoftPress())
 
             Button {
-                Task { await model.play(track) }
+                Task { await model.play(track, in: queue) }
             } label: {
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(track.title)

@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityUI
 
 /// The Clock's home tile (issue 204, section 6). Small is a glance: the next alarm, or a running timer.
-/// Medium lists the world cities with their times. Large is a workspace: running timers and the stopwatch
+/// Medium shows the next alarm and one timer action. Large is a workspace: running timers and the stopwatch
 /// with Pause and Lap, and presets that start a timer from Home.
 public struct ClockHomeTile: View {
     private let model: ClockModel
@@ -27,7 +27,7 @@ public struct ClockHomeTile: View {
     private var isCounting: Bool {
         switch size {
         case .small: model.timers.contains { !$0.isPaused }
-        case .medium: false
+        case .medium: model.homeTimer?.isPaused == false
         case .large: model.timers.contains { !$0.isPaused } || model.stopwatch.isRunning
         }
     }
@@ -36,7 +36,7 @@ public struct ClockHomeTile: View {
         Group {
             switch size {
             case .small: small(now)
-            case .medium: medium(now)
+            case .medium: home(now)
             case .large: large(now)
             }
         }
@@ -74,6 +74,51 @@ public struct ClockHomeTile: View {
             } else {
                 Text("No alarms yet").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
             }
+        }
+    }
+
+    private func home(_ now: Date) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            TileHeader("Clock", systemImage: "alarm")
+            HStack(spacing: Space.s2) {
+                if let timer = model.homeTimer {
+                    Text(ClockMath.duration(timer.remaining(at: now)))
+                        .font(Typeface.number).monospacedDigit()
+                    Spacer(minLength: 0)
+                    TileButton(timer.isPaused ? "Resume" : "Pause", systemImage: timer.isPaused ? "play.fill" : "pause.fill") {
+                        Task { timer.isPaused ? await model.resume(timer.id) : await model.pause(timer.id) }
+                    }
+                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                    .tileControl()
+                } else {
+                    let next = model.nextAlarm
+                    Text((next?.date ?? now).formatted(.dateTime.hour().minute()))
+                        .font(Typeface.number).monospacedDigit()
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: Space.s1) {
+                        if let next {
+                            Text("Alarm \(ClockMath.until(next.date, from: now))")
+                                .font(Typeface.tileRow)
+                        }
+                        if let preset = model.homePreset {
+                            TileButton("Start \(ClockMath.length(preset.seconds))", systemImage: "play.fill") {
+                                Task {
+                                    guard model.homePreset == preset else { return }
+                                    await model.start(preset)
+                                }
+                            }
+                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                            .tileControl()
+                        } else if let city = model.items.shownCities.first {
+                            let parts = cityTime(city, at: now, calendar: model.calendar)
+                            Text("\(city.name) \(parts.time) \(parts.suffix)")
+                                .font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(theme.textPrimary.color)
         }
     }
 

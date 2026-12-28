@@ -56,6 +56,22 @@ private func mail(
         return (model, store)
     }
 
+    @Test("Home marks inbox mail read in one undoable change")
+    func homeBatchRead() async {
+        let (model, store) = await opened([
+            mail(dana, "Saturday", minutesAgo: 1),
+            mail(sam, "Deck plans", minutesAgo: 2),
+            mail(priya, "Appointment", minutesAgo: 3, folder: .trash)
+        ])
+        await model.markAllReadFromHome()
+        #expect(model.homeUnreadConversations.isEmpty)
+        let writes = await store.saved
+        #expect(writes.map(\.count) == [2])
+        await model.undoLast()
+        #expect(model.homeUnreadConversations.count == 2)
+        #expect(await store.sent == 0)
+    }
+
     // MARK: Medium
 
     @Test("Medium: up to four senders of unread mail, each with how much, newest first")

@@ -23,7 +23,7 @@ public struct ContactsHomeTile: View {
 
     public var body: some View {
         Group {
-            if model.live.isEmpty {
+            if model.live.isEmpty && model.calls.isEmpty {
                 quiet
             } else {
                 switch size {

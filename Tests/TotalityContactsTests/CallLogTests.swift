@@ -32,6 +32,22 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
                    startedAt: Self.now.addingTimeInterval(-hoursAgo * 3600), duration: duration)
     }
 
+    @MainActor @Test func homeCallbackRequiresTheDisplayedCallAndAnAvailableRoom() async throws {
+        let (model, _) = try makeModel()
+        await model.load()
+        let missed = call(.missed, hoursAgo: 1)
+        await model.record(missed)
+        var dialled: String?
+        model.onCallBack = { dialled = $0.room }
+        #expect(model.homeCallback(in: [missed.room]) == nil)
+        model.canCall = true
+        #expect(model.homeCallback(in: ["!another:usetotality.com"]) == nil)
+        let target = try #require(model.homeCallback(in: [missed.room]))
+        #expect(target == missed)
+        model.onCallBack?(target)
+        #expect(dialled == missed.room)
+    }
+
     @Test func detailsReadAsOnTheMockup() {
         #expect(call(.outgoing, hoursAgo: 1, duration: 134).detail(now: Self.now, calendar: Self.utc) == "Outgoing · 2:14 · Today")
         #expect(call(.missed, hoursAgo: 24).detail(now: Self.now, calendar: Self.utc) == "Missed · Yesterday")

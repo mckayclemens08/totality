@@ -145,9 +145,17 @@ public final class ContactsModel {
         return max(0, Int(ceil(gone.timeIntervalSince(now) / 86_400)))
     }
 
+    /// The hold menu names the same caller shown on the tile. Never substitute another room.
+    public func homeCallback(in rooms: Set<String>) -> CallRecord? {
+        guard phase == .ready, canCall, onCallBack != nil, let call = calls.first,
+              rooms.contains(call.room) else { return nil }
+        return call
+    }
+
     /// What the home tile says when it's a glance.
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
+        if let call = calls.first { return ModuleGlance(lines: [call.name]) }
         if live.isEmpty { return ModuleGlance(lines: ["No contacts yet"], isQuiet: true) }
         var lines: [String] = []
         if let next = upcoming.first { lines.append(Birthdays.headline(next, in: calendar)) }

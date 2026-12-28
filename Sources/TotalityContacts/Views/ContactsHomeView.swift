@@ -31,6 +31,7 @@ public struct ContactsHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
+        .onHomeShortcut(.addPerson, ready: model.phase == .ready) { editing = ContactEditing(card: nil) }
         .task {
             if model.phase == .loading { await model.load() }
             if let card = model.takeRequest() { opened = card }

@@ -657,10 +657,20 @@ public final class ClockModel {
     // MARK: Home
 
     /// The tile's lines: the next alarm, or a running timer.
+    var homePreset: TimerPreset? { homeTimer == nil ? items.shownPresets.first : nil }
+
+    /// An active countdown takes priority over paused timers on the fixed Home tile.
+    var homeTimer: RunningTimer? {
+        let stamp = now
+        let active = activeTimers(at: stamp)
+        return active.filter { !$0.isPaused }.min { $0.remaining(at: stamp) < $1.remaining(at: stamp) }
+            ?? active.first
+    }
+
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
         let stamp = now
-        if let timer = activeTimers(at: stamp).filter({ !$0.isPaused }).min(by: { $0.remaining(at: stamp) < $1.remaining(at: stamp) }) {
+        if let timer = homeTimer {
             return ModuleGlance(lines: ["\(timer.label.isEmpty ? "Timer" : timer.label) · \(ClockMath.duration(timer.remaining(at: stamp)))"])
         }
         if let next = nextAlarm {

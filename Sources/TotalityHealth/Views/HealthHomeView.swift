@@ -12,6 +12,7 @@ public struct HealthHomeView: View {
     @State private var showsAccess = false
     @State private var showsSettings = false
     @State private var showsWorkout = false
+    @State private var addingMeal: Meal?
     @State private var viewing: Workout?
 
     public init(model: HealthModel, onClose: (() -> Void)? = nil) {
@@ -26,6 +27,18 @@ public struct HealthHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
+        .onHomeShortcut(.addFood, ready: model.phase == .ready) {
+            model.tab = .food
+            model.foodDate = Date()
+            addingMeal = Meal.around(model.foodDate)
+        }
+        .sheet(item: $addingMeal) { meal in
+            AddFoodSheet(model: model, meal: meal, date: model.foodDate) { addingMeal = nil }
+        }
+        .onHomeShortcut(.workout, ready: model.phase == .ready) {
+            model.tab = .training
+            Task { if await model.startWorkout() != nil { showsWorkout = true } }
+        }
         .task {
             if model.phase == .loading { await model.load() } else { await model.refresh() }
         }

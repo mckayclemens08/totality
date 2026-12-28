@@ -65,6 +65,14 @@ public struct HikingHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
+        .onHomeShortcut(.findTrails, ready: model.phase == .ready) { section = .nearby }
+        .onHomeShortcut(.recordHike, ready: model.phase == .ready) {
+            if model.recording != nil {
+                showsRecording = true
+            } else if model.recoverableRecording == nil, model.locationAccess != .denied {
+                model.startRecording()
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { undoBar }
         .task {
             if model.phase == .loading { await model.load() }

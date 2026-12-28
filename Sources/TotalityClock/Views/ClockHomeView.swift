@@ -9,6 +9,7 @@ public struct ClockHomeView: View {
     @State private var tab: ClockModel.Tab?
     @State private var row: ClockModel.RowRequest?
     @State private var newTimer = false
+    @State private var newAlarm: ClockAlarm?
     @State private var openBedtime = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -54,6 +55,17 @@ public struct ClockHomeView: View {
             } catch {}
         }
         .onAppear(perform: takeRequest)
+        .onHomeShortcut(.newTimer, ready: model.phase == .ready) {
+            tab = .timers
+            newTimer = true
+        }
+        .onHomeShortcut(.newAlarm, ready: model.phase == .ready) {
+            tab = .alarms
+            newAlarm = ClockAlarm(hour: 7, minute: 0)
+        }
+        .sheet(item: $newAlarm) { alarm in
+            AlarmEditor(model: model, alarm: alarm, isNew: true) { newAlarm = nil }
+        }
         .onChange(of: model.requestedTab) { takeRequest() }
         .onChange(of: model.requestedRow) { takeRequest() }
         .onChange(of: model.requestedSection) { takeRequest() }

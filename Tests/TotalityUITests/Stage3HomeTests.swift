@@ -5,6 +5,57 @@ import TotalityCore
 
 @Suite("Stage 3 Home & Search")
 struct Stage3HomeTests {
+    @MainActor
+    @Test("Every Home menu action reaches its own module once, including after a cold open")
+    func shortcutDestinations() throws {
+        let routes: [(HomeShortcut, ModuleID, String, String)] = [
+            (.newMessage, .messages, "New message", "Messages"),
+            (.searchMessages, .messages, "Search", "Messages"),
+            (.newEvent, .calendar, "New event", "Calendar"),
+            (.upcoming, .tasks, "Upcoming", "Tasks"),
+            (.write, .mail, "Write", "Mail"),
+            (.addPhotos, .photos, "Add photos", "Photos"),
+            (.albums, .photos, "Albums", "Photos"),
+            (.addPerson, .contacts, "Add a person", "Contacts"),
+            (.addPlace, .weather, "Add a place", "Weather"),
+            (.findTrails, .hiking, "Find trails", "Hiking"),
+            (.recordHike, .hiking, "Record hike", "Hiking"),
+            (.addFood, .health, "Add food", "Health"),
+            (.workout, .health, "Start a workout", "Health"),
+            (.savedNews, .news, "Saved", "News"),
+            (.searchNews, .news, "Search", "News"),
+            (.newAlarm, .clock, "New alarm", "Clock"),
+            (.newTimer, .clock, "New timer", "Clock"),
+            (.liked, .player, "Liked", "Music"),
+            (.upNext, .player, "Up next", "Music"),
+        ]
+        #expect(Set(routes.map { $0.0 }) == Set(HomeShortcut.allCases))
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let app = try String(contentsOf: root.appendingPathComponent("App/Totality/RootView.swift"), encoding: .utf8)
+        #expect(app.contains("onNewMessage: { openHomeShortcut(.newMessage) }"))
+        #expect(app.contains(".environment(\\.homeLaunch, homeLaunch)"))
+        for (shortcut, module, title, package) in routes {
+            var destination: HomeLaunch?
+            let button = shortcut.action { destination = HomeLaunch($0) }
+            #expect(button.title == title)
+            button.action()
+            let launch = try #require(destination)
+            #expect(launch.pending?.module == module)
+            #expect(!launch.take(shortcut, ready: false))
+            let other: HomeShortcut = shortcut == .albums ? .addPhotos : .albums
+            #expect(!launch.take(other, ready: true))
+            #expect(launch.take(shortcut, ready: true))
+            #expect(!launch.take(shortcut, ready: true))
+
+            let folder = package == "News" ? "" : "Views/"
+            let file = "Sources/Totality\(package)/\(folder)\(package)HomeView.swift"
+            let screen = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            #expect(app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)"))
+            #expect(screen.contains(".onHomeShortcut(.\(shortcut)"))
+        }
+    }
+
     @Test("Fixed Home matches approved order without Web, Ask, or Groups tiles")
     func fixedHomeOrder() {
         #expect(FixedHomeLayout.hero == .reader)

@@ -65,6 +65,8 @@ public struct NewsHomeView: View {
             }
         }
         .background(Backdrop().ignoresSafeArea())
+        .onHomeShortcut(.savedNews) { section = .saved }
+        .onHomeShortcut(.searchNews) { section = .search }
         .foregroundStyle(theme.textPrimary.color)
         .chatShareSheet(item: $chatShare)
         .task { await model.refreshAhead() }

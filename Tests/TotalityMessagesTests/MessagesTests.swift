@@ -492,6 +492,28 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
 
 
 @MainActor
+@Test func homeReadsOnlyVisibleChatsWithCurrentPrivacySetting() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    ChatPlacement.setArchived("!archived", true, defaults)
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
+        ChatSummary(id: "!unread", title: "Ana", unread: 3),
+        ChatSummary(id: "!archived", title: "Book club", unread: 1),
+        ChatSummary(id: "!read", title: "Priya"),
+        ChatSummary(id: "!invite", title: "Hiking", isRequest: true, unread: 1)
+    ])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service }, defaults: defaults)
+    #expect(await model.markAllReadFromHome() == false)
+    await model.connect()
+    await settle()
+    model.setShareReadAndTyping(false)
+    #expect(await model.markAllReadFromHome())
+    #expect(service.openedChannels.map(\.receipts) == [[false]])
+    #expect(model.requests.map(\.id) == ["!invite"])
+}
+
+@MainActor
 @Test func requestsAndChatsAreKeptApart() async {
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
         ChatSummary(id: "!chat", title: "ana_ruiz", lastMessage: "See you there", lastActivity: jan1, unread: 2),

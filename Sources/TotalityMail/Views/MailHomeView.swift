@@ -109,6 +109,7 @@ public struct MailHomeView: View {
             if !Task.isCancelled { model.notice = nil }
         }
         .onChange(of: model.place) { opened = nil }
+        .onHomeShortcut(.write, ready: model.phase == .ready) { composing = MailComposer.new(in: model) }
         .onChange(of: opened) { if opened == nil { revealedMessage = nil } }
         .onChange(of: model.requestedConversation, initial: true) { openRequested() }
         .onChange(of: model.phase) {

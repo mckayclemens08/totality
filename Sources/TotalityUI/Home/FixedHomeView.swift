@@ -147,7 +147,7 @@ struct FixedHomeGrid: View {
         let entry = entry(for: id)
         let glance = glances[id]
         let isQuiet = glance == nil || glance?.isQuiet == true
-        let content = isQuiet ? nil : bigTile(id, size)
+        let content = isQuiet && id != .clock ? nil : bigTile(id, size)
         return tileContainer(entry: entry, height: height, width: width) {
             if let content {
                 content
@@ -180,6 +180,7 @@ struct FixedHomeGrid: View {
                 .contentShape(Self.tileShape)
         }
         .buttonStyle(SoftPress())
+        .environment(\.liftsTileControls, true)
         .overlayPreferenceValue(TileLinkKey.self) { links in
             GeometryReader { proxy in
                 ForEach(Array(links.enumerated()), id: \.offset) { _, link in
@@ -191,6 +192,16 @@ struct FixedHomeGrid: View {
                     .accessibilityLabel(link.name)
                     .frame(width: frame.width, height: frame.height)
                     .position(x: frame.midX, y: frame.midY)
+                }
+            }
+        }
+        .overlayPreferenceValue(TileControlKey.self) { controls in
+            GeometryReader { proxy in
+                ForEach(Array(controls.enumerated()), id: \.offset) { _, control in
+                    let frame = proxy[control.bounds]
+                    control.view
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
                 }
             }
         }

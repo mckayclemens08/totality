@@ -48,6 +48,7 @@ public struct CalendarHomeView: View {
                 #endif
         }
         .tint(theme.accent.color)
+        .onHomeShortcut(.newEvent, ready: model.phase == .ready) { creating = model.newDraft() }
         .safeAreaInset(edge: .bottom) {
             if model.skippedAlerts > 0, path.isEmpty {
                 Text("\(model.skippedAlerts) \(model.skippedAlerts == 1 ? "alert is" : "alerts are") waiting. Totality keeps \(ReminderPlanner.limit) calendar alerts set at once. The rest are set up as these ring and when you open Calendar.")

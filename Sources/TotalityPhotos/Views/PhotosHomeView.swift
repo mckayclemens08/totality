@@ -108,6 +108,8 @@ public struct PhotosHomeView: View {
         #if os(iOS)
         .sheet(isPresented: $showingSync) { SyncSheet(model: model) }
         #endif
+        .onHomeShortcut(.addPhotos, ready: model.phase == .ready) { showingPicker = true }
+        .onHomeShortcut(.albums, ready: model.phase == .ready) { tab = .albums }
         .onChange(of: model.requestedItem, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
     }

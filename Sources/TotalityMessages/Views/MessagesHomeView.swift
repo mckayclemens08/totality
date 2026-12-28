@@ -11,6 +11,7 @@ public struct MessagesHomeView: View {
 
     @State private var opened: String?
     @State private var composing = false
+    @FocusState private var searchFocused: Bool
     @State private var query = ""
     private var mutedChats: Set<String> { model.mutedChats }
     @State private var pinnedChats = ChatPlacement.pinned()
@@ -68,6 +69,8 @@ public struct MessagesHomeView: View {
                 }
         }
         .tint(theme.accent.color)
+        .onHomeShortcut(.newMessage, ready: model.phase == .ready) { composing = true }
+        .onHomeShortcut(.searchMessages, ready: model.phase == .ready) { searchFocused = true }
         .sheet(isPresented: $composing) {
             NewMessageView(model: model) { chat in
                 composing = false
@@ -295,6 +298,7 @@ public struct MessagesHomeView: View {
                         RequestOffer(model: model)
                     }
                     SearchBox("Search messages", text: $query)
+                        .focused($searchFocused)
                 }
                 .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                 .listRowBackground(Color.clear)
