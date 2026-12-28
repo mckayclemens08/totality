@@ -24,6 +24,9 @@ public struct HomeView: View {
     private let groupScreen: AnyView?
     private let onRefresh: (() async -> Void)?
     private let onLeaveGroup: (() -> Void)?
+    #if DEBUG
+    private let debugScroll: String?
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The pill bar is frosted at the top of Home and while scrolling back up, and clear while scrolling down.
     @State private var pillFrosted = true
@@ -31,8 +34,9 @@ public struct HomeView: View {
 
     private static let topBarHeight = Space.s4 + Metric.headerButton
     private static let noticeSlotHeight: CGFloat = 132
-    private static let accessibilityNoticeSlotHeight: CGFloat = 220
     private static let topID = "home.top"
+    private static let middleID = "home.middle"
+    private static let bottomID = "home.bottom"
 
     public init(
         modules: [ModuleEntry] = ModuleEntry.onHome,
@@ -51,6 +55,7 @@ public struct HomeView: View {
         onRefresh: (() async -> Void)? = nil,
         onLeaveGroup: (() -> Void)? = nil,
         onOutbox: (() -> Void)? = nil,
+        debugScroll: String? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
         onWeb: (() -> Void)? = nil,
@@ -71,6 +76,9 @@ public struct HomeView: View {
         self.greeting = greeting
         self.onRefresh = onRefresh
         self.onLeaveGroup = onLeaveGroup
+        #if DEBUG
+        self.debugScroll = debugScroll
+        #endif
         self.onOutbox = onOutbox
         self.onOpen = onOpen
         self.onSearch = onSearch
@@ -102,29 +110,32 @@ public struct HomeView: View {
                             } else {
                                 heading
                                     .frame(width: width)
-                                let slotHeight = typeSize.isAccessibilitySize
-                                    ? Self.accessibilityNoticeSlotHeight
-                                    : Self.noticeSlotHeight
-                                Group {
+                                if typeSize.isAccessibilitySize {
+                                    // Per Closing decisions #2 & #4: never clip notices at AX-XXXL; let the notice take full height.
                                     if let notices {
-                                        if typeSize.isAccessibilitySize {
-                                            ScrollView(.vertical, showsIndicators: true) {
-                                                notices
-                                                    .frame(width: width, alignment: .leading)
-                                            }
-                                            .accessibilityElement(children: .contain)
-                                        } else {
-                                            notices
-                                                .frame(width: width, alignment: .leading)
-                                        }
+                                        notices
+                                            .frame(width: width, alignment: .leading)
                                     } else {
                                         Color.clear
-                                            .frame(width: width, height: slotHeight)
+                                            .frame(width: width, height: Space.s4)
                                             .accessibilityHidden(true)
                                     }
+                                } else {
+                                    // Keep standard notices aligned inside a consistent minimum height without clipping wrapped cards.
+                                    Group {
+                                        if let notices {
+                                            notices
+                                                .frame(width: width, alignment: .leading)
+                                        } else {
+                                            Color.clear
+                                                .frame(width: width, height: Self.noticeSlotHeight)
+                                                .accessibilityHidden(true)
+                                        }
+                                    }
+                                    .frame(width: width, alignment: .center)
+                                    .frame(minHeight: Self.noticeSlotHeight, alignment: .center)
                                 }
-                                .frame(width: width, height: slotHeight, alignment: .center)
-                                .clipped()
+                                Color.clear.frame(height: 0).id(Self.middleID)
                                 FixedHomeGrid(
                                     modules: modules,
                                     glances: glances,
@@ -134,17 +145,31 @@ public struct HomeView: View {
                                     width: width,
                                     onOpen: onOpen
                                 )
+                                // Keep the last tile completely clear above the floating 5-icon pill bar.
+                                Color.clear
+                                    .frame(height: HomePillBar.height + Space.s6)
+                                    .id(Self.bottomID)
+                                    .accessibilityHidden(true)
                             }
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.top, Space.s4)
                         .id(Self.topID)
-                        // Room for the last tile to scroll clear of the 5-icon pill bar.
-                        .padding(.bottom, HomePillBar.height + Space.s6)
                     }
                     .safeAreaPadding(.top, Self.topBarHeight)
                     .refreshable { await onRefresh?() }
                     .onChange(of: groupScreen == nil) { scroller.scrollTo(Self.topID, anchor: .top) }
+                    #if DEBUG
+                    .task(id: debugScroll) {
+                        guard let debugScroll else { return }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        switch debugScroll {
+                        case "middle": scroller.scrollTo(Self.middleID, anchor: .top)
+                        case "bottom": scroller.scrollTo(Self.bottomID, anchor: .bottom)
+                        default: break
+                        }
+                    }
+                    #endif
                     .modifier(ScrollOffsetWatcher { offset in
                         let frosted = HomePillBar.isFrosted(offset: offset, previous: lastScroll, wasFrosted: pillFrosted)
                         lastScroll = offset

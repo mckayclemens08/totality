@@ -80,6 +80,7 @@ struct DebugScreenLaunch: Equatable, Sendable {
 
     let screen: String
     let state: State
+    let scrollPosition: String?
 
     static func parse(arguments: [String] = CommandLine.arguments) -> DebugScreenLaunch? {
         guard let showIndex = arguments.firstIndex(of: "-show"),
@@ -99,8 +100,14 @@ struct DebugScreenLaunch: Equatable, Sendable {
         } else {
             rawState = "normal"
         }
+        let scrollPosition: String?
+        if let atIndex = arguments.firstIndex(of: "-at"), atIndex + 1 < arguments.count {
+            scrollPosition = arguments[atIndex + 1].lowercased()
+        } else {
+            scrollPosition = nil
+        }
         let state = State(rawValue: rawState) ?? .normal
-        return DebugScreenLaunch(screen: normalized, state: state)
+        return DebugScreenLaunch(screen: normalized, state: state, scrollPosition: scrollPosition)
     }
 
     /// Parses a full `ContentRef`-style target (`module:kind:id`) when supplied.

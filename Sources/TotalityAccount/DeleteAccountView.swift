@@ -113,16 +113,6 @@ struct DeleteAccountView: View {
                         }
                     }
 
-                    GlassGroup {
-                        SectionLabel("Removed after \(AccountDeletionStatus.gracePeriodDays) days")
-                            .padding(.top, Space.s2)
-                        Text(AccountDeletionStep.allCases.map(\.label).formatted(.list(type: .and)) + ".")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.bottom, Space.s2)
-                    }
-
                     VStack(alignment: .leading, spacing: Space.s2) {
                         SectionLabel("Type your username")
                         TextField(username, text: $typedUsername, prompt: placeholder(username))

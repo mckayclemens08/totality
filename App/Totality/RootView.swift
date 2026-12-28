@@ -1363,7 +1363,14 @@ struct RootView: View {
                 if !work.isCancelled { return }
             },
             onLeaveGroup: { homeGroup = nil },
-            onOutbox: { showingOutbox = true }
+            onOutbox: { showingOutbox = true },
+            debugScroll: {
+                #if DEBUG
+                debugLaunch?.scrollPosition
+                #else
+                nil
+                #endif
+            }()
         ) { module in
             AlertRouter.shared.navigateManually()
             AppTiming.shared.begin(module: module)
@@ -1440,7 +1447,7 @@ struct RootView: View {
                 if debugLaunch.screen == "account" || debugLaunch.screen.hasPrefix("account:") {
                     wireAccountHooks()
                     let parts = debugLaunch.screen.split(separator: ":", maxSplits: 1).map(String.init)
-                    debugAccountRoute = parts.count > 1 ? parts[1] : nil
+                    debugAccountRoute = parts.count > 1 ? parts[1] : debugLaunch.scrollPosition
                     showingAccount = true
                 } else {
                     switch debugLaunch.screen {

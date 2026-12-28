@@ -37,12 +37,22 @@ struct AccountPage: View {
                     settings
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s4)
+                    #if DEBUG
+                    Color.clear.frame(height: 0).id(Self.bottomID)
+                    #endif
                 }
                 .topScrollFade()
                 .onChange(of: model.notice) {
                     guard model.notice != nil else { return }
                     withMotion(Motion.snappy) { proxy.scrollTo(Self.noticeID, anchor: .bottom) }
                 }
+                #if DEBUG
+                .task(id: debugRoute) {
+                    guard debugRoute == "bottom" else { return }
+                    try? await Task.sleep(for: .milliseconds(350))
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
+                #endif
             }
         }
         .background(Backdrop())
@@ -86,6 +96,9 @@ struct AccountPage: View {
                 YoureInView(model: model, onStart: {})
             case "setup-welcome":
                 SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .welcome)
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
             case "setup-create":
                 SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .create)
             case "setup-signin":
@@ -124,6 +137,8 @@ struct AccountPage: View {
                     model.showWelcomeAfterSignUp = true
                 } else if debugRoute == "signout" {
                     confirmingSignOut = true
+                } else if debugRoute == "bottom" {
+                    // Handled by ScrollViewReader task above.
                 } else {
                     debugDestination = debugRoute
                 }
@@ -250,6 +265,9 @@ struct AccountPage: View {
     }
 
     private static let noticeID = "notice"
+    #if DEBUG
+    private static let bottomID = "account.bottom"
+    #endif
 
     static func recoveryValue(_ backup: BackupModel) -> String? {
         if backup.isKeyHere, backup.phase != .notSetUp { return "Saved" }

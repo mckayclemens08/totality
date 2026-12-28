@@ -30,6 +30,9 @@ struct AuthPage<Content: View>: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Backdrop().ignoresSafeArea())
         .tint(Theme.current.accent.color)
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .edgeSwipeBack(isBackDisabled ? nil : back)
     }
 }
