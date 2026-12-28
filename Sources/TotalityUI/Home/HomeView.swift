@@ -145,12 +145,12 @@ public struct HomeView: View {
                                     width: width,
                                     onOpen: onOpen
                                 )
-                                // Keep the last tile completely clear above the floating 5-icon pill bar.
-                                Color.clear
-                                    .frame(height: HomePillBar.height + Space.s6)
-                                    .id(Self.bottomID)
-                                    .accessibilityHidden(true)
                             }
+                            // Keeps the last tile, or a group's last control, clear above the floating bar.
+                            Color.clear
+                                .frame(height: HomePillBar.height + Space.s6)
+                                .id(Self.bottomID)
+                                .accessibilityHidden(true)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(.top, Space.s4)
