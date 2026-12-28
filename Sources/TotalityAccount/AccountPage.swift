@@ -78,6 +78,20 @@ struct AccountPage: View {
             case "devices": DevicesScreen(model: model)
             case "security": PasswordAndTwoFactorScreen(model: model)
             case "profile": ProfileScreen(model: model)
+            case "twofactor":
+                if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
+            case "recovery":
+                if let backup = model.backup { BackupView(model: backup) }
+            case "yourein":
+                YoureInView(model: model, onStart: {})
+            case "setup-welcome":
+                SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .welcome)
+            case "setup-create":
+                SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .create)
+            case "setup-signin":
+                SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .signIn)
+            case "setup-reset":
+                SignInFlow(model: DebugPreviewAccount.model, hasInvite: false, start: .newPassword)
             default: EmptyView()
             }
         }
@@ -108,6 +122,8 @@ struct AccountPage: View {
             if let debugRoute, debugDestination == nil {
                 if debugRoute == "welcome" {
                     model.showWelcomeAfterSignUp = true
+                } else if debugRoute == "signout" {
+                    confirmingSignOut = true
                 } else {
                     debugDestination = debugRoute
                 }
@@ -881,3 +897,27 @@ private struct DetailScreen<Content: View>: View {
         .pushedHeader(title)
     }
 }
+
+#if DEBUG
+@MainActor
+private enum DebugPreviewAccount {
+    static let model = AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
+
+    private actor Service: AccountService {
+        func currentUsername() async -> String? { nil }
+        func signUp(username: Username, password: String) async throws {}
+        func signIn(username: Username, password: String) async throws {}
+        func registerDevice() async throws {}
+        func signOut() async throws -> SignOutResult { .complete }
+        func loadProfile() async throws -> Profile { Profile(username: "preview_user") }
+        func saveProfile(displayName: String?, bio: String?, links: [String]) async throws {}
+        func updatePhoto(_ jpeg: Data?) async throws -> URL? { nil }
+        func webPageIsPublished() async throws -> Bool { false }
+        func setWebPage(published: Bool) async throws {}
+        func lookUpProfile(_ username: Username) async throws -> PublicProfile? { nil }
+        func setUpMessagesAccount() async throws -> String { "preview_user" }
+        func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {}
+        func signOutOtherDevices() async throws {}
+    }
+}
+#endif

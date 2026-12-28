@@ -15,13 +15,15 @@ export type DeletionStep = (typeof DELETION_STEPS)[number];
 export interface DeletionRecord {
   ownerId: string;
   username: string;
+  mxid?: string | null;
   scheduledFor: string;
+  ownershipVerifiedAt?: string | null;
   completedSteps: DeletionStep[];
 }
 
 export interface PurgeExecutors {
   accountDatabase: (ownerId: string) => Promise<void>;
-  matrixAccount: (ownerId: string, username: string) => Promise<void>;
+  matrixAccount: (ownerId: string, username: string, mxid: string) => Promise<void>;
   sealedFiles: (ownerId: string) => Promise<void>;
   socialMedia: (ownerId: string) => Promise<void>;
   mailbox: (ownerId: string, username: string) => Promise<void>;
@@ -71,6 +73,64 @@ export function isGroupRoomState(events: MatrixStateEvent[]): boolean {
   const topicEv = events.find((e) => e.type === "m.room.topic" && (e.state_key ?? "") === "");
   return createEv?.content?.type === "app.totality.group"
     || topicEv?.content?.topic === GROUP_ROOM_TOPIC;
+}
+
+/**
+ * Calls an internal service deletion route and requires an explicit `{ deleted: true, store, ... }`
+ * acknowledgement. HTTP 404 or missing confirmation is always treated as failure.
+ */
+export async function requireStoreDeletion(
+  url: string,
+  secret: string,
+  expected: { store: string; account?: string; username?: string; mxid?: string },
+  options: { method?: "DELETE" | "POST"; fetchImpl?: typeof fetch } = {},
+): Promise<void> {
+  if (!url || !secret) throw new Error(`store_unconfigured:${expected.store}`);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const res = await fetchImpl(url, {
+    method: options.method ?? "DELETE",
+    headers: { Authorization: `Bearer ${secret}` },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) throw new Error(`store_delete_failed:${expected.store}:${res.status}`);
+  const body = await res.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || body.deleted !== true || body.store !== expected.store) {
+    throw new Error(`store_delete_unconfirmed:${expected.store}`);
+  }
+  if (expected.account !== undefined && body.account !== expected.account) {
+    throw new Error(`store_delete_unconfirmed:${expected.store}`);
+  }
+  if (expected.username !== undefined && body.username !== expected.username) {
+    throw new Error(`store_delete_unconfirmed:${expected.store}`);
+  }
+  if (expected.mxid !== undefined && body.mxid !== expected.mxid) {
+    throw new Error(`store_delete_unconfirmed:${expected.store}`);
+  }
+}
+
+/**
+ * Checks owned groups through matrix-guard's Tuwunel adapter (`/internal/account-deletion/owned-groups/:mxid`).
+ * Requires `{ ok: true, store: "matrix", mxid, owned: [...] }`; fails closed on any error or 404.
+ */
+export async function checkGuardOwnedGroups(
+  mxid: string,
+  config: { guardUrl: string; deletionSecret: string },
+  fetchImpl: typeof fetch = fetch,
+): Promise<OwnedGroupRoom[]> {
+  if (!mxid || !config.guardUrl || !config.deletionSecret) {
+    throw new Error("matrix_ownership_unavailable");
+  }
+  const endpoint = `${config.guardUrl.replace(/\/$/, "")}/internal/account-deletion/owned-groups/${encodeURIComponent(mxid)}`;
+  const res = await fetchImpl(endpoint, {
+    headers: { Authorization: `Bearer ${config.deletionSecret}` },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) throw new Error(`matrix_ownership_unavailable:${res.status}`);
+  const body = await res.json().catch(() => null) as { ok?: unknown; store?: unknown; mxid?: unknown; owned?: unknown } | null;
+  if (!body || body.ok !== true || body.store !== "matrix" || body.mxid !== mxid || !Array.isArray(body.owned)) {
+    throw new Error("matrix_ownership_unavailable:shape");
+  }
+  return body.owned as OwnedGroupRoom[];
 }
 
 export async function checkMatrixOwnedGroups(
@@ -125,7 +185,7 @@ export async function runIdempotentPurge(
   const done = new Set<DeletionStep>(record.completedSteps);
   const runners: Record<DeletionStep, () => Promise<void>> = {
     account_database: () => executors.accountDatabase(record.ownerId),
-    matrix_account: () => executors.matrixAccount(record.ownerId, record.username),
+    matrix_account: () => executors.matrixAccount(record.ownerId, record.username, record.mxid ?? ""),
     sealed_files: () => executors.sealedFiles(record.ownerId),
     social_media: () => executors.socialMedia(record.ownerId),
     mailbox: () => executors.mailbox(record.ownerId, record.username),
@@ -156,7 +216,9 @@ export async function runIdempotentPurge(
 
 export interface DueWorkerDeps {
   dueJobs: () => Promise<DeletionRecord[]>;
-  checkOwnership: (ownerId: string) => Promise<OwnedGroupRoom[]>;
+  resolveMxid: (ownerId: string) => Promise<string | null>;
+  checkOwnership: (ownerId: string, mxid: string) => Promise<OwnedGroupRoom[]>;
+  checkpointOwnership: (ownerId: string, mxid: string) => Promise<void>;
   executors: PurgeExecutors;
   markDone: (ownerId: string, step: DeletionStep) => Promise<void>;
   markFailed: (ownerId: string, error: string) => Promise<void>;
@@ -173,8 +235,9 @@ export interface DueWorkerSummary {
 
 /**
  * Processes overdue deletion requests safely:
- * 1. Re-checks authoritative Matrix group ownership before purging (fail closed).
- * 2. Runs remaining steps idempotently, persisting each completed step.
+ * 1. Before destructive work starts, resolves/checks Matrix ownership and checkpoints `mxid` + timestamp.
+ * 2. On retries after destructive steps already started (e.g. after `profile_and_photo` deleted `profiles`
+ *    or during Auth deletion), resumes directly from recorded progress without re-querying `profiles`.
  * 3. Calls finish() and deletes the authentication account strictly last.
  */
 export async function runDueDeletions(deps: DueWorkerDeps): Promise<DueWorkerSummary> {
@@ -182,21 +245,51 @@ export async function runDueDeletions(deps: DueWorkerDeps): Promise<DueWorkerSum
   const summary: DueWorkerSummary = { processed: jobs.length, deleted: [], blocked: [], failed: [] };
 
   for (const job of jobs) {
-    let owned: OwnedGroupRoom[];
-    try {
-      owned = await deps.checkOwnership(job.ownerId);
-    } catch {
-      await deps.markFailed(job.ownerId, "ownership_check_unavailable");
-      summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_check_unavailable" });
-      continue;
-    }
-    if (owned.length > 0) {
-      await deps.markFailed(job.ownerId, "owned_groups_remaining");
-      summary.blocked.push({ ownerId: job.ownerId, reason: "owned_groups_remaining" });
-      continue;
+    let activeJob: DeletionRecord = job;
+    const alreadyVerified = Boolean(job.ownershipVerifiedAt && job.completedSteps.length > 0);
+
+    if (!alreadyVerified) {
+      let mxid = job.mxid ?? null;
+      if (!mxid) {
+        try {
+          mxid = await deps.resolveMxid(job.ownerId);
+        } catch {
+          await deps.markFailed(job.ownerId, "ownership_check_unavailable");
+          summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_check_unavailable" });
+          continue;
+        }
+      }
+      if (!mxid) {
+        await deps.markFailed(job.ownerId, "ownership_check_unavailable");
+        summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_check_unavailable" });
+        continue;
+      }
+
+      let owned: OwnedGroupRoom[];
+      try {
+        owned = await deps.checkOwnership(job.ownerId, mxid);
+      } catch {
+        await deps.markFailed(job.ownerId, "ownership_check_unavailable");
+        summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_check_unavailable" });
+        continue;
+      }
+      if (owned.length > 0) {
+        await deps.markFailed(job.ownerId, "owned_groups_remaining");
+        summary.blocked.push({ ownerId: job.ownerId, reason: "owned_groups_remaining" });
+        continue;
+      }
+
+      try {
+        await deps.checkpointOwnership(job.ownerId, mxid);
+      } catch {
+        await deps.markFailed(job.ownerId, "ownership_checkpoint_failed");
+        summary.blocked.push({ ownerId: job.ownerId, reason: "ownership_checkpoint_failed" });
+        continue;
+      }
+      activeJob = { ...job, mxid, ownershipVerifiedAt: new Date().toISOString() };
     }
 
-    const result = await runIdempotentPurge(job, deps.executors, deps.markDone);
+    const result = await runIdempotentPurge(activeJob, deps.executors, deps.markDone);
     if (result.failedStep) {
       await deps.markFailed(job.ownerId, `step_failed:${result.failedStep}`);
       summary.failed.push({ ownerId: job.ownerId, step: result.failedStep });
@@ -264,8 +357,10 @@ export function createDeleteAccountHandler(deps: DeleteAccountHandlerDeps) {
         }
         if (body.action === "request") {
           if (!body.username) return jsonResponse({ error: "username required" }, 400);
+          // Enforce session + two-factor (aal2) gate BEFORE any privileged identity or Matrix lookup.
           const ownerId = await deps.resolveCallerOwner(authHeader);
           if (!ownerId) return jsonResponse({ error: "unauthorized" }, 401);
+          await deps.userRpc(authHeader, "account_deletion_status");
           let owned: OwnedGroupRoom[];
           try {
             owned = await deps.checkOwnership(ownerId);

@@ -1,9 +1,11 @@
+import { type AuthUser, passedSecondStep, SECOND_STEP_HEADER } from "../_shared/second-step.ts";
 import {
-  checkMatrixOwnedGroups,
+  checkGuardOwnedGroups,
   createDeleteAccountHandler,
   type DeletionRecord,
   type DeletionStep,
   type PurgeExecutors,
+  requireStoreDeletion,
   runDueDeletions,
 } from "./lib.ts";
 
@@ -11,12 +13,13 @@ const url = Deno.env.get("SUPABASE_URL");
 const anonKey = Deno.env.get("SUPABASE_ANON_KEY");
 const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const cronSecret = Deno.env.get("ACCOUNT_DELETION_CRON_SECRET") ?? "";
-const matrixAdminUrl = Deno.env.get("MATRIX_ADMIN_URL") ?? "";
-const matrixAdminToken = Deno.env.get("MATRIX_ADMIN_TOKEN") ?? "";
+const deletionSecret = Deno.env.get("ACCOUNT_DELETION_SECRET") ?? "";
+const matrixGuardUrl = Deno.env.get("MATRIX_GUARD_ADMIN_URL") ?? "";
+const blobsAdminUrl = Deno.env.get("BLOBS_ADMIN_URL") ?? "";
+const socialMediaAdminUrl = Deno.env.get("SOCIAL_MEDIA_ADMIN_URL") ?? "";
+const profileAdminUrl = Deno.env.get("PROFILE_ADMIN_URL") ?? "";
 const mailAdminUrl = Deno.env.get("MAIL_ADMIN_URL") ?? "";
-const mailAdminSecret = Deno.env.get("MAIL_ADMIN_SECRET") ?? "";
 const pushAdminUrl = Deno.env.get("PUSH_ADMIN_URL") ?? "";
-const pushAdminSecret = Deno.env.get("PUSH_ADMIN_SECRET") ?? "";
 
 function serviceHeaders(): Record<string, string> {
   return {
@@ -60,8 +63,9 @@ async function resolveCallerOwner(authHeader: string): Promise<string | null> {
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) return null;
-  const user = await res.json() as { id?: unknown };
-  return typeof user.id === "string" ? user.id : null;
+  const user = await res.json() as AuthUser;
+  if (typeof user.id !== "string" || !passedSecondStep(user, authHeader)) return null;
+  return user.id;
 }
 
 async function lookupMxid(ownerId: string): Promise<string | null> {
@@ -75,13 +79,8 @@ async function lookupMxid(ownerId: string): Promise<string | null> {
   return typeof mxid === "string" && mxid.length > 0 ? mxid : null;
 }
 
-async function checkOwnership(ownerId: string) {
-  if (!matrixAdminUrl || !matrixAdminToken) {
-    throw new Error("matrix_ownership_unavailable");
-  }
-  const mxid = await lookupMxid(ownerId);
-  if (!mxid) throw new Error("matrix_ownership_unavailable:no_mxid");
-  return await checkMatrixOwnedGroups(mxid, { baseUrl: matrixAdminUrl, adminToken: matrixAdminToken });
+async function checkOwnership(_ownerId: string, mxid: string) {
+  return await checkGuardOwnedGroups(mxid, { guardUrl: matrixGuardUrl, deletionSecret });
 }
 
 async function removeBucketFolder(bucket: string, prefix: string): Promise<void> {
@@ -121,7 +120,7 @@ async function removeBucketFolder(bucket: string, prefix: string): Promise<void>
       body: JSON.stringify({ prefixes: chunk }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (!delRes.ok && delRes.status !== 404) {
+    if (!delRes.ok) {
       throw new Error(`storage_delete_${bucket}:${delRes.status}`);
     }
   }
@@ -131,57 +130,55 @@ const executors: PurgeExecutors = {
   accountDatabase: async (ownerId) => {
     await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "account_database" });
   },
-  matrixAccount: async (ownerId) => {
-    if (!matrixAdminUrl || !matrixAdminToken) throw new Error("matrix_admin_unconfigured");
-    const mxid = await lookupMxid(ownerId);
-    if (!mxid) return;
-    const res = await fetch(
-      `${matrixAdminUrl.replace(/\/$/, "")}/_synapse/admin/v1/deactivate/${encodeURIComponent(mxid)}`,
-      {
-        method: "POST",
-        headers: { Authorization: `Bearer ${matrixAdminToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ erase: true }),
-        signal: AbortSignal.timeout(15_000),
-      },
+  matrixAccount: async (_ownerId, _username, mxid) => {
+    if (!mxid) throw new Error("matrix_mxid_missing");
+    await requireStoreDeletion(
+      `${matrixGuardUrl.replace(/\/$/, "")}/internal/account-deletion/deactivate/${encodeURIComponent(mxid)}`,
+      deletionSecret,
+      { store: "matrix", mxid },
+      { method: "POST" },
     );
-    if (!res.ok && res.status !== 404) throw new Error(`matrix_deactivate:${res.status}`);
   },
   sealedFiles: async (ownerId) => {
+    await requireStoreDeletion(
+      `${blobsAdminUrl.replace(/\/$/, "")}/blobs/admin/accounts/${encodeURIComponent(ownerId)}`,
+      deletionSecret,
+      { store: "blobs", account: ownerId },
+    );
     await removeBucketFolder("content", ownerId);
   },
   socialMedia: async (ownerId) => {
+    await requireStoreDeletion(
+      `${socialMediaAdminUrl.replace(/\/$/, "")}/social/media/admin/accounts/${encodeURIComponent(ownerId)}`,
+      deletionSecret,
+      { store: "social_media", account: ownerId },
+    );
     await removeBucketFolder("social-media", ownerId);
   },
   mailbox: async (ownerId) => {
-    if (!mailAdminUrl || !mailAdminSecret) throw new Error("mail_admin_unconfigured");
-    const res = await fetch(
-      `${mailAdminUrl.replace(/\/$/, "")}/admin/mailboxes/${encodeURIComponent(ownerId)}`,
-      {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${mailAdminSecret}` },
-        signal: AbortSignal.timeout(10_000),
-      },
+    await requireStoreDeletion(
+      `${mailAdminUrl.replace(/\/$/, "")}/mail/admin/mailboxes/${encodeURIComponent(ownerId)}`,
+      deletionSecret,
+      { store: "mailbox", account: ownerId },
     );
-    if (!res.ok && res.status !== 404) throw new Error(`mailbox_delete:${res.status}`);
   },
-  profileAndPhoto: async (ownerId) => {
+  profileAndPhoto: async (ownerId, username) => {
+    await requireStoreDeletion(
+      `${profileAdminUrl.replace(/\/$/, "")}/profile/admin/cards/${encodeURIComponent(username.toLowerCase())}`,
+      deletionSecret,
+      { store: "profile", username: username.toLowerCase() },
+    );
     await removeBucketFolder("avatars", ownerId);
     await removeBucketFolder("profile-backgrounds", ownerId);
     await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "profile_and_photo" });
   },
   pushTokens: async (ownerId) => {
+    await requireStoreDeletion(
+      `${pushAdminUrl.replace(/\/$/, "")}/push/admin/accounts/${encodeURIComponent(ownerId)}`,
+      deletionSecret,
+      { store: "push_tokens", account: ownerId },
+    );
     await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "push_tokens" });
-    if (pushAdminUrl && pushAdminSecret) {
-      const res = await fetch(
-        `${pushAdminUrl.replace(/\/$/, "")}/admin/devices/${encodeURIComponent(ownerId)}`,
-        {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${pushAdminSecret}` },
-          signal: AbortSignal.timeout(10_000),
-        },
-      );
-      if (!res.ok && res.status !== 404) throw new Error(`push_revoke:${res.status}`);
-    }
   },
   groupInvites: async (ownerId) => {
     await serviceRpc("account_deletion_purge_step", { p_owner: ownerId, p_step: "group_invites" });
@@ -196,11 +193,19 @@ const handler = url && serviceKey
       workerSecrets: [serviceKey, cronSecret].filter(Boolean),
       userRpc,
       resolveCallerOwner,
-      checkOwnership,
+      checkOwnership: async (ownerId) => {
+        const mxid = await lookupMxid(ownerId);
+        if (!mxid) throw new Error("matrix_ownership_unavailable:no_mxid");
+        return await checkOwnership(ownerId, mxid);
+      },
       runDue: () =>
         runDueDeletions({
           dueJobs: async () => (await serviceRpc("account_deletion_due_jobs", { p_limit: 25 })) as DeletionRecord[],
+          resolveMxid: lookupMxid,
           checkOwnership,
+          checkpointOwnership: async (ownerId, mxid) => {
+            await serviceRpc("account_deletion_checkpoint_ownership", { p_owner: ownerId, p_mxid: mxid });
+          },
           executors,
           markDone: async (ownerId, step: DeletionStep) => {
             await serviceRpc("account_deletion_mark_step", { p_owner: ownerId, p_step: step });
@@ -217,10 +222,14 @@ const handler = url && serviceKey
               headers: serviceHeaders(),
               signal: AbortSignal.timeout(10_000),
             });
-            if (!res.ok && res.status !== 404) throw new Error(`auth_delete:${res.status}`);
+            if (!res.ok) throw new Error(`auth_delete:${res.status}`);
           },
         }),
     })
   : (_req: Request) => Promise.resolve(new Response(null, { status: 503 }));
 
-Deno.serve(handler);
+Deno.serve(async (request) => {
+  const answer = await handler(request);
+  answer.headers.set(SECOND_STEP_HEADER, "1");
+  return answer;
+});

@@ -1,8 +1,10 @@
 import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import {
+  checkGuardOwnedGroups,
   checkMatrixOwnedGroups,
   createDeleteAccountHandler,
   DELETION_STEPS,
+  requireStoreDeletion,
   runDueDeletions,
   runIdempotentPurge,
   type DeletionStep,
@@ -116,8 +118,10 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
   const failed: string[] = [];
 
   const blocked = await runDueDeletions({
-    dueJobs: async () => [{ ownerId: "u-owner", username: "owner", scheduledFor: "2027-01-01T00:00:00Z", completedSteps: [] }],
+    dueJobs: async () => [{ ownerId: "u-owner", username: "owner", mxid: "@owner:usetotality.com", scheduledFor: "2027-01-01T00:00:00Z", completedSteps: [] }],
+    resolveMxid: async () => "@owner:usetotality.com",
     checkOwnership: async () => [{ roomId: "!owned:usetotality.com", name: "Unpublished Group" }],
+    checkpointOwnership: async () => { throw new Error("should not checkpoint blocked owner"); },
     executors: makeExecutors(events),
     markDone: async (_id, s) => { marked.push(s); },
     markFailed: async (_id, e) => { failed.push(e); },
@@ -129,46 +133,129 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
   assertEquals(events, []);
   assertEquals(failed, ["owned_groups_remaining"]);
 
-  // Fail once at mailbox, ensure Auth user is NOT deleted.
+  // Fail once at push_tokens (AFTER profile_and_photo deleted the profiles row).
   const partialEvents: string[] = [];
   const partialMarked: DeletionStep[] = [];
   const partialFailed: string[] = [];
-  const retryExecs = makeExecutors(partialEvents, "mailbox");
+  let checkpointedMxid: string | null = null;
+  const retryExecs = makeExecutors(partialEvents, "push_tokens");
   const firstRun = await runDueDeletions({
     dueJobs: async () => [{ ownerId: "u-1", username: "throwaway", scheduledFor: "2027-01-01T00:00:00Z", completedSteps: [] }],
+    resolveMxid: async () => "@throwaway:usetotality.com",
     checkOwnership: async () => [],
+    checkpointOwnership: async (_id, mxid) => { checkpointedMxid = mxid; },
     executors: retryExecs,
     markDone: async (_id, s) => { partialMarked.push(s); },
     markFailed: async (_id, e) => { partialFailed.push(e); },
     finish: async () => { partialEvents.push("finish"); },
     deleteAuthUser: async () => { partialEvents.push("delete_auth_user"); },
   });
+  assertEquals(checkpointedMxid, "@throwaway:usetotality.com");
   assertEquals(firstRun.deleted, []);
-  assertEquals(firstRun.failed, [{ ownerId: "u-1", step: "mailbox" }]);
+  assertEquals(firstRun.failed, [{ ownerId: "u-1", step: "push_tokens" }]);
   assertEquals(partialEvents.includes("delete_auth_user"), false);
-  assertEquals(partialFailed, ["step_failed:mailbox"]);
+  assertEquals(partialFailed, ["step_failed:push_tokens"]);
 
-  // Second run resumes from completed steps and deletes Auth strictly last.
+  // Retry after profile deletion: resolveMxid & checkOwnership MUST NOT run again (profiles row is gone!).
   const resumeEvents: string[] = [];
   const secondRun = await runDueDeletions({
-    dueJobs: async () => [{ ownerId: "u-1", username: "throwaway", scheduledFor: "2027-01-01T00:00:00Z", completedSteps: partialMarked }],
-    checkOwnership: async () => [],
+    dueJobs: async () => [{
+      ownerId: "u-1",
+      username: "throwaway",
+      mxid: checkpointedMxid,
+      ownershipVerifiedAt: "2027-01-01T00:00:01Z",
+      scheduledFor: "2027-01-01T00:00:00Z",
+      completedSteps: partialMarked,
+    }],
+    resolveMxid: async () => { throw new Error("profiles row already deleted"); },
+    checkOwnership: async () => { throw new Error("must not re-check after destructive steps began"); },
+    checkpointOwnership: async () => { throw new Error("already checkpointed"); },
     executors: makeExecutors(resumeEvents),
     markDone: async (_id, s) => { partialMarked.push(s); },
     markFailed: async () => { throw new Error("unexpected failure"); },
     finish: async () => { resumeEvents.push("finish"); },
-    deleteAuthUser: async () => { resumeEvents.push("delete_auth_user"); },
+    deleteAuthUser: async () => { throw new Error("simulated auth delete outage"); },
   });
-  assertEquals(secondRun.deleted, ["u-1"]);
-  assertEquals(resumeEvents, [
-    "mailbox",
-    "profile_and_photo",
-    "push_tokens",
-    "group_invites",
-    "saved_keys",
-    "finish",
-    "delete_auth_user",
-  ]);
+  assertEquals(secondRun.deleted, []);
+  assertEquals(secondRun.failed, [{ ownerId: "u-1", step: "auth_user" }]);
+  assertEquals(resumeEvents, ["push_tokens", "group_invites", "saved_keys", "finish"]);
+
+  // Final retry after Auth outage: skips all 9 completed steps, finishes, and deletes Auth strictly last.
+  const finalEvents: string[] = [];
+  const thirdRun = await runDueDeletions({
+    dueJobs: async () => [{
+      ownerId: "u-1",
+      username: "throwaway",
+      mxid: checkpointedMxid,
+      ownershipVerifiedAt: "2027-01-01T00:00:01Z",
+      scheduledFor: "2027-01-01T00:00:00Z",
+      completedSteps: [...DELETION_STEPS],
+    }],
+    resolveMxid: async () => { throw new Error("profiles row already deleted"); },
+    checkOwnership: async () => { throw new Error("must not re-check"); },
+    checkpointOwnership: async () => { throw new Error("already checkpointed"); },
+    executors: makeExecutors(finalEvents),
+    markDone: async () => { throw new Error("no steps left"); },
+    markFailed: async () => { throw new Error("unexpected failure"); },
+    finish: async () => { finalEvents.push("finish"); },
+    deleteAuthUser: async () => { finalEvents.push("delete_auth_user"); },
+  });
+  assertEquals(thirdRun.deleted, ["u-1"]);
+  assertEquals(finalEvents, ["finish", "delete_auth_user"]);
+});
+
+Deno.test("requireStoreDeletion and checkGuardOwnedGroups reject 404 and unconfirmed payloads", async () => {
+  const notFound = (async () => new Response(null, { status: 404 })) as typeof fetch;
+  await assertRejects(() =>
+    requireStoreDeletion("http://mail/mail/admin/mailboxes/u-1", "s".repeat(32), { store: "mailbox", account: "u-1" }, { fetchImpl: notFound })
+  );
+
+  const missingAck = (async () => new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch;
+  await assertRejects(() =>
+    requireStoreDeletion("http://push/push/admin/accounts/u-1", "s".repeat(32), { store: "push_tokens", account: "u-1" }, { fetchImpl: missingAck })
+  );
+
+  const wrongAccount = (async () => new Response(JSON.stringify({ deleted: true, store: "blobs", account: "other" }), { status: 200 })) as typeof fetch;
+  await assertRejects(() =>
+    requireStoreDeletion("http://blobs/blobs/admin/accounts/u-1", "s".repeat(32), { store: "blobs", account: "u-1" }, { fetchImpl: wrongAccount })
+  );
+
+  const confirmed = (async () => new Response(JSON.stringify({ deleted: true, store: "social_media", account: "u-1" }), { status: 200 })) as typeof fetch;
+  await requireStoreDeletion("http://media/social/media/admin/accounts/u-1", "s".repeat(32), { store: "social_media", account: "u-1" }, { fetchImpl: confirmed });
+
+  await assertRejects(() =>
+    checkGuardOwnedGroups("@alice:usetotality.com", { guardUrl: "http://guard", deletionSecret: "s".repeat(32) }, notFound)
+  );
+  const guardOk = (async () => new Response(JSON.stringify({
+    ok: true, store: "matrix", mxid: "@alice:usetotality.com", owned: [{ roomId: "!g:usetotality.com", name: "Club" }],
+  }), { status: 200 })) as typeof fetch;
+  const rooms = await checkGuardOwnedGroups("@alice:usetotality.com", { guardUrl: "http://guard", deletionSecret: "s".repeat(32) }, guardOk);
+  assertEquals(rooms, [{ roomId: "!g:usetotality.com", name: "Club" }]);
+});
+
+Deno.test("handler blocks password-only two-factor sessions before any ownership lookup", async () => {
+  let ownershipCalls = 0;
+  const handler = createDeleteAccountHandler({
+    workerSecrets: ["cron-secret-value"],
+    resolveCallerOwner: async (auth) => auth === "Bearer aal1-tok" ? null : "u-1",
+    checkOwnership: async () => {
+      ownershipCalls++;
+      return [{ roomId: "!secret:usetotality.com", name: "Private Room" }];
+    },
+    userRpc: async () => null,
+    runDue: async () => ({ processed: 0, deleted: [], blocked: [], failed: [] }),
+  });
+
+  const denied = await handler(new Request("http://local/delete-account", {
+    method: "POST",
+    headers: { Authorization: "Bearer aal1-tok", "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "request", username: "throwaway" }),
+  }));
+  assertEquals(denied.status, 401);
+  assertEquals(ownershipCalls, 0);
+  const text = await denied.text();
+  assertEquals(text.includes("Private Room"), false);
+  assertEquals(text.includes("!secret"), false);
 });
 
 Deno.test("handler enforces Matrix ownership on request and worker secret on run_due", async () => {

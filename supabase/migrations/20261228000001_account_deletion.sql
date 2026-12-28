@@ -9,10 +9,12 @@ create table if not exists private.account_deletions (
   username         text not null,
   requested_at     timestamptz not null default now(),
   scheduled_for    timestamptz not null default (now() + interval '7 days'),
-  cancelled_at     timestamptz,
-  completed_steps  text[] not null default '{}',
-  last_error       text,
-  updated_at       timestamptz not null default now()
+  cancelled_at          timestamptz,
+  mxid                  text,
+  ownership_verified_at timestamptz,
+  completed_steps       text[] not null default '{}',
+  last_error            text,
+  updated_at            timestamptz not null default now()
 );
 
 alter table private.account_deletions enable row level security;
@@ -46,6 +48,7 @@ language plpgsql security definer set search_path = '' as $$
 declare
   me uuid := auth.uid();
   actual text;
+  actual_mxid text;
   rec private.account_deletions%rowtype;
 begin
   if me is null or not gate.session_ok() then
@@ -59,10 +62,12 @@ begin
   if exists (select 1 from public.group_pages where owner_id = me) then
     raise exception 'hand over group pages first' using errcode = '42501';
   end if;
-  insert into private.account_deletions (owner_id, username, requested_at, scheduled_for, cancelled_at, completed_steps, last_error, updated_at)
-  values (me, actual, now(), now() + interval '7 days', null, '{}', null, now())
+  select mxid into actual_mxid from public.profiles where id = me;
+  insert into private.account_deletions (owner_id, username, mxid, requested_at, scheduled_for, cancelled_at, ownership_verified_at, completed_steps, last_error, updated_at)
+  values (me, actual, actual_mxid, now(), now() + interval '7 days', null, null, '{}', null, now())
   on conflict (owner_id) do update
     set cancelled_at = null,
+        mxid = coalesce(excluded.mxid, private.account_deletions.mxid),
         requested_at = case when private.account_deletions.cancelled_at is not null
                             then now() else private.account_deletions.requested_at end,
         scheduled_for = case
@@ -179,17 +184,32 @@ begin
   end case;
 end $$;
 
+-- Persists the verified Matrix identity and ownership check before destructive work starts (service_role only).
+create or replace function public.account_deletion_checkpoint_ownership(p_owner uuid, p_mxid text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update private.account_deletions
+  set mxid = coalesce(p_mxid, mxid),
+      ownership_verified_at = now(),
+      last_error = null,
+      updated_at = now()
+  where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
+  if not found then raise exception 'deletion not due' using errcode = '42501'; end if;
+end $$;
+
 -- Lists overdue, uncancelled deletion jobs for the scheduled purge worker (service_role only).
 create or replace function public.account_deletion_due_jobs(p_limit int default 25) returns jsonb
 language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object(
     'ownerId', d.owner_id,
     'username', d.username,
+    'mxid', d.mxid,
     'scheduledFor', d.scheduled_for,
+    'ownershipVerifiedAt', d.ownership_verified_at,
     'completedSteps', d.completed_steps
   ) order by d.scheduled_for asc), '[]'::jsonb)
   from (
-    select owner_id, username, scheduled_for, completed_steps
+    select owner_id, username, mxid, scheduled_for, ownership_verified_at, completed_steps
     from private.account_deletions
     where cancelled_at is null and scheduled_for <= now()
     order by scheduled_for asc
@@ -237,6 +257,7 @@ revoke all on function
   public.account_deletion_mark_step(uuid, text),
   public.account_deletion_purge_db(uuid),
   public.account_deletion_purge_step(uuid, text),
+  public.account_deletion_checkpoint_ownership(uuid, text),
   public.account_deletion_due_jobs(int),
   public.account_deletion_fail(uuid, text),
   public.account_deletion_finish(uuid)
@@ -252,6 +273,7 @@ grant execute on function
   public.account_deletion_mark_step(uuid, text),
   public.account_deletion_purge_db(uuid),
   public.account_deletion_purge_step(uuid, text),
+  public.account_deletion_checkpoint_ownership(uuid, text),
   public.account_deletion_due_jobs(int),
   public.account_deletion_fail(uuid, text),
   public.account_deletion_finish(uuid)
