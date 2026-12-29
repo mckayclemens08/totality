@@ -207,10 +207,9 @@ public struct MessagesHomeView: View {
             searchFailed = found.failed
             hasMoreWords = found.hasMore
             wordResults = found.results
-            while let expiry = wordResults.compactMap(\.expiresAt).min() {
-                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
-                catch { return }
-                wordResults = model.visibleMatches(wordResults)
+            if await found.waitForChange(), !Task.isCancelled {
+                wordResults = []
+                searchRetry += 1
             }
         }
         .onChange(of: opened, initial: true) { model.openedChat = opened }

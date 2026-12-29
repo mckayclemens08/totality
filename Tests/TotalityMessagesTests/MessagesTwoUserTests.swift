@@ -139,3 +139,31 @@ import TotalityCore
         #expect(!MessagesPreferences.shareReadAndTyping(defaults, user: back.userID))
     }
 }
+
+extension MessagesAccountSwitchTwoUserTests {
+    @MainActor @Test func anotherAccountCannotResumeAnInterruptedFile() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let channel = FakeChannel()
+        let owner = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        channel.composerStore = owner
+        channel.chunkAction = { bytes in
+            if bytes.count < ResumableUploadPlan.defaultChunkSize { throw MessagesError.offline }
+            return "mxc://usetotality.com/notes"
+        }
+        let model = ChatModel(channel: channel)
+        defer { model.close() }
+        let bytes = Data(repeating: 17, count: ResumableUploadPlan.defaultChunkSize + 1)
+        let id = try #require(model.delivery.add(name: "Notes.pdf", data: bytes, kind: .file("application/pdf")))
+        await model.sendAttachments([id], reply: nil)
+        let checkpoint = id.uuidString + ChatFileManifest.suffix
+        #expect(try owner.scoped(room: channel.id, thread: nil).read(checkpoint) != nil)
+        let other = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        do {
+            _ = try other.scoped(room: channel.id, thread: nil).read(checkpoint)
+            Issue.record("Another account recovered the attachment key")
+        } catch CryptoKitError.authenticationFailure {}
+        model.delivery.discard(id)
+        #expect(try owner.scoped(room: channel.id, thread: nil).read(checkpoint) == nil)
+    }
+}

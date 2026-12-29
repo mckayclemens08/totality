@@ -50,7 +50,8 @@ public final class MessagesModel {
         let mine = generation
         let snapshot = await service.searchMessagePage(trimmed, throughPage: max(1, page))
         guard mine == generation, !Task.isCancelled else { return MessageSearchPage() }
-        return MessageSearchPage(results: visibleMatches(snapshot.results), hasMore: snapshot.hasMore, failed: snapshot.failed)
+        return MessageSearchPage(results: visibleMatches(snapshot.results), hasMore: snapshot.hasMore,
+                                 failed: snapshot.failed, watch: snapshot.watch)
     }
 
     func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {

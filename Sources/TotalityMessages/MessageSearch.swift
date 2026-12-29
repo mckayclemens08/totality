@@ -31,6 +31,20 @@ public struct MessageSearchResult: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Keep the SDK subscription only as long as its displayed snapshot. The SDK
+/// listener holds the continuation, never this owner or its cancellation closure.
+public final class MessageSearchWatch: Sendable {
+    let changes: AsyncStream<Void>
+    private let cancel: @Sendable () -> Void
+
+    public init(changes: AsyncStream<Void>, cancel: @escaping @Sendable () -> Void) {
+        self.changes = changes
+        self.cancel = cancel
+    }
+
+    deinit { cancel() }
+}
+
 /// A complete snapshot through the requested SDK page. Replace previous hits so
 /// that an edit or a redaction can remove a match while paging.
 public struct MessageSearchPage: Sendable {
@@ -38,10 +52,37 @@ public struct MessageSearchPage: Sendable {
     public let hasMore: Bool
     public let failed: Bool
 
-    public init(results: [MessageSearchResult] = [], hasMore: Bool = false, failed: Bool = false) {
+    public let watch: MessageSearchWatch?
+
+    public init(results: [MessageSearchResult] = [], hasMore: Bool = false, failed: Bool = false,
+                watch: MessageSearchWatch? = nil) {
+        self.watch = watch
         self.results = results
         self.hasMore = hasMore
         self.failed = failed
+    }
+
+    /// Either an SDK diff or a disappearing message invalidates this page.
+    func waitForChange() async -> Bool {
+        let expiry = results.compactMap(\.expiresAt).min()
+        return await withTaskGroup(of: Bool.self) { group in
+            if let watch {
+                group.addTask {
+                    for await _ in watch.changes { return true }
+                    return false
+                }
+            }
+            if let expiry {
+                group.addTask {
+                    do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                    catch { return false }
+                    return true
+                }
+            }
+            let changed = await group.next() ?? false
+            group.cancelAll()
+            return changed
+        }
     }
 }
 

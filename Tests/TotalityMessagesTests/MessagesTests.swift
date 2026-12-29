@@ -153,7 +153,12 @@ final class FakeService: MessagesService, @unchecked Sendable {
     }
 }
 
-final class FakeChannel: ChatChannel, @unchecked Sendable {
+final class FakeChannel: ChatChannel, ChatChunkTransport, @unchecked Sendable {
+    var chunkAction: (@Sendable (Data) async throws -> String)?
+    func uploadSealedChunk(_ bytes: Data) async throws -> String {
+        guard let chunkAction else { throw MessagesError.offline }
+        return try await chunkAction(bytes)
+    }
     var composerStore: ComposerStore?
     var uploadAction: (@Sendable (ComposerUpload) async throws -> Void)?
     var sendError: MessagesError?

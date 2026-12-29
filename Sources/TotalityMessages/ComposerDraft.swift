@@ -145,6 +145,7 @@ public struct ComposerStore: Sendable {
 }
 
 public enum ComposerUpload: Sendable {
+    case manifest(Data, name: String)
     case photo(OutgoingPhoto), video(OutgoingVideo), file(Data, name: String, mime: String)
 }
 
@@ -226,7 +227,10 @@ final class ComposerDelivery {
         guard active != id else { return }
         items.removeAll { $0.id == id }
         save()
-        do { try store?.write(nil, as: id.uuidString) }
+        do {
+            try store?.write(nil, as: id.uuidString)
+            try store?.write(nil, as: id.uuidString + ChatFileManifest.suffix)
+        }
         catch { storageError = "Couldn’t remove the saved attachment." }
     }
 
@@ -258,7 +262,20 @@ final class ComposerDelivery {
                 temporary.append(video.file)
                 upload = .video(video)
             case .file(let mime):
-                upload = .file(try store.payload(id), name: item.name, mime: mime)
+                let data = try store.payload(id)
+                if data.count > ResumableUploadPlan.defaultChunkSize,
+                   !(mime == "audio/mp4" && VoiceAttachmentMeta.parse(item.name) != nil),
+                   let transport = channel as? any ChatChunkTransport {
+                    let manifest = try await ChatFileManifest.prepare(data, id: id, store: store,
+                                                                     transport: transport) { [weak self] fraction in
+                        Task { @MainActor in
+                            if self?.active == id { self?.progress = fraction * 0.99 }
+                        }
+                    }
+                    upload = .manifest(manifest, name: item.name)
+                } else {
+                    upload = .file(data, name: item.name, mime: mime)
+                }
             }
             try Task.checkCancellation()
             // Reopening while the SDK owns the send must never enable a duplicate.
@@ -267,9 +284,11 @@ final class ComposerDelivery {
             items[current].failure = "May have sent"
             try store.write(JSONEncoder().encode(items), as: "index")
             try Task.checkCancellation()
+            let base: Double
+            if case .manifest = upload { base = 0.99 } else { base = 0 }
             try await channel.upload(upload, replyingTo: reply) { [weak self] fraction in
                 Task { @MainActor in
-                    if self?.active == id { self?.progress = fraction }
+                    if self?.active == id { self?.progress = base + (1 - base) * fraction }
                 }
             }
         }

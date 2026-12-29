@@ -185,3 +185,71 @@ struct ComposerTests {
         #expect(chat.sendFailure == nil)
     }
 }
+
+private actor InterruptedMediaStore {
+    var attempts = 0
+    var chunks: [String: Data] = [:]
+    var sent: Data?
+
+    func put(_ bytes: Data) throws -> String {
+        attempts += 1
+        if attempts == 2 { throw MessagesError.offline }
+        let address = "mxc://usetotality.com/part\(attempts)"
+        chunks[address] = bytes
+        return address
+    }
+
+    func receive(_ attachment: ComposerUpload) throws {
+        guard case .manifest(let data, "Field notes.pdf") = attachment else {
+            throw MessagesError.failed("Expected a multipart file.")
+        }
+        sent = data
+    }
+}
+
+extension ComposerTests {
+    @Test func largeFileRetryReopensEncryptedCheckpointAndDeliversOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let media = InterruptedMediaStore()
+        channel.chunkAction = { try await media.put($0) }
+        channel.uploadAction = { try await media.receive($0) }
+        let chat = ChatModel(channel: channel)
+        let chunk = ResumableUploadPlan.defaultChunkSize
+        let bytes = Data(repeating: 42, count: chunk) + Data(repeating: 13, count: chunk + 7)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let source = folder.appendingPathComponent("Field notes.pdf")
+        try bytes.write(to: source)
+        await chat.attachFile(source)
+        try FileManager.default.removeItem(at: source)
+        let id = try #require(chat.delivery.items.first?.id)
+        await chat.sendAttachments([id], reply: nil)
+        #expect(chat.delivery.sendableItems.first?.id == id)
+        #expect(await media.sent == nil)
+        let store = try #require(channel.composerStore).scoped(room: channel.id, thread: nil)
+        let checkpoint = id.uuidString + ChatFileManifest.suffix
+        #expect(try store.read(checkpoint) != nil)
+        chat.close()
+
+        let reopened = ChatModel(channel: channel)
+        defer { reopened.close() }
+        await reopened.sendAttachments([id], reply: nil)
+        #expect(reopened.delivery.items.isEmpty)
+        #expect(try store.read(checkpoint) == nil)
+        #expect(await media.attempts == 4)
+        let delivered = await media.sent
+        let manifest = try #require(delivered)
+        let chunks = await media.chunks
+        let first = try #require(chunks["mxc://usetotality.com/part1"])
+        #expect(first != Data(bytes.prefix(chunk)))
+        let received = try await ChatFileManifest.download(manifest) { location in
+            guard let part = chunks[location] else { throw MessagesError.offline }
+            return part
+        }
+        #expect(received == bytes)
+        do {
+            _ = try await ChatFileManifest.download(manifest) { _ in first }
+            Issue.record("A repeated chunk replaced another part of the file")
+        } catch { /* A different chunk index must fail authentication. */ }
+    }
+}

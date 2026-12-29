@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TotalityCore
 
@@ -78,5 +79,80 @@ public enum ResumableUploader {
             bytes.15 ^= raw[3]
         }
         return UUID(uuid: bytes)
+    }
+}
+
+/// Only sealed chunks cross this boundary. Their locations and key travel together
+/// as a small, SDK-encrypted attachment after every chunk has been acknowledged.
+public protocol ChatChunkTransport: Sendable {
+    func uploadSealedChunk(_ bytes: Data) async throws -> String
+}
+
+public struct ChatFileManifest: Codable, Sendable {
+    public static let suffix = ".totality-parts-v1"
+    private let id: UUID
+    private let size: Int
+    private let key: Data
+    private var locations: [String]
+
+    private static func validLocation(_ value: String) -> Bool {
+        guard value.utf8.count <= 512, value.hasPrefix("mxc://"),
+              let url = URLComponents(string: value), url.host?.isEmpty == false,
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+              url.path.hasPrefix("/"), url.path.count > 1 else { return false }
+        let media = url.path.dropFirst()
+        return media != "." && media != ".." && !media.contains("/")
+    }
+
+    static func prepare(_ bytes: Data, id: UUID, store: ComposerStore,
+                        transport: any ChatChunkTransport,
+                        progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+        let checkpoint = id.uuidString + suffix
+        let chunk = ResumableUploadPlan.defaultChunkSize
+        var manifest: Self
+        if let saved = try store.read(checkpoint) {
+            manifest = try JSONDecoder().decode(Self.self, from: saved)
+            guard manifest.id == id, manifest.size == bytes.count,
+                  manifest.locations.count <= (bytes.count + chunk - 1) / chunk else {
+                throw MessagesError.failed("The saved upload no longer matches this file.")
+            }
+        } else {
+            let secret = SymmetricKey(size: .bits256)
+            manifest = Self(id: id, size: bytes.count, key: secret.withUnsafeBytes { Data($0) }, locations: [])
+        }
+        var plan = ResumableUploadPlan(uploadID: id, totalBytes: bytes.count,
+                                       acknowledgedOffset: manifest.locations.count * chunk)
+        progress(plan.fractionCompleted)
+        try await ResumableUploader.upload(data: bytes, plan: &plan, key: ObjectKey(bytes: manifest.key),
+            sendChunk: { _, _, sealed in
+                let location = try await transport.uploadSealedChunk(sealed)
+                guard validLocation(location) else { throw MessagesError.failed("Couldn’t save this file.") }
+                manifest.locations.append(location)
+                try store.write(JSONEncoder().encode(manifest), as: checkpoint)
+            }, progress: progress)
+        return try JSONEncoder().encode(manifest)
+    }
+
+    public static func download(_ data: Data, fetch: @Sendable (String) async throws -> Data) async throws -> Data {
+        let invalid = MessagesError.failed("Couldn’t open this file.")
+        guard data.count <= 128 * 1024 else { throw invalid }
+        let file = try JSONDecoder().decode(Self.self, from: data)
+        let chunk = ResumableUploadPlan.defaultChunkSize
+        guard file.size > 0, file.size <= ResumableUploadPlan.maxFileBytes,
+              file.locations.count == (file.size + chunk - 1) / chunk,
+              file.locations.allSatisfy(validLocation) else { throw invalid }
+        let key = try ObjectKey(bytes: file.key)
+        var result = Data()
+        result.reserveCapacity(file.size)
+        for (index, location) in file.locations.enumerated() {
+            try Task.checkCancellation()
+            let sealed = try await fetch(location)
+            guard sealed.count <= chunk + 1024 else { throw invalid }
+            let object = ResumableUploader.chunkObjectID(uploadID: file.id, index: index)
+            let part = try ContentCipher.open(sealed, key: key, objectID: object)
+            guard part.count == min(chunk, file.size - result.count) else { throw invalid }
+            result.append(part)
+        }
+        return result
     }
 }

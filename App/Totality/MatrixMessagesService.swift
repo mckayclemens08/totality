@@ -1094,7 +1094,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let search = client.searchService()
         let listener = MessageMatches()
         let subscription = await search.subscribeToResults(listener: listener)
-        defer { subscription.cancel() }
+        let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let watch = MessageSearchWatch(changes: changes) { [search, subscription] in
+            withExtendedLifetime(search) { subscription.cancel() }
+        }
         do {
             try await search.setQuery(query: query)
             for page in 1...max(1, throughPage) {
@@ -1115,7 +1118,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         } catch { return .init(failed: !Task.isCancelled) }
         var matches: [TotalityMessages.MessageSearchResult] = []
         let terms = SearchText.terms(in: query)
-        for case let .message(id, hit) in listener.snapshot {
+        for case let .message(id, hit) in listener.observe(signal) {
             guard !Task.isCancelled, !lock.withLock({ isStopped }) else { return .init() }
             guard let room = try? room(id), room.membership() == .joined,
                   await room.isEncrypted(), await place(of: id) == .chat,
@@ -1144,7 +1147,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             return room + "::" + hit.eventId
         })
         return .init(results: matches.filter { remaining.contains($0.id) },
-                     hasMore: search.paginationState() == .idle(endReached: false))
+                     hasMore: search.paginationState() == .idle(endReached: false), watch: watch)
     }
 
     func markChatRead(_ chat: String) async {
@@ -1610,7 +1613,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 }
 
 /// One open conversation, backed by the SDK's timeline.
-final class MatrixChat: ChatChannel, @unchecked Sendable {
+final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
     let title: String
     private let client: Client
     private let room: Room
@@ -1629,7 +1632,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private var photoSources: [String: (full: MediaSource, thumbnail: MediaSource?)] = [:]
     private var copyablePhotoEvents: [String: String] = [:]
     private var redacting: Set<String> = []
-    private var fileSources: [String: MediaSource] = [:]
+    private var fileSources: [String: (source: MediaSource, multipart: Bool)] = [:]
     private var videoSources: [String: MediaSource] = [:]
     private var handles: [TaskHandle] = []
     private var closed = false
@@ -2003,12 +2006,12 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 plainText = true
                 body = PrivatePost.words(content.body)
             } else if case .audio(let audio) = content.msgType, audio.voice != nil {
-                fileSources[id] = audio.source
+                fileSources[id] = (audio.source, false)
                 let duration = audio.audio?.duration ?? audio.info?.duration ?? 0
                 let bars = audio.audio?.waveform.map { Double($0) / 1024 } ?? []
                 body = VoiceAttachmentMeta.makeFilename(duration: duration, waveform: bars, id: UUID(uuidString: String(audio.filename.prefix(36))) ?? UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)))
             } else if case .file(let file) = content.msgType {
-                fileSources[id] = file.source
+                fileSources[id] = (file.source, file.filename.hasSuffix(ChatFileManifest.suffix))
                 body = file.caption ?? file.filename
             } else if case .image(let image) = content.msgType {
                 kind = .photo(width: image.info?.width.map { Int(clamping: $0) }, height: image.info?.height.map { Int(clamping: $0) })
@@ -2354,6 +2357,16 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         }
     }
 
+    func uploadSealedChunk(_ bytes: Data) async throws -> String {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
+        guard room.membership() == .joined, channelAccess?.canPost != false, !isReadOnly else {
+            throw MessagesError.failed("You can no longer send to this chat.")
+        }
+        do {
+            return try await client.uploadMedia(mimeType: "application/octet-stream", data: bytes, progressWatcher: nil)
+        } catch { throw MatrixMessagesService.translate(error) }
+    }
+
     func upload(_ attachment: ComposerUpload, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
@@ -2366,6 +2379,12 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         let caption: String?
         let kind: AttachmentKind
         switch attachment {
+        case .manifest(let data, let name):
+            filename = token + ChatFileManifest.suffix
+            bytes = data
+            caption = name
+            kind = .file(fileInfo: FileInfo(mimetype: "application/octet-stream", size: UInt64(data.count),
+                                           thumbnailInfo: nil, thumbnailSource: nil))
         case .file(let data, let name, let mime):
             // Only an opaque identifier goes to the upload endpoint. The original
             // name travels as the caption inside the encrypted room event.
@@ -2689,7 +2708,16 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         guard let source = lock.withLock({ fileSources[message] }) else {
             throw MessagesError.failed("That file isn’t here any more.")
         }
-        do { return try await client.getMediaContent(mediaSource: source) }
+        do {
+            let bytes = try await client.getMediaContent(mediaSource: source.source)
+            guard source.multipart else { return bytes }
+            return try await ChatFileManifest.download(bytes) { [self] location in
+                guard lock.withLock({ fileSources[message]?.multipart == true }) else {
+                    throw MessagesError.failed("That file isn’t here any more.")
+                }
+                return try await client.getMediaContent(mediaSource: try MediaSource.fromUrl(url: location))
+            }
+        }
         catch { throw MatrixMessagesService.translate(error) }
     }
 
@@ -2969,10 +2997,20 @@ private final class RecoveryProgress: EnableRecoveryProgressListener {
 private final class MessageMatches: SearchServiceResultsListener, @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [SearchServiceResult] = []
+    private var signal: AsyncStream<Void>.Continuation?
+
+    func observe(_ continuation: AsyncStream<Void>.Continuation) -> [SearchServiceResult] {
+        lock.withLock {
+            signal = continuation
+            return rows
+        }
+    }
     var snapshot: [SearchServiceResult] { lock.withLock { rows } }
 
     func onUpdate(updates: [SearchServiceResultsUpdate]) {
+        guard !updates.isEmpty else { return }
         lock.withLock {
+            signal?.yield(())
             for update in updates {
                 switch update {
                 case .reset(let values): rows = values

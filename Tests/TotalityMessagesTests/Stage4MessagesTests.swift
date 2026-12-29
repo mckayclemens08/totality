@@ -325,3 +325,27 @@ extension Stage4MessagesTests {
         #expect(deleted.copyableText == nil)
     }
 }
+
+extension Stage4MessagesTests {
+    @MainActor @Test func displayedSearchWakesOnRedactionWithoutAnotherKeystroke() async throws {
+        let room = ChatSummary(id: "!camp", title: "Camp")
+        let service = FakeService(account: "test_account1", user: "test_account1", chats: [room])
+        let model = MessagesModel(account: { "test_account1" }, connector: { _ in service })
+        await model.connect()
+        for _ in 0..<100 where model.chats.isEmpty { await Task.yield() }
+        let (changes, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let hit = MessageSearchResult(roomID: room.id, roomTitle: room.title, eventID: "$camp",
+                                      senderName: "test_account2", snippet: "Meet at camp", timestamp: Date())
+        service.searchPages[1] = MessageSearchPage(results: [hit], watch: MessageSearchWatch(changes: changes, cancel: {}))
+        let displayed = await model.searchPage("camp", through: 1)
+        #expect(displayed.results == [hit])
+        service.searchPages[1] = MessageSearchPage()
+        signal.yield(())
+        signal.finish()
+        #expect(await displayed.waitForChange())
+        let refreshed = await model.searchPage("camp", through: 1)
+        #expect(refreshed.results.isEmpty)
+        #expect(await refreshed.waitForChange() == false)
+        await model.disconnect()
+    }
+}
