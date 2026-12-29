@@ -45,6 +45,7 @@ public final class TwoFactorModel {
     private let service: any TwoFactorService
     private let marks: UserDefaults
     private var isMoving = false
+    var setupActionTitle: String { isMoving ? "Move to this app" : "Turn on" }
     /// What to do once the recovery key is typed.
     private var afterRecoveryKey = Purpose.confirmRecoveryKey
     static let promptHiddenKey = "account.twoFactorPromptHidden"
@@ -169,6 +170,13 @@ public final class TwoFactorModel {
         }
     }
 
+    /// A screenshot can replace the setup between the tap and the task running.
+    func submitSetupCode(_ typed: String, for setup: TwoFactorSetup) async {
+        guard !isWorking, step == .scan(setup), let code = Self.code(typed) else { return }
+        next()
+        await confirm(code)
+    }
+
     public func next() {
         guard case .scan(let setup) = step else { return }
         notice = nil
@@ -255,6 +263,10 @@ public final class TwoFactorModel {
                 // Finishes a move that stopped here.
                 notice = await removeOld()
             case .turnOff:
+                guard requiredBy == nil, case .on = phase else {
+                    step = .status
+                    return
+                }
                 try await service.turnOffTwoFactor(code: code)
                 phase = .off
                 step = .status

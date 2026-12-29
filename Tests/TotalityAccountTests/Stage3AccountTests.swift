@@ -122,6 +122,61 @@ struct Stage3AccountTests {
         #expect(preview.ownedGroups?()?.isEmpty == true)
     }
 
+    @MainActor @Test func browserCaptureChecksSlotBeforeApproval() async {
+        let browser = await DebugPreviewAccount.checkedBrowser()
+        guard case .confirming(let label, let code) = browser.phase else {
+            Issue.record("Expected a checked browser slot")
+            return
+        }
+        #expect(label == "Safari on a Mac")
+        #expect(code.filter { $0.isNumber }.count == 6)
+        browser.decline()
+        await browser.approve()
+        #expect(browser.phase == .scanning)
+        let approved = await DebugPreviewAccount.checkedBrowser()
+        await approved.approve()
+        #expect(approved.phase == .done)
+    }
+
+    @MainActor @Test func signInCaptureStopsAtCodeAndOffersRecovery() async {
+        let preview = await DebugPreviewAccount.codeSignIn()
+        #expect(preview.signInStep == .code)
+        await preview.enterCode("123 456")
+        #expect(preview.notice == AccountError.wrongCode.message)
+        preview.useRecoveryKey()
+        #expect(preview.signInStep == .recoveryKey)
+        preview.signInBack()
+        #expect(preview.signInStep == .code)
+        preview.signInBack()
+        #expect(preview.signInStep == .password)
+    }
+
+    @MainActor @Test func authenticatorCapturesUseDisposableBackup() async throws {
+        let setup = try await DebugPreviewAccount.twoFactor(route: "tf-setup")
+        guard case .scan(let original) = setup.step else {
+            Issue.record("Expected authenticator setup")
+            return
+        }
+        await setup.setupKeyWasCaptured()
+        await setup.submitSetupCode("123456", for: original)
+        guard case .scan(let replacement) = setup.step else {
+            Issue.record("A stale code advanced the replacement setup")
+            return
+        }
+        #expect(original.id != replacement.id)
+        await setup.submitSetupCode("123456", for: replacement)
+        #expect(setup.notice == AccountError.wrongCode.message)
+        #expect(setup.phase == .off)
+        let retry = try await DebugPreviewAccount.twoFactor(route: "tf-code")
+        guard case .newCode = retry.step else { Issue.record("Expected code entry"); return }
+        #expect(retry.notice == AccountError.wrongCode.message)
+        let off = try await DebugPreviewAccount.twoFactor(route: "tf-off")
+        #expect(off.step == .currentCode(.turnOff))
+        #expect(off.back())
+        #expect(off.step == .status)
+        #expect(off.statusLabel == "On")
+    }
+
     @MainActor @Test func weakPasswordCaptureUsesSignupValidation() async {
         let preview = DebugPreviewAccount.makeModel()
         await DebugPreviewAccount.submitWeakPassword(to: preview)

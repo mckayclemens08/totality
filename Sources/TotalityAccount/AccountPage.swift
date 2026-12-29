@@ -116,6 +116,8 @@ struct AccountPage: View {
             case "profile": ProfileScreen(model: model)
             case "editprofile": EditProfileView(model: model) { debugDestination = nil }
             case "pairbrowser": PairBrowserScreen(model: DebugPreviewAccount.pairBrowser)
+            case "pair-confirm", "tf-setup", "tf-code", "tf-off", "setup-code":
+                DebugSecurityScreen(route: route)
             case "readingtime":
                 if let activity { AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity) }
             case "twofactor":
@@ -1125,6 +1127,12 @@ enum DebugPreviewAccount {
         AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
     }
 
+    static func codeSignIn() async -> AccountModel {
+        let preview = AccountModel(service: Service(requiresCode: true), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
+        await preview.signIn(username: "preview_user", password: UUID().uuidString)
+        return preview
+    }
+
     static let weakPassword = "password1234"
     static func submitWeakPassword(to preview: AccountModel) async {
         await preview.signUp(username: "preview_user", password: weakPassword)
@@ -1149,6 +1157,9 @@ enum DebugPreviewAccount {
     }
 
     private actor Service: AccountService {
+        private let requiresCode: Bool
+        init(requiresCode: Bool = false) { self.requiresCode = requiresCode }
+        func finishSignIn(code: String) async throws { throw AccountError.wrongCode }
         private var schedule: AccountDeletionStatus? = AccountDeletionStatus(
             scheduledFor: Date().addingTimeInterval(7 * 86_400)
         )
@@ -1161,7 +1172,9 @@ enum DebugPreviewAccount {
         }
         func currentUsername() async -> String? { "preview_user" }
         func signUp(username: Username, password: String) async throws {}
-        func signIn(username: Username, password: String) async throws {}
+        func signIn(username: Username, password: String) async throws {
+            if requiresCode { throw AccountError.codeNeeded }
+        }
         func registerDevice() async throws {}
         func signOut() async throws -> SignOutResult { .complete }
         func loadProfile() async throws -> Profile { Profile(username: "preview_user", displayName: "Preview User") }

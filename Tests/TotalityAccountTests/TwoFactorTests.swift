@@ -293,6 +293,27 @@ struct TwoFactorModelTests {
         #expect(parts.model.step == .status)
     }
 
+    @Test func setupFormRequiresSixDigitsAndTheCurrentSetup() async throws {
+        let parts = try await made()
+        let setup = try await scan(parts)
+        #expect(parts.model.setupActionTitle == "Turn on")
+        await parts.model.submitSetupCode("123", for: setup)
+        #expect(parts.model.step == .scan(setup))
+        await parts.model.submitSetupCode(FakeTwoFactorServer.goodCode, for: setup)
+        #expect(parts.model.statusLabel == "On")
+        #expect(parts.model.step == .status)
+    }
+
+    @Test func becomingAManagerDuringConfirmationKeepsTwoFactorOn() async throws {
+        let parts = try await made(isOn: true)
+        parts.model.ask(for: .turnOff)
+        #expect(parts.model.step == .currentCode(.turnOff))
+        parts.model.managedPublicGroup = { "Trail Crew" }
+        await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.step == .status)
+        #expect(await parts.server.confirmed == ["first"])
+    }
+
     @Test func turningItOffNeedsACode() async throws {
         let parts = try await made(isOn: true)
         parts.model.ask(for: .turnOff)
@@ -336,6 +357,7 @@ struct TwoFactorModelTests {
         await parts.model.enterCurrentCode("111111")
         #expect(await parts.server.made == 0)
         await parts.model.enterCurrentCode(FakeTwoFactorServer.goodCode)
+        #expect(parts.model.setupActionTitle == "Move to this app")
         parts.model.next()
     }
 

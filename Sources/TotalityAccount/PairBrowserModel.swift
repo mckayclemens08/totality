@@ -47,6 +47,8 @@ public final class PairBrowserModel {
     private let service: any BrowserPairingService
     private let rootKey: @Sendable () async throws -> ContentRootKey
     private let keyIsBackedUp: @MainActor () -> Bool
+    // A dismissed scanner can reopen while the previous slot lookup is still in flight.
+    private var scanSession = UUID()
     private var pending: (request: BrowserPairingRequest, slot: PairingSlot)?
 
     public init(
@@ -60,6 +62,7 @@ public final class PairBrowserModel {
     }
 
     public func restart() {
+        scanSession = UUID()
         pending = nil
         phase = .scanning
     }
@@ -72,9 +75,11 @@ public final class PairBrowserModel {
             phase = .failed("Set up your recovery key first. Then your iPhone can add a browser.")
             return
         }
+        let session = scanSession
         phase = .checking
         do {
             let slot = try await service.slot(id: request.slotID)
+            guard session == scanSession else { return }
             guard slot.browserPublicKey.count == 32,
                   BrowserPairing.keyHash(browserPublicKey: slot.browserPublicKey) == request.keyHash
             else {
@@ -87,31 +92,39 @@ public final class PairBrowserModel {
                 code: BrowserPairing.code(slotID: request.slotID, browserPublicKey: slot.browserPublicKey)
             )
         } catch {
+            guard session == scanSession else { return }
             phase = .failed(Self.message(error))
         }
     }
 
     public func approve() async {
         guard case .confirming = phase, let pending else { return }
+        let session = scanSession
         phase = .sending
         do {
+            let key = try await rootKey()
+            guard session == scanSession else { return }
+            guard keyIsBackedUp() else {
+                self.pending = nil
+                phase = .failed("Set up your recovery key first. Then your iPhone can add a browser.")
+                return
+            }
             let sealed = try BrowserPairing.seal(
-                try await rootKey(), for: pending.request, browserPublicKey: pending.slot.browserPublicKey
+                key, for: pending.request, browserPublicKey: pending.slot.browserPublicKey
             )
             try await service.send(sealed, to: pending.request.slotID)
+            guard session == scanSession else { return }
             self.pending = nil
             phase = .done
         } catch {
+            guard session == scanSession else { return }
             self.pending = nil
             phase = .failed(Self.message(error))
         }
     }
 
     /// "It's not me": nothing is sent, and the code just runs out.
-    public func decline() {
-        pending = nil
-        phase = .scanning
-    }
+    public func decline() { restart() }
 
     private static func message(_ error: Error) -> String {
         switch error as? PairingServiceError {

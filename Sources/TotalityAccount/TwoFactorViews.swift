@@ -8,9 +8,13 @@ import UIKit
 struct TwoFactorScreen: View {
     let model: TwoFactorModel
     var startsMove = false
+    #if DEBUG
+    var isCapture = false
+    #endif
     @State private var opened = false
     @Environment(\.dismiss) private var dismiss
     @State private var makingKey = false
+    @State private var setupCode = ""
     @State private var typedKey = ""
 
     var body: some View {
@@ -25,7 +29,15 @@ struct TwoFactorScreen: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .safeAreaInset(edge: .bottom) {
-            if let next {
+            if case .scan(let setup) = model.step {
+                AccountButton(title: model.setupActionTitle, isWorking: model.isWorking) {
+                    let typed = setupCode
+                    setupCode = ""
+                    Task { await model.submitSetupCode(typed, for: setup) }
+                }
+                .disabled(TwoFactorModel.code(setupCode) == nil)
+                .padding(Space.s4)
+            } else if let next {
                 AccountButton(title: next.title, isWorking: model.isWorking, action: next.action)
                     .padding(Space.s4)
             }
@@ -43,7 +55,17 @@ struct TwoFactorScreen: View {
             guard !makingKey, model.step == .makeRecoveryKey, case .ready = model.backup.phase else { return }
             Task { await model.turnOn() }
         }
-        .onChange(of: model.step) { typedKey = "" }
+        .onChange(of: model.step) { typedKey = ""; setupCode = "" }
+        .sheet(isPresented: Binding(
+            get: { model.step == .currentCode(.turnOff) },
+            set: { visible in
+                if !visible, !model.isWorking, model.step == .currentCode(.turnOff) { _ = model.back() }
+            }
+        )) {
+            TurnOffSheet(model: model)
+                .presentationDetents([.medium, .large])
+                .interactiveDismissDisabled(model.isWorking)
+        }
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.userDidTakeScreenshotNotification)) { _ in
             Task { await model.setupKeyWasCaptured() }
@@ -69,7 +91,6 @@ struct TwoFactorScreen: View {
     private var next: (title: String, action: () -> Void)? {
         switch model.step {
         case .status where model.phase == .off: ("Turn on", { Task { await model.turnOn() } })
-        case .scan: ("Next", { model.next() })
         case .enterRecoveryKey:
             ("Next", {
                 let typed = typedKey
@@ -92,6 +113,7 @@ struct TwoFactorScreen: View {
             CodeEntry(text: "Enter the 6-digit code your code app shows for Totality.", notice: model.notice, isWorking: model.isWorking) {
                 model.notice = nil
             } submit: { code in Task { await model.confirm(code) } }
+        case .currentCode(.turnOff): status
         case .currentCode(let purpose):
             CodeEntry(
                 text: codeText(purpose),
@@ -167,12 +189,6 @@ struct TwoFactorScreen: View {
     }
 
     @ViewBuilder private func scan(_ setup: TwoFactorSetup) -> some View {
-        #if os(iOS)
-        HeaderPill("Add to Passwords", systemImage: "key", isProminent: true, expands: true) {
-            // The system's own opener: this link holds the key, so it never goes through the app's link handling.
-            if let link = setup.passwordsLink { UIApplication.shared.open(link) }
-        }
-        #endif
         VStack(spacing: Space.s4) {
             if let link = setup.link {
                 ProfileQRCode(url: link, label: "QR code for your authenticator app")
@@ -190,6 +206,9 @@ struct TwoFactorScreen: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 HeaderButton("Copy setup key for 2 minutes", systemImage: "doc.on.doc") {
+                    #if DEBUG
+                    guard !isCapture else { return }
+                    #endif
                     if !RecoveryKeyClipboard.copy(setup.key) { model.notice = "Couldn’t copy the setup key." }
                 }
             }
@@ -197,6 +216,73 @@ struct TwoFactorScreen: View {
         .hiddenFromPictures()
         .itemCard()
         SmallText("Anyone with this key can make your codes.")
+        #if os(iOS)
+        HeaderPill("Add to Passwords", systemImage: "key", isProminent: true, expands: true) {
+            // The system's own opener: this link holds the key, so it never goes through the app's link handling.
+            #if DEBUG
+            guard !isCapture else { return }
+            #endif
+            if let link = setup.passwordsLink { UIApplication.shared.open(link) }
+        }
+        #endif
+        SmallText("Code it shows")
+        VerificationField(code: $setupCode, prompt: "6 digits", modelBusy: model.isWorking) { model.notice = nil }
+    }
+}
+
+private struct VerificationField: View {
+    @Binding var code: String
+    let prompt: String
+    let modelBusy: Bool
+    let edited: () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            Image(systemName: "key").accessibilityHidden(true)
+            TextField(prompt, text: Binding(get: { code }, set: { value in
+                code = CodeEntry.next(after: code, typed: value)
+                edited()
+            }))
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .keyboardType(.numberPad)
+            .textContentType(.oneTimeCode)
+            #endif
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .font(Typeface.body)
+        .raisedField()
+        .hiddenFromPictures()
+        .disabled(modelBusy)
+    }
+}
+
+private struct TurnOffSheet: View {
+    let model: TwoFactorModel
+    @State private var code = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Space.s4) {
+                    SmallText("Anyone with your password could sign in.")
+                    VerificationField(code: $code, prompt: "Code", modelBusy: model.isWorking) { model.notice = nil }
+                    if let notice = model.notice { ProblemText(notice) }
+                    HeaderPill(model.isWorking ? "Turning off…" : "Turn off", expands: true, isDestructive: true) {
+                        let typed = code
+                        code = ""
+                        Task { await model.enterCurrentCode(typed) }
+                    }
+                    .disabled(model.isWorking || TwoFactorModel.code(code) == nil || model.requiredBy != nil)
+                    HeaderPill("Keep it on", expands: true) { _ = model.back() }
+                        .disabled(model.isWorking)
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Turn off two-factor?", isCloseDisabled: model.isWorking) { _ = model.back() }
+        }
     }
 }
 
@@ -225,6 +311,7 @@ struct TwoFactorPrompt: View {
 struct SignInSecondStep: View {
     let model: AccountModel
     @State private var typedKey = ""
+    @State private var code = ""
 
     var body: some View {
         let isKey = model.signInStep == .recoveryKey
@@ -235,11 +322,9 @@ struct SignInSecondStep: View {
                     SmallText("Two-factor turns off so you can set it up again. Totality’s servers never receive the key itself.")
                     if let notice = model.notice { ProblemText(notice) }
                 } else {
-                    CodeEntry(text: "Open your code app, or Passwords, for your 6-digit code.", notice: model.notice, isWorking: model.isWorking) {
-                        model.notice = nil
-                    } submit: { code in Task { await model.enterCode(code) } }
-                    HeaderPill("Use recovery key", systemImage: "key", expands: true) { model.useRecoveryKey() }
-                        .disabled(model.isWorking)
+                    SmallText("Six digits from your code app.")
+                    VerificationField(code: $code, prompt: "Code", modelBusy: model.isWorking) { model.notice = nil }
+                    if let notice = model.notice { ProblemText(notice) }
                 }
             }
             .frame(maxWidth: Metric.formWidth)
@@ -255,11 +340,24 @@ struct SignInSecondStep: View {
                 }
                 .frame(maxWidth: Metric.formWidth)
                 .padding(Space.s4)
+            } else {
+                VStack(spacing: Space.s3) {
+                    AccountButton(title: "Continue", isWorking: model.isWorking) {
+                        let typed = code
+                        code = ""
+                        Task { await model.enterCode(typed) }
+                    }
+                    .disabled(TwoFactorModel.code(code) == nil)
+                    HeaderPill("Use my recovery key", expands: true) { model.useRecoveryKey() }
+                        .disabled(model.isWorking)
+                }
+                .frame(maxWidth: Metric.formWidth)
+                .padding(Space.s4)
             }
         }
         .background(Backdrop().ignoresSafeArea())
-        .sheetHeader(isKey ? "Recovery key" : "Enter code", close: "Back", isCloseDisabled: model.isWorking) { model.signInBack() }
-        .onChange(of: model.signInStep) { typedKey = "" }
+        .sheetHeader(isKey ? "Recovery key" : "Your code", close: "Back", isCloseDisabled: model.isWorking) { model.signInBack() }
+        .onChange(of: model.signInStep) { typedKey = ""; code = "" }
     }
 }
 
