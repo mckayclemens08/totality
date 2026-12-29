@@ -1,5 +1,6 @@
 import SwiftUI
 import TotalityUI
+import TotalityCore
 
 /// Mail's home tile at each size (redesign, 2026-11-17). Small is the unread count and the newest
 /// sender. Medium lists the two newest, and large as many as fit: unread first with the accent dot,
@@ -37,9 +38,7 @@ public struct MailHomeTile: View {
             case .small: small.tilePadding()
             case .medium:
                 list(rows: 2)
-                    .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .mailHomeInsets()
             case .large: list(rows: Self.mostRows).tilePadding()
             }
         }
@@ -85,38 +84,15 @@ public struct MailHomeTile: View {
 
     // MARK: Medium and large: the newest, unread first
 
-    /// Unread first, then the most recent of the rest, so a large tile is full even when little is new.
-    private func conversations(_ count: Int) -> [MailConversation] {
-        let fresh = Array(unread.prefix(count))
-        guard fresh.count < count else { return fresh }
-        let seen = Set(fresh.map(\.id))
-        let rest = model.homeConversations(count).filter { !seen.contains($0.id) }
-        return fresh + rest.prefix(count - fresh.count)
-    }
-
     private func list(rows: Int) -> some View {
-        let shown = conversations(rows)
-        let count = unread.count
-        return VStack(alignment: .leading, spacing: 10) {
-            if shown.isEmpty {
-                TileQuiet("Mail", line: "Your inbox is empty")
-            } else {
-                HStack(spacing: Space.s2) {
-                    TileHeader("Mail", systemImage: "envelope")
-                    if count > 0 {
-                        TileCount(count)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(shown) { row($0) }
-                }
-                Spacer(minLength: 0)
-            }
+        let shown = model.homeTileConversations(rows)
+        return MailTileList(count: unread.count, empty: shown.isEmpty) {
+            ForEach(shown) { row($0) }
         }
     }
 
     private func row(_ conversation: MailConversation) -> some View {
-        MailTileRow(conversation: conversation, me: model.mailbox.address)
+        MailTileRow(row: MailHomeCopy.Row(conversation, me: model.mailbox.address))
             .contentShape(Rectangle())
             .onTapGesture { open(conversation) }
             .contextMenu {
@@ -153,28 +129,136 @@ func mailTileLabel(_ conversation: MailConversation, in model: MailModel) -> Str
     return (conversation.isUnread ? "Unread, \(who): \(conversation.subject)" : "\(who): \(conversation.subject)") + place
 }
 
+/// Only the two visible Inbox rows go into the encrypted Home copy. No bodies or attachments.
+public struct MailHomeCopy: Codable, Equatable, Sendable {
+    struct Row: Codable, Equatable, Sendable, Identifiable {
+        let id: UUID
+        let sender: String
+        let heading: String
+        let subject: String
+        let mailbox: UUID?
+        let date: Date?
+        let unread: Bool
+
+        init(_ conversation: MailConversation, me: String) {
+            id = conversation.id
+            sender = conversation.sender(me: me).displayName
+            heading = conversation.heading(me: me, showingRecipients: false)
+            subject = conversation.isUnreadable ? "Can't be opened" : conversation.subject
+            mailbox = conversation.latest.outsideAccount?.id
+            date = conversation.latest.date
+            unread = conversation.isUnread
+        }
+
+        init(id: UUID, sender: String) {
+            self.id = id
+            self.sender = sender
+            heading = sender
+            subject = ""
+            mailbox = nil
+            date = nil
+            unread = false
+        }
+
+        func target(owner: String) -> NotificationTarget {
+            NotificationTarget(module: .mail, kind: "conversation", item: id.uuidString, owner: owner, mailbox: mailbox?.uuidString)
+        }
+    }
+
+    let count: Int
+    let rows: [Row]
+
+    @MainActor public init(model: MailModel) {
+        count = model.homeUnreadConversations.count
+        rows = model.homeTileConversations(2).map { Row($0, me: model.mailbox.address) }
+    }
+
+    public init(legacy glance: ModuleGlance) {
+        // Old copies held sender names and a count line but no subjects or dates.
+        count = Int(glance.lines.first?.split(separator: " ").first.map(String.init) ?? "") ?? 0
+        rows = Array(zip(glance.lines, glance.lineTargets).compactMap { name, target -> Row? in
+            guard let target, target.module == .mail, target.kind == "conversation",
+                  let id = UUID(uuidString: target.item) else { return nil }
+            return Row(id: id, sender: name)
+        }.prefix(2))
+    }
+}
+
+extension MailModel {
+    func homeTileConversations(_ count: Int) -> [MailConversation] {
+        let fresh = Array(homeUnreadConversations.prefix(count))
+        guard fresh.count < count else { return fresh }
+        let seen = Set(fresh.map(\.id))
+        let rest = homeConversations(count).filter { !seen.contains($0.id) }
+        return fresh + rest.prefix(count - fresh.count)
+    }
+}
+
+private struct MailTileList<Rows: View>: View {
+    let count: Int
+    let empty: Bool
+    @ViewBuilder let rows: () -> Rows
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if empty {
+                TileQuiet("Mail", line: "Your inbox is empty")
+            } else {
+                HStack(spacing: Space.s2) {
+                    TileHeader("Mail", systemImage: "envelope")
+                    if count > 0 { TileCount(count) }
+                }
+                VStack(alignment: .leading, spacing: 8) { rows() }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+public struct SavedMailHomeTile: View {
+    private let copy: MailHomeCopy
+    private let owner: String
+    private let open: @MainActor (NotificationTarget) -> Void
+
+    public init(copy: MailHomeCopy, owner: String, open: @escaping @MainActor (NotificationTarget) -> Void) {
+        self.copy = copy
+        self.owner = owner
+        self.open = open
+    }
+
+    public var body: some View {
+        MailTileList(count: copy.count, empty: copy.rows.isEmpty) {
+            ForEach(copy.rows) { row in
+                MailTileRow(row: row)
+                    .tileLink((row.unread ? "Unread, " : "") + row.heading + " " + row.subject) {
+                        open(row.target(owner: owner))
+                    }
+            }
+        }
+        .mailHomeInsets()
+    }
+}
+
 /// One conversation: colored icon square, sender, subject, and time (approved mockup, 2026-12-26).
 private struct MailTileRow: View {
-    let conversation: MailConversation
-    let me: String
+    let row: MailHomeCopy.Row
 
     var body: some View {
         let theme = Theme.current
-        let sender = conversation.sender(me: me)
-        let badge = Self.badge(for: sender.displayName, theme: theme)
+        let badge = Self.badge(for: row.sender, theme: theme)
         HStack(spacing: Space.s3) {
             TileIconSquare(badge.icon, color: badge.color, size: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(conversation.heading(me: me, showingRecipients: false))
+                Text(row.heading)
                     .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                Text(conversation.isUnreadable ? "Can't be opened" : conversation.subject)
+                Text(row.subject)
                     .font(.custom("Geist", size: 14, relativeTo: .footnote))
                     .foregroundStyle(theme.textSecondary.color)
             }
             .lineLimit(1)
             Spacer(minLength: Space.s1)
-            Text(MailDate.short(conversation.latest.date, now: Date()))
+            Text(row.date.map { MailDate.short($0, now: Date()) } ?? "")
                 .font(.custom("Geist", size: 13, relativeTo: .footnote))
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(1)
@@ -202,5 +286,14 @@ private struct MailTileRow: View {
         ]
         let sum = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
         return palette[sum % palette.count]
+    }
+}
+
+private extension View {
+    func mailHomeInsets() -> some View {
+        self
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }

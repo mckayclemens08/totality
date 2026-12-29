@@ -388,6 +388,12 @@ struct RootView: View {
         .onChange(of: reader?.glance?.hero) { _, hero in
             if hero != nil, !launching { saveHomeSnapshot() }
         }
+        .onChange(of: launching ? nil : currentMessagesCard) { _, card in
+            if !launching, card != nil, card != homeSnapshot?.messagesCard { saveHomeSnapshot() }
+        }
+        .onChange(of: launching ? nil : currentMailCard) { _, card in
+            if !launching, card != nil, card != homeSnapshot?.mailCard { saveHomeSnapshot() }
+        }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
@@ -2505,6 +2511,17 @@ struct RootView: View {
         }
     }
 
+    private var currentMessagesCard: MessagesHomeCopy? {
+        guard contentSession != nil, messages.phase == .ready else { return nil }
+        return MessagesHomeCopy(model: messages, archived: ChatPlacement.archived(accountDefaults),
+                                previous: homeSnapshot?.messagesCard)
+    }
+
+    private var currentMailCard: MailHomeCopy? {
+        guard contentSession != nil, mail.current.phase == .ready else { return nil }
+        return MailHomeCopy(model: mail.current)
+    }
+
     /// Modules without a screen yet say so. A module that can't open shows no lines at all, because
     /// the home page is no place to report a key problem. Opening the module does that.
     private var glances: [ModuleID: ModuleGlance] {
@@ -2528,6 +2545,15 @@ struct RootView: View {
         glances[.mail] = mail.current.glance
         glances[.groups] = groups?.homeGlance ?? ModuleGlance(lines: ["Groups unavailable"], isQuiet: true)
         glances[.messages] = messages.glance
+        // A read conversation still has a row. Quiet only means first use when there are no rows.
+        if mail.current.phase == .ready, let mailGlance = glances[.mail], mailGlance.isQuiet,
+           !mail.current.homeConversations(1).isEmpty {
+            glances[.mail] = ModuleGlance(lines: mailGlance.lines, lineTargets: mailGlance.lineTargets)
+        }
+        if messages.phase == .ready, let chatGlance = glances[.messages], chatGlance.isQuiet,
+           currentMessagesCard?.hasRows == true {
+            glances[.messages] = ModuleGlance(lines: chatGlance.lines, lineTargets: chatGlance.lineTargets)
+        }
         glances[.photos] = photos.glance
         // Fall back to encrypted saved snapshot lines ONLY while a module is still loading (never after failure or access loss).
         if contentSession != nil, let saved = homeSnapshot?.linesByModule {
@@ -2593,6 +2619,8 @@ struct RootView: View {
             referencesByModule: refs.isEmpty ? nil : refs,
             lineTargetsByModule: targets.isEmpty ? nil : targets,
             readerCover: reader?.homeCoverCopy,
+            mailCard: savedGlances[.mail]?.isSaved == true ? homeSnapshot?.mailCard : currentMailCard,
+            messagesCard: savedGlances[.messages]?.isSaved == true ? homeSnapshot?.messagesCard : currentMessagesCard,
             socialCard: social?.homeCopy,
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
@@ -2714,11 +2742,31 @@ struct RootView: View {
             guard let music, music.phase == .ready else { return nil }
             return AnyView(MusicHomeTile(model: music, size: size) { bringUp(.player) })
         case .mail:
+            if case .loading = mail.current.phase, let session = contentSession,
+               let glance = glances[.mail], glance.isSaved {
+                let copy = homeSnapshot?.mailCard ?? MailHomeCopy(legacy: glance)
+                return AnyView(SavedMailHomeTile(copy: copy, owner: session.owner) { target in
+                    guard contentSession == session else { return }
+                    prepareContent()
+                    _ = AlertRouter.shared.request(target)
+                })
+            }
             guard mail.current.phase == .ready else { return nil }
             return AnyView(MailHomeTile(model: mail.current, size: size) { bringUp(.mail) })
         case .messages:
+            if messages.phase == .idle || messages.phase == .loading, let session = contentSession,
+               let glance = glances[.messages], glance.isSaved {
+                let archived = ChatPlacement.archived(accountDefaults)
+                let stored = homeSnapshot?.messagesCard ?? MessagesHomeCopy(legacy: glance, archived: archived)
+                let copy = stored.excluding(archived, muted: messages.mutedChats, removed: messages.removedRooms)
+                return AnyView(MessagesHomeTile(model: messages, saved: copy, owner: session.owner) { target in
+                    guard contentSession == session else { return }
+                    prepareContent()
+                    _ = AlertRouter.shared.request(target)
+                })
+            }
             guard messages.phase == .ready else { return nil }
-            return AnyView(MessagesHomeTile(model: messages, size: size) { bringUp(.messages) })
+            return AnyView(MessagesHomeTile(model: messages, size: size, previous: homeSnapshot?.messagesCard) { bringUp(.messages) })
         case .photos:
             // Signing out shows nothing at once, before the library is closed. Only signing out: the
             // account's phase stays loading after a launch until the Account screen is opened, and the

@@ -3,6 +3,7 @@ import Network
 import SwiftUI
 import TotalityCalendar
 import TotalityCore
+import TotalityMail
 import TotalityMessages
 import TotalityReader
 import TotalitySocial
@@ -14,6 +15,8 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var referencesByModule: [String: ContentRef]? = nil
     var lineTargetsByModule: [String: [NotificationTarget?]]? = nil
     var readerCover: ReaderHomeCover? = nil
+    var mailCard: MailHomeCopy? = nil
+    var messagesCard: MessagesHomeCopy? = nil
     var socialCard: SocialHomeCopy? = nil
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date

@@ -170,7 +170,8 @@ struct FixedHomeGrid: View {
         let glance = glances[id]
         let isSaved = glance?.isSaved == true && !(glance?.lines.isEmpty ?? true)
         let isQuiet = glance == nil || (glance?.isQuiet == true && !isSaved)
-        let content = isSaved || (isQuiet && id != .clock) ? nil : bigTile(id, size)
+        let hasSavedCard = isSaved && (id == .messages || id == .mail)
+        let content = (isSaved && !hasSavedCard) || (isQuiet && id != .clock) ? nil : bigTile(id, size)
         return tileContainer(entry: entry, height: height, width: width) {
             if let content {
                 content

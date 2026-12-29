@@ -2224,3 +2224,61 @@ import UniformTypeIdentifiers
     #expect(!ChatModel.lostHistory(from: [], to: []))
     #expect(ChatModel.lostHistory(from: [hello, reply], to: [reply]))
 }
+
+@MainActor
+@Test("Saved Home chat rows preserve previews, exclude archived chats and open the displayed room")
+func savedHomeChatRows() async throws {
+    let model = await homeModel(homeChats)
+    let card = MessagesHomeCopy(model: model, archived: [])
+    let bytes = try JSONEncoder().encode(card)
+    let restored = try JSONDecoder().decode(MessagesHomeCopy.self, from: bytes)
+    #expect(restored == card)
+    #expect(restored.rows.map(\.id) == ["!ana", "!lake"])
+    #expect(restored.rows.first?.unread == 2)
+    #expect(restored.rows.first?.lastActivity == jan1)
+    #expect(restored.excluding(["!ana"]).rows.first?.id == "!ana")
+    #expect(restored.excluding([], removed: ["!lake"]).rows.map(\.id) == ["!ana"])
+    let filtered = restored.excluding(["!ana"], muted: ["!ana"])
+    #expect(filtered.rows.map(\.id) == ["!lake"])
+    let row = try #require(filtered.rows.first)
+    #expect(row.preview == "dev_patel: Bring the map")
+    let target = row.target(owner: mckay)
+    #expect(target.owner == mckay)
+    let result = await model.open(target, request: UUID())
+    #expect(result == .opened)
+    #expect(model.requestedChat == "!lake")
+}
+
+@Test("Old Messages copies keep row IDs aligned across request and unread counts")
+func legacyHomeChatRows() {
+    let glance = ModuleGlance(lines: ["1 request", "2 unread chats", "Ana", "Priya"], isSaved: true,
+                              lineTargets: [nil, nil, NotificationTarget(module: .messages, kind: "chat", item: "!ana"),
+                                            NotificationTarget(module: .messages, kind: "chat", item: "!priya")])
+    let card = MessagesHomeCopy(legacy: glance, archived: ["!ana"])
+    #expect(card.hasRequests)
+    #expect(card.rows.map(\.title) == ["Priya"])
+    #expect(card.rows.first?.target(owner: mckay).item == "!priya")
+}
+
+@MainActor
+@Test("A cold Home keeps the matching face only until the local profile is available")
+func savedHomeChatFace() async throws {
+    let photo = try phonePhoto(width: 48, height: 48)
+    let source = MessagesModel(account: { mckay }, connector: nil)
+    source.applySavedChats([homeChats[0]])
+    source.people.directory = FakeDirectory([
+        PublicProfile(username: "ana_ruiz", displayName: "Ana Ruiz", bio: nil, photo: photo, photoKey: "ana.jpg")
+    ])
+    await source.people.want(matrixIDs: ["@ana_ruiz:usetotality.com"])
+    let data = try JSONEncoder().encode(MessagesHomeCopy(model: source, archived: []))
+    let saved = try JSONDecoder().decode(MessagesHomeCopy.self, from: data)
+    let cold = MessagesModel(account: { mckay }, connector: nil)
+    cold.applySavedChats([homeChats[0]])
+    let first = MessagesHomeCopy(model: cold, archived: [], previous: saved)
+    #expect(first.rows.first?.photo == photo)
+    #expect(first.rows.first?.title == "Ana Ruiz")
+    cold.people.directory = FakeDirectory([ana])
+    await cold.people.want(matrixIDs: ["@ana_ruiz:usetotality.com"])
+    let updated = MessagesHomeCopy(model: cold, archived: [], previous: saved)
+    #expect(updated.rows.first?.photo == nil)
+}
