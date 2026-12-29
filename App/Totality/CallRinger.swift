@@ -410,7 +410,8 @@ extension CallRinger: @preconcurrency PKPushRegistryDelegate {
             }
             reporter?.invalidate()
             switch ending {
-            case .tooLate(let push), .busy(let push): calls.missed(push, caller: plan.caller)
+            case .tooLate(let push): calls.missed(push, caller: plan.caller, busy: false)
+            case .busy(let push): calls.missed(push, caller: plan.caller, busy: true)
             case .malformed, .signedOut, .blocked, .finished, .off, .otherAccount: break
             }
         }

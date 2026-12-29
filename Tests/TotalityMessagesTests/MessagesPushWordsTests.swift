@@ -69,6 +69,9 @@ import TotalityCore
         let first = message("1", 0), second = message("2", 100)
         let old = call(-50), between = call(50), latest = call(200), later = call(300)
         let all = [later, latest, between, old]
+        let sameTime = call(0)
+        #expect(ChatTranscript.calls(all + [sameTime], after: nil, before: first) == [old])
+        #expect(ChatTranscript.calls(all + [sameTime], after: first, before: second) == [sameTime, between])
         #expect(ChatTranscript.calls(all, after: first, before: second) == [between])
         #expect(ChatTranscript.calls(all, after: second, before: nil) == [latest, later])
         #expect(ChatTranscript.calls(all, after: nil, before: nil) == [old, between, latest, later])

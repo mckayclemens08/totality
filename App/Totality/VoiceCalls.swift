@@ -248,15 +248,15 @@ final class VoiceCalls {
     }
 
     /// A call that never rang here, because this phone was in another one or the push came too late.
-    func missed(_ push: CallPush, caller: CallerBook.Caller?) {
-        missed(push.call, room: push.room, name: caller?.name ?? CallRules.unknownCaller, at: push.sentAt)
+    func missed(_ push: CallPush, caller: CallerBook.Caller?, busy: Bool) {
+        missed(push.call, room: push.room, name: caller?.name ?? CallRules.unknownCaller, at: push.sentAt, busy: busy)
     }
 
-    private func missed(_ id: UUID, room: String, name: String, at date: Date) {
+    private func missed(_ id: UUID, room: String, name: String, at date: Date, busy: Bool) {
         guard finished[id] == nil else { return }
         finished[id] = Date()
         seen[id] = Date()
-        log(CallRecord(id: id, room: room, name: name, direction: .missed, startedAt: date, duration: nil))
+        log(CallRecord(id: id, room: room, name: name, direction: .missed, startedAt: date, duration: nil, missedWhileBusy: busy ? true : nil))
     }
 
     /// iOS turned the call down, such as for a Focus. It's a missed call, or one the person's Focus silences.
@@ -486,7 +486,7 @@ final class VoiceCalls {
                   seen[signal.id] == nil, finished[signal.id] == nil else { return }
             seen[signal.id] = Date()
             guard call == nil, limit.allows(signal.id, in: chat.id) else {
-                missed(signal.id, room: chat.id, name: chat.title, at: timestamp)
+                missed(signal.id, room: chat.id, name: chat.title, at: timestamp, busy: call != nil)
                 return
             }
             notice = nil
@@ -985,18 +985,27 @@ struct VoiceCallsHome: View {
     let calls: VoiceCalls
     let people: MessagesPeople
     let chats: [ChatSummary]
-    var history: [CallRecord] = []
+    let history: [CallRecord]
+    let historyDate: Date
     let ready: Bool
     let close: () -> Void
     @Bindable private var callSettings = CallSettings.shared
     @State private var pickingCall = false
+
+    private var isSample: Bool {
+        #if DEBUG
+        DebugSampleAssets.isSample
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
         let theme = Theme.current
         VStack(spacing: 0) {
             ModuleHeader("Calls", onBack: close) {
                 HeaderButton("New call", systemImage: "plus") { pickingCall = true }
-                    .disabled(!ready || chats.isEmpty)
+                    .disabled(isSample || !ready || chats.isEmpty)
             }
             .padding(.horizontal, Space.s4)
             .headerTop()
@@ -1008,7 +1017,7 @@ struct VoiceCallsHome: View {
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
-                        if !ready {
+                        if !ready && !history.isEmpty && !isSample {
                             HStack(spacing: Space.s2) {
                                 Image(systemName: "wifi.slash").accessibilityHidden(true)
                                 Text("Messages isn't connected — connect to call back.")
@@ -1028,7 +1037,7 @@ struct VoiceCallsHome: View {
 
                         // Settings card matching calls-light.jpg (CALL-02, CALL-03)
                         if callSettings.isAvailable {
-                            settingsCard
+                            settingsCard.disabled(isSample)
                         }
                     }
                     .padding(Space.s4)
@@ -1093,12 +1102,12 @@ struct VoiceCallsHome: View {
         let isHighlighted = calls.highlightedCallID == record.id
         return HStack(spacing: Space.s3) {
             PersonFace(photo: photo, name: record.name, diameter: Space.s7)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.hairline * 2) {
                 Text(record.name)
                     .font(Typeface.tileRow.weight(.semibold))
                     .foregroundStyle(record.isMissed ? theme.danger.color : theme.textPrimary.color)
                     .lineLimit(1)
-                Text(record.detail(now: Date(), calendar: .current))
+                Text(record.historyDetail(now: historyDate, calendar: .current))
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(1)
@@ -1109,7 +1118,7 @@ struct VoiceCallsHome: View {
                     Task { await calls.dial(matchingChat) }
                 }
             }
-            .disabled(!ready || calls.call != nil || matchingChat == nil)
+            .disabled(isSample || !ready || calls.call != nil || matchingChat == nil)
         }
         .padding(.vertical, Space.s2)
         .padding(.horizontal, Space.s4)

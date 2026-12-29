@@ -202,7 +202,7 @@ struct ChatView: View {
                     if model.disappearing != .off {
                         DisappearingNote(setting: model.disappearing, changedBy: model.disappearingChangedBy)
                     }
-                    if history.isEmpty {
+                    if history.isEmpty && (model.threadRoot != nil || chatCalls[model.chatID]?.isEmpty != false) {
                         if model.isManaged {
                             // A thread always has the message it's about, so an empty one is still opening.
                             if model.loaded, model.threadRoot == nil {
@@ -226,7 +226,7 @@ struct ChatView: View {
                                 .padding(.top, Space.s3)
                         }
                     }
-                    if history.isEmpty, model.loaded { callRows(after: nil, before: nil) }
+                    if model.loaded || !history.isEmpty { callRows(after: nil, before: history.first) }
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, message in
                         let previous = index > history.startIndex ? history[index - 1] : nil
                         let next = index + 1 < history.endIndex ? history[index + 1] : nil

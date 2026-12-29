@@ -8,7 +8,7 @@ enum ChatTranscript {
     }
 
     /// The calls that go after `message` and before `next`, oldest first. The newest message takes every call since;
-    /// one from before the oldest message loaded isn't shown until the messages around it are.
+    /// the leading interval keeps earlier calls visible even when older messages have disappeared.
     nonisolated static func calls(_ calls: [ChatCallRow], after message: ChatMessage?, before next: ChatMessage?) -> [ChatCallRow] {
         calls.filter { call in
             (message.map { $0.time <= call.at } ?? true) && (next.map { call.at < $0.time } ?? true)

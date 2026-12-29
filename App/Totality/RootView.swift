@@ -2173,7 +2173,9 @@ struct RootView: View {
                 .onChange(of: mail.current.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .mail) } }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, history: contacts?.calls ?? [], ready: voiceService != nil, close: closeModule)
+            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats,
+                           history: contacts?.calls ?? [], historyDate: contacts?.now ?? Date(),
+                           ready: voiceService != nil, close: closeModule)
                 .onAppear { AppTiming.shared.end(module: .calls) }
         #endif
         case .messages:
@@ -3645,6 +3647,7 @@ struct RootView: View {
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
             contacts?.applyDebugSample()
+            if launch.module == .calls { contacts?.applyDebugCalls() }
             weather?.applyDebugSample()
             hiking?.applyDebugSample()
             health?.applyDebugSample()

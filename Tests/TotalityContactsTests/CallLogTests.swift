@@ -33,6 +33,21 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
     }
 
     #if DEBUG
+    @MainActor @Test func callsSampleShowsEveryKeptCallWithoutAConnection() throws {
+        let (model, _) = try makeModel()
+        model.calendar = Self.utc
+        model.applyDebugSample()
+        model.applyDebugCalls()
+        #expect(!model.canCall)
+        #expect(model.calls.map(\.room) == ["sample-dana", "sample-sam", "sample-priya", "sample-leo"])
+        let lines = model.calls.map { $0.historyDetail(now: model.now, calendar: model.calendar) }
+        #expect(lines.first == "Today, 12 min")
+        #expect(lines.last == "Dec 18, 41 min")
+        #expect(lines.contains { $0.hasPrefix("Missed, yesterday 6:12") })
+        #expect(lines.contains { $0.hasPrefix("Missed while on another call, Mon") })
+        #expect(model.calls.compactMap(\.chatRow).map(\.title) == ["Missed voice call", "Missed while on another call"])
+    }
+
     @MainActor @Test func homeBirthdayIsSunday() throws {
         let (model, _) = try makeModel()
         model.applyDebugSample()
@@ -108,6 +123,18 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
             #expect(call(direction, hoursAgo: 1, duration: 60).chatRow == nil)
         }
         #expect(CallRecord.minutes(42) == "42 sec" && CallRecord.minutes(3729) == "1 hr 2 min")
+    }
+
+    @Test func busyMissSurvivesSealedHistoryAndStillOffersCallback() async throws {
+        let log = CallLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        let busy = CallRecord(id: UUID(), room: "!room:usetotality.com", name: "Sam Okafor",
+                              direction: .missed, startedAt: Self.now, duration: nil, missedWhileBusy: true)
+        try await log.add(busy)
+        let saved = await log.calls()
+        let restored = try #require(saved.first)
+        #expect(restored == busy)
+        #expect(restored.chatRow?.id == busy.id)
+        #expect(restored.chatRow?.title == "Missed while on another call")
     }
 
     @Test func callsKeptBeforeDroppedWasNotedStillOpen() throws {

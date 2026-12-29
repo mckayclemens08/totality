@@ -151,6 +151,25 @@ public final class ContactsModel {
 
     #if DEBUG
     var homeSampleDate: Date?
+
+    /// Seed only the Calls launch so the People and Home fixtures keep their own content.
+    public func applyDebugCalls() {
+        let today = now
+        func date(_ days: Int, _ hour: Int, _ minute: Int) -> Date {
+            let day = calendar.date(byAdding: .day, value: -days, to: today) ?? today
+            return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) ?? day
+        }
+        calls = CallHistory(calls: [
+            CallRecord(id: UUID(), room: "sample-dana", name: "Dana Whitfield", direction: .incoming,
+                       startedAt: date(0, 8, 30), duration: 720),
+            CallRecord(id: UUID(), room: "sample-sam", name: "Sam Okafor", direction: .missed,
+                       startedAt: date(1, 18, 12), duration: nil),
+            CallRecord(id: UUID(), room: "sample-priya", name: "Priya Nair", direction: .missed,
+                       startedAt: date(4, 11, 15), duration: nil, missedWhileBusy: true),
+            CallRecord(id: UUID(), room: "sample-leo", name: "Leo Marsh", direction: .outgoing,
+                       startedAt: date(7, 13, 0), duration: 2460)
+        ]).calls
+    }
     #endif
     public var now: Date {
         #if DEBUG

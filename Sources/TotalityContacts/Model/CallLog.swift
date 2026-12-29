@@ -27,8 +27,10 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     public let duration: TimeInterval?
     /// Whether it was cut off, not hung up. Nil in calls kept before this was noted.
     public let dropped: Bool?
+    /// Older records and ordinary missed calls have no busy indication.
+    public let missedWhileBusy: Bool?
 
-    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?, dropped: Bool? = nil) {
+    public init(id: UUID, room: String, name: String, direction: Direction, startedAt: Date, duration: TimeInterval?, dropped: Bool? = nil, missedWhileBusy: Bool? = nil) {
         self.id = id
         self.room = room
         self.name = name
@@ -36,6 +38,7 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
         self.startedAt = startedAt
         self.duration = duration
         self.dropped = dropped
+        self.missedWhileBusy = missedWhileBusy
     }
 
     /// The row the chat itself shows. Only a missed call and one that was cut off get one, since those are the
@@ -46,7 +49,7 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
                                symbol: "exclamationmark.triangle", at: startedAt.addingTimeInterval(duration))
         }
         guard isMissed else { return nil }
-        return ChatCallRow(id: id, title: "Missed voice call", detail: startedAt.formatted(date: .omitted, time: .shortened),
+        return ChatCallRow(id: id, title: missedWhileBusy == true ? "Missed while on another call" : "Missed voice call", detail: startedAt.formatted(date: .omitted, time: .shortened),
                            symbol: "phone", at: startedAt)
     }
 
@@ -58,6 +61,26 @@ public struct CallRecord: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var isMissed: Bool { direction == .missed }
+
+    /// The full Calls page gives the time for missed calls and the length for answered calls.
+    public func historyDetail(now: Date, calendar: Calendar) -> String {
+        let day = Self.day(startedAt, now: now, calendar: calendar)
+        if isMissed {
+            let reason = missedWhileBusy == true ? "Missed while on another call" : "Missed"
+            let time = DateFormatter()
+            time.locale = calendar.locale ?? .current
+            time.calendar = calendar
+            time.timeZone = calendar.timeZone
+            time.timeStyle = .short
+            let when = day == "Today" || day == "Yesterday" ? day.lowercased() : day
+            return "\(reason), \(when) \(time.string(from: startedAt))"
+        }
+        if let duration, direction == .incoming || direction == .outgoing {
+            let prefix = dropped == true ? "Call dropped, " : ""
+            return prefix + day + ", " + Self.minutes(duration)
+        }
+        return detail(now: now, calendar: calendar)
+    }
 
     /// "Outgoing · 2:14 · Today", "Missed · Yesterday", "Incoming · 12:40 · Mon".
     public func detail(now: Date, calendar: Calendar) -> String {
