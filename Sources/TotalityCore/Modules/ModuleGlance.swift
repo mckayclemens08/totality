@@ -11,11 +11,20 @@ public struct ModuleGlance: Equatable, Sendable {
     public let isSaved: Bool
     /// Exact item reference so tapping a saved hero/tile opens that item once ready (HOME-06/18).
     public let reference: ContentRef?
+    /// Exact per-row destination so tapping a saved line routes through late-arrival handling (HOME-06/18).
+    public let lineTargets: [NotificationTarget?]
 
-    public init(lines: [String], isQuiet: Bool = false, isSaved: Bool = false, reference: ContentRef? = nil) {
+    public init(
+        lines: [String],
+        isQuiet: Bool = false,
+        isSaved: Bool = false,
+        reference: ContentRef? = nil,
+        lineTargets: [NotificationTarget?] = []
+    ) {
         self.lines = lines
         self.isQuiet = isQuiet
         self.isSaved = isSaved
         self.reference = reference
+        self.lineTargets = lineTargets
     }
 }

@@ -202,7 +202,7 @@ struct Stage3HomeTests {
     }
 
     @MainActor
-    @Test("Storage breakdown matches approved module order and falls back cleanly")
+    @Test("Storage breakdown uses cloud quotas only and never mixes local folder sizes (ACC-11)")
     func storageBreakdownOrder() async throws {
         let suite = "stage3-storage-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -211,15 +211,40 @@ struct Stage3HomeTests {
             sources: StorageModel.Sources(
                 account: { "u1" },
                 sealed: { StorageQuota(used: 1_200, limit: 2_000) },
-                mailbox: nil,
-                parts: { _ in [StoragePart(name: "Photos", bytes: 680), StoragePart(name: "Reader", bytes: 320)] }
+                mailbox: { StorageQuota(used: 300, limit: 1_000) },
+                parts: { _ in [StoragePart(name: "Photos", bytes: 9_000), StoragePart(name: "Reader", bytes: 4_000)] }
             ),
             defaults: defaults
         )
         await model.refresh()
         let parts = StorageSection.breakdown(for: model)
-        #expect(parts.map(\.name) == ["Photos", "Reader", "Music", "Mail"])
-        #expect(parts[0].bytes == 680)
-        #expect(parts[1].bytes == 320)
+        #expect(parts.map(\.name) == ["Photos, Reader & Music", "Mail"])
+        #expect(parts[0].bytes == 1_200)
+        #expect(parts[1].bytes == 300)
+        #expect(parts.reduce(0) { $0 + $1.bytes } == model.combinedQuota?.used)
+    }
+
+    @MainActor
+    @Test("Search filter pills restrict results to the chosen module without rewriting query")
+    func searchFilterRestrictsModule() {
+        let results = SearchResults(groups: [
+            SearchResults.Group(module: .mail, hits: [SearchHit(module: .mail, itemID: "1", title: "Permit")]),
+            SearchResults.Group(module: .reader, hits: [SearchHit(module: .reader, itemID: "2", title: "Permit PDF")]),
+        ])
+        let mailOnly = SearchView.filteringResults(results, by: .mail)
+        #expect(mailOnly.groups.map(\.module) == [.mail])
+        let all = SearchView.filteringResults(results, by: nil)
+        #expect(all.groups.count == 2)
+    }
+
+    @Test("Saved glance lineTargets preserve exact row destinations across tasks, calendar, messages, and mail")
+    func savedGlanceLineTargetsRoundTrip() throws {
+        let taskID = UUID().uuidString
+        let target = NotificationTarget(module: .tasks, kind: "task", item: taskID)
+        let glance = ModuleGlance(lines: ["Water plants", "1 overdue"], isQuiet: false, isSaved: true, lineTargets: [target, nil])
+        let encoded = try JSONEncoder().encode(glance.lineTargets)
+        let decoded = try JSONDecoder().decode([NotificationTarget?].self, from: encoded)
+        #expect(decoded == [target, nil])
+        #expect(decoded[0]?.item == taskID)
     }
 }

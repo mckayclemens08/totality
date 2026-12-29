@@ -255,8 +255,12 @@ public final class MailModel {
         }
         let unread = homeUnread
         let count = unread == 0 ? "No unread mail" : unread == 1 ? "1 unread" : "\(unread) unread"
-        let senders = glanceConversations.map { $0.sender(me: mailbox.address).displayName }
-        return ModuleGlance(lines: [count] + senders, isQuiet: unread == 0)
+        let shown = glanceConversations
+        let senders = shown.map { $0.sender(me: mailbox.address).displayName }
+        let targets: [NotificationTarget?] = shown.isEmpty ? [] : [nil] + shown.map {
+            NotificationTarget(module: .mail, kind: "conversation", item: $0.id.uuidString)
+        }
+        return ModuleGlance(lines: [count] + senders, isQuiet: unread == 0, lineTargets: targets)
     }
 
     private var glanceConversations: [MailConversation] {

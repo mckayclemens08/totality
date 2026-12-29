@@ -144,7 +144,8 @@ public struct SearchView: View {
     }
 
     @ViewBuilder private var content: some View {
-        let results = model.results.filtering(isHitVisible)
+        let baseResults = model.results.filtering(isHitVisible)
+        let results = Self.filteringResults(baseResults, by: selectedFilter)
         if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
@@ -202,15 +203,25 @@ public struct SearchView: View {
                     .padding(.horizontal, Space.s4)
                     .frame(maxHeight: .infinity, alignment: .top)
             } else if results.failed.isEmpty {
-                EmptyCard(
-                    "No matching items", systemImage: "magnifyingglass"
-                ) {
-                    HeaderPill("Clear search") {
-                        model.query = ""
-                        isTyping = true
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if showsInShell {
+                        searchFilterPills
+                            .padding(.horizontal, Space.s4)
                     }
+                    EmptyCard(
+                        "No matching items", systemImage: "magnifyingglass"
+                    ) {
+                        HeaderPill(selectedFilter == nil ? "Clear search" : "Show all") {
+                            if selectedFilter != nil {
+                                selectedFilter = nil
+                            } else {
+                                model.query = ""
+                                isTyping = true
+                            }
+                        }
+                    }
+                    .statePage(top: 0)
                 }
-                .statePage(top: 0)
             } else {
                 ProblemCard(
                     "Search didn't finish", systemImage: "exclamationmark.magnifyingglass",
@@ -222,6 +233,9 @@ public struct SearchView: View {
             let words = model.query
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s5) {
+                    if showsInShell {
+                        searchFilterPills
+                    }
                     if !results.failed.isEmpty {
                         Text(missing(results.failed))
                             .font(Typeface.caption)
@@ -302,13 +316,17 @@ public struct SearchView: View {
                 ForEach(filters, id: \.1) { title, module in
                     FilterPill(title, isSelected: selectedFilter == module) {
                         selectedFilter = selectedFilter == module ? nil : module
-                        model.query = title.lowercased()
                     }
                 }
             }
             .padding(.vertical, Space.s1)
         }
         .clipped()
+    }
+
+    static func filteringResults(_ results: SearchResults, by module: ModuleID?) -> SearchResults {
+        guard let module else { return results }
+        return SearchResults(groups: results.groups.filter { $0.module == module }, failed: results.failed)
     }
 
     private func recentRow(_ item: SearchRecent) -> some View {

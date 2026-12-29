@@ -839,10 +839,17 @@ public final class MessagesModel {
         let visible = visibleChatsForGlance
         let unread = visible.filter { $0.unread > 0 }
         var lines: [String] = []
-        if !requests.isEmpty { lines.append(requests.count == 1 ? "1 request" : "\(requests.count) requests") }
+        var targets: [NotificationTarget?] = []
+        if !requests.isEmpty {
+            lines.append(requests.count == 1 ? "1 request" : "\(requests.count) requests")
+            targets.append(nil)
+        }
         lines.append(unread.isEmpty ? "No unread messages" : unread.count == 1 ? "1 unread chat" : "\(unread.count) unread chats")
-        lines += glanceChats.map(\.title)
-        return ModuleGlance(lines: lines, isQuiet: unread.isEmpty && requests.isEmpty)
+        targets.append(nil)
+        let shown = glanceChats
+        lines += shown.map(\.title)
+        targets += shown.map { NotificationTarget(module: .messages, kind: "chat", item: $0.id) }
+        return ModuleGlance(lines: lines, isQuiet: unread.isEmpty && requests.isEmpty, lineTargets: targets)
     }
 
     /// The chats named on the tile, in order.

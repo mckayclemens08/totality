@@ -289,15 +289,30 @@ public final class TasksModel {
     /// What the home tile shows: today's tasks first, then what's overdue and due next.
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
-        let todays = homeTasks
-        var lines = todays.prefix(4).map(\.displayTitle)
-        if overdue > 0 { lines.append(overdue == 1 ? "1 overdue" : "\(overdue) overdue") }
+        let todays = Array(homeTasks.prefix(4))
+        var lines = todays.map(\.displayTitle)
+        var targets: [NotificationTarget?] = todays.map { NotificationTarget(module: .tasks, kind: "task", item: $0.id.uuidString) }
+        if overdue > 0 {
+            lines.append(overdue == 1 ? "1 overdue" : "\(overdue) overdue")
+            targets.append(nil)
+        }
         if let next = nextDeadline, let deadline = next.deadline {
             lines.append("\(next.displayTitle) · \(TaskText.deadlinePhrase(deadline, today: today, in: calendar))")
+            targets.append(NotificationTarget(module: .tasks, kind: "task", item: next.id.uuidString))
         }
         guard !lines.isEmpty else { return ModuleGlance(lines: ["Nothing planned today"], isQuiet: true) }
-        if todays.isEmpty { lines.insert("Nothing planned today", at: 0) }
-        return ModuleGlance(lines: lines, isQuiet: false)
+        if todays.isEmpty {
+            lines.insert("Nothing planned today", at: 0)
+            targets.insert(nil, at: 0)
+        }
+        return ModuleGlance(lines: lines, isQuiet: false, lineTargets: targets)
+    }
+
+    /// Which task a line of the Home tile opens, if that line names a task.
+    public func glanceTask(at line: Int) -> UUID? {
+        guard phase == .ready, let target = glance?.lineTargets, target.indices.contains(line),
+              let id = target[line]?.item else { return nil }
+        return UUID(uuidString: id)
     }
 
     // MARK: - Changes

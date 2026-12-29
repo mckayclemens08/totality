@@ -1100,6 +1100,13 @@ struct RootView: View {
                 }
             }
         }
+        .onChange(of: showingAccount) { _, shown in
+            guard !shown else { return }
+            #if DEBUG
+            debugAccountRoute = nil
+            #endif
+            consumePendingAccountHandoff()
+        }
         #else
         rootSheets(
             withMiniPlayer(
@@ -1282,6 +1289,9 @@ struct RootView: View {
                         if searchModel == nil, let registry {
                             searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
                         }
+                        showingAccount = false
+                        open = nil
+                        coverIsUp = false
                         showingSearch = true
                     },
                     onWeb: {
@@ -1298,6 +1308,9 @@ struct RootView: View {
                     onAccount: {
                         AlertRouter.shared.navigateManually()
                         wireAccountHooks()
+                        showingSearch = false
+                        open = nil
+                        coverIsUp = false
                         showingAccount = true
                     }
                 )
@@ -1376,33 +1389,34 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            #if DEBUG
             if debugAccountRoute == nil || debugAccountRoute == "bottom" || debugAccountRoute == "appearance" {
                 shellNavBar(current: .account)
             }
-        }
-        .onChange(of: showingAccount) { _, shown in
-            guard !shown else { return }
-            #if DEBUG
-            debugAccountRoute = nil
+            #else
+            shellNavBar(current: .account)
             #endif
-            if let room = handoverAfterAccount {
-                handoverAfterAccount = nil
-                guard let groups, let group = groups.group(room), groups.ownRole(in: group) == .owner else { return }
-                AlertRouter.shared.navigateManually()
-                open = nil
-                homeGroup = room
-                groups.requestedHandover = room
-                return
-            }
-            if let module = moduleAfterAccount {
-                moduleAfterAccount = nil
-                bringUp(module)
-            }
         }
         .onDisappear {
             #if DEBUG
             if !showingAccount { debugAccountRoute = nil }
             #endif
+        }
+    }
+
+    private func consumePendingAccountHandoff() {
+        if let room = handoverAfterAccount {
+            handoverAfterAccount = nil
+            guard let groups, let group = groups.group(room), groups.ownRole(in: group) == .owner else { return }
+            AlertRouter.shared.navigateManually()
+            open = nil
+            homeGroup = room
+            groups.requestedHandover = room
+            return
+        }
+        if let module = moduleAfterAccount {
+            moduleAfterAccount = nil
+            bringUp(module)
         }
     }
 
@@ -2135,8 +2149,14 @@ struct RootView: View {
     }
 
     private func finishSearch(with request: SearchCreateRequest) {
+        #if os(iOS)
+        showingSearch = false
+        open = nil
+        runPendingCreate(request)
+        #else
         pendingCreate = request
         showingSearch = false
+        #endif
     }
 
     private func runPendingCreate(_ request: SearchCreateRequest) {
@@ -2490,7 +2510,8 @@ struct RootView: View {
                         lines: lines,
                         isQuiet: false,
                         isSaved: true,
-                        reference: homeSnapshot?.referencesByModule?[raw]
+                        reference: homeSnapshot?.referencesByModule?[raw],
+                        lineTargets: homeSnapshot?.lineTargetsByModule?[raw] ?? []
                     )
                 }
             }
@@ -2505,14 +2526,23 @@ struct RootView: View {
         guard let session = contentSession, let store = snapshotStore else { return }
         var lines: [String: [String]] = [:]
         var refs: [String: ContentRef] = [:]
+        var targets: [String: [NotificationTarget?]] = [:]
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
             if let ref = glance.reference {
                 refs[module.rawValue] = ref
             }
+            if !glance.lineTargets.isEmpty {
+                targets[module.rawValue] = Array(glance.lineTargets.prefix(4))
+            }
         }
         // Always overwrite (including empty) so obsolete saved glances never resurrect after deletion (#7).
-        let snapshot = HomeSnapshot(linesByModule: lines, referencesByModule: refs.isEmpty ? nil : refs, savedAt: Date())
+        let snapshot = HomeSnapshot(
+            linesByModule: lines,
+            referencesByModule: refs.isEmpty ? nil : refs,
+            lineTargetsByModule: targets.isEmpty ? nil : targets,
+            savedAt: Date()
+        )
         homeSnapshot = snapshot
         let storeID = ObjectIdentifier(store)
         Task {
@@ -2653,15 +2683,29 @@ struct RootView: View {
         }
     }
 
-    /// What a line of a tile opens. A tile can only show these once its module is open, so nothing here
-    /// has to prepare content.
+    /// What a line of a tile opens. When showing a saved snapshot line while the module is still loading,
+    /// routes the persisted `NotificationTarget` through `AlertRouter`'s late-arrival handler (HOME-06/18).
     private func lineLink(_ module: ModuleID, _ line: Int) -> (@MainActor () -> Void)? {
+        if let saved = glances[module], saved.isSaved,
+           saved.lineTargets.indices.contains(line),
+           let target = saved.lineTargets[line] {
+            return {
+                prepareContent()
+                _ = AlertRouter.shared.request(target)
+            }
+        }
         switch module {
         case .reader:
             guard let id = reader?.glanceItem(at: line) else { return nil }
             return {
                 reader?.requestedItem = id
                 bringUp(.reader)
+            }
+        case .tasks:
+            guard let id = tasks?.glanceTask(at: line) else { return nil }
+            return {
+                tasks?.requestedTask = id
+                bringUp(.tasks)
             }
         case .calendar:
             guard let target = calendar?.glanceTarget(at: line) else { return nil }

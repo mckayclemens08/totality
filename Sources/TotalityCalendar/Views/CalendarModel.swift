@@ -464,12 +464,18 @@ public final class CalendarModel {
         case 1: "1 thing today"
         default: "\(todays.count) things today"
         }
-        let rest = restOfToday(after: next).map { entry in
+        let restEntries = restOfToday(after: next)
+        let rest = restEntries.map { entry in
             entry.isAllDay ? entry.title : "\(entry.start.formatted(date: .omitted, time: .shortened)) \(entry.title)"
         }
+        let targets: [NotificationTarget?] = (next.map { [NotificationTarget(module: .calendar, kind: "event", item: $0.id)] } ?? [])
+            + [nil]
+            + restEntries.map { NotificationTarget(module: .calendar, kind: "event", item: $0.id) }
+        let hasTargets = targets.contains { $0 != nil }
         return ModuleGlance(
             lines: (next.map { [glanceLine(for: $0, at: current)] } ?? []) + [count] + rest,
-            isQuiet: next == nil && todays.isEmpty
+            isQuiet: next == nil && todays.isEmpty,
+            lineTargets: hasTargets ? targets : []
         )
     }
 

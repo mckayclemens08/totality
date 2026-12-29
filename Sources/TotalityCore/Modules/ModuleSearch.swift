@@ -36,6 +36,11 @@ public struct SearchResults: Sendable, Equatable {
         public let hits: [SearchHit]
 
         public var id: ModuleID { module }
+
+        public init(module: ModuleID, hits: [SearchHit]) {
+            self.module = module
+            self.hits = hits
+        }
     }
 
     public var groups: [Group] = []

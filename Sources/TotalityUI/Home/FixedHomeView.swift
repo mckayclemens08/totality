@@ -171,7 +171,9 @@ struct FixedHomeGrid: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if isSaved, let lines = glance?.lines, !lines.isEmpty {
                 TileLabel(
-                    module: entry, glance: ModuleGlance(lines: lines, isQuiet: false, isSaved: true), size: size,
+                    module: entry,
+                    glance: ModuleGlance(lines: lines, isQuiet: false, isSaved: true, lineTargets: glance?.lineTargets ?? []),
+                    size: size,
                     content: nil, isEditing: false, lineLink: { lineLink(id, $0) },
                     layoutHeight: height
                 )
