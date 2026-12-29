@@ -75,18 +75,19 @@ public struct MusicHomeTile: View {
     }
 
     private func mediumView(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
-            Spacer(minLength: 0)
+        Group {
             if let playing = model.nowPlaying {
-                HStack(spacing: Space.s3) {
-                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                HStack(spacing: 14) {
+                    MusicTileArtwork(model: model, track: model.player.currentTrack, key: playing.title)
+                    VStack(alignment: .leading, spacing: 2) {
+                        TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
                         Text(playing.title)
-                            .font(Typeface.headline)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(1)
-                        Text(playing.subtitle.isEmpty ? playing.sourceName : "\(playing.subtitle) · \(playing.sourceName)")
-                            .font(Typeface.caption)
+                            .padding(.top, 2)
+                        Text(playing.subtitle.isEmpty ? playing.sourceName : playing.subtitle)
+                            .font(.custom("Geist", size: 14, relativeTo: .footnote))
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
                     }
@@ -96,19 +97,20 @@ public struct MusicHomeTile: View {
                         model.requestOpenPlayer(trackID: nil)
                         onOpen()
                     }
-                    Spacer(minLength: 0)
                     nowPlayingPill(playing, theme: theme)
                 }
-                progressBar(playing.progress, theme: theme)
             } else if let track = model.catalog.tracks.first {
-                HStack(spacing: Space.s3) {
-                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                HStack(spacing: 14) {
+                    MusicTileArtwork(model: model, track: track, key: track.id.uuidString)
+                    VStack(alignment: .leading, spacing: 2) {
+                        TileHeader("Music", systemImage: "music.note")
                         Text(track.title)
-                            .font(Typeface.headline)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(1)
-                        Text("\(track.subtitle) · \(track.source.privacyBadge)")
-                            .font(Typeface.caption)
+                            .padding(.top, 2)
+                        Text(track.artist.isEmpty ? track.subtitle : track.artist)
+                            .font(.custom("Geist", size: 14, relativeTo: .footnote))
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
                     }
@@ -118,16 +120,20 @@ public struct MusicHomeTile: View {
                         model.requestOpenPlayer(trackID: track.id)
                         onOpen()
                     }
-                    Spacer(minLength: 0)
                     playPill(for: track, theme: theme)
                 }
             } else {
-                Text(model.connectedLibraryStatus ?? "Upload encrypted audio files, connect OpenSubsonic, or link Spotify, Apple Music, or YouTube Music.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    TileHeader("Music", systemImage: "music.note")
+                    Spacer(minLength: 0)
+                    Text(model.connectedLibraryStatus ?? "Add music")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(2)
+                }
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private func largeView(theme: Theme) -> some View {
@@ -179,13 +185,12 @@ public struct MusicHomeTile: View {
     private func nowPlayingPill(_ playing: MusicNowPlaying, theme: Theme) -> some View {
         Button(action: model.togglePlayback) {
             Image(systemName: playing.isPlaying ? "pause.fill" : "play.fill")
-                .font(Typeface.caption.weight(.semibold))
+                .font(Typeface.headline.weight(.semibold))
                 .foregroundStyle(theme.accentOn.color)
                 .fixedIcon()
-                .frame(width: Space.s6, height: Space.s6)
+                .frame(width: 48, height: 48)
                 .background(theme.accent.color, in: Circle())
-                .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                .contentShape(Rectangle())
+                .shadow(color: theme.shadowDark.color, radius: 8, x: 0, y: 4)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(playing.isPlaying ? "Pause \(playing.title)" : "Play \(playing.title)")
@@ -202,16 +207,62 @@ public struct MusicHomeTile: View {
             }
         } label: {
             Image(systemName: isCurrentPlaying ? "pause.fill" : "play.fill")
-                .font(Typeface.caption.weight(.semibold))
+                .font(Typeface.headline.weight(.semibold))
                 .foregroundStyle(theme.accentOn.color)
                 .fixedIcon()
-                .frame(width: Space.s6, height: Space.s6)
+                .frame(width: 48, height: 48)
                 .background(theme.accent.color, in: Circle())
-                .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                .contentShape(Rectangle())
+                .shadow(color: theme.shadowDark.color, radius: 8, x: 0, y: 4)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(isCurrentPlaying ? "Pause \(track.title)" : "Play \(track.title)")
         .tileControl()
+    }
+}
+
+/// 78×78 rounded-12 cover art for Music on Home, with deterministic `SceneArt` fallback.
+private struct MusicTileArtwork: View {
+    let model: MusicModel
+    let track: MusicTrack?
+    let key: String
+
+    @State private var image: CGImage?
+    @State private var loadedKey: String?
+
+    private var sceneName: String {
+        #if DEBUG
+        if let override = DebugSampleAssets.sceneOverride(for: key) { return override }
+        #endif
+        return SceneArt.scene(for: key)
+    }
+
+    var body: some View {
+        Group {
+            if let image, loadedKey == key {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                SceneArt(sceneName)
+            }
+        }
+        .frame(width: 78, height: 78)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+        .task(id: track?.id) {
+            guard let track else { return }
+            guard let data = await model.artwork(for: track), !Task.isCancelled else { return }
+            #if canImport(UIKit)
+            if let ui = UIImage(data: data), let cg = ui.cgImage {
+                image = cg
+                loadedKey = key
+            }
+            #elseif canImport(AppKit)
+            if let ns = NSImage(data: data), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                image = cg
+                loadedKey = key
+            }
+            #endif
+        }
     }
 }

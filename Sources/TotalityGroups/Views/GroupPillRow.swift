@@ -8,6 +8,7 @@ public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
     var onNewMessage: (() -> Void)? = nil
+    var onActivity: (() -> Void)? = nil
     var dismissedInvites: Binding<Set<String>>? = nil
     @State private var joiningWithLink = false
     /// Where they were when they pressed Join.
@@ -18,11 +19,13 @@ public struct GroupPillRow: View {
         model: GroupsModel,
         selected: Binding<String?>,
         onNewMessage: (() -> Void)? = nil,
+        onActivity: (() -> Void)? = nil,
         dismissedInvites: Binding<Set<String>>? = nil
     ) {
         self.model = model
         _selected = selected
         self.onNewMessage = onNewMessage
+        self.onActivity = onActivity
         self.dismissedInvites = dismissedInvites
     }
 
@@ -84,92 +87,99 @@ public struct GroupPillRow: View {
     }
 
     private var pills: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                FilterPill("Home", isSelected: selected == nil) { choose(nil) }
-                let visible = model.visibleGroups
-                ForEach(visible) { group in
-                    FilterPill(pillTitle(group), isSelected: selected == group.room) { choose(group.room) }
-                        .accessibilityLabel(accessibilityTitle(group))
-                        .contextMenu {
-                            Button("Move left", systemImage: "arrow.left") { model.movePill(group.room, by: -1) }
-                                .disabled(group.room == visible.first?.room)
-                            Button("Move right", systemImage: "arrow.right") { model.movePill(group.room, by: 1) }
-                                .disabled(group.room == visible.last?.room)
-                            Button("Hide", systemImage: "eye.slash") {
-                                if selected == group.room { choose(nil) }
-                                model.setHidden(true, room: group.room)
-                            }
-                            if model.muting != nil { GroupMuteButton(model: model, group: group) }
-                        }
-                }
-                if visible.count < model.groups.count {
-                    FilterPill("Hidden", isSelected: false) { model.showingHidden = true }
-                }
-                // On Home the invitations are cards under the greeting.
-                if selected != nil, !model.invites.isEmpty {
-                    FilterPill(model.invites.count == 1 ? "1 invite" : "\(model.invites.count) invites", isSelected: false) {
-                        model.answeringInvites = true
-                    }
-                }
-                switch model.phase {
-                case .unavailable(let reason):
-                    FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
-                case .ready where model.isIncomplete:
-                    FilterPill("Didn't fully load", isSelected: false) {
-                        explaining = "Some groups or channels didn’t load."
-                    }
-                case .loading, .ready, .unavailable:
-                    // Groups appear once Messages has connected; until then the row is Home and +, which makes
-                    // or joins a group, so there's no empty-state tile (owner, 2026-12-18).
-                    EmptyView()
-                }
-                // The same pill as the rest of the row, so they line up (HOME-10, HOME-11).
-                Menu {
-                    Button("New group", systemImage: "person.3") { model.makingGroup = true }
-                    Button("Join with a link", systemImage: "link") {
-                        joiningWithLink = true
-                    }
-                    if let onNewMessage {
-                        Button("New message", systemImage: "bubble.left", action: onNewMessage)
-                    }
-                    let hiddenGroups = model.groups.filter { model.hiddenRooms.contains($0.room) }
-                    if !hiddenGroups.isEmpty {
-                        Section("Hidden groups") {
-                            ForEach(hiddenGroups) { group in
-                                Button("Show \(group.name)", systemImage: "eye") {
-                                    model.setHidden(false, room: group.room)
+        HStack(spacing: Space.s2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    FilterPill("Home", isSelected: selected == nil) { choose(nil) }
+                    let visible = model.visibleGroups
+                    ForEach(visible) { group in
+                        FilterPill(group.name, badge: model.unreadCount(group), isSelected: selected == group.room) { choose(group.room) }
+                            .accessibilityLabel(accessibilityTitle(group))
+                            .contextMenu {
+                                Button("Move left", systemImage: "arrow.left") { model.movePill(group.room, by: -1) }
+                                    .disabled(group.room == visible.first?.room)
+                                Button("Move right", systemImage: "arrow.right") { model.movePill(group.room, by: 1) }
+                                    .disabled(group.room == visible.last?.room)
+                                Button("Hide", systemImage: "eye.slash") {
+                                    if selected == group.room { choose(nil) }
+                                    model.setHidden(true, room: group.room)
                                 }
+                                if model.muting != nil { GroupMuteButton(model: model, group: group) }
                             }
-                        }
                     }
-                    let hiddenInvites = model.invites.filter { dismissedInvites?.wrappedValue.contains($0.room) == true }
-                    if !hiddenInvites.isEmpty {
-                        Button("Show dismissed invites (\(hiddenInvites.count))", systemImage: "envelope") {
-                            dismissedInvites?.wrappedValue.removeAll()
+                    if visible.count < model.groups.count {
+                        FilterPill("Hidden", isSelected: false) { model.showingHidden = true }
+                    }
+                    // On Home the invitations are cards under the greeting.
+                    if selected != nil, !model.invites.isEmpty {
+                        FilterPill(model.invites.count == 1 ? "1 invite" : "\(model.invites.count) invites", isSelected: false) {
                             model.answeringInvites = true
                         }
                     }
-                } label: {
-                    Text("+")
-                        .font(Typeface.callout)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .padding(.horizontal, Space.s4)
-                        .padding(.vertical, Space.s2)
-                        .neumorphic(.subtle, in: Capsule())
-                        .contentShape(Capsule())
+                    switch model.phase {
+                    case .unavailable(let reason):
+                        FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
+                    case .ready where model.isIncomplete:
+                        FilterPill("Didn't fully load", isSelected: false) {
+                            explaining = "Some groups or channels didn’t load."
+                        }
+                    case .loading, .ready, .unavailable:
+                        // Groups appear once Messages has connected; until then the row is Home and +, which makes
+                        // or joins a group, so there's no empty-state tile (owner, 2026-12-18).
+                        EmptyView()
+                    }
                 }
-                .accessibilityLabel("Add")
+                .padding(.vertical, Space.s1)
             }
-            // Room for the pills' shadows above and below only, so the first one starts where the tiles do.
-            .padding(.vertical, Space.s2)
+            .scrollClipDisabled()
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Menu {
+                Button("New group", systemImage: "person.3") { model.makingGroup = true }
+                Button("Join with a link", systemImage: "link") {
+                    joiningWithLink = true
+                }
+                if let onNewMessage {
+                    Button("New message", systemImage: "bubble.left", action: onNewMessage)
+                }
+                let hiddenGroups = model.groups.filter { model.hiddenRooms.contains($0.room) }
+                if !hiddenGroups.isEmpty {
+                    Section("Hidden groups") {
+                        ForEach(hiddenGroups) { group in
+                            Button("Show \(group.name)", systemImage: "eye") {
+                                model.setHidden(false, room: group.room)
+                            }
+                        }
+                    }
+                }
+                let hiddenInvites = model.invites.filter { dismissedInvites?.wrappedValue.contains($0.room) == true }
+                if !hiddenInvites.isEmpty {
+                    Button("Show dismissed invites (\(hiddenInvites.count))", systemImage: "envelope") {
+                        dismissedInvites?.wrappedValue.removeAll()
+                        model.answeringInvites = true
+                    }
+                }
+            } label: {
+                Image(systemName: "plus")
+                    .font(Typeface.body.weight(.medium))
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .fixedIcon()
+                    .frame(width: Metric.headerButton, height: Metric.headerButton)
+                    .neumorphic(.subtle, in: Circle())
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("Add")
+
+            if let onActivity {
+                ActivityButton(action: onActivity)
+            }
         }
-        .scrollClipDisabled()
         // Names, channels, unread counts and invites change in rooms Home doesn't watch one by one, so it
         // looks again every minute while it's showing.
         .task {
+            #if DEBUG
+            if DebugSampleAssets.isSample { return }
+            #endif
             while !Task.isCancelled {
                 try? await Task.sleep(for: AppRefresh.every)
                 if !Task.isCancelled, model.phase != .loading { await model.load() }

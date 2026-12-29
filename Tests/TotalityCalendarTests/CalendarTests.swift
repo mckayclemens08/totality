@@ -1529,6 +1529,30 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(devices.askedFor.count == asked + 1)
     }
 
+    @Test func homeTimeOpensTheDisplayedEventEvenOnAnotherDay() async throws {
+        let model = try model()
+        _ = await model.create(draft("Dentist", day: 17, hour: 10))
+        let event = try #require(model.nextEntry)
+        var opened = false
+        let tile = CalendarHomeTile(model: model, size: .small) { opened = true }
+        tile.open(.entry(event))
+        #expect(opened)
+        #expect(model.takeRequestedEntry()?.id == event.id)
+        #expect(model.selectedDay.day == 17)
+        #expect(model.takeRequestedEntry() == nil)
+    }
+
+    #if DEBUG
+    @Test func homeSampleShowsDentistAtTen() throws {
+        let model = try model()
+        model.applyDebugSample()
+        let entry = try #require(model.nextEntry)
+        #expect(entry.title == "Dentist")
+        #expect(model.display.component(.hour, from: entry.start) == 10)
+        #expect(entry.start.timeIntervalSince(model.currentDate) == 41 * 60)
+    }
+    #endif
+
     @Test("Next is the event on now or the soonest after it, never an all-day one")
     func nextEvent() async throws {
         let model = try model()

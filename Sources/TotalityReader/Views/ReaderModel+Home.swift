@@ -76,13 +76,26 @@ extension ReaderModel {
 
     /// Looks up where the person is in the front item. The tile calls it as the front changes.
     public func loadHomePlace() async {
+        #if DEBUG
+        if isHomeSample { return }
+        #endif
         guard case .item(let item)? = frontOfShelf, let places else {
             homePlace = nil
+            homePlaceID = nil
+            homeReadingFraction = nil
             return
         }
         let place = await places.place(of: item.id)
-        guard frontOfShelf?.id == item.id else { return }
+        guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
+        homePlaceID = item.id
         homePlace = Self.whereYouAre(place)
+        switch place?.spot {
+        case .book(_, let fraction)?, .doc(let fraction, _)?:
+            homeReadingFraction = min(max(fraction, 0), 1)
+        case .pdf?, nil:
+            // A saved PDF page alone doesn't tell us the total page count.
+            homeReadingFraction = nil
+        }
     }
 
     /// Play on the tile: carries on, or starts Listen on the front item.

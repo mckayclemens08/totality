@@ -20,7 +20,7 @@ public struct ClockHomeTile: View {
         if isCounting {
             TimelineView(.periodic(from: .now, by: 1)) { context in tile(context.date) }
         } else {
-            TimelineView(.everyMinute) { _ in tile(Date()) }
+            TimelineView(.everyMinute) { _ in tile(model.now) }
         }
     }
 
@@ -81,14 +81,26 @@ public struct ClockHomeTile: View {
         }
     }
 
+    func alarmLabel(_ date: Date, from now: Date) -> String {
+        if let tomorrow = model.calendar.date(byAdding: .day, value: 1, to: now),
+           model.calendar.isDate(date, inSameDayAs: tomorrow) {
+            return "Alarm tomorrow"
+        }
+        return "Alarm \(ClockMath.until(date, from: now))"
+    }
+
     private func home(_ now: Date) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s1) {
+        return VStack(alignment: .leading, spacing: 6) {
             TileHeader("Clock", systemImage: "alarm")
-            HStack(spacing: Space.s2) {
+            HStack(alignment: .center, spacing: Space.s2) {
                 if let timer = model.homeTimer {
                     Text(ClockMath.duration(timer.remaining(at: now)))
-                        .font(Typeface.number).monospacedDigit()
+                        .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
+                        .tracking(-1.5)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                         .tileLink(timer.label.isEmpty ? "Timer" : timer.label) {
                             open(.timers, row: timer.id)
                         }
@@ -100,42 +112,58 @@ public struct ClockHomeTile: View {
                     .tileControl()
                 } else {
                     let next = model.nextAlarm
-                    Text((next?.date ?? now).formatted(.dateTime.hour().minute()))
-                        .font(Typeface.number).monospacedDigit()
+                    Text(next.map { Self.compactClockTime(hour: $0.alarm.hour, minute: $0.alarm.minute) } ?? Self.compactDateTime(now))
+                        .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
+                        .tracking(-1.5)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
                         .tileLink(next.map { "Next alarm \($0.alarm.label)" } ?? "Alarms") {
                             open(.alarms, row: next?.alarm.id)
                         }
                     Spacer(minLength: 0)
-                    VStack(alignment: .trailing, spacing: Space.s1) {
+                    VStack(alignment: .trailing, spacing: 2) {
                         if let next {
-                            Text("Alarm \(ClockMath.until(next.date, from: now))")
-                                .font(Typeface.tileRow)
-                                .tileLink("Alarm \(ClockMath.until(next.date, from: now))") {
+                            let label = alarmLabel(next.date, from: now)
+                            Text(label)
+                                .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(1)
+                                .tileLink(label) {
                                     open(.alarms, row: next.alarm.id)
                                 }
                         }
-                        if let preset = model.homePreset {
-                            TileButton("Start \(ClockMath.length(preset.seconds))", systemImage: "play.fill") {
-                                Task {
-                                    guard model.homePreset == preset else { return }
-                                    await model.start(preset)
-                                }
-                            }
-                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                            .tileControl()
-                        } else if let city = model.items.shownCities.first {
+                        if let city = model.items.shownCities.first {
                             let parts = cityTime(city, at: now, calendar: model.calendar)
                             Text("\(city.name) \(parts.time) \(parts.suffix)")
-                                .font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                                .font(.custom("Geist", size: 14, relativeTo: .footnote))
+                                .foregroundStyle(theme.textSecondary.color)
+                                .lineLimit(1)
                                 .tileLink(city.name) {
                                     open(.world, row: city.id)
                                 }
+                        } else if let preset = model.homePreset {
+                            TileButton("Start \(ClockMath.length(preset.seconds))", systemImage: "play.fill") {
+                                Task { await model.startHomePreset(preset) }
+                            }
+                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                            .tileControl()
                         }
                     }
                 }
             }
             .foregroundStyle(theme.textPrimary.color)
+            Spacer(minLength: 0)
         }
+    }
+
+    private static func compactClockTime(hour: Int, minute: Int) -> String {
+        let h12 = hour % 12 == 0 ? 12 : hour % 12
+        return String(format: "%d:%02d", h12, minute)
+    }
+
+    private static func compactDateTime(_ date: Date) -> String {
+        date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
     }
 
     // MARK: Medium

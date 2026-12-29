@@ -216,13 +216,13 @@ public final class CalendarModel {
     }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase = Phase.loading {
+    public internal(set) var phase = Phase.loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var events: [CalendarEvent] = [] {
+    public internal(set) var events: [CalendarEvent] = [] {
         didSet { if events != oldValue { alertRevision += 1 } }
     }
-    public private(set) var refreshFailed = false
+    public internal(set) var refreshFailed = false
     public private(set) var unreadable = 0 {
         didSet { if unreadable != oldValue { alertRevision += 1 } }
     }
@@ -261,7 +261,23 @@ public final class CalendarModel {
     var taskMaker: (any TaskMaker)? { registry?.taskMaker }
     public var alarmMaker: (any AlarmMaker)? { registry?.alarmMaker }
     private let defaults: UserDefaults
-    private let now: @Sendable () -> Date
+    private let clock: @Sendable () -> Date
+    #if DEBUG
+    private var homeSampleDate: Date?
+
+    func setHomeSampleDate(_ date: Date) {
+        homeSampleDate = date
+        selectedDay = today
+        month = today.firstOfMonth
+    }
+    #endif
+
+    private func now() -> Date {
+        #if DEBUG
+        if let homeSampleDate { return homeSampleDate }
+        #endif
+        return clock()
+    }
     private var deviceEvents: [DeviceEvent] = [] {
         didSet { if deviceEvents != oldValue { alertRevision += 1 } }
     }
@@ -329,7 +345,7 @@ public final class CalendarModel {
         self.display = display
         self.weekSpan = weekSpan
         self.defaults = defaults
-        self.now = now
+        self.clock = now
         let today = CalendarDay(now(), in: display)
         month = today.firstOfMonth
         selectedDay = today
@@ -1555,7 +1571,7 @@ public final class CalendarModel {
         rebuild()
     }
 
-    private func rebuild() {
+    func rebuild() {
         let window = visibleWindow
         built = window
         var own: [CalendarEntry] = []

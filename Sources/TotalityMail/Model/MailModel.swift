@@ -24,10 +24,10 @@ public final class MailModel {
         case noAccount, waitingForBackup, keyConflict
     }
 
-    public private(set) var phase = Phase.loading(nil) {
+    public internal(set) var phase = Phase.loading(nil) {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var mailbox = Mailbox() {
+    public internal(set) var mailbox = Mailbox() {
         // Any change, in place or whole, drops the lists grouped from the old one.
         didSet {
             grouped.removeAll(keepingCapacity: true)

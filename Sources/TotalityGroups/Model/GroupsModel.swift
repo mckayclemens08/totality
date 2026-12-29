@@ -9,19 +9,19 @@ public final class GroupsModel {
     public enum Phase: Equatable { case loading, ready, unavailable(String) }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase: Phase = .loading
-    public private(set) var groups: [Group] = [] {
+    public internal(set) var phase: Phase = .loading
+    public internal(set) var groups: [Group] = [] {
         didSet {
             if !groups.elementsEqual(oldValue, by: {
                 $0.room == $1.room && $0.channels == $1.channels && $0.docs == $1.docs
             }) { alertRevision += 1 }
         }
     }
-    public private(set) var invites: [SharedRoomInvite] = [] {
+    public internal(set) var invites: [SharedRoomInvite] = [] {
         didSet { if invites != oldValue { alertRevision += 1 } }
     }
     /// Invitations to a real Totality group, from someone the server names. Only these can be accepted.
-    public private(set) var confirmedInvites: Set<SharedRoomInvite> = []
+    public internal(set) var confirmedInvites: Set<SharedRoomInvite> = []
     /// The role an invitation gives, when the server says. It leaves the role out of invitations, so this is
     /// usually empty until you've joined.
     public private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
@@ -95,7 +95,7 @@ public final class GroupsModel {
     let homeKey: String?
     // A refresh can observe several increases at once. Keep ties instead of guessing their order.
     private(set) var lastIncrease: [String: Int] = [:]
-    public private(set) var unread: [String: Int] = [:]
+    public internal(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
     /// How far a deletion has got, 0 to 1, while one runs.
     public internal(set) var deletionProgress: Double?

@@ -15,16 +15,16 @@ public final class ReaderModel {
     private static let playbackTiming = OSSignposter(subsystem: "app.totality", category: "Playback")
 
     public private(set) var alertRevision = 0
-    public private(set) var phase = Phase.loading {
+    public internal(set) var phase = Phase.loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var library = ReaderLibrary() {
+    public internal(set) var library = ReaderLibrary() {
         didSet { if library != oldValue { alertRevision += 1 } }
     }
     public private(set) var trash: [TrashedItem] = []
     public private(set) var unreadable = 0
-    public private(set) var libraryRefreshFailed = false
-    public private(set) var showingSavedCopy = false
+    public internal(set) var libraryRefreshFailed = false
+    public internal(set) var showingSavedCopy = false
     public private(set) var deletedItemIDs: Set<UUID> = [] {
         didSet { if deletedItemIDs != oldValue { alertRevision += 1 } }
     }
@@ -114,6 +114,11 @@ public final class ReaderModel {
     @ObservationIgnored public var goalDefaults = UserDefaults.standard
     /// Where the person is in the front item, for the home square, such as "Page 112".
     public internal(set) var homePlace: String?
+    var homePlaceID: UUID?
+    var homeReadingFraction: Double?
+    #if DEBUG
+    var isHomeSample = false
+    #endif
     /// The journal's code, in its own file, reaches the vault too.
     let vault: ReaderVault
     /// The latest item's text and its sentences, made ahead so Listen starts sooner.
@@ -211,6 +216,8 @@ public final class ReaderModel {
         journalLoaded = nil
         journalTodayWords = 0
         homePlace = nil
+        homePlaceID = nil
+        homeReadingFraction = nil
         notice = nil
         phase = .loading
     }

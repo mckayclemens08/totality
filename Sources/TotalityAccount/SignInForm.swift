@@ -59,34 +59,76 @@ struct SignInFlow: View {
     }
 
     private var welcome: some View {
-        let theme = Theme.current
-        return GeometryReader { geometry in
-            ScrollView {
-                VStack(spacing: Space.s3) {
-                    Spacer(minLength: Space.s6)
-                    Text("Totality")
-                        .font(Typeface.hero)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Everything, in one place.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Spacer(minLength: Space.s6)
-                    if let notice = model.notice { ProblemText(notice) }
-                    if hasInvite {
-                        StepCard("You have a group invitation", detail: "It opens as soon as you’re in", systemImage: "person.2")
-                    }
-                    HeaderPill("Create account", isProminent: true, expands: true) { show(.create) }
-                    HeaderPill("Sign in", expands: true) { show(.signIn) }
+        ZStack {
+            SceneArt("sky-sun")
+                .ignoresSafeArea()
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.14), location: 0),
+                    .init(color: Color.clear, location: 0.45),
+                    .init(color: Color.black.opacity(0.32), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Text("Totality")
+                    .font(.custom("Geist Serif", size: 68, relativeTo: .largeTitle))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .padding(.top, Space.s7)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: Space.s5)
+                if let notice = model.notice {
+                    Text(notice)
+                        .font(Typeface.callout)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s2)
+                        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 }
-                .multilineTextAlignment(.center)
-                .padding(Space.s4)
-                .frame(maxWidth: Metric.formWidth, minHeight: geometry.size.height)
-                .frame(maxWidth: .infinity)
+                if hasInvite {
+                    HStack(spacing: Space.s3) {
+                        TileIconSquare("person.2", color: Theme.current.plum.color, size: 36)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("You have a group invitation")
+                                .font(Typeface.callout.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Text("It opens as soon as you’re in")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Color.white.opacity(0.88))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(Space.s3)
+                    .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                }
+                VStack(spacing: Space.s3) {
+                    Button { show(.create) } label: {
+                        Text("Create an account")
+                            .font(.custom("Geist", size: 17, relativeTo: .headline).weight(.semibold))
+                            .foregroundStyle(Color(red: 17/255, green: 17/255, blue: 17/255))
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+
+                    Button { show(.signIn) } label: {
+                        Text("Sign in")
+                            .font(.custom("Geist", size: 17, relativeTo: .headline).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .background(Color(red: 17/255, green: 23/255, blue: 32/255, opacity: 0.72), in: Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+                }
+                .padding(.bottom, Space.s4)
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(.horizontal, Space.s5)
+            .frame(maxWidth: Metric.formWidth, maxHeight: .infinity, alignment: .leading)
         }
-        .background(Backdrop().ignoresSafeArea())
     }
 
     private var create: some View {

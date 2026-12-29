@@ -195,49 +195,49 @@ struct AccountPage: View {
             GlassGroup {
                 if let backup = model.backup {
                     NavigationLink { BackupView(model: backup) } label: {
-                        SettingsRow("Recovery key", value: Self.recoveryValue(backup))
+                        SettingsRow("Recovery key", value: Self.recoveryValue(backup), systemImage: "key", iconColor: theme.gold.color, hasChevron: false)
                     }
                 }
                 NavigationLink { PasswordAndTwoFactorScreen(model: model) } label: {
-                    SettingsRow("Password and two-factor", value: model.twoFactor?.statusLabel)
+                    SettingsRow("Password and two-factor", value: model.twoFactor?.statusLabel, systemImage: "lock", iconColor: theme.plum.color, hasChevron: false)
                 }
                 NavigationLink { DevicesScreen(model: model) } label: {
-                    SettingsRow("Devices and browsers", value: deviceCount > 0 ? "\(deviceCount)" : nil)
+                    SettingsRow("Devices and browsers", value: deviceCount > 0 ? "\(deviceCount)" : nil, systemImage: "iphone", iconColor: theme.blue.color, hasChevron: false)
                 }
                 if let storage = model.storage {
                     NavigationLink { StorageScreen(model: storage, onClearCache: model.onClearCache) } label: {
-                        SettingsRow("Storage", value: Self.unifiedStorageLine(storage))
+                        SettingsRow("Storage", value: Self.unifiedStorageLine(storage), systemImage: "externaldrive", iconColor: theme.teal.color, hasChevron: false)
                     }
                 }
             }
 
             GlassGroup {
                 NavigationLink { NotificationsSettingsView() } label: {
-                    SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
+                    SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil, systemImage: "bell", iconColor: theme.clay.color)
                 }
                 NavigationLink { ThemePickerView() } label: {
-                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
+                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name, systemImage: "eye", iconColor: theme.plum.color, hasChevron: false)
                 }
                 OpenLinksRow()
                 NavigationLink { UnitsPickerView(defaults: model.unitsDefaults) } label: {
-                    SettingsRow("Units", value: unitsSummary)
+                    SettingsRow("Units", value: unitsSummary, systemImage: "gearshape", iconColor: theme.textSecondary.color, hasChevron: false)
                 }
                 NavigationLink { ConnectedAccountsScreen(accounts: model.connectedAccounts?() ?? []) } label: {
                     let count = model.connectedAccounts?().filter { $0.status == "On" }.count ?? 0
-                    SettingsRow("Connected accounts", value: count > 0 ? "\(count)" : nil)
+                    SettingsRow("Connected accounts", value: count > 0 ? "\(count)" : nil, systemImage: "link", iconColor: theme.blue.color, hasChevron: false)
                 }
                 if let activity {
                     NavigationLink {
                         AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity)
                     } label: {
-                        SettingsRow("Time reading and listening", value: readingWeek)
+                        SettingsRow("Time reading and listening", value: readingWeek, systemImage: "book", iconColor: theme.gold.color, hasChevron: false)
                     }
                 }
             }
 
             GlassGroup {
                 NavigationLink { AccountPrivacyPreviewScreen() } label: {
-                    SettingsRow("Privacy", value: nil)
+                    SettingsRow("Privacy", value: nil, systemImage: "doc.text", iconColor: theme.textSecondary.color)
                 }
             }
 
@@ -518,7 +518,15 @@ private struct OpenLinksRow: View {
     var body: some View {
         let theme = Theme.current
         let preferences = Bindable(LinkPreferences.shared)
-        let title = Text("Open links in").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+        let title = HStack(spacing: Space.s3) {
+            Image(systemName: "globe")
+                .font(Typeface.headline.weight(.regular))
+                .foregroundStyle(theme.pine.color)
+                .frame(width: 24, alignment: .center)
+                .fixedIcon()
+                .accessibilityHidden(true)
+            Text("Open links in").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+        }
         let pills = FilterPills(LinkOpenPreference.allCases, selection: preferences.destination) { $0.title }
             .accessibilityLabel("Open links in")
         return ViewThatFits(in: .horizontal) {

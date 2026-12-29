@@ -29,17 +29,21 @@ public struct MessagesHomeTile: View {
                     TileHeader("Messages", systemImage: "bubble.left")
                     MessagesTileEmpty(hasRequests: !model.requests.isEmpty)
                 }
+                .tilePadding()
             } else if dynamicTypeSize.isAccessibilitySize, let chat = model.chats.first {
-                accessiblePreview(chat)
+                accessiblePreview(chat).tilePadding()
             } else {
                 switch size {
-                case .small: small
-                case .medium: list(rows: 2)
-                case .large: list(rows: Self.mostRows)
+                case .small: small.tilePadding()
+                case .medium:
+                    list(rows: 2)
+                        .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                case .large: list(rows: Self.mostRows).tilePadding()
                 }
             }
         }
-        .tilePadding()
     }
 
     private func open(_ chat: ChatSummary) {
@@ -121,17 +125,21 @@ public struct MessagesHomeTile: View {
 
     private func list(rows: Int) -> some View {
         let shown = Array(model.chats.prefix(rows))
-        return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
+        return VStack(alignment: .leading, spacing: 10) {
             TileHeader("Messages", systemImage: "bubble.left")
-            TileList(shown, isCentered: true, sparseDetail: "Your only chat so far") { chat in
-                MessagesTileRow(chat: chat, title: model.people.title(of: chat), photo: photo(of: chat), line: line(for: chat))
-                    .tileLink(label(chat)) { open(chat) }
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(shown) { chat in
+                    MessagesTileRow(chat: chat, title: model.people.title(of: chat), photo: photo(of: chat), line: line(for: chat))
+                        .tileLink(label(chat)) { open(chat) }
+                }
             }
+            Spacer(minLength: 0)
         }
     }
 
     private func line(for chat: ChatSummary) -> String {
-        chat.unread > 0 ? Self.newLine(chat.unread) : (model.homeLastLine(of: chat) ?? " ")
+        if let last = model.homeLastLine(of: chat), !last.isEmpty { return last }
+        return chat.unread > 0 ? Self.newLine(chat.unread) : " "
     }
 
     private func label(_ chat: ChatSummary) -> String {
@@ -162,7 +170,7 @@ private struct MessagesTileEmpty: View {
     }
 }
 
-/// One chat: its face, its name, the accent dot and line when something's new, and when.
+/// One chat: its face, its name, the preview line, time, and the unread dot on the right (approved mockup, 2026-12-26).
 private struct MessagesTileRow: View {
     let chat: ChatSummary
     let title: String
@@ -172,33 +180,31 @@ private struct MessagesTileRow: View {
     var body: some View {
         let theme = Theme.current
         let isUnread = chat.unread > 0
-        HStack(spacing: Metric.tileItemGap) {
-            PersonFace(photo: photo, name: title, diameter: Space.s6 + Space.s1)
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(spacing: Space.s3) {
+            PersonFace(photo: photo, name: title, diameter: 40)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(Typeface.tileRow.weight(isUnread ? .bold : .semibold))
+                    .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                HStack(spacing: Space.s1 + Space.s1 / 2) {
-                    if isUnread {
-                        Circle()
-                            .fill(theme.accent.color)
-                            .frame(width: Space.s2, height: Space.s2)
-                            .accessibilityHidden(true)
-                    }
-                    Text(line)
-                        .font(Typeface.tileDetail.weight(isUnread ? .semibold : .regular))
-                        .foregroundStyle(isUnread ? theme.accent.color : theme.textSecondary.color)
-                }
+                Text(line)
+                    .font(.custom("Geist", size: 14, relativeTo: .subheadline).weight(isUnread ? .medium : .regular))
+                    .foregroundStyle(isUnread ? theme.textPrimary.color : theme.textSecondary.color)
             }
             .lineLimit(1)
             Spacer(minLength: Space.s1)
-            if let time = chat.lastActivity {
-                Text(MessagesTime.short(time))
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
+            VStack(alignment: .trailing, spacing: 6) {
+                if let time = chat.lastActivity {
+                    Text(MessagesTime.short(time))
+                        .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
+                }
+                Circle()
+                    .fill(isUnread ? theme.accent.color : Color.clear)
+                    .frame(width: 9, height: 9)
+                    .accessibilityHidden(true)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
     }
 }

@@ -36,12 +36,12 @@ public final class HealthModel {
     }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase = Phase.loading {
+    public internal(set) var phase = Phase.loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var settings = HealthSettings()
-    public private(set) var day: HealthDay?
-    public private(set) var reading = Reading.idle
+    public internal(set) var settings = HealthSettings()
+    public internal(set) var day: HealthDay?
+    public internal(set) var reading = Reading.idle
     /// Everything Health keeps, as opened here.
     public internal(set) var contents = HealthContents()
     /// Whether the person has been through iOS's Apple Health sheet here. iOS never says which types were

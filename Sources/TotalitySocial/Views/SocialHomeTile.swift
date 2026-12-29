@@ -37,11 +37,15 @@ public struct SocialHomeTile: View {
     public var body: some View {
         Group {
             switch size {
-            case .small: small
-            case .medium, .large: list
+            case .small: small.tilePadding()
+            case .medium, .large:
+                if let post = posts.first {
+                    SocialPictureCard(model: model, post: post, onOpen: { open(post) })
+                } else {
+                    list.tilePadding()
+                }
             }
         }
-        .tilePadding()
     }
 
     private func go(_ request: SocialModel.HomeRequest) {
@@ -188,6 +192,99 @@ public struct SocialHomeTile: View {
             .frame(maxWidth: .infinity, minHeight: Space.s6)
             .neumorphic(.raised, in: Capsule())
             .tileLink(title, action: action)
+    }
+}
+
+/// Full-width picture post card for Social on Home (approved mockup, 2026-12-26: 252pt, scene/photo fill, avatar + caption + heart/comment).
+private struct SocialPictureCard: View {
+    let model: SocialModel
+    let post: SocialPost
+    let onOpen: @MainActor () -> Void
+
+    @State private var photoImage: CGImage?
+    @State private var loadedKey: String?
+
+    private var sceneName: String {
+        #if DEBUG
+        if let override = DebugSampleAssets.sceneOverride(for: post.id.uuidString) { return override }
+        #endif
+        return SceneArt.scene(for: post.id.uuidString)
+    }
+
+    private var firstImage: PostMedia? {
+        post.media.first { $0.kind == .photo }
+    }
+
+    var body: some View {
+        let name = post.groupName ?? post.displayName
+        ZStack {
+            if let photoImage, loadedKey == firstImage?.path {
+                Image(decorative: photoImage, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                SceneArt(sceneName)
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.42), location: 0),
+                    .init(color: Color.black.opacity(0.02), location: 0.36),
+                    .init(color: Color.black.opacity(0.06), location: 0.52),
+                    .init(color: Color.black.opacity(0.70), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: 0) {
+                TileHeader("Social", systemImage: "person.2", onPhoto: true)
+                Spacer(minLength: 0)
+                HStack(spacing: Space.s3) {
+                    if let group = post.groupName {
+                        GroupFace(group, side: 40)
+                    } else {
+                        PersonFace(photo: model.photos[post.author], name: name, diameter: 40, overPhoto: true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(post.headline)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Space.s2)
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "heart")
+                            .font(Typeface.headline.weight(.regular))
+                        Image(systemName: "bubble.left")
+                            .font(Typeface.headline.weight(.regular))
+                    }
+                    .foregroundStyle(.white)
+                    .accessibilityHidden(true)
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .tileLink("\(post.byline): \(post.headline)", action: onOpen)
+        .task(id: firstImage?.path) {
+            guard let item = firstImage, loadedKey != item.path else { return }
+            guard let data = try? await model.mediaData(item), !Task.isCancelled else { return }
+            #if canImport(UIKit)
+            if let ui = UIImage(data: data), let cg = ui.cgImage {
+                photoImage = cg
+                loadedKey = item.path
+            }
+            #elseif canImport(AppKit)
+            if let ns = NSImage(data: data), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                photoImage = cg
+                loadedKey = item.path
+            }
+            #endif
+        }
     }
 }
 

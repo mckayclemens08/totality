@@ -4,6 +4,19 @@ import Testing
 
 @MainActor
 struct HomeTests {
+    #if DEBUG
+    @Test func homeSamplePillAndInvitation() throws {
+        let model = GroupsModel(rooms: FakeRooms())
+        model.applyDebugSample()
+        let crew = try #require(model.visibleGroups.first)
+        #expect(crew.name == "Trail Crew")
+        #expect(model.unreadCount(crew) == 2)
+        let invite = try #require(GroupInviteCards.visibleInvites(model).first)
+        #expect(!GroupInviteCards.shows(model, dismissed: [invite.room]))
+        #expect(GroupInviteCards.shows(model))
+    }
+    #endif
+
     @Test func activityUsesVerifiedChannelsAndKeepsSimultaneousUpdatesTogether() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)

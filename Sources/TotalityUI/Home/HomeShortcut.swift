@@ -3,6 +3,7 @@ import TotalityCore
 
 /// Only Home creates these requests. The destination consumes one when its data is ready.
 public enum HomeShortcut: CaseIterable, Hashable, Sendable {
+    case addReading
     case newMessage
     case searchMessages
     case newEvent
@@ -25,6 +26,7 @@ public enum HomeShortcut: CaseIterable, Hashable, Sendable {
 
     private var menu: (module: ModuleID, title: String, icon: String) {
         switch self {
+        case .addReading: (.reader, "Add a book or file", "plus")
         case .newMessage: (.messages, "New message", "bubble.left")
         case .searchMessages: (.messages, "Search", "magnifyingglass")
         case .newEvent: (.calendar, "New event", "plus")

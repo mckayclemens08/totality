@@ -322,6 +322,30 @@ extension NewsTests {
     }
 
     @MainActor
+    @Test func homePhotoAndHeadlineKeepTheSameDestination() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
+        let model = NewsModel(library: library, network: TestNewsNetwork())
+        var story = NewsArticle(title: "Artemis crew briefing", summary: "", source: "NASA",
+                                url: try #require(URL(string: "https://www.nasa.gov/briefing/")), date: nil)
+        story.imageURL = try #require(URL(string: "https://www.nasa.gov/crew.jpg"))
+        let lead = story
+        _ = try await library.update { $0.latest = [lead] }
+        await model.load()
+        var opened: ContentRef?
+        let tile = NewsHomeTile(model: model, size: .medium) { opened = $0 }
+        let displayed = try #require(tile.headlines.first)
+        let artwork = tile.newsThumb(displayed)
+        #expect(artwork.article.imageURL == lead.imageURL)
+        #expect(artwork.homeScene != nil)
+        let tap = try #require(tile.headlineAction(displayed))
+        tap()
+        let ref = try #require(opened)
+        #expect(await model.articleURL(for: ref) == lead.url)
+    }
+
+    @MainActor
     @Test func headlineTileUsesItsDisplayedArticlesAtAllSizes() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

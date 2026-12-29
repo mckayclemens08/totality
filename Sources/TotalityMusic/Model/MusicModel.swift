@@ -13,8 +13,8 @@ public final class MusicModel {
         case idle, loading, ready
     }
 
-    public private(set) var phase = Phase.idle
-    public private(set) var catalog = MusicCatalog()
+    public internal(set) var phase = Phase.idle
+    public internal(set) var catalog = MusicCatalog()
     private var catalogRead = UUID()
     private var closed = false
     public private(set) var activeTab = MusicFilterTab.library

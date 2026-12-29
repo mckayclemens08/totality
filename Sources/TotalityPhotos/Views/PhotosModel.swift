@@ -26,9 +26,9 @@ public final class PhotosModel {
         public let items: [PhotoItem]
     }
 
-    public private(set) var phase: Phase = .loading
+    public internal(set) var phase: Phase = .loading
     /// Every photo, Recently Deleted included. `items(in:)` picks the ones a screen shows.
-    public private(set) var items: [PhotoItem] = [] {
+    public internal(set) var items: [PhotoItem] = [] {
         didSet { cachedSummaries = nil }
     }
     @ObservationIgnored private var cachedSummaries: [Scope: AlbumSummary]?
@@ -67,7 +67,7 @@ public final class PhotosModel {
     public private(set) var usage: SealedStoreUsage?
     public private(set) var waitingCount = 0
     public internal(set) var isFull = false
-    public private(set) var isOffline = false
+    public internal(set) var isOffline = false
     public private(set) var isAdding = false
     public private(set) var unreadable = 0
     public var notice: String?

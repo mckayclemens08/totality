@@ -12,6 +12,7 @@ public struct HomeView: View {
     private let lineLink: (ModuleID, Int) -> (@MainActor () -> Void)?
     private let tileActions: (ModuleID) -> [HomeTileAction]
     private let onOpen: (ModuleID) -> Void
+    private let onAddReading: () -> Void
     private let onSearch: () -> Void
     private let onWeb: (() -> Void)?
     private let onAsk: (() -> Void)?
@@ -32,7 +33,7 @@ public struct HomeView: View {
     @State private var pillFrosted = true
     @State private var lastScroll: CGFloat = 0
 
-    private static let topBarHeight = Space.s4 + Metric.headerButton
+    private static let topBarHeight = Space.s2 + Metric.headerButton + Space.s2
     private static let noticeSlotHeight: CGFloat = 132
     private static let topID = "home.top"
     private static let middleID = "home.middle"
@@ -44,6 +45,7 @@ public struct HomeView: View {
         bigTile: @escaping (ModuleID, TileSize) -> AnyView? = { _, _ in nil },
         lineLink: @escaping (ModuleID, Int) -> (@MainActor () -> Void)? = { _, _ in nil },
         tileActions: @escaping (ModuleID) -> [HomeTileAction] = { _ in [] },
+        onAddReading: (() -> Void)? = nil,
         removed: Set<ModuleID> = [],
         onRemove: @escaping (ModuleID) -> Void = { _ in },
         onRestore: @escaping (ModuleID) -> Void = { _ in },
@@ -81,6 +83,7 @@ public struct HomeView: View {
         #endif
         self.onOutbox = onOutbox
         self.onOpen = onOpen
+        self.onAddReading = onAddReading ?? { onOpen(.reader) }
         self.onSearch = onSearch
         self.onWeb = onWeb
         self.onAsk = onAsk
@@ -95,13 +98,9 @@ public struct HomeView: View {
                 let width = min(proxy.size.width - Space.s4 * 2, Space.s8 * 8)
                 ScrollViewReader { scroller in
                     ScrollView {
-                        VStack(spacing: Space.s4) {
+                        VStack(spacing: Metric.tileGap) {
                             if let onOutbox, OutboxBanner.shows() {
                                 OutboxBanner(onOpen: onOutbox)
-                                    .frame(width: width)
-                            }
-                            if let groupBar {
-                                groupBar
                                     .frame(width: width)
                             }
                             if let groupScreen {
@@ -110,30 +109,25 @@ public struct HomeView: View {
                             } else {
                                 heading
                                     .frame(width: width)
-                                if typeSize.isAccessibilitySize {
-                                    // Per Closing decisions #2 & #4: never clip notices at AX-XXXL; let the notice take full height.
-                                    if let notices {
+                                if let notices {
+                                    if typeSize.isAccessibilitySize {
+                                        // Never clip notices at AX sizes; let the notice take full height.
                                         notices
                                             .frame(width: width, alignment: .leading)
                                     } else {
-                                        Color.clear
-                                            .frame(width: width, height: Space.s4)
-                                            .accessibilityHidden(true)
-                                    }
-                                } else {
-                                    // Keep standard notices aligned inside a consistent minimum height without clipping wrapped cards.
-                                    Group {
-                                        if let notices {
+                                        // Fixed, scrollable notice region at standard sizes so taller invitations never move the grid (HOME-13).
+                                        ViewThatFits(in: .vertical) {
+                                            // Let a fitting card cast its shadow beyond the slot.
                                             notices
                                                 .frame(width: width, alignment: .leading)
-                                        } else {
-                                            Color.clear
-                                                .frame(width: width, height: Self.noticeSlotHeight)
-                                                .accessibilityHidden(true)
+                                                .fixedSize(horizontal: false, vertical: true)
+                                            ScrollView(.vertical) {
+                                                notices
+                                                    .frame(width: width, alignment: .leading)
+                                            }
                                         }
+                                        .frame(width: width, height: Self.noticeSlotHeight, alignment: .top)
                                     }
-                                    .frame(width: width, alignment: .center)
-                                    .frame(minHeight: Self.noticeSlotHeight, alignment: .center)
                                 }
                                 Color.clear.frame(height: 0).id(Self.middleID)
                                 FixedHomeGrid(
@@ -143,7 +137,8 @@ public struct HomeView: View {
                                     lineLink: lineLink,
                                     tileActions: tileActions,
                                     width: width,
-                                    onOpen: onOpen
+                                    onOpen: onOpen,
+                                    onAddReading: onAddReading
                                 )
                             }
                             // Keeps the last tile, or a group's last control, clear above the floating bar.
@@ -165,6 +160,8 @@ public struct HomeView: View {
                         try? await Task.sleep(for: .milliseconds(350))
                         switch debugScroll {
                         case "middle": scroller.scrollTo(Self.middleID, anchor: .top)
+                        case "friends": scroller.scrollTo("home.section.Friends", anchor: .top)
+                        case "outside": scroller.scrollTo("home.section.Outside", anchor: .top)
                         case "bottom": scroller.scrollTo(Self.bottomID, anchor: .bottom)
                         default: break
                         }
@@ -213,51 +210,67 @@ public struct HomeView: View {
     private var heading: some View {
         TimelineView(.everyMinute) { context in
             let title = greeting ?? HomeGreeting.title(at: context.date)
-            VStack(alignment: .leading, spacing: -Space.s3) {
-                ForEach(title.split(separator: " ", maxSplits: 1).map(String.init), id: \.self) { line in
-                    Text(line)
+            #if DEBUG
+            let date = DebugSampleAssets.isSample ? DebugSampleAssets.homeDate : context.date
+            #else
+            let date = context.date
+            #endif
+            let weekday = HomeGreeting.weekday(date)
+            let shortDate = HomeGreeting.shortDate(date)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(title)
+                            .font(Typeface.hero)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Text("\(weekday), \(shortDate)")
+                            .font(Typeface.callout)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(alignment: .bottom, spacing: Space.s3) {
+                        Text(title)
+                            .font(Typeface.hero)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(weekday)
+                            Text(shortDate)
+                        }
+                        .font(.custom(Typeface.sans, size: 14, relativeTo: .footnote))
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.bottom, 4)
+                    }
                 }
             }
-            .font(Typeface.hero)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(title)
+            .accessibilityLabel("\(title), \(weekday) \(shortDate)")
             .accessibilityAddTraits(.isHeader)
         }
     }
 
     private var topBar: some View {
-        HStack(spacing: Space.s3) {
-            TimelineView(.everyMinute) { context in
-                DatePill(HomeGreeting.date(context.date))
+        Group {
+            if let groupBar {
+                groupBar
+            } else {
+                HStack(spacing: Space.s2) {
+                    FilterPill("Home", isSelected: true) {}
+                    Spacer(minLength: 0)
+                    if let onActivity { ActivityButton(action: onActivity) }
+                }
             }
-            Spacer()
-            if let onActivity { ActivityButton(action: onActivity) }
         }
         .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s4)
+        .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
-    }
-}
-
-/// Today's date on a small glass pill, top left of Home.
-private struct DatePill: View {
-    let text: String
-
-    init(_ text: String) {
-        self.text = text
-    }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.micro)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .lineLimit(1)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s1 + Space.s1 / 2)
-            .neumorphic(.subtle, in: Capsule())
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 }
 
@@ -269,6 +282,14 @@ enum HomeGreeting {
         case 12..<17: "Good afternoon"
         default: "Good evening"
         }
+    }
+
+    static func weekday(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.wide))
+    }
+
+    static func shortDate(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     static func date(_ date: Date) -> String {

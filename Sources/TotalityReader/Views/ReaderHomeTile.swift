@@ -28,21 +28,21 @@ public struct ReaderHomeTile: View {
 
     /// Where you are, or what it is.
     private func detail(_ entry: ShelfEntry) -> String {
-        model.homePlace ?? entry.typeName
+        guard model.homePlaceID == nil || model.homePlaceID == entry.id else { return entry.typeName }
+        return model.homePlace ?? entry.typeName
     }
 
     public var body: some View {
         Group {
             switch size {
-            case .small: small
-            case .medium: medium
-            case .large: large
+            case .small: small.tilePadding()
+            case .medium: medium.tilePadding()
+            case .large: hero
             }
         }
-        // Plain glass like every other tile, as on the canvas: the old accent wash read as a grey block
-        // in light mode and stood out in dark.
-        .tilePadding()
-        .task(id: model.frontOfShelf?.id) { await model.loadHomePlace() }
+        .task(id: model.frontOfShelf?.id) {
+            await model.loadHomePlace()
+        }
     }
 
     // MARK: Small
@@ -104,48 +104,14 @@ public struct ReaderHomeTile: View {
         }
     }
 
-    // MARK: Large
+    // MARK: Large hero (approved mockup, 2026-12-26: 224pt, full-bleed darkened cover/scene, 126x184 cover, white Listen pill)
 
-    private var large: some View {
-        let theme = Theme.current
-        let front = model.frontOfShelf
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            TileHeader(header, systemImage: "book", isTinted: model.homeIsListening)
-            if let front {
-                HStack(alignment: .top, spacing: Space.s4) {
-                    ShelfMark(entry: front, model: model, width: Space.s8 + Space.s7)
-                        .tileLink(front.title) { open(front) }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(front.title)
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(2)
-                        Text(detail(front))
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if model.homeIsListening {
-                            Capsule()
-                                .fill(theme.chip.color)
-                                .frame(height: 4)
-                                .overlay(alignment: .leading) {
-                                    GeometryReader { proxy in
-                                        Capsule()
-                                            .fill(theme.accent.color)
-                                            .frame(width: max(4, proxy.size.width * min(1, max(0, model.listen.progress))))
-                                    }
-                                }
-                                .frame(height: 4)
-                        }
-                        listenRow(diameter: Space.s7)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .tileLink(front.title) { open(front) }
-                }
-                .frame(maxHeight: .infinity, alignment: .topLeading)
+    private var hero: some View {
+        Group {
+            if let front = model.frontOfShelf {
+                ReaderHeroContent(entry: front, model: model, detail: detail(front), onOpen: onOpen)
             } else {
-                empty
+                empty.tilePadding()
             }
         }
     }
@@ -172,6 +138,169 @@ public struct ReaderHomeTile: View {
             TileCalm("Add a file, a note or a Drive folder.")
         }
     }
+}
+
+/// The full-bleed hero card for Reader on Home (approved mockup, 2026-12-26).
+private struct ReaderHeroContent: View {
+    let entry: ShelfEntry
+    let model: ReaderModel
+    let detail: String
+    let onOpen: @MainActor () -> Void
+
+    @State private var thumbnail: CGImage?
+    @State private var loadedID: UUID?
+
+    private var coverSceneName: String {
+        #if DEBUG
+        if let override = DebugSampleAssets.readerCoverScene { return override }
+        #endif
+        return SceneArt.scene(for: entry.id.uuidString)
+    }
+
+    private var backdropSceneName: String {
+        #if DEBUG
+        if let override = DebugSampleAssets.readerHeroBackground { return override }
+        #endif
+        return coverSceneName
+    }
+
+    private var progress: Double {
+        let listenProgress = model.listen.progress
+        if model.homeIsListening, listenProgress > 0 { return min(listenProgress, 1) }
+        guard model.homePlaceID == entry.id else { return 0 }
+        return model.homeReadingFraction ?? 0
+    }
+
+    var body: some View {
+        let realCover = loadedID == entry.id ? thumbnail : nil
+        let playing = model.homeIsListening && !model.listen.isPaused
+        ZStack {
+            if let realCover {
+                Image(decorative: realCover, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .blur(radius: 24)
+                    .clipped()
+            } else {
+                SceneArt(backdropSceneName)
+            }
+            LinearGradient(
+                colors: [
+                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.62),
+                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.82),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            HStack(alignment: .top, spacing: 18) {
+                coverArt(realCover)
+                    .frame(width: 126, height: 184)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 6)
+                    .tileLink(entry.title) {
+                        model.requestedItem = entry.id
+                        onOpen()
+                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    TileHeader("Reader", systemImage: "book", onPhoto: true)
+                    Text(entry.title)
+                        .font(.custom("Geist Serif", size: 30, relativeTo: .title))
+                        .lineSpacing(-2)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+                    Text(detail)
+                        .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if progress > 0 {
+                        GeometryReader { proxy in
+                            Capsule()
+                                .fill(Color.white.opacity(0.3))
+                                .overlay(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.white)
+                                        .frame(width: max(4, proxy.size.width * progress))
+                                }
+                        }
+                        .frame(height: 4)
+                        .padding(.bottom, 14)
+                    }
+                    if model.homeOffersListen {
+                        Button {
+                            if playing {
+                                model.listen.togglePause()
+                            } else if model.homeCanListen {
+                                Task { await model.playFromHome() }
+                            } else {
+                                model.listenWhenOpened = true
+                                model.requestedItem = entry.id
+                                onOpen()
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: playing ? "pause.fill" : "play.fill")
+                                    .font(Typeface.caption.weight(.semibold))
+                                Text(playing ? "Pause" : "Listen")
+                                    .font(.custom("Geist", size: 15, relativeTo: .callout).weight(.semibold))
+                            }
+                            .foregroundStyle(Color(red: 17/255, green: 17/255, blue: 17/255))
+                            .padding(.horizontal, 16)
+                            .frame(height: 42)
+                            .background(Color.white, in: Capsule())
+                            .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel(playing ? "Pause" : "Listen")
+                        .tileControl()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .tileLink(entry.title) {
+                    model.requestedItem = entry.id
+                    onOpen()
+                }
+            }
+            .padding(20)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .task(id: entry.id) {
+            #if DEBUG
+            if model.isHomeSample { return }
+            #endif
+            guard let item = entry.coverItem, item.isBook else { return }
+            let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
+                await model?.drive?.keptCopy(forShelf: item.id)
+            }
+            guard !Task.isCancelled else { return }
+            thumbnail = image
+            loadedID = entry.id
+        }
+    }
+
+    @ViewBuilder private func coverArt(_ realCover: CGImage?) -> some View {
+        if let realCover {
+            Image(decorative: realCover, scale: 1)
+                .resizable()
+                .scaledToFill()
+        } else {
+            ZStack(alignment: .topLeading) {
+                SceneArt(coverSceneName)
+                let isLightTop = coverSceneName.hasPrefix("dawn")
+                Text(entry.title)
+                    .font(.custom("Geist Serif", size: 19, relativeTo: .headline))
+                    .foregroundStyle(isLightTop ? Color(red: 61/255, green: 44/255, blue: 58/255) : .white)
+                    .shadow(color: isLightTop ? .clear : Color.black.opacity(0.35), radius: 4, x: 0, y: 1)
+                    .padding(10)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+    }
+
 }
 
 /// The cover or fallback mark at a size that fits the home tile.

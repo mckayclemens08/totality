@@ -87,7 +87,9 @@ public struct Theme: Sendable, Equatable {
     public var pine: ColorToken { self == .dark ? .init(0x79BD9B) : .init(0x2F6B54) }
     public var blue: ColorToken { self == .dark ? .init(0x83B7E2) : .init(0x2F6794) }
     public var eventFill: ColorToken { self == .dark ? .init(0x46341F) : .init(0xFCECD8) }
+    public var eventBar: ColorToken { .init(0xEDA04F) }
     public var eventDetail: ColorToken { self == .dark ? .init(0xF5F5F5) : .init(0x4A4A4D) }
+    public var ringWarm: ColorToken { .init(0xE2734F) }
     public var highlightYellow: ColorToken { self == .dark ? .init(0x6B5712) : .init(0xFFE27A) }
     public var highlightBlue: ColorToken { self == .dark ? .init(0x1F4A72) : .init(0xB9DCFF) }
     public var highlightPink: ColorToken { self == .dark ? .init(0x6E2F45) : .init(0xFFC7D8) }
@@ -214,7 +216,7 @@ public enum Typeface {
     /// A screen's big title, like "Calendar": Geist Serif.
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
     /// Home's greeting, the largest words in the app.
-    public static let hero = Font.custom(serif, size: 44, relativeTo: .largeTitle)
+    public static let hero = Font.custom(serif, size: 40, relativeTo: .largeTitle)
     /// A module screen's centred title in its header, like "Mail" on the glass canvas: Geist Serif.
     public static let screenTitle = Font.custom(serif, size: 30, relativeTo: .title)
     /// A stat tile's number, like Mail's unread count: Geist Light.
@@ -236,8 +238,9 @@ public enum Typeface {
     /// One number that is the whole point of a screen, like Weather's temperature on the glass canvas:
     /// Geist at its lightest.
     public static let heroNumber = Font.custom(sans, size: 88, relativeTo: .largeTitle).weight(.ultraLight)
-    /// A tile's label row, like "Mail · 3 new".
-    /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), as on the canvas.
+    /// A tile's plain-case name at the top of a card, as in the approved mockup (2026-12-26).
+    public static let tileName = Font.custom(sans, size: 13, relativeTo: .footnote).weight(.medium)
+    /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), kept for older module headers.
     public static let tileLabel = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)
     public static let tileLabelTracking: CGFloat = 0.66
     /// A tile's second line under a name or title.
@@ -351,6 +354,7 @@ public enum Metric {
     public static let trimHandle = CGSize(width: 7, height: 40)
     /// The picture beside a news story in a list.
     public static let newsThumb = CGSize(width: 86, height: 62)
+    public static let homeNewsThumb = CGSize(width: 104, height: 86)
 }
 
 /// Every animation in the app is one of these springs, so things move alike everywhere. Springs carry a

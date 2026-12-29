@@ -25,9 +25,18 @@ public struct PersonFace: View {
     public var body: some View {
         let theme = Theme.current
         let image = Self.image(from: photo)
+        #if DEBUG
+        let sampleFaceURL: URL? = image == nil ? DebugSampleAssets.faceURL(initials: PublicProfile.initials(of: name)) : nil
+        #else
+        let sampleFaceURL: URL? = nil
+        #endif
         Group {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
+            } else if let sampleFaceURL {
+                #if DEBUG
+                SceneArt(fileURL: sampleFaceURL)
+                #endif
             } else {
                 Text(PublicProfile.initials(of: name))
                     .font(diameter > Space.s7 ? Typeface.title : Typeface.callout.weight(.semibold))
@@ -44,7 +53,7 @@ public struct PersonFace: View {
             if overPhoto {
                 Circle().fill(theme.surface.color)
                     .overlay { Circle().strokeBorder(ProfileBackgroundStyle.ink.color, lineWidth: Space.s1 / 2) }
-            } else if image == nil {
+            } else if image == nil && sampleFaceURL == nil {
                 // Initials need a visible disc: a raised clear circle vanishes on dark glass (owner, 2026-12-06).
                 // The rim keeps it visible on a chosen row, whose wash is the same colour.
                 Circle().fill(theme.highlight.color).overlay { Circle().strokeBorder(theme.highlightStrong.color, lineWidth: Space.hairline) }

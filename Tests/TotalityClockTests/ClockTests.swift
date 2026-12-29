@@ -267,6 +267,36 @@ let friday = moment(2026, 11, 20, 14, 35)
 
 @MainActor
 @Suite struct ClockModelTests {
+    @Test func homePresetRemainsAvailableWithCityAndCannotStartTwice() async throws {
+        let (clock, _) = try await model()
+        let preset = try #require(clock.homePreset)
+        #expect(clock.homeMenuPreset == nil)
+        clock.items.cities = [WorldCity(name: "London", timeZoneID: "Europe/London", order: 0, updatedAt: clock.now)]
+        let action = try #require(clock.homeMenuPreset)
+        #expect(action == preset)
+        await clock.startHomePreset(action)
+        #expect(clock.homeTimer?.label == preset.name)
+        #expect(clock.homeMenuPreset == nil)
+        await clock.startHomePreset(action)
+        #expect(clock.timers.count == 1)
+    }
+
+    #if DEBUG
+    @Test func homeAlarmAndCityUseTheSameSampleInstant() async throws {
+        let (clock, _) = try await model()
+        clock.applyDebugSample()
+        let next = try #require(clock.nextAlarm)
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        #expect(tile.alarmLabel(next.date, from: clock.now) == "Alarm tomorrow")
+        #expect(next.alarm.hour == 6 && next.alarm.minute == 30)
+        let city = try #require(clock.items.shownCities.first)
+        var london = clock.calendar
+        london.timeZone = try #require(city.timeZone)
+        #expect(london.component(.hour, from: clock.now) == 16)
+        #expect(london.component(.minute, from: clock.now) == 41)
+    }
+    #endif
+
     func model(_ alarms: FakeAlarms = FakeAlarms(), at clock: TestClock = TestClock(friday)) async throws -> (ClockModel, ClockBook) {
         let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
         let model = ClockModel(

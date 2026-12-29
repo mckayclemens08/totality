@@ -19,7 +19,7 @@ public struct CalendarHomeTile: View {
         self.onOpen = onOpen
     }
 
-    private func open(_ target: CalendarModel.Target) {
+    func open(_ target: CalendarModel.Target) {
         model.request(target)
         onOpen()
     }
@@ -43,42 +43,88 @@ public struct CalendarHomeTile: View {
         .tilePadding()
     }
 
-    // MARK: Small: the date and what's next
+    // MARK: Small: next event time large and colored event block (approved mockup, 2026-12-26)
 
     private var small: some View {
         let theme = Theme.current
         let next = model.nextEntry
         return VStack(alignment: .leading, spacing: 0) {
             TileHeader("Calendar", systemImage: "calendar")
-            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                Text("\(model.today.day)")
-                    .font(Typeface.display)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(model.written(model.today, .dateTime.weekday(.abbreviated)))
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .padding(.top, Space.s1)
-            .tileLink(model.heading(for: model.today)) { open(.day(model.today)) }
-            Spacer(minLength: Space.s2)
             if let next {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(when(next))
-                        .font(Typeface.micro.weight(.semibold))
-                        .foregroundStyle(theme.accent.color)
-                    Text(next.title)
-                        .font(Typeface.caption.weight(.bold))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(2)
+                Group {
+                    if next.isAllDay {
+                        Text("\(model.today.day)")
+                    } else {
+                        Text(Self.compactTime(next.start))
+                    }
                 }
+                .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                .tracking(-1.0)
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .padding(.top, Space.s2)
+                .tileLink("Open \(next.title)") { open(.entry(next)) }
+                Spacer(minLength: Space.s2)
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(theme.eventBar.color)
+                        .frame(width: 4)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(next.title)
+                            .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(1)
+                        Text(relativeSubtitle(next))
+                            .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                            .foregroundStyle(theme.eventDetail.color)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 10)
+                .padding(.trailing, 12)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.eventFill.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .tileLink("Next: \(next.title)") { open(.entry(next)) }
             } else {
-                Text("Nothing coming up")
-                    .font(Typeface.tileDetail)
-                    .foregroundStyle(theme.textSecondary.color)
+                Text("\(model.today.day)")
+                    .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.top, Space.s2)
+                    .tileLink(model.heading(for: model.today)) { open(.day(model.today)) }
+                Spacer(minLength: Space.s2)
+                Text("Nothing today")
+                    .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
             }
         }
+    }
+
+    private static func compactTime(_ date: Date) -> String {
+        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
+        let h = comps.hour ?? 0
+        let h12 = h % 12 == 0 ? 12 : h % 12
+        return String(format: "%d:%02d", h12, comps.minute ?? 0)
+    }
+
+    private func relativeSubtitle(_ entry: CalendarEntry) -> String {
+        let first = entry.dayBounds(in: model.display).first
+        if entry.isAllDay {
+            return first <= model.today ? "All day" : model.written(first, .dateTime.weekday(.wide))
+        }
+        let current = model.currentDate
+        if entry.start <= current { return "Now" }
+        let minutes = max(1, Int((entry.start.timeIntervalSince(current) / 60).rounded(.up)))
+        if minutes < 60 { return "In \(minutes) minute\(minutes == 1 ? "" : "s")" }
+        if first == model.today {
+            let hours = minutes / 60
+            return "In \(hours) hour\(hours == 1 ? "" : "s")"
+        }
+        return model.written(first, .dateTime.weekday(.wide))
     }
 
     // MARK: Medium: what's coming

@@ -20,15 +20,14 @@ public struct WeatherHomeTile: View {
         Group {
             if let shown = model.current, let forecast = model.forecast(for: shown) {
                 switch size {
-                case .small: small(shown, forecast)
-                case .medium: medium
-                case .large: large(shown, forecast)
+                case .small: small(shown, forecast).tilePadding()
+                case .medium: skyCard(shown, forecast)
+                case .large: large(shown, forecast).tilePadding()
                 }
             } else {
-                quiet
+                quiet.tilePadding()
             }
         }
-        .tilePadding()
     }
 
     private var quiet: some View {
@@ -75,38 +74,103 @@ public struct WeatherHomeTile: View {
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: Medium
+    // MARK: Medium — full-width drawn sky (approved mockup, 2026-12-26: 252pt, 64pt light temp, 6 hourly columns)
 
-    private var medium: some View {
-        let theme = Theme.current
+    private func skyCard(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let units = model.units
-        let shown = model.shown.filter { model.forecast(for: $0) != nil }
-        return VStack(alignment: .leading, spacing: Metric.tileItemGap) {
-            TileHeader("Weather", systemImage: "cloud.sun")
-            TileList(Array(shown.prefix(4))) { place in
-                let forecast = model.forecast(for: place)!
-                HStack(spacing: Space.s2) {
-                    if place.isHere {
-                        Image(systemName: "location.fill")
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Text(place.name)
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
+        let now = Date()
+        let hours = forecast.hours(from: now, count: 6)
+        #if DEBUG
+        let headline = DebugSampleAssets.weatherHeadlineOverride ?? NextHour.summary(of: forecast, at: now, units: units).headline
+        let overrideHours = DebugSampleAssets.weatherHoursOverride
+        #else
+        let headline = NextHour.summary(of: forecast, at: now, units: units).headline
+        let overrideHours: [(label: String, symbol: String, temp: String)]? = nil
+        #endif
+        return ZStack {
+            SceneArt(Self.skyName(for: forecast.now.condition, isDaylight: forecast.now.isDaylight))
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.28), location: 0),
+                    .init(color: Color.black.opacity(0.0), location: 0.4),
+                    .init(color: Color.black.opacity(0.32), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                    TileHeader("Weather", systemImage: "cloud.sun", onPhoto: true)
+                    Text(headline)
+                        .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                        .foregroundStyle(.white)
                         .lineLimit(1)
-                    Spacer(minLength: Space.s2)
-                    Image(systemName: forecast.now.condition.systemImage(isDaylight: forecast.now.isDaylight))
-                        .foregroundStyle(forecast.now.condition.isWet ? theme.accent.color : theme.textSecondary.color)
-                    Text(units.temp(forecast.now.temperature))
-                        .font(Typeface.tileRow.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedSize()
                 }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(place.name), \(units.temp(forecast.now.temperature)), \(forecast.now.condition.name)")
-                .tileLink(place.name) { open(place) }
+                HStack(alignment: .top, spacing: Space.s2) {
+                    Text(units.temp(forecast.now.temperature))
+                        .font(.custom("Geist", size: 64, relativeTo: .largeTitle).weight(.light))
+                        .tracking(-1.9)
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Text(shown.name)
+                        .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                        .foregroundStyle(Color.white.opacity(0.95))
+                        .lineLimit(1)
+                        .padding(.top, 4)
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    if let overrideHours {
+                        ForEach(Array(overrideHours.enumerated()), id: \.offset) { _, item in
+                            VStack(spacing: 5) {
+                                Text(item.label)
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                Image(systemName: item.symbol)
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 18)
+                                Text(item.temp)
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                        }
+                    } else {
+                        ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
+                            VStack(spacing: 5) {
+                                Text(index == 0 ? "Now" : hour.time.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted))))
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 18)
+                                Text(units.temp(hour.temperature))
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
             }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .accessibilityElement(children: .combine)
+    }
+
+    static func skyName(for condition: WeatherCondition, isDaylight: Bool) -> String {
+        switch condition {
+        case .thunderstorm: "sky-thunder"
+        case .snow, .heavySnow: "sky-snow"
+        case .drizzle, .rain, .heavyRain, .freezingRain, .sleet: "sky-rain"
+        case .fog: "sky-fog"
+        case .cloudy, .partlyCloudy: isDaylight ? "sky-cloud" : "sky-night"
+        case .clear, .mostlyClear: isDaylight ? "sky-sun" : "sky-night"
         }
     }
 

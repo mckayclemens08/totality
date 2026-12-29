@@ -86,6 +86,7 @@ struct ReaderFolderView: View {
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
+            .onHomeShortcut(.addReading, ready: isTop && model.phase == .ready) { adding = true }
             .sheet(isPresented: $adding, onDismiss: {
                 let action = pendingAdd
                 pendingAdd = nil

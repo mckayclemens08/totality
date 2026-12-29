@@ -131,16 +131,16 @@ public struct GroupInviteCards: View {
             }
             .itemCard()
         case .ready(let preview):
-            InviteCard(name: preview.serverLink.creatorHandle, title: "Join \(preview.preview.groupName)", detail: "@\(preview.serverLink.creatorHandle) invited you") {
+            InviteCard(name: preview.serverLink.creatorHandle, icon: "person.2", iconColor: Theme.current.plum.color, title: "Join \(preview.preview.groupName)", detail: "@\(preview.serverLink.creatorHandle) invited you") {
                 HeaderPill("Join", isProminent: true, expands: true) { Task { await opened.join() } }
                 HeaderPill("Decline", expands: true) { opened.close() }
             }
         case .joining(let preview):
-            InviteCard(name: preview.serverLink.creatorHandle, title: "Joining \(preview.preview.groupName)", detail: "It opens once an admin’s phone lets you in") {
+            InviteCard(name: preview.serverLink.creatorHandle, icon: "person.2", iconColor: Theme.current.plum.color, title: "Joining \(preview.preview.groupName)", detail: "It opens once an admin’s phone lets you in") {
                 HeaderPill("Dismiss", expands: true) { opened.close() }
             }
         case .failed(let message):
-            InviteCard(name: nil, title: "That invitation didn’t open", detail: message) {
+            InviteCard(name: nil, icon: "exclamationmark.triangle", iconColor: Theme.current.clay.color, title: "That invitation didn’t open", detail: message) {
                 HeaderPill("Try again", isProminent: true, expands: true) { Task { await opened.check() } }
                 HeaderPill("Dismiss", expands: true) { opened.close() }
             }
@@ -148,9 +148,11 @@ public struct GroupInviteCards: View {
     }
 }
 
-/// Someone's face, what they're asking, and the answers.
+/// Someone's face or group square, what they're asking, and the answers.
 struct InviteCard<Answers: View>: View {
     let name: String?
+    var icon: String? = nil
+    var iconColor: Color? = nil
     let title: String
     let detail: String
     var onDismiss: (() -> Void)? = nil
@@ -160,10 +162,14 @@ struct InviteCard<Answers: View>: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
-                if let name { PersonFace(photo: nil, name: name, diameter: Metric.headerButton).accessibilityHidden(true) }
-                VStack(alignment: .leading, spacing: Space.s1) {
+                if let icon, let iconColor {
+                    TileIconSquare(icon, color: iconColor)
+                } else if let name {
+                    PersonFace(photo: nil, name: name, diameter: 40).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(Typeface.headline)
+                        .font(Typeface.headline.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
                     Text(detail)
                         .font(Typeface.caption)
@@ -188,7 +194,9 @@ struct InviteCard<Answers: View>: View {
                 HStack(spacing: Space.s2) { answers }
             }
         }
-        .itemCard()
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
@@ -207,10 +215,19 @@ struct GroupInviteCard: View {
         let waiting = model.waitsForAdmin(invite)
         let failed = partial || model.failedJoins.contains(invite) || !verified
         let isJoining = model.joining == invite
+        #if DEBUG
+        let sampleTitle: String? = invite.room == "!sample-book-club:totality.app" ? "Wasatch Book Club" : nil
+        let sampleDetail: String? = invite.room == "!sample-book-club:totality.app" ? "Priya invited you" : nil
+        #else
+        let sampleTitle: String? = nil
+        let sampleDetail: String? = nil
+        #endif
         InviteCard(
             name: invite.inviter ?? link?.creatorHandle,
-            title: link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
-            detail: detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining),
+            icon: "person.2",
+            iconColor: Theme.current.plum.color,
+            title: sampleTitle ?? link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
+            detail: sampleDetail ?? detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining),
             onDismiss: isJoining ? nil : onDismiss
         ) {
             if isJoining {

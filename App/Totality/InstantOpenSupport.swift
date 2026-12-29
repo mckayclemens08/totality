@@ -75,12 +75,13 @@ final class NetworkMonitor {
 /// so every screenshot shows the real screen drawing itself. Never compiled into Release builds.
 struct DebugScreenLaunch: Equatable, Sendable {
     enum State: String, Sendable {
-        case normal, empty, offline, failed, loading
+        case normal, empty, offline, failed, loading, sample
     }
 
     let screen: String
     let state: State
     let scrollPosition: String?
+    let facesPath: String?
 
     static func parse(arguments: [String] = CommandLine.arguments) -> DebugScreenLaunch? {
         guard let showIndex = arguments.firstIndex(of: "-show"),
@@ -106,8 +107,14 @@ struct DebugScreenLaunch: Equatable, Sendable {
         } else {
             scrollPosition = nil
         }
+        let facesPath: String?
+        if let facesIndex = arguments.firstIndex(of: "-faces"), facesIndex + 1 < arguments.count {
+            facesPath = arguments[facesIndex + 1]
+        } else {
+            facesPath = nil
+        }
         let state = State(rawValue: rawState) ?? .normal
-        return DebugScreenLaunch(screen: normalized, state: state, scrollPosition: scrollPosition)
+        return DebugScreenLaunch(screen: normalized, state: state, scrollPosition: scrollPosition, facesPath: facesPath)
     }
 
     /// Parses a full `ContentRef`-style target (`module:kind:id`) when supplied.

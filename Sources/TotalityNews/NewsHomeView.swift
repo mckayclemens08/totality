@@ -372,20 +372,59 @@ public struct NewsHomeTile: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("News", systemImage: "newspaper")
-            if headlines.isEmpty {
-                Text("Your headlines").font(Typeface.tileDetail)
+        let theme = Theme.current
+        Group {
+            if size == .medium, let article = headlines.first {
+                // Approved mockup (2026-12-26): headline 2–3 lines left + 104×86 rounded-12 picture right.
+                HStack(alignment: .center, spacing: Metric.tileGap) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TileHeader("News", systemImage: "newspaper")
+                        Text(article.title)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                            .lineSpacing(1)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    newsThumb(article)
+                }
+                .tileLink(article.title, action: headlineAction(article))
             } else {
-                ForEach(headlines) { article in
-                    let ref = model.reference(article)
-                    Text(article.title).font(Typeface.tileDetail).lineLimit(size == .small ? 2 : 1)
-                        .tileLink(article.title, action: onOpen.map { open in { open(ref) } })
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    TileHeader("News", systemImage: "newspaper")
+                    if headlines.isEmpty {
+                        Text("Your headlines").font(Typeface.tileDetail)
+                    } else {
+                        ForEach(headlines) { article in
+                            let ref = model.reference(article)
+                            Text(article.title).font(Typeface.tileDetail).lineLimit(size == .small ? 2 : 1)
+                                .tileLink(article.title, action: onOpen.map { open in { open(ref) } })
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
             }
-            Spacer(minLength: 0)
         }
-        .foregroundStyle(Theme.current.textPrimary.color)
+        .foregroundStyle(theme.textPrimary.color)
         .tilePadding()
+    }
+
+    func headlineAction(_ article: NewsArticle) -> (@MainActor () -> Void)? {
+        guard let onOpen else { return nil }
+        let ref = model.reference(article)
+        return { onOpen(ref) }
+    }
+
+    func newsThumb(_ article: NewsArticle) -> NewsStoryArtwork {
+        NewsStoryArtwork(article: article, featured: false, homeScene: newsScene(for: article.id.absoluteString))
+    }
+
+    private func newsScene(for id: String) -> String {
+        #if DEBUG
+        if let override = DebugSampleAssets.sceneOverride(for: id) { return override }
+        #endif
+        return SceneArt.scene(for: id)
     }
 }

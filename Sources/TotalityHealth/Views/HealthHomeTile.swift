@@ -49,11 +49,43 @@ public struct HealthHomeTile: View {
     }
 
     private var small: some View {
-        VStack(alignment: .leading, spacing: Space.s1) {
+        let theme = Theme.current
+        let units = model.units
+        let kcalGoal = max(model.goals.kilocalories, 1)
+        let kcalProgress = min(max(model.intake.kilocalories / kcalGoal, 0), 1)
+        let stepGoal = 10_000.0
+        let stepsCount = model.day?.steps
+        let stepProgress = stepsCount.map { min(max(Double($0) / stepGoal, 0), 1) } ?? 0
+        #if DEBUG
+        let stepsLine = DebugSampleAssets.healthStepsOverride ?? stepsCount.map { "\($0.formatted()) steps" }
+        let centerValue = DebugSampleAssets.healthLeftOverride ?? units.energyValue(left).formatted()
+        let outer = DebugSampleAssets.healthOuterProgressOverride ?? kcalProgress
+        let inner = DebugSampleAssets.healthInnerProgressOverride ?? stepProgress
+        #else
+        let stepsLine = stepsCount.map { "\($0.formatted()) steps" }
+        let centerValue = units.energyValue(left).formatted()
+        let outer = kcalProgress
+        let inner = stepProgress
+        #endif
+        return VStack(spacing: 8) {
             TileHeader("Health", systemImage: "heart")
-            energyLeft
+            DualProgressRing(
+                outerProgress: outer,
+                innerProgress: inner,
+                centerValue: centerValue,
+                centerLabel: "left",
+                size: 90
+            )
+            if let stepsLine {
+                Text(stepsLine)
+                    .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
             Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .combine)
     }
 

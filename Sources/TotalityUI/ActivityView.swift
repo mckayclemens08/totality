@@ -225,7 +225,11 @@ public struct ActivityButton: View {
     }
 
     public var body: some View {
+        #if DEBUG
+        let unread = DebugSampleAssets.activityUnreadOverride ?? NotificationHub.shared.activity.unreadCount(module: module)
+        #else
         let unread = NotificationHub.shared.activity.unreadCount(module: module)
+        #endif
         HeaderButton(
             unread > 0 ? "Activity, \(unread) unread" : "Activity",
             systemImage: module == .social ? "heart" : "bell",
@@ -234,9 +238,9 @@ public struct ActivityButton: View {
         .overlay(alignment: .topTrailing) {
             if unread > 0 {
                 Circle()
-                    .fill(Theme.current.accent.color)
-                    .frame(width: Space.s2 + Space.s1, height: Space.s2 + Space.s1)
-                    .offset(x: -Space.s1, y: Space.s1)
+                    .fill(Theme.current.clay.color)
+                    .frame(width: Space.s2, height: Space.s2)
+                    .offset(x: -10, y: 9)
                     .accessibilityHidden(true)
             }
         }

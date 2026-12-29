@@ -1216,7 +1216,12 @@ struct RootView: View {
         let arriving: AlertRouter.Request? = nil
         #endif
         let hasThings = !(tasks?.tasks.isEmpty ?? true) || !(reader?.library.items.isEmpty ?? true) || !messages.chats.isEmpty
-        let telling = isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
+        let telling = {
+            #if DEBUG
+            if debugLaunch?.state == .sample { return nil as AccountModel? }
+            #endif
+            return isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
+        }()
         let failed = !offline && homeRefreshFailed
         let hasAny = failed || arriving != nil || inviting != nil || telling != nil || offline
         guard hasAny else { return nil }
@@ -1318,11 +1323,16 @@ struct RootView: View {
         HomeView(
             glances: homeGlancesForDisplay, bigTile: bigTile, lineLink: lineLink,
             tileActions: homeTileActions,
+            onAddReading: { openHomeShortcut(.addReading) },
             groupBar: groups.map {
                 AnyView(GroupPillRow(
                     model: $0,
                     selected: $homeGroup,
                     onNewMessage: { openHomeShortcut(.newMessage) },
+                    onActivity: {
+                        AlertRouter.shared.navigateManually()
+                        showingActivity = true
+                    },
                     dismissedInvites: $dismissedGroupInvites
                 ))
             },
@@ -1349,7 +1359,12 @@ struct RootView: View {
                 )
             },
             notices: homeNotices,
-            greeting: isBringingOver ? "Welcome back" : nil,
+            greeting: {
+                #if DEBUG
+                if debugLaunch?.state == .sample { return "Good morning" }
+                #endif
+                return isBringingOver ? "Welcome back" : nil
+            }(),
             onRefresh: {
                 // HOME-14: bound the visible pull-to-refresh spinner while the refresh keeps running.
                 let work = Task { @MainActor in
@@ -1404,6 +1419,11 @@ struct RootView: View {
             AlertRouter.shared.navigateManually()
             showingActivity = true
         }
+        #if DEBUG
+        // Screenshot fixtures share the real tile views. Never dispatch their actions to account services.
+        .allowsHitTesting(debugLaunch?.state != .sample)
+        .accessibilityHidden(debugLaunch?.state == .sample)
+        #endif
         .placesOfferedAdd(above: Metric.tabBar)
         .toastNotice($homeNotice, bottomInset: Metric.tabBar + Space.s4, onUndo: homeMailUndo)
         #if os(iOS)
@@ -1467,6 +1487,10 @@ struct RootView: View {
                         showingReportDebug = true
                     case "home":
                         if debugLaunch.state == .failed { homeRefreshFailed = true }
+                        if debugLaunch.state == .sample {
+                            prepareContent()
+                            applyDebugState(debugLaunch)
+                        }
                     default:
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
@@ -1511,6 +1535,9 @@ struct RootView: View {
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
         .task(id: GroupsLoadKey(phase: String(describing: messages.phase), revision: messages.sharedContentRevision, model: groups.map(ObjectIdentifier.init))) {
+            #if DEBUG
+            if debugLaunch?.state == .sample { return }
+            #endif
             guard let groups else { return }
             if case .unavailable = messages.phase {} else if messages.phase != .ready { return }
             await groups.load()
@@ -1992,6 +2019,13 @@ struct RootView: View {
         if debugLaunch?.screen == "home", debugLaunch?.state == .empty {
             return [:]
         }
+        if debugLaunch?.screen == "home", debugLaunch?.state == .sample {
+            var sample: [ModuleID: ModuleGlance] = [:]
+            for id in FixedHomeLayout.allModules {
+                sample[id] = ModuleGlance(lines: ["Sample"], isQuiet: false)
+            }
+            return sample
+        }
         #endif
         return glances
     }
@@ -2029,6 +2063,7 @@ struct RootView: View {
                 prepareContent()
                 bringUp(.reader)
             }]
+            actions.append(HomeShortcut.addReading.action(open: openHomeShortcut))
             if let reader, reader.homeOffersListen {
                 let playing = reader.homeIsListening && !reader.listen.isPaused
                 actions.insert(HomeTileAction(playing ? "Pause" : "Listen", systemImage: playing ? "pause.fill" : "play.fill") {
@@ -2181,10 +2216,19 @@ struct RootView: View {
                 HomeShortcut.searchNews.action(open: openHomeShortcut),
             ]
         case .clock:
-            return [
+            var actions = [
                 HomeShortcut.newAlarm.action(open: openHomeShortcut),
                 HomeShortcut.newTimer.action(open: openHomeShortcut),
             ]
+            if let clock, let preset = clock.homeMenuPreset {
+                actions.insert(HomeTileAction("Start \(preset.name)", systemImage: "play.fill") {
+                    Task { @MainActor in
+                        guard self.clock === clock else { return }
+                        await clock.startHomePreset(preset)
+                    }
+                }, at: 0)
+            }
+            return actions
         default:
             return []
         }
@@ -2290,7 +2334,7 @@ struct RootView: View {
 
     private func saveHomeSnapshot() {
         #if DEBUG
-        if debugLaunch?.state == .empty || debugLaunch?.state == .loading { return }
+        if debugLaunch?.state == .empty || debugLaunch?.state == .loading || debugLaunch?.state == .sample { return }
         #endif
         guard let session = contentSession, let store = snapshotStore else { return }
         var lines: [String: [String]] = [:]
@@ -2309,7 +2353,7 @@ struct RootView: View {
 
     private func saveModuleSnapshot(_ module: ModuleID) {
         #if DEBUG
-        if debugLaunch?.state == .empty || debugLaunch?.state == .loading { return }
+        if debugLaunch?.state == .empty || debugLaunch?.state == .loading || debugLaunch?.state == .sample { return }
         #endif
         guard let session = contentSession, let store = snapshotStore else { return }
         let storeID = ObjectIdentifier(store)
@@ -2427,6 +2471,11 @@ struct RootView: View {
             if case .signedOut = account?.phase { return nil }
             return AnyView(PhotosHomeTile(model: photos, size: size) { bringUp(.photos) })
         case .social:
+            #if DEBUG
+            if debugLaunch?.state == .sample, let social {
+                return AnyView(SocialHomeTile(model: social, size: size) { bringUp(.social) })
+            }
+            #endif
             guard let social, case .signedIn = account?.phase else { return nil }
             return AnyView(SocialHomeTile(model: social, size: size) { bringUp(.social) })
         default:
@@ -2841,10 +2890,33 @@ struct RootView: View {
 
     /// Feeds a `-show NAME -as STATE` launch flag straight into the real model (no overlays).
     private func applyDebugState(_ launch: DebugScreenLaunch) {
+        if launch.state == .sample, let facesPath = launch.facesPath {
+            DebugSampleAssets.facesFolder = URL(fileURLWithPath: facesPath)
+        }
         switch launch.state {
         case .normal, .offline:
             // `.offline` flows through `effectiveIsOffline` -> `@Environment(\.isOffline)`
             break
+        case .sample:
+            DebugSampleAssets.isSample = true
+            reader?.applyDebugSample()
+            messages.applyDebugSample()
+            calendar?.applyDebugSample()
+            tasks?.applyDebugSample()
+            mail.current.applyDebugSample()
+            if social == nil { social = makeSocial() }
+            social?.applyDebugSample()
+            photos.applyDebugSample()
+            contacts?.applyDebugSample()
+            weather?.applyDebugSample()
+            hiking?.applyDebugSample()
+            health?.applyDebugSample()
+            music?.applyDebugSample()
+            news?.applyDebugSample()
+            clock?.applyDebugSample()
+            groups?.applyDebugSample()
+            // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
+            DebugSampleAssets.activityUnreadOverride = 2
         case .empty:
             switch launch.module {
             case .reader: reader?.skipsAutomaticLoad = true; reader?.applyEmptyReadyState()
@@ -2928,7 +3000,7 @@ struct RootView: View {
                     self.tasksSnapshot = loadedTasks
                     self.calendarSnapshot = loadedCalendar
                     #if DEBUG
-                    if debugLaunch?.state == .loading || debugLaunch?.state == .empty { return }
+                    if debugLaunch?.state == .loading || debugLaunch?.state == .empty || debugLaunch?.state == .sample { return }
                     #endif
                     if let loadedReader {
                         self.reader?.applySavedLibrary(loadedReader.items, folders: loadedReader.folders)
@@ -2975,12 +3047,19 @@ struct RootView: View {
             weather = content.weather
             #if DEBUG
             if let debugLaunch, debugLaunch.state != .normal {
-                switch debugLaunch.module {
-                case .reader: reader?.skipsAutomaticLoad = true
-                case .tasks: tasks?.skipsAutomaticLoad = true
-                case .calendar: calendar?.skipsAutomaticLoad = true
-                case .messages: messages.skipsAutomaticLoad = true
-                default: break
+                if debugLaunch.state == .sample {
+                    reader?.skipsAutomaticLoad = true
+                    tasks?.skipsAutomaticLoad = true
+                    calendar?.skipsAutomaticLoad = true
+                    messages.skipsAutomaticLoad = true
+                } else {
+                    switch debugLaunch.module {
+                    case .reader: reader?.skipsAutomaticLoad = true
+                    case .tasks: tasks?.skipsAutomaticLoad = true
+                    case .calendar: calendar?.skipsAutomaticLoad = true
+                    case .messages: messages.skipsAutomaticLoad = true
+                    default: break
+                    }
                 }
                 if debugLaunch.state == .empty {
                     applyDebugState(debugLaunch)
@@ -3208,6 +3287,9 @@ struct RootView: View {
             AppRefresh.shared.registry = content.registry
             syncAreas = content.areas
             #if DEBUG
+            if let debugLaunch, debugLaunch.state == .sample {
+                applyDebugState(debugLaunch)
+            }
             if let debugLaunch, let target = debugLaunch.contentTarget {
                 _ = routeDebugContentTarget(target)
             }
@@ -3228,6 +3310,12 @@ struct RootView: View {
     /// is settled, and it follows the same rules as opening a module.
     private func openContentForHome(loadPhotos: Bool = true) async {
         if reader == nil { prepareContent(tellOwner: false) }
+        #if DEBUG
+        if debugLaunch?.state == .sample {
+            if let debugLaunch { applyDebugState(debugLaunch) }
+            return
+        }
+        #endif
         guard reader != nil else { return }
         let interval = Self.launchTiming.beginInterval("Home content")
         defer { Self.launchTiming.endInterval("Home content", interval) }
@@ -3295,6 +3383,9 @@ struct RootView: View {
     /// Each module that keeps itself up to date fetches what's new, quietly.
     /// Pass `force: true` on explicit pull-to-refresh or Retry to bypass automatic intervals.
     private func refreshAhead(force: Bool = false) async {
+        #if DEBUG
+        if debugLaunch?.state == .sample { return }
+        #endif
         sharedAccess.beat = UUID()
         await AppRefresh.shared.refresh(force: force)
         await refreshVisibleHomeFeeds()
@@ -3627,6 +3718,12 @@ struct RootView: View {
         #endif
         await account?.backup?.settleDevice()
         if reader == nil { prepareContent(tellOwner: false) }
+        #if DEBUG
+        if debugLaunch?.state == .sample {
+            if let debugLaunch { applyDebugState(debugLaunch) }
+            return
+        }
+        #endif
         if loadContent { await openContentForHome(loadPhotos: loadPhotos) }
     }
 

@@ -305,11 +305,13 @@ public struct ChoiceRow<Item: Hashable>: View {
 /// One of a row of filters. The chosen one is filled with the accent; the rest are raised.
 public struct FilterPill: View {
     let title: String
+    let badge: Int
     let isSelected: Bool
     let action: () -> Void
 
-    public init(_ title: String, isSelected: Bool, action: @escaping () -> Void) {
+    public init(_ title: String, badge: Int = 0, isSelected: Bool, action: @escaping () -> Void) {
         self.title = title
+        self.badge = badge
         self.isSelected = isSelected
         self.action = action
     }
@@ -317,19 +319,31 @@ public struct FilterPill: View {
     public var body: some View {
         let theme = Theme.current
         Button(action: action) {
-            Text(title)
-                .font(Typeface.callout)
-                // A pill keeps its whole word; the row scrolls instead of squashing it.
-                .lineLimit(1)
-                .fixedSize()
-                .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .background {
-                    if isSelected { Capsule().fill(theme.accent.color) }
+            HStack(spacing: Space.s2) {
+                Text(title)
+                    .font(Typeface.callout)
+                    // A pill keeps its whole word; the row scrolls instead of squashing it.
+                    .lineLimit(1)
+                    .fixedSize()
+                if badge > 0 && !isSelected {
+                    Text(badge > 99 ? "99+" : "\(badge)")
+                        .font(Typeface.caption.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.accentOn.color)
+                        .padding(.horizontal, 6)
+                        .frame(minWidth: 22, minHeight: 22)
+                        .background(theme.accent.color, in: Capsule())
+                        .accessibilityHidden(true)
                 }
-                .modifier(RaisedUnless(isFlat: isSelected, shape: Capsule()))
-                .touchTarget(gap: Space.s2)
+            }
+            .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
+            .padding(.horizontal, Space.s4)
+            .frame(minHeight: Metric.headerButton)
+            .background {
+                if isSelected { Capsule().fill(theme.accent.color) }
+            }
+            .modifier(RaisedUnless(isFlat: isSelected, shape: Capsule()))
+            .touchTarget(gap: Space.s2)
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(isSelected ? .isSelected : [])

@@ -21,9 +21,9 @@ public final class ContactsModel {
     /// The most addresses one message takes, as Mail agreed in issue 37.
     public static let mailLimit = 10
 
-    public private(set) var phase = Phase.loading
+    public internal(set) var phase = Phase.loading
     /// Every card that opened, Recently Deleted included.
-    public private(set) var cards: [ContactCard] = []
+    public internal(set) var cards: [ContactCard] = []
     /// Cards that wouldn't open on this device. They're kept, never dropped.
     public private(set) var unreadable = 0
     public private(set) var progress: Progress?
@@ -88,7 +88,15 @@ public final class ContactsModel {
         }
     }
 
-    public var now: Date { clock() }
+    #if DEBUG
+    var homeSampleDate: Date?
+    #endif
+    public var now: Date {
+        #if DEBUG
+        if let homeSampleDate { return homeSampleDate }
+        #endif
+        return clock()
+    }
 
     // MARK: What shows
 

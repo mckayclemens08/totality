@@ -19,10 +19,10 @@ public final class MessagesModel {
     }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase: Phase = .idle {
+    public internal(set) var phase: Phase = .idle {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var refreshFailed = false
+    public internal(set) var refreshFailed = false
     public var openAtFirstUnreadChat: String?
     public private(set) var removedRooms: Set<String> = [] {
         didSet { if removedRooms != oldValue { alertRevision += 1 } }
@@ -46,7 +46,7 @@ public final class MessagesModel {
     var sendingPost: UUID?
     var drainingPosts = false
     var parkedOutbox: [String: [OutboxItem]] = [:]
-    public private(set) var chats: [ChatSummary] = [] {
+    public internal(set) var chats: [ChatSummary] = [] {
         didSet { if chats != oldValue { alertRevision += 1 } }
     }
     private var loadedChatList = false

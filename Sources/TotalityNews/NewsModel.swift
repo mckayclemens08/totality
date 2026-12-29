@@ -10,7 +10,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     public nonisolated let kinds: Set<ContentKind> = [.newsArticle]
     private(set) var record = NewsRecord()
     private(set) var discovered: [NewsArticle] = []
-    private(set) var topStories: [NewsArticle] = []
+    var topStories: [NewsArticle] = []
     private(set) var loadingTopStories = false
     private(set) var loading = false
     private(set) var topStoriesFailed = false

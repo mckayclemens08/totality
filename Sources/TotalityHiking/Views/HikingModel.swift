@@ -28,7 +28,7 @@ public final class HikingModel {
         public var title: String { trail?.name ?? "Hike" }
     }
 
-    public private(set) var phase = Phase.loading
+    public internal(set) var phase = Phase.loading
     public private(set) var nearby: [Trail] = []
     public private(set) var nearbyState = NearbyState.idle
     public internal(set) var saved: [Trail] = []

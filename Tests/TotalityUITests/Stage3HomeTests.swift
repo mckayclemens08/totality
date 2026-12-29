@@ -9,6 +9,7 @@ struct Stage3HomeTests {
     @Test("Every Home menu action reaches its own module once, including after a cold open")
     func shortcutDestinations() throws {
         let routes: [(HomeShortcut, ModuleID, String, String)] = [
+            (.addReading, .reader, "Add a book or file", "Reader"),
             (.newMessage, .messages, "New message", "Messages"),
             (.searchMessages, .messages, "Search", "Messages"),
             (.newEvent, .calendar, "New event", "Calendar"),
@@ -49,7 +50,8 @@ struct Stage3HomeTests {
             #expect(!launch.take(shortcut, ready: true))
 
             let folder = package == "News" ? "" : "Views/"
-            let file = "Sources/Totality\(package)/\(folder)\(package)HomeView.swift"
+            let view = shortcut == .addReading ? "ReaderFolderView" : "\(package)HomeView"
+            let file = "Sources/Totality\(package)/\(folder)\(view).swift"
             let screen = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             #expect(app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)"))
             #expect(screen.contains(".onHomeShortcut(.\(shortcut)"))

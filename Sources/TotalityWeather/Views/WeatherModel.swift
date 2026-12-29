@@ -32,13 +32,13 @@ public final class WeatherModel {
     static let alertsKey = "weather.alerts"
 
     public private(set) var alertRevision = 0
-    public private(set) var phase = Phase.loading {
+    public internal(set) var phase = Phase.loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var places: [WeatherPlace] = [] {
+    public internal(set) var places: [WeatherPlace] = [] {
         didSet { if places != oldValue { alertRevision += 1 } }
     }
-    public private(set) var forecasts: [String: CachedForecast] = [:] {
+    public internal(set) var forecasts: [String: CachedForecast] = [:] {
         didSet { if forecasts != oldValue { alertRevision += 1 } }
     }
     public private(set) var calendarForecastRevision = UUID()

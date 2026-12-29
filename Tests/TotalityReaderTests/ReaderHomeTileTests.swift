@@ -6,6 +6,38 @@ import TotalityCore
 /// What the Reader's home square shows (issue 127).
 @MainActor
 @Suite struct ReaderHomeTileTests {
+    @Test("The hero uses the saved position and clears it when a page has no total")
+    func homeReadingProgress() async throws {
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        let note = try #require(await model.newNote())
+        await model.load()
+        let places = ReadingPlaceBook(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        model.places = places
+        try await places.remember(.doc(scroll: 0.375, cursor: 3), listen: nil, for: note.id)
+        await model.loadHomePlace()
+        #expect(model.homePlaceID == note.id)
+        #expect(model.homeReadingFraction == 0.375)
+        try await places.remember(.book(chapter: "chapter2", progress: 0.42), listen: nil, for: note.id)
+        await model.loadHomePlace()
+        #expect(model.homeReadingFraction == 0.42)
+        try await places.remember(.pdf(page: 40), listen: nil, for: note.id)
+        await model.loadHomePlace()
+        #expect(model.homePlace == "Page 41")
+        #expect(model.homeReadingFraction == nil)
+    }
+
+    #if DEBUG
+    @Test("Loading the Home tile preserves the sample page without a vault lookup")
+    func sampleReadingProgress() async throws {
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        model.applyDebugSample()
+        await model.loadHomePlace()
+        #expect(model.frontOfShelf?.title == "The Living Mountain")
+        #expect(model.homePlace == "Page 41 of 114")
+        #expect(model.homeReadingFraction == 41.0 / 114)
+    }
+    #endif
+
     @Test("Where you are, in words")
     func whereYouAre() {
         let now = Date()

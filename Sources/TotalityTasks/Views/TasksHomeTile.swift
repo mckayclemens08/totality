@@ -73,24 +73,51 @@ public struct TasksHomeTile: View {
         .tileLink(progress.spoken) { openToday() }
     }
 
-    // MARK: Small
+    // MARK: Small (approved mockup, 2026-12-26: "Tasks" + "1 of 4", four list-colored circular ticks)
 
     private var small: some View {
-        VStack(spacing: Space.s1) {
-            TileHeader("Tasks", systemImage: "checklist")
-            if model.progress.isEmpty {
-                // The canvas's little-content tile: calm words at the bottom, not a centred message.
+        let theme = Theme.current
+        let progress = model.progress
+        let today = model.today
+        let shown = Array(model.tasks.filter { $0.when == today }.sorted { $0.order < $1.order }.prefix(4))
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                TileHeader("Tasks", systemImage: "checklist")
+                if !progress.isEmpty {
+                    Text("\(progress.done) of \(progress.planned)")
+                        .font(Typeface.tileName)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            if shown.isEmpty {
                 Spacer(minLength: 0)
                 TileCalm("Nothing planned today")
             } else {
-                ring(diameter: Space.s8 + Space.s5, caption: "done")
-                    .frame(maxHeight: .infinity)
-                if let next {
-                    TileTaskLine(model: model, task: next, onOpen: onOpen)
-                } else {
-                    TileCalm("All done today")
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, task in
+                        MockupTaskRow(
+                            model: model,
+                            task: task,
+                            ringColor: Self.taskColor(index: index, theme: theme),
+                            onOpen: onOpen
+                        )
+                    }
                 }
+                Spacer(minLength: 0)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private static func taskColor(index: Int, theme: Theme) -> Color {
+        switch index % 4 {
+        case 0: theme.teal.color
+        case 1: theme.gold.color
+        case 2: theme.clay.color
+        default: theme.plum.color
         }
     }
 
@@ -175,6 +202,48 @@ public struct TasksHomeTile: View {
             }
             .motion(Motion.smooth, value: shown.map(\.id))
         }
+    }
+}
+
+/// One compact task row for Home's small Tasks tile with a list-colored 18pt circular tick.
+private struct MockupTaskRow: View {
+    let model: TasksModel
+    let task: TaskItem
+    let ringColor: Color
+    let onOpen: @MainActor () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let isDone = model.isDone(task.id)
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(isDone ? ringColor : .clear)
+                Circle()
+                    .strokeBorder(ringColor, lineWidth: 2)
+                if isDone {
+                    Image(systemName: "checkmark")
+                        .font(Typeface.micro.weight(.bold))
+                        .foregroundStyle(theme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.09) : .white)
+                        .accessibilityHidden(true)
+                }
+            }
+            .frame(width: 18, height: 18)
+            .contentShape(Rectangle().inset(by: -8))
+            .tileLink(isDone ? "Mark \(task.displayTitle) as not done" : "Complete \(task.displayTitle)") {
+                Task { await model.toggle(task.id) }
+            }
+            Text(task.displayTitle)
+                .font(.custom("Geist", size: 15, relativeTo: .subheadline))
+                .foregroundStyle(isDone ? theme.textSecondary.color : theme.textPrimary.color)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .tileLink(task.displayTitle) {
+                    model.requestedTask = task.id
+                    onOpen()
+                }
+        }
+        .frame(height: 26)
     }
 }
 

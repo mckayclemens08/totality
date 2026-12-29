@@ -22,11 +22,11 @@ public final class ClockModel {
     }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase: Phase = .loading {
+    public internal(set) var phase: Phase = .loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var items = ClockItems()
-    public private(set) var device = ClockDevice() {
+    public internal(set) var items = ClockItems()
+    public internal(set) var device = ClockDevice() {
         didSet { if device.alarms != oldValue.alarms || device.timers != oldValue.timers { alertRevision += 1 } }
     }
     public private(set) var access: AlarmAccess = .notAsked
@@ -171,7 +171,15 @@ public final class ClockModel {
             .flatMap { try? PropertyListDecoder().decode(FocusLog.self, from: $0) } ?? FocusLog()
     }
 
-    public var now: Date { clock() }
+    #if DEBUG
+    var homeSampleDate: Date?
+    #endif
+    public var now: Date {
+        #if DEBUG
+        if let homeSampleDate { return homeSampleDate }
+        #endif
+        return clock()
+    }
     /// True when alarms ring as real alarms here (AlarmKit, iOS 26 and later).
     public var ringsAsAlarm: Bool { scheduler.ringsAsAlarm }
 
@@ -663,6 +671,16 @@ public final class ClockModel {
 
     /// The tile's lines: the next alarm, or a running timer.
     var homePreset: TimerPreset? { homeTimer == nil ? items.shownPresets.first : nil }
+
+    /// A world clock occupies the inline preset's space. Keep Start reachable on hold.
+    public var homeMenuPreset: TimerPreset? {
+        phase == .ready && !items.shownCities.isEmpty ? homePreset : nil
+    }
+
+    public func startHomePreset(_ preset: TimerPreset) async {
+        guard phase == .ready, homePreset == preset else { return }
+        await start(preset)
+    }
 
     /// An active countdown takes priority over paused timers on the fixed Home tile.
     var homeTimer: RunningTimer? {

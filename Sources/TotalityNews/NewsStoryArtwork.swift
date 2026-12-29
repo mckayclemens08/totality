@@ -73,6 +73,7 @@ private final class NewsStoryImageCache {
 struct NewsStoryArtwork: View {
     let article: NewsArticle
     let featured: Bool
+    var homeScene: String? = nil
     @State private var loadedImage: CGImage?
     @State private var loadedURL: URL?
 
@@ -90,11 +91,14 @@ struct NewsStoryArtwork: View {
     var body: some View {
         let theme = Theme.current
         let image = displayedImage
+        let thumbnail = homeScene == nil ? Metric.newsThumb : Metric.homeNewsThumb
         ZStack {
             if let image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
+            } else if let homeScene {
+                SceneArt(homeScene)
             } else if featured {
                 Color.clear
             } else {
@@ -104,7 +108,7 @@ struct NewsStoryArtwork: View {
                     .foregroundStyle(theme.textPrimary.color)
             }
         }
-        .frame(width: featured ? nil : Metric.newsThumb.width, height: featured ? (image == nil ? 0 : Space.s8 * 3) : Metric.newsThumb.height)
+        .frame(width: featured ? nil : thumbnail.width, height: featured ? (image == nil ? 0 : Space.s8 * 3) : thumbnail.height)
         .frame(maxWidth: featured ? .infinity : nil)
         .clipped()
         .clipShape(.rect(cornerRadius: featured ? Radius.md : Radius.sm))

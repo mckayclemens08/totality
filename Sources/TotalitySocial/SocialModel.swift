@@ -24,7 +24,7 @@ public final class SocialModel {
     }
 
     public private(set) var alertRevision = 0
-    public private(set) var phase: Phase = .loading
+    public internal(set) var phase: Phase = .loading
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
@@ -57,7 +57,7 @@ public final class SocialModel {
     public private(set) var forYou: [SocialPost] = [] {
         didSet { if forYou.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
     }
-    public private(set) var following: [SocialPost] = [] {
+    public internal(set) var following: [SocialPost] = [] {
         didSet { if following.map(\.id) != oldValue.map(\.id) { alertRevision += 1 } }
     }
     public private(set) var tags: [String] = []

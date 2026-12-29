@@ -62,17 +62,17 @@ public enum FixedHomeLayout {
             .full(.mail, height: 154),
         ]),
         Section(title: "Friends", rows: [
-            .full(.social, height: 224),
+            .full(.social, height: 252),
             .pair(.photos, .contacts, height: 172),
         ]),
         Section(title: "Outside", rows: [
-            .full(.weather, height: 224),
+            .full(.weather, height: 252),
             .pair(.hiking, .health, height: 172),
         ]),
         Section(title: "Anytime", rows: [
-            .full(.player, height: 112),
+            .full(.player, height: 110),
             .full(.news, height: 118),
-            .full(.clock, height: 112),
+            .full(.clock, height: 110),
         ]),
     ]
 
@@ -89,6 +89,7 @@ struct FixedHomeGrid: View {
     let tileActions: (ModuleID) -> [HomeTileAction]
     let width: CGFloat
     let onOpen: (ModuleID) -> Void
+    let onAddReading: () -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let tileShape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
@@ -102,6 +103,7 @@ struct FixedHomeGrid: View {
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .padding(.top, Space.s3)
                     .accessibilityAddTraits(.isHeader)
+                    .id("home.section.\(section.title)")
                 ForEach(section.rows) { row in
                     switch row {
                     case .full(let id, let height):
@@ -141,7 +143,7 @@ struct FixedHomeGrid: View {
             }
         } else {
             tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
-                ReaderFirstUseCard(onAdd: { onOpen(.reader) })
+                ReaderFirstUseCard(onAdd: onAddReading)
             }
         }
     }
@@ -181,13 +183,17 @@ struct FixedHomeGrid: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         let actions = tileActions(entry.id)
+        let shape = RoundedRectangle(
+            cornerRadius: entry.id == FixedHomeLayout.hero ? Radius.lg : Radius.tile,
+            style: .continuous
+        )
         return Button { onOpen(entry.id) } label: {
             content()
                 .frame(width: width, alignment: .topLeading)
                 .frame(minHeight: height, maxHeight: typeSize.isAccessibilitySize ? nil : height, alignment: .topLeading)
-                .clipShape(Self.tileShape)
-                .neumorphic(.raised, in: Self.tileShape)
-                .contentShape(Self.tileShape)
+                .clipShape(shape)
+                .neumorphic(.raised, in: shape)
+                .contentShape(shape)
         }
         .buttonStyle(SoftPress())
         .environment(\.liftsTileControls, true)
@@ -281,6 +287,7 @@ private struct ReaderFirstUseCard: View {
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
             HeaderPill("Add a book or file", isProminent: true, action: onAdd)
+                .tileControl()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(Space.s4)

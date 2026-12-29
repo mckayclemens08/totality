@@ -63,7 +63,29 @@ public struct PhotosHomeTile: View {
         let rest = Array(items.dropFirst())
         switch size {
         case .small:
-            photo(lead, caption: true, corner: 0)
+            // Approved mockup (2026-12-26): "Photos" label + 2×2 grid of rounded-10 thumbnails.
+            VStack(alignment: .leading, spacing: 10) {
+                TileHeader("Photos", systemImage: "photo.on.rectangle")
+                if items.count >= 2 {
+                    let gridItems = Array(items.prefix(4))
+                    let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(Array(gridItems.enumerated()), id: \.element.id) { index, item in
+                            gridThumb(item, index: index)
+                                .frame(height: 54)
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .tileLink(PhotoCell.label(of: item)) {
+                                    model.requestedItem = item.id
+                                    onOpen()
+                                }
+                        }
+                    }
+                } else {
+                    photo(lead, caption: true, corner: 12)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
         case .medium:
             HStack(spacing: Metric.tileBleed) {
                 photo(lead, caption: true)
@@ -89,6 +111,18 @@ public struct PhotosHomeTile: View {
             }
             .padding(Metric.tileBleed)
         }
+    }
+
+    @ViewBuilder private func gridThumb(_ item: PhotoItem, index: Int) -> some View {
+        #if DEBUG
+        if DebugSampleAssets.isSample, index < DebugSampleAssets.photoScenes.count {
+            SceneArt(DebugSampleAssets.photoScenes[index])
+        } else {
+            PhotoCell(model: model, item: item, fills: true)
+        }
+        #else
+        PhotoCell(model: model, item: item, fills: true)
+        #endif
     }
 
     private func photo(_ item: PhotoItem, caption: Bool = false, corner: CGFloat = Radius.tile - Metric.tileBleed) -> some View {

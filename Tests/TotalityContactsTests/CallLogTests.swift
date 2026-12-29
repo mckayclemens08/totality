@@ -32,6 +32,31 @@ private final class WaitingKeys: KeyStore, @unchecked Sendable {
                    startedAt: Self.now.addingTimeInterval(-hoursAgo * 3600), duration: duration)
     }
 
+    #if DEBUG
+    @MainActor @Test func homeBirthdayIsSunday() throws {
+        let (model, _) = try makeModel()
+        model.applyDebugSample()
+        let birthday = try #require(model.upcoming.first)
+        #expect(birthday.card.givenName == "Leo")
+        #expect(model.calendar.component(.weekday, from: birthday.date) == 1)
+        #expect(birthday.daysAway == 2)
+    }
+    #endif
+
+    @MainActor @Test func homeFacesOpenTheirOwnCardOnce() throws {
+        let (model, _) = try makeModel()
+        let cards = ["Leo", "Dana", "Sam"].map { ContactCard(id: UUID(), givenName: $0) }
+        model.cards = cards
+        var opens = 0
+        let tile = ContactsHomeTile(model: model, size: .small) { opens += 1 }
+        for card in cards {
+            tile.open(card)
+            #expect(model.takeRequest()?.id == card.id)
+            #expect(model.takeRequest() == nil)
+        }
+        #expect(opens == cards.count)
+    }
+
     @MainActor @Test func homeCallbackRequiresTheDisplayedCallAndAnAvailableRoom() async throws {
         let (model, _) = try makeModel()
         await model.load()

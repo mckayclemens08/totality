@@ -26,20 +26,20 @@ public final class TasksModel {
     public static let lingerTime = Duration.milliseconds(700)
 
     public private(set) var alertRevision = 0
-    public private(set) var phase = Phase.loading {
+    public internal(set) var phase = Phase.loading {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var refreshFailed = false
+    public internal(set) var refreshFailed = false
     public private(set) var deletedTaskIDs: Set<UUID> = [] {
         didSet { if deletedTaskIDs != oldValue { alertRevision += 1 } }
     }
-    public private(set) var tasks: [TaskItem] = [] {
+    public internal(set) var tasks: [TaskItem] = [] {
         didSet {
             if tasks != oldValue { alertRevision += 1 }
             remindersNeedPlanning()
         }
     }
-    public private(set) var lists: [TaskList] = []
+    public internal(set) var lists: [TaskList] = []
     /// Tasks that wouldn't open on this device.
     public private(set) var unreadable = 0
     /// Upcoming's events, from the calendar, held in memory only.

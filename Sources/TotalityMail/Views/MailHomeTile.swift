@@ -34,12 +34,15 @@ public struct MailHomeTile: View {
     public var body: some View {
         Group {
             switch size {
-            case .small: small
-            case .medium: list(rows: 2)
-            case .large: list(rows: Self.mostRows)
+            case .small: small.tilePadding()
+            case .medium:
+                list(rows: 2)
+                    .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            case .large: list(rows: Self.mostRows).tilePadding()
             }
         }
-        .tilePadding()
     }
 
     private func open(_ conversation: MailConversation) {
@@ -93,12 +96,21 @@ public struct MailHomeTile: View {
 
     private func list(rows: Int) -> some View {
         let shown = conversations(rows)
-        return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
+        let count = unread.count
+        return VStack(alignment: .leading, spacing: 10) {
             if shown.isEmpty {
                 TileQuiet("Mail", line: "Your inbox is empty")
             } else {
-                TileHeader(header, systemImage: "envelope")
-                TileList(shown, isCentered: true, sparseDetail: "Only one conversation in your inbox") { row($0) }
+                HStack(spacing: Space.s2) {
+                    TileHeader("Mail", systemImage: "envelope")
+                    if count > 0 {
+                        TileCount(count)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(shown) { row($0) }
+                }
+                Spacer(minLength: 0)
             }
         }
     }
@@ -141,7 +153,7 @@ func mailTileLabel(_ conversation: MailConversation, in model: MailModel) -> Str
     return (conversation.isUnread ? "Unread, \(who): \(conversation.subject)" : "\(who): \(conversation.subject)") + place
 }
 
-/// One conversation: the unread dot, the sender's initials, who, when, and the subject.
+/// One conversation: colored icon square, sender, subject, and time (approved mockup, 2026-12-26).
 private struct MailTileRow: View {
     let conversation: MailConversation
     let me: String
@@ -149,33 +161,46 @@ private struct MailTileRow: View {
     var body: some View {
         let theme = Theme.current
         let sender = conversation.sender(me: me)
-        HStack(spacing: Metric.tileItemGap) {
-            // Laid out like the Messages tile (owner, 2026-11-18: "make mail like messages").
-            MailAvatar(name: sender.displayName, size: Space.s6 + Space.s1, isToned: true)
-            VStack(alignment: .leading, spacing: 0) {
+        let badge = Self.badge(for: sender.displayName, theme: theme)
+        HStack(spacing: Space.s3) {
+            TileIconSquare(badge.icon, color: badge.color, size: 40)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(conversation.heading(me: me, showingRecipients: false))
-                    .font(Typeface.tileRow.weight(conversation.isUnread ? .bold : .semibold))
+                    .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                HStack(spacing: Space.s1 + Space.s1 / 2) {
-                    // Unread shows as the one accent dot, so the row needs no other colour.
-                    if conversation.isUnread {
-                        Circle()
-                            .fill(theme.accent.color)
-                            .frame(width: Space.s2, height: Space.s2)
-                            .accessibilityHidden(true)
-                    }
-                    Text(conversation.isUnreadable ? "Can't be opened" : conversation.subject)
-                        .font(Typeface.tileDetail.weight(conversation.isUnread ? .semibold : .regular))
-                        .foregroundStyle(theme.textSecondary.color)
-                }
+                Text(conversation.isUnreadable ? "Can't be opened" : conversation.subject)
+                    .font(.custom("Geist", size: 14, relativeTo: .footnote))
+                    .foregroundStyle(theme.textSecondary.color)
             }
             .lineLimit(1)
             Spacer(minLength: Space.s1)
             Text(MailDate.short(conversation.latest.date, now: Date()))
-                .font(Typeface.micro)
+                .font(.custom("Geist", size: 13, relativeTo: .footnote))
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(1)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .padding(.top, 2)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+    }
+
+    private static func badge(for name: String, theme: Theme) -> (icon: String, color: Color) {
+        let lower = name.lowercased()
+        if lower.contains("book") || lower.contains("read") || lower.contains("library") {
+            return ("book", theme.plum.color)
+        }
+        if lower.contains("ranger") || lower.contains("trail") || lower.contains("park") {
+            return ("figure.hiking", theme.pine.color)
+        }
+        let palette: [(String, Color)] = [
+            ("envelope", theme.blue.color),
+            ("figure.hiking", theme.pine.color),
+            ("book", theme.plum.color),
+            ("tag", theme.clay.color),
+            ("doc", theme.gold.color),
+            ("paperplane", theme.teal.color),
+        ]
+        let sum = name.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
+        return palette[sum % palette.count]
     }
 }

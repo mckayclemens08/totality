@@ -122,28 +122,112 @@ extension EnvironmentValues {
     }
 }
 
-/// The small icon and words at the top of a tile, like "Mail · 3 new". Tinted tiles show it in the
-/// accent. While Home is arranged it moves over to clear the remove button.
-public struct TileHeader: View {
-    let title: String
+/// A small icon inside a colored rounded square, matching `.sq` in the approved mockup (2026-12-26).
+public struct TileIconSquare: View {
     let systemImage: String
-    let isTinted: Bool
-    @Environment(\.isArrangingHome) private var isArranging
+    let color: Color
+    let size: CGFloat
 
-    public init(_ title: String, systemImage: String, isTinted: Bool = false) {
-        self.title = title
+    public init(_ systemImage: String, color: Color, size: CGFloat = 40) {
         self.systemImage = systemImage
-        self.isTinted = isTinted
+        self.color = color
+        self.size = size
+    }
+
+    public var body: some View {
+        let iconColor = Theme.current == .dark ? Color(red: 0.08, green: 0.08, blue: 0.09) : .white
+        Image(systemName: systemImage)
+            .font(.system(size: size * 0.45, weight: .medium))
+            .foregroundStyle(iconColor)
+            .fixedIcon()
+            .frame(width: size, height: size)
+            .background(color, in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Dual concentric progress ring for Health, matching the approved mockup (2026-12-26).
+public struct DualProgressRing: View {
+    let outerProgress: Double
+    let innerProgress: Double
+    let centerValue: String
+    let centerLabel: String
+    let size: CGFloat
+
+    public init(
+        outerProgress: Double,
+        innerProgress: Double,
+        centerValue: String,
+        centerLabel: String,
+        size: CGFloat = 90
+    ) {
+        self.outerProgress = outerProgress
+        self.innerProgress = innerProgress
+        self.centerValue = centerValue
+        self.centerLabel = centerLabel
+        self.size = size
     }
 
     public var body: some View {
         let theme = Theme.current
-        // The glass canvas: a small capital label, no icon (2026-12-02).
-        Text(title.uppercased())
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
+        let stroke = Metric.ringStroke
+        let innerInset = stroke + 2.5
+        ZStack {
+            Circle()
+                .stroke(theme.clay.color.opacity(0.18), lineWidth: stroke)
+            Circle()
+                .trim(from: 0, to: min(max(outerProgress, 0), 1))
+                .stroke(theme.ringWarm.color, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+            Circle()
+                .stroke(theme.teal.color.opacity(0.18), lineWidth: stroke)
+                .padding(innerInset)
+            Circle()
+                .trim(from: 0, to: min(max(innerProgress, 0), 1))
+                .stroke(theme.teal.color, style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .padding(innerInset)
+            VStack(spacing: 0) {
+                Text(centerValue)
+                    .font(.custom(Typeface.sans, size: size / 4.4, relativeTo: .headline).weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(centerLabel)
+                    .font(.custom(Typeface.sans, size: max(11, size / 8.5), relativeTo: .caption2))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, stroke + innerInset)
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(centerValue) \(centerLabel)")
+    }
+}
+
+/// The plain-case label at the top of a tile, like "Reader" or "Messages" (approved mockup, 2026-12-26).
+public struct TileHeader: View {
+    let title: String
+    let systemImage: String
+    let isTinted: Bool
+    let onPhoto: Bool
+    @Environment(\.isArrangingHome) private var isArranging
+
+    public init(_ title: String, systemImage: String, isTinted: Bool = false, onPhoto: Bool = false) {
+        self.title = title
+        self.systemImage = systemImage
+        self.isTinted = isTinted
+        self.onPhoto = onPhoto
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        Text(title)
+            .font(Typeface.tileName)
             .lineLimit(1)
-            .foregroundStyle(isTinted ? theme.accent.color : theme.textSecondary.color)
+            .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : (isTinted ? theme.accent.color : theme.textSecondary.color))
             .padding(.leading, isArranging ? Space.s3 : 0)
             .motion(Motion.snappy, value: isArranging)
             .frame(maxWidth: .infinity, alignment: .leading)
