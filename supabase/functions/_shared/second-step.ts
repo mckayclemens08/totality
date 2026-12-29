@@ -23,3 +23,14 @@ export function sessionID(authorization: string): string | null {
   const id = claims(authorization).session_id;
   return typeof id === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id) ? id : null;
 }
+
+/** True when the verified token contains a TOTP authentication entry from the last five minutes. */
+export function hasFreshTotp(authorization: string, nowSeconds = Date.now() / 1000): boolean {
+  const amr = claims(authorization).amr;
+  if (!Array.isArray(amr)) return false;
+  return amr.some((entry) => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const item = entry as { method?: unknown; timestamp?: unknown };
+    return item.method === "totp" && typeof item.timestamp === "number" && item.timestamp > nowSeconds - 300;
+  });
+}

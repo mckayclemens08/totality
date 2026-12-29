@@ -56,4 +56,46 @@ public struct PasswordResetKey: Sendable {
         let hash = TwoFactorResetKey.hex(Data(SHA256.hash(data: Data(newPassword.utf8))))
         return Data("\(label)\n\(username)\n\(challenge)\n\(hash)".utf8)
     }
+
+    /// Signs a one-time challenge authorizing replacement of `oldKeyID` with `backup` and its reset keys.
+    /// The `replace-key-backup` function in `supabase/` checks the exact same bytes.
+    public func answerReplaceKeyBackup(
+        owner: String,
+        challenge: String,
+        oldKeyID: String,
+        backup: KeyBackup,
+        newPasswordResetKey: String,
+        newTwoFactorResetKey: String?
+    ) throws -> String {
+        let message = Self.replaceKeyBackupMessage(
+            owner: owner,
+            challenge: challenge,
+            oldKeyID: oldKeyID,
+            backup: backup,
+            newPasswordResetKey: newPasswordResetKey,
+            newTwoFactorResetKey: newTwoFactorResetKey
+        )
+        return TwoFactorResetKey.hex(try key.signature(for: message))
+    }
+
+    public static func replaceKeyBackupMessage(
+        owner: String,
+        challenge: String,
+        oldKeyID: String,
+        backup: KeyBackup,
+        newPasswordResetKey: String,
+        newTwoFactorResetKey: String?
+    ) -> Data {
+        let lines = [
+            "totality/replace-key-backup/v1",
+            owner.lowercased(),
+            challenge,
+            oldKeyID,
+            backup.keyID,
+            backup.replacementDigest,
+            newPasswordResetKey,
+            newTwoFactorResetKey ?? "",
+        ]
+        return Data(lines.joined(separator: "\n").utf8)
+    }
 }

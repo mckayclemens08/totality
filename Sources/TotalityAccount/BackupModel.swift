@@ -478,7 +478,8 @@ public final class BackupModel {
     }
 
     /// Atomically replaces the recovery key backup and reset credentials while keeping the same `ContentRootKey`.
-    /// Never removes the old key from this device until the server confirms the replacement transaction.
+    /// Proves ownership of the OLD recovery key with a server-issued one-time challenge, and retains BOTH keys
+    /// until reading back and opening the stored backup confirms which key works (Closing item 25).
     public func replaceKey(
         twoFactorCode: String? = nil,
         proveTwoFactor: (@MainActor (String) async throws -> Void)? = nil
@@ -496,6 +497,9 @@ public final class BackupModel {
     ) async -> ReplaceResult {
         guard canUseRecoveryCopy, let old = existing, let turn = await begin() else {
             return .failed("Your recovery key isn’t ready to replace right now. Nothing changed.")
+        }
+        guard let oldRecovery = saved.opening(old.backup, account: turn.account) else {
+            return .failed("Your current recovery key isn’t saved on this iPhone. Nothing changed.")
         }
         let previousPhase = phase
         let account = turn.account
@@ -517,8 +521,27 @@ public final class BackupModel {
             }
         }
 
+        // Older accounts may have no password-reset key on file yet; register the OLD key's public half first.
+        // set_password_reset_key only succeeds when none exists, so a different key on file is refused.
+        if canResetPassword != true {
+            guard let oldResetPublic = try? PasswordResetKey(oldRecovery).publicKey else {
+                phase = previousPhase
+                return .failed("Couldn’t verify your current recovery key. Nothing changed.")
+            }
+            let registered = await service.setPasswordResetKey(oldResetPublic, for: account)
+            guard registered == true else {
+                phase = previousPhase
+                return .failed(
+                    registered == false
+                        ? "Your recovery key doesn’t match the one on file for password resets. Change your password first, then try again."
+                        : "Couldn’t reach Totality to verify your recovery key. Nothing changed."
+                )
+            }
+            canResetPassword = true
+        }
+
         var candidate: RecoveryKey?
-        var committed = false
+        var submitted = false
         do {
             try await requireOwnership(turn)
             let rootKey = try await content.rootKey()
@@ -528,68 +551,189 @@ public final class BackupModel {
             let twoFactorKey = try TwoFactorResetKey(newRecovery).publicKey
             let username = await service.signedInUsername()
             try await check(turn)
-            // Keep the candidate locally alongside the old key before sending the atomic swap.
+
+            // Keep the candidate locally alongside the old key before requesting or submitting the swap.
             try saved.save(newRecovery, account: account, username: username, madeAt: now())
             candidate = newRecovery
 
-            let swapped = try await service.replaceBackup(
-                newBackup,
-                replacing: old.backup.keyID,
-                passwordResetKey: passwordKey,
-                twoFactorResetKey: twoFactorKey,
-                for: account
+            let challenge = try await service.beginReplaceBackup(replacing: old.backup.keyID, for: account)
+            try await check(turn)
+            let signature = try PasswordResetKey(oldRecovery).answerReplaceKeyBackup(
+                owner: account,
+                challenge: challenge,
+                oldKeyID: old.backup.keyID,
+                backup: newBackup,
+                newPasswordResetKey: passwordKey,
+                newTwoFactorResetKey: twoFactorKey
             )
-            if !swapped {
+
+            submitted = true
+            let outcome: ReplaceBackupOutcome
+            do {
+                outcome = try await service.finishReplaceBackup(
+                    challenge: challenge,
+                    replacing: old.backup.keyID,
+                    backup: newBackup,
+                    passwordResetKey: passwordKey,
+                    twoFactorResetKey: twoFactorKey,
+                    signature: signature,
+                    for: account
+                )
+            } catch {
+                // Lost response / transport / 5xx: server may have committed. Reconcile via readback before deleting either key!
+                return await reconcileUncertainReplace(
+                    account: account,
+                    turn: turn,
+                    oldBackup: old.backup,
+                    newBackup: newBackup,
+                    newRecovery: newRecovery,
+                    rootKey: rootKey,
+                    previousPhase: previousPhase
+                )
+            }
+
+            switch outcome {
+            case .unavailable:
+                saved.remove(newRecovery, account: account)
+                candidate = nil
+                phase = previousPhase
+                return .failed(AccountError.recoveryReplacementUnavailable.message)
+            case .freshCodeNeeded:
+                saved.remove(newRecovery, account: account)
+                candidate = nil
+                phase = previousPhase
+                return .needsCode
+            case .conflict:
                 saved.remove(newRecovery, account: account)
                 candidate = nil
                 await read(copying: true, mayMake: false)
                 return .failed("Your recovery key was already changed on another device.")
+            case .refused:
+                saved.remove(newRecovery, account: account)
+                candidate = nil
+                phase = previousPhase
+                return .failed("Your current recovery key couldn’t be verified. Nothing changed.")
+            case .replaced:
+                return await verifyAndFinishReplace(
+                    account: account,
+                    turn: turn,
+                    oldBackup: old.backup,
+                    newBackup: newBackup,
+                    newRecovery: newRecovery,
+                    rootKey: rootKey,
+                    previousPhase: previousPhase
+                )
             }
-            committed = true
-            try await check(turn)
-
-            marks.set(SavedRecoveryKeys.name(account, newRecovery), forKey: Self.usedKey)
-            try await content.markJoined(newBackup.fingerprint)
-            saved.removeOthers(account: account, than: newRecovery)
-            let fetched = FetchedBackup(backup: newBackup, inSupabase: true, savedAt: now())
-            existing = fetched
-            verifiedFingerprint = newBackup.fingerprint
-            isKeyHere = true
-            canResetPassword = true
-            remindToCopy(account)
-            setMatrixDue(true, newBackup, account, replacing: old.backup.keyID)
-            await onRecoveryKey?(newRecovery, account)
-
-            let matrixOK = await service.replaceBackupInMatrix(newBackup, replacing: old.backup.keyID, for: account)
-            setMatrixDue(!matrixOK, newBackup, account, replacing: matrixOK ? nil : old.backup.keyID)
-            if matrixOK {
-                confirmedWrite = (newBackup.fingerprint, now())
-                lastBackup = confirmedWrite?.date
-            }
-            phase = .ready(BackupCopies(supabase: true, matrix: matrixOK))
-            if !matrixOK {
-                notice = "Your recovery key was replaced. Save a copy of the new one; the second backup copy will finish updating when you’re online."
-            }
-            return .replaced(matrixUpdated: matrixOK)
         } catch where error is Ended || turn.number != turns {
-            if !committed, let candidate { saved.remove(candidate, account: account) }
+            // Only remove the candidate if we never submitted finish; otherwise retain both keys for next reconciliation.
+            if !submitted, let candidate { saved.remove(candidate, account: account) }
             return .failed(AccountError.signInEnded.message)
-        } catch AccountError.freshCodeNeeded {
-            if !committed, let candidate { saved.remove(candidate, account: account) }
-            phase = previousPhase
-            return .needsCode
         } catch is SavedRecoveryKeys.NotKept {
             phase = previousPhase
             return .failed("Your new recovery key couldn’t be saved on this device, so nothing changed.")
         } catch let error as AccountError {
-            if !committed, let candidate { saved.remove(candidate, account: account) }
+            if !submitted, let candidate { saved.remove(candidate, account: account) }
             phase = previousPhase
             return .failed(error.message)
         } catch {
-            if !committed, let candidate { saved.remove(candidate, account: account) }
+            if !submitted, let candidate { saved.remove(candidate, account: account) }
             phase = previousPhase
             return .failed("Your recovery key couldn’t be replaced. Nothing changed.")
         }
+    }
+
+    private func verifyAndFinishReplace(
+        account: String,
+        turn: Turn,
+        oldBackup: KeyBackup,
+        newBackup: KeyBackup,
+        newRecovery: RecoveryKey,
+        rootKey: ContentRootKey,
+        previousPhase: Phase
+    ) async -> ReplaceResult {
+        guard let readback = try? await service.fetchBackup(for: account),
+              readback.backup.fingerprint == newBackup.fingerprint,
+              (try? readback.backup.open(with: newRecovery)) == rootKey,
+              turn.number == turns else {
+            // Keep BOTH old and new keys on disk until the next load confirms which backup is live.
+            phase = previousPhase
+            let message = "Totality couldn’t confirm whether your recovery key changed. Both keys are kept on this iPhone until it checks again."
+            notice = message
+            return .failed(message)
+        }
+        return await finalizeVerifiedReplace(
+            account: account,
+            oldBackup: oldBackup,
+            newBackup: readback.backup,
+            newRecovery: newRecovery,
+            savedAt: readback.savedAt ?? now()
+        )
+    }
+
+    private func reconcileUncertainReplace(
+        account: String,
+        turn: Turn,
+        oldBackup: KeyBackup,
+        newBackup: KeyBackup,
+        newRecovery: RecoveryKey,
+        rootKey: ContentRootKey,
+        previousPhase: Phase
+    ) async -> ReplaceResult {
+        guard let readback = try? await service.fetchBackup(for: account), turn.number == turns else {
+            // Readback also failed — keep BOTH keys safely and never claim nothing changed.
+            phase = previousPhase
+            let message = "Totality couldn’t confirm whether your recovery key changed. Both keys are kept on this iPhone until it checks again."
+            notice = message
+            return .failed(message)
+        }
+        if readback.backup.fingerprint == newBackup.fingerprint,
+           (try? readback.backup.open(with: newRecovery)) == rootKey {
+            return await finalizeVerifiedReplace(
+                account: account,
+                oldBackup: oldBackup,
+                newBackup: readback.backup,
+                newRecovery: newRecovery,
+                savedAt: readback.savedAt ?? now()
+            )
+        }
+        // Server still holds a different/old backup; retain both keys so neither working key can be lost if an in-flight write lands late.
+        phase = previousPhase
+        let message = "Totality couldn’t confirm whether your recovery key changed. Both keys are kept on this iPhone until it checks again."
+        notice = message
+        return .failed(message)
+    }
+
+    private func finalizeVerifiedReplace(
+        account: String,
+        oldBackup: KeyBackup,
+        newBackup: KeyBackup,
+        newRecovery: RecoveryKey,
+        savedAt: Date
+    ) async -> ReplaceResult {
+        marks.set(SavedRecoveryKeys.name(account, newRecovery), forKey: Self.usedKey)
+        try? await content.markJoined(newBackup.fingerprint)
+        // Old key is deleted ONLY AFTER readback verified the stored backup opens the root key with newRecovery.
+        saved.removeOthers(account: account, than: newRecovery)
+        let fetched = FetchedBackup(backup: newBackup, inSupabase: true, savedAt: savedAt)
+        existing = fetched
+        verifiedFingerprint = newBackup.fingerprint
+        isKeyHere = true
+        canResetPassword = true
+        remindToCopy(account)
+        setMatrixDue(true, newBackup, account, replacing: oldBackup.keyID)
+        await onRecoveryKey?(newRecovery, account)
+
+        let matrixOK = await service.replaceBackupInMatrix(newBackup, replacing: oldBackup.keyID, for: account)
+        setMatrixDue(!matrixOK, newBackup, account, replacing: matrixOK ? nil : oldBackup.keyID)
+        if matrixOK {
+            confirmedWrite = (newBackup.fingerprint, now())
+            lastBackup = confirmedWrite?.date
+        }
+        phase = .ready(BackupCopies(supabase: true, matrix: matrixOK))
+        if !matrixOK {
+            notice = "Your recovery key was replaced. Save a copy of the new one; the second backup copy will finish updating when you’re online."
+        }
+        return .replaced(matrixUpdated: matrixOK)
     }
 
     /// For someone whose servers lost their backup, or whose key couldn't be made alone.
