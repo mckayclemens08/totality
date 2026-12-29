@@ -31,6 +31,7 @@ public struct HomeView: View {
     private let lineLink: (ModuleID, Int) -> (@MainActor () -> Void)?
     private let tileActions: (ModuleID) -> [HomeTileAction]
     private let onOpen: (ModuleID) -> Void
+    private let onOpenReference: ((ContentRef) -> Void)?
     private let onAddReading: () -> Void
     private let onSearch: () -> Void
     private let onWeb: (() -> Void)?
@@ -78,6 +79,7 @@ public struct HomeView: View {
         onOutbox: (() -> Void)? = nil,
         debugScroll: String? = nil,
         onOpen: @escaping (ModuleID) -> Void,
+        onOpenReference: ((ContentRef) -> Void)? = nil,
         onSearch: @escaping () -> Void = {},
         onWeb: (() -> Void)? = nil,
         onAsk: (() -> Void)? = nil,
@@ -102,6 +104,7 @@ public struct HomeView: View {
         #endif
         self.onOutbox = onOutbox
         self.onOpen = onOpen
+        self.onOpenReference = onOpenReference
         self.onAddReading = onAddReading ?? { onOpen(.reader) }
         self.onSearch = onSearch
         self.onWeb = onWeb
@@ -156,7 +159,8 @@ public struct HomeView: View {
                                     tileActions: tileActions,
                                     width: width,
                                     onOpen: onOpen,
-                                    onAddReading: onAddReading
+                                    onAddReading: onAddReading,
+                                    onOpenReference: onOpenReference
                                 )
                                 .id(Self.middleID)
                                 #if DEBUG
@@ -193,6 +197,12 @@ public struct HomeView: View {
                         }
                     }
                     #endif
+                    .modifier(NoticeScrollPreserver(
+                        hasNotice: notices != nil,
+                        isAccessibilitySize: typeSize.isAccessibilitySize,
+                        noticeHeight: Self.noticeSlotHeight + Metric.tileGap,
+                        currentOffset: lastScroll
+                    ))
                     .modifier(ScrollOffsetWatcher { offset in
                         let frosted = HomePillBar.isFrosted(offset: offset, previous: lastScroll, wasFrosted: pillFrosted)
                         lastScroll = offset
@@ -423,5 +433,50 @@ private struct ScrollOffsetWatcher: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// Preserves the visible Reader/tile scroll position when the first notice appears or the last clears
+/// while the user has scrolled down (HOME-13 carry).
+private struct NoticeScrollPreserver: ViewModifier {
+    let hasNotice: Bool
+    let isAccessibilitySize: Bool
+    let noticeHeight: CGFloat
+    let currentOffset: CGFloat
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.modifier(NoticeScrollPreserver18(
+                hasNotice: hasNotice,
+                isAccessibilitySize: isAccessibilitySize,
+                noticeHeight: noticeHeight,
+                currentOffset: currentOffset
+            ))
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+private struct NoticeScrollPreserver18: ViewModifier {
+    let hasNotice: Bool
+    let isAccessibilitySize: Bool
+    let noticeHeight: CGFloat
+    let currentOffset: CGFloat
+
+    @State private var position = ScrollPosition(edge: .top)
+    @State private var previousHasNotice = false
+
+    func body(content: Content) -> some View {
+        content
+            .scrollPosition($position)
+            .onAppear { previousHasNotice = hasNotice }
+            .onChange(of: hasNotice) { _, nowHas in
+                defer { previousHasNotice = nowHas }
+                guard !isAccessibilitySize, nowHas != previousHasNotice, currentOffset > 8 else { return }
+                let delta = nowHas ? noticeHeight : -noticeHeight
+                position.scrollTo(y: max(0, currentOffset + delta))
+            }
     }
 }

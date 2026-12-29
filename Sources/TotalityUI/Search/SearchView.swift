@@ -24,16 +24,19 @@ public struct SearchView: View {
     private let isHitVisible: (SearchHit) -> Bool
     private let onOpen: (SearchHit) -> Void
     private let onClose: () -> Void
+    private let showsInShell: Bool
     private let create: SearchCreate?
     private let recents: SearchRecents?
     @State private var notice: ToastNotice?
     @State private var undoRecent: (item: SearchRecent, index: Int)?
     @State private var undoCleared: [SearchRecent]?
+    @State private var selectedFilter: ModuleID?
 
     public init(
         model: SearchModel, modules: [ModuleEntry] = ModuleEntry.all,
         isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
         create: SearchCreate? = nil, recents: SearchRecents? = nil,
+        showsInShell: Bool = false,
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
         _model = State(initialValue: model)
@@ -42,6 +45,7 @@ public struct SearchView: View {
         self.recents = recents
         self.modules = modules
         self.isHitVisible = isHitVisible
+        self.showsInShell = showsInShell
         self.onOpen = onOpen
         self.onClose = onClose
     }
@@ -50,11 +54,13 @@ public struct SearchView: View {
         search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
         isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
         create: SearchCreate? = nil, recents: SearchRecents? = nil,
+        showsInShell: Bool = false,
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
         self.init(
             model: SearchModel(search: search), modules: modules,
             isHitVisible: isHitVisible, create: create, recents: recents,
+            showsInShell: showsInShell,
             onOpen: onOpen, onClose: onClose
         )
     }
@@ -62,7 +68,7 @@ public struct SearchView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            if let create { createRow(create) }
+            if let create, !showsInShell || !typed.isEmpty { createRow(create) }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -80,92 +86,116 @@ public struct SearchView: View {
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif
         .onAppear {
-            if model.query.isEmpty { isTyping = true }
+            if !showsInShell && model.query.isEmpty { isTyping = true }
         }
         .onChange(of: model.query) { visibleResult = nil }
     }
 
     private var header: some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s3) {
-            HeaderButton("Close", systemImage: "xmark", action: onClose)
-                .keyboardShortcut(.cancelAction)
-            HStack(spacing: Space.s2) {
-                Image(systemName: "magnifyingglass")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                TextField("Search", text: $model.query, prompt: .prompt(create == nil ? "Search" : "Search or create"))
-                    .font(Typeface.body)
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            if showsInShell {
+                Text("Search")
+                    .font(Typeface.hero)
                     .foregroundStyle(theme.textPrimary.color)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .submitLabel(.search)
-                    #endif
-                    .focused($isTyping)
-                if !model.query.isEmpty {
-                    Button {
-                        model.query = ""
-                        isTyping = true
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    .buttonStyle(TextPress())
-                    .accessibilityLabel("Clear search")
-                }
+                    .padding(.top, Space.s2)
+                    .accessibilityAddTraits(.isHeader)
             }
-            .raisedField()
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            HStack(spacing: Space.s3) {
+                if !showsInShell {
+                    HeaderButton("Close", systemImage: "xmark", action: onClose)
+                        .keyboardShortcut(.cancelAction)
+                }
+                HStack(spacing: Space.s2) {
+                    Image(systemName: "magnifyingglass")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityHidden(true)
+                    TextField("Search", text: $model.query, prompt: .prompt("Search everything"))
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .submitLabel(.search)
+                        #endif
+                        .focused($isTyping)
+                    if !model.query.isEmpty {
+                        Button {
+                            model.query = ""
+                            isTyping = true
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                        .buttonStyle(TextPress())
+                        .accessibilityLabel("Clear search")
+                    }
+                }
+                .raisedField()
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            }
         }
-        .padding(Space.s4)
+        .padding(.horizontal, Space.s4)
+        .padding(.top, Space.s2)
+        .padding(.bottom, Space.s3)
     }
 
     @ViewBuilder private var content: some View {
         let results = model.results.filtering(isHitVisible)
         if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
-            List {
-                Section {
-                    ForEach(Array(recent.enumerated()), id: \.element.id) { index, item in
-                        recentRow(item)
-                            .glassGroupRow(GlassGroupPosition(index: index, count: recent.count))
-                    }
-                } header: {
-                    HStack {
-                        SectionLabel("Recent")
-                        Spacer(minLength: 0)
-                        Button("Clear all") {
-                            guard let recents else { return }
-                            undoRecent = nil
-                            undoCleared = recents.items
-                            recents.clear()
-                            Haptics.play(.toggle)
-                            notice = ToastNotice(message: "Cleared recent searches", hasUndo: true)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        HStack {
+                            Text("Recently opened")
+                                .font(Typeface.tileName)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                            Spacer(minLength: 0)
+                            Button("Clear") {
+                                guard let recents else { return }
+                                undoRecent = nil
+                                undoCleared = recents.items
+                                recents.clear()
+                                Haptics.play(.toggle)
+                                notice = ToastNotice(message: "Cleared recent searches", hasUndo: true)
+                            }
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .buttonStyle(TextPress())
                         }
-                        .font(Typeface.caption.weight(.medium))
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .buttonStyle(TextPress())
+                        GlassGroup {
+                            ForEach(recent) { item in
+                                recentRow(item)
+                            }
+                        }
                     }
-                    .textCase(nil)
-                } footer: {
-                    Text("Linked Drive folders are searched at Google.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .padding(.top, Space.s2)
+                    if showsInShell {
+                        searchFilterPills
+                    }
                 }
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, MainNavBar.height + Space.s6)
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.immediately)
         } else if model.phase == .waiting {
-            EmptyCard(
-                "Search everything", systemImage: "magnifyingglass",
-                detail: "Linked Drive folders are searched at Google."
-            )
-            .statePage(top: 0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if showsInShell {
+                        searchFilterPills
+                    }
+                    EmptyCard(
+                        "Search everything", systemImage: "magnifyingglass",
+                        detail: "Linked Drive folders are searched at Google."
+                    )
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                .padding(.bottom, MainNavBar.height + Space.s6)
+            }
+            .scrollDismissesKeyboard(.immediately)
         } else if results.groups.isEmpty {
             if model.phase == .searching {
                 SkeletonList(rows: 4)
@@ -263,31 +293,46 @@ public struct SearchView: View {
         recents?.items.filter { isHitVisible($0.hit) }
     }
 
+    private var searchFilterPills: some View {
+        let filters: [(String, ModuleID)] = [
+            ("Docs", .reader), ("Mail", .mail), ("Photos", .photos), ("People", .contacts), ("Messages", .messages),
+        ]
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s2) {
+                ForEach(filters, id: \.1) { title, module in
+                    FilterPill(title, isSelected: selectedFilter == module) {
+                        selectedFilter = selectedFilter == module ? nil : module
+                        model.query = title.lowercased()
+                    }
+                }
+            }
+            .padding(.vertical, Space.s1)
+        }
+        .clipped()
+    }
+
     private func recentRow(_ item: SearchRecent) -> some View {
         let theme = Theme.current
         let entry = modules.first { $0.id == item.hit.module }
+        let badge = Self.badge(for: item.hit.module, theme: theme)
         return Button {
             if isHitVisible(item.hit) { onOpen(item.hit) }
         } label: {
             HStack(spacing: Space.s3) {
-                Image(systemName: entry?.systemImage ?? "clock")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedIcon()
-                    .frame(width: Space.s5)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.s1) {
+                TileIconSquare(entry?.systemImage ?? badge.icon, color: badge.color, size: 40)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(item.hit.title)
-                        .font(Typeface.body)
+                        .font(Typeface.tileRow.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
-                    Text((entry?.name ?? "Totality") + " · " + Self.when(item.opened))
+                    Text(entry?.name ?? "Totality")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                Chevron()
             }
-            .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
             .contentShape(Rectangle())
         }
@@ -299,6 +344,19 @@ public struct SearchView: View {
                 }
             ]
         )
+    }
+
+    private static func badge(for module: ModuleID, theme: Theme) -> (icon: String, color: Color) {
+        switch module {
+        case .reader: ("book", theme.pine.color)
+        case .mail: ("envelope", theme.blue.color)
+        case .hiking: ("figure.hiking", theme.pine.color)
+        case .tasks: ("tablecells", theme.gold.color)
+        case .photos: ("photo.on.rectangle", theme.gold.color)
+        case .contacts: ("person.crop.circle", theme.plum.color)
+        case .messages: ("bubble.left", theme.blue.color)
+        default: ("magnifyingglass", theme.textSecondary.color)
+        }
     }
 
     private func removeRecent(_ item: SearchRecent) {

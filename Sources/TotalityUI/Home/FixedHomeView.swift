@@ -97,6 +97,7 @@ struct FixedHomeGrid: View {
     let width: CGFloat
     let onOpen: (ModuleID) -> Void
     let onAddReading: () -> Void
+    var onOpenReference: ((ContentRef) -> Void)? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let tileShape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
@@ -139,7 +140,10 @@ struct FixedHomeGrid: View {
         let entry = entry(for: FixedHomeLayout.hero)
         let glance = glances[FixedHomeLayout.hero]
         if let glance, glance.isSaved, !glance.lines.isEmpty {
-            tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width) {
+            let customOpen = glance.reference.flatMap { ref in
+                onOpenReference.map { handler in { handler(ref) } }
+            }
+            tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width, customOpen: customOpen) {
                 ReaderSavedHeroCard(entry: entry, lines: glance.lines)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -187,6 +191,7 @@ struct FixedHomeGrid: View {
         entry: ModuleEntry,
         height: CGFloat,
         width: CGFloat,
+        customOpen: (() -> Void)? = nil,
         @ViewBuilder content: () -> Content
     ) -> some View {
         let actions = tileActions(entry.id)
@@ -194,7 +199,9 @@ struct FixedHomeGrid: View {
             cornerRadius: entry.id == FixedHomeLayout.hero ? Radius.lg : Radius.tile,
             style: .continuous
         )
-        return Button { onOpen(entry.id) } label: {
+        return Button {
+            if let customOpen { customOpen() } else { onOpen(entry.id) }
+        } label: {
             content()
                 .frame(width: width, alignment: .topLeading)
                 .frame(minHeight: height, maxHeight: typeSize.isAccessibilitySize ? nil : height, alignment: .topLeading)

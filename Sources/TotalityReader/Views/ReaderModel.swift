@@ -160,7 +160,21 @@ public final class ReaderModel {
         case 1: "1 item"
         default: "\(items.count) items"
         }
-        return ModuleGlance(lines: (playing.map { ["Listening to \($0.title)"] } ?? []) + recent + [count])
+        let frontRef: ContentRef? = frontOfShelf.flatMap { entry in
+            switch entry {
+            case .item(let item):
+                return ContentRef(
+                    module: .reader,
+                    kind: item.kind == .note ? .note : .file,
+                    id: item.id,
+                    keyRef: .crk(objectID: item.id),
+                    preview: ContentRef.Preview(title: item.displayTitle)
+                )
+            default:
+                return nil
+            }
+        }
+        return ModuleGlance(lines: (playing.map { ["Listening to \($0.title)"] } ?? []) + recent + [count], reference: frontRef)
     }
 
     private var glanceTrack: ListenTrack? {

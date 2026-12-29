@@ -9,10 +9,13 @@ public struct ModuleGlance: Equatable, Sendable {
     /// Restored from an encrypted saved copy while the module is still loading (HOME-17).
     /// Distinct from quiet/empty states so returning users see saved content instead of first-use prompts.
     public let isSaved: Bool
+    /// Exact item reference so tapping a saved hero/tile opens that item once ready (HOME-06/18).
+    public let reference: ContentRef?
 
-    public init(lines: [String], isQuiet: Bool = false, isSaved: Bool = false) {
+    public init(lines: [String], isQuiet: Bool = false, isSaved: Bool = false, reference: ContentRef? = nil) {
         self.lines = lines
         self.isQuiet = isQuiet
         self.isSaved = isSaved
+        self.reference = reference
     }
 }

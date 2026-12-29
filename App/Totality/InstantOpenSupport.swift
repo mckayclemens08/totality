@@ -10,6 +10,7 @@ import TotalityTasks
 /// Encrypted on-device snapshot payload for Home tile glances (Ruling A1).
 struct HomeSnapshot: Codable, Sendable, Equatable {
     var linesByModule: [String: [String]]
+    var referencesByModule: [String: ContentRef]? = nil
     var savedAt: Date
 
     static let key = "home.glances"

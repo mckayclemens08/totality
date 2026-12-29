@@ -292,6 +292,12 @@ struct RootView: View {
                     .transition(.opacity)
                     .zIndex(1)
             }
+            #if DEBUG
+            if debugLaunch?.screen == "launch" {
+                LaunchView()
+                    .zIndex(2)
+            }
+            #endif
         }
         .motion(Motion.smooth, value: account?.showsSignInPage)
         .onChange(of: activityContext, initial: true) { activity.update(activityContext) }
@@ -1051,7 +1057,7 @@ struct RootView: View {
     private var screens: some View {
         #if os(iOS)
         ZStack {
-            rootSheets(withMiniPlayer(home, inside: nil), presenter: nil)
+            rootSheets(withMiniPlayer(mainShell, inside: nil), presenter: nil)
                 .onPreferenceChange(TileFramePreferenceKey.self) { frames in
                     tileFrames = frames
                 }
@@ -1322,6 +1328,153 @@ struct RootView: View {
     }
     #endif
 
+    #if os(iOS)
+    /// Persistent Home / Search / Account shell sharing the 5-icon bottom bar (HOME-15).
+    @ViewBuilder private var mainShell: some View {
+        if showingAccount {
+            accountShellView
+        } else if showingSearch {
+            searchShellView
+        } else {
+            home
+        }
+    }
+
+    private var accountShellView: some View {
+        Group {
+            if let account {
+                #if DEBUG
+                AccountView(
+                    model: account, activity: activity,
+                    onOpenActivity: { module in
+                        moduleAfterAccount = module
+                        showingAccount = false
+                    },
+                    opensRecoveryKey: showingRecoveryKey,
+                    showsInShell: true,
+                    debugRoute: debugAccountRoute
+                ) { showingAccount = false }
+                .environment(\.openURL, socialLinkAction)
+                #else
+                AccountView(
+                    model: account, activity: activity,
+                    onOpenActivity: { module in
+                        moduleAfterAccount = module
+                        showingAccount = false
+                    },
+                    opensRecoveryKey: showingRecoveryKey,
+                    showsInShell: true
+                ) { showingAccount = false }
+                .environment(\.openURL, socialLinkAction)
+                #endif
+            } else {
+                ModuleMessage(
+                    systemImage: "person.crop.circle.badge.exclamationmark",
+                    title: "Sign-in isn't set up",
+                    detail: "This build has no backend settings. Your notes aren't affected."
+                ) { showingAccount = false }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if debugAccountRoute == nil || debugAccountRoute == "bottom" || debugAccountRoute == "appearance" {
+                shellNavBar(current: .account)
+            }
+        }
+        .onChange(of: showingAccount) { _, shown in
+            guard !shown else { return }
+            #if DEBUG
+            debugAccountRoute = nil
+            #endif
+            if let room = handoverAfterAccount {
+                handoverAfterAccount = nil
+                guard let groups, let group = groups.group(room), groups.ownRole(in: group) == .owner else { return }
+                AlertRouter.shared.navigateManually()
+                open = nil
+                homeGroup = room
+                groups.requestedHandover = room
+                return
+            }
+            if let module = moduleAfterAccount {
+                moduleAfterAccount = nil
+                bringUp(module)
+            }
+        }
+        .onDisappear {
+            #if DEBUG
+            if !showingAccount { debugAccountRoute = nil }
+            #endif
+        }
+    }
+
+    private var searchShellView: some View {
+        Group {
+            if let registry {
+                let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                SearchView(
+                    model: activeModel,
+                    isHitVisible: isHomeSearchHitVisible,
+                    create: searchCreate,
+                    recents: .shared,
+                    showsInShell: true,
+                    onOpen: { hit in
+                        showingSearch = false
+                        show(hit)
+                    },
+                    onClose: { showingSearch = false }
+                )
+            } else {
+                contentMessage { showingSearch = false }
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            shellNavBar(current: .search)
+        }
+    }
+
+    private func shellNavBar(current: MainNavTab) -> some View {
+        MainNavBar(
+            current: current,
+            onHome: {
+                AlertRouter.shared.navigateManually()
+                showingSearch = false
+                showingAccount = false
+                open = nil
+            },
+            onSearch: {
+                AlertRouter.shared.navigateManually()
+                prepareContent()
+                if searchModel == nil, let registry {
+                    searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                }
+                showingAccount = false
+                showingSearch = true
+            },
+            onWeb: {
+                AlertRouter.shared.navigateManually()
+                showingSearch = false
+                showingAccount = false
+                prepareContent()
+                bringUp(.web)
+            },
+            onAsk: {
+                AlertRouter.shared.navigateManually()
+                guard contentSession != nil else { return }
+                showingSearch = false
+                showingAccount = false
+                if reader == nil { prepareContent() }
+                askTarget = AskTotalityTarget(context: nil, summarizes: false)
+            },
+            onAccount: {
+                AlertRouter.shared.navigateManually()
+                wireAccountHooks()
+                showingSearch = false
+                showingAccount = true
+            }
+        )
+        .padding(.vertical, Space.s2)
+    }
+    #endif
+
     private var home: some View {
         HomeView(
             glances: homeGlancesForDisplay, bigTile: bigTile, lineLink: lineLink,
@@ -1395,6 +1548,10 @@ struct RootView: View {
             }
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
             bringUp(module, alreadyTimed: true)
+        } onOpenReference: { ref in
+            AlertRouter.shared.navigateManually()
+            prepareContent()
+            show(ref)
         } onSearch: {
             AlertRouter.shared.navigateManually()
             prepareContent()
@@ -1815,6 +1972,7 @@ struct RootView: View {
                 Button("OK", role: .cancel) {}
             }
             .modifier(KeyRequest(isPresented: gate($askingForKey), backup: account?.backup, onDone: finishAskingForKey))
+            #if os(macOS)
             .sheet(isPresented: gate($showingAccount), onDismiss: {
                 #if DEBUG
                 debugAccountRoute = nil
@@ -1854,6 +2012,7 @@ struct RootView: View {
                     ) { showingAccount = false }
                 }
             }
+            #endif
             .sheet(item: Binding(get: { isTop ? linkedProfile : nil }, set: { linkedProfile = $0 })) { linked in
                 if let account {
                     personCard(linked.username, account: account) { linkedProfile = nil }
@@ -1891,6 +2050,7 @@ struct RootView: View {
                     QuickAddView(model: tasks, bucket: .today) { quickAddingTask = false }
                 }
             }
+            #if os(macOS)
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
                     let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
@@ -1904,6 +2064,7 @@ struct RootView: View {
                     contentMessage { showingSearch = false }
                 }
             }
+            #endif
             #if DEBUG
             .sheet(isPresented: $showingNotificationsDebug) {
                 NavigationStack {
@@ -2325,7 +2486,12 @@ struct RootView: View {
                 default: false
                 }
                 if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
-                    glances[id] = ModuleGlance(lines: lines, isQuiet: false, isSaved: true)
+                    glances[id] = ModuleGlance(
+                        lines: lines,
+                        isQuiet: false,
+                        isSaved: true,
+                        reference: homeSnapshot?.referencesByModule?[raw]
+                    )
                 }
             }
         }
@@ -2338,11 +2504,15 @@ struct RootView: View {
         #endif
         guard let session = contentSession, let store = snapshotStore else { return }
         var lines: [String: [String]] = [:]
+        var refs: [String: ContentRef] = [:]
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
+            if let ref = glance.reference {
+                refs[module.rawValue] = ref
+            }
         }
         // Always overwrite (including empty) so obsolete saved glances never resurrect after deletion (#7).
-        let snapshot = HomeSnapshot(linesByModule: lines, savedAt: Date())
+        let snapshot = HomeSnapshot(linesByModule: lines, referencesByModule: refs.isEmpty ? nil : refs, savedAt: Date())
         homeSnapshot = snapshot
         let storeID = ObjectIdentifier(store)
         Task {

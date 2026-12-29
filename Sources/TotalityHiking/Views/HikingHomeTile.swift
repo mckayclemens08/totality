@@ -69,9 +69,9 @@ public struct HikingHomeTile: View {
         let last = model.hikes.first
         let nearby = model.nearby.first
         if let last {
-            trailCard(title: last.title, subtitle: Self.distanceText(last.metres, units: model.units))
+            trailCard(title: last.title, subtitle: Self.distanceText(last.metres, units: model.units), targetID: last.id.uuidString)
         } else if let nearby {
-            trailCard(title: nearby.name, subtitle: Self.distanceText(nearby.metres, units: model.units))
+            trailCard(title: nearby.name, subtitle: Self.distanceText(nearby.metres, units: model.units), targetID: nearby.id)
         } else {
             quiet("Record a hike or find trails nearby")
         }
@@ -84,7 +84,7 @@ public struct HikingHomeTile: View {
         return units.distance(metres)
     }
 
-    private func trailCard(title: String, subtitle: String) -> some View {
+    private func trailCard(title: String, subtitle: String, targetID: String) -> some View {
         ZStack {
             SceneArt(SceneArt.trailName)
             LinearGradient(
@@ -112,6 +112,10 @@ public struct HikingHomeTile: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+        .tileLink(title) {
+            model.requestedItem = targetID
+            onOpen()
+        }
         .accessibilityElement(children: .combine)
     }
 
