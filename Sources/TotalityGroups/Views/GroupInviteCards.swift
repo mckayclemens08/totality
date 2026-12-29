@@ -208,19 +208,12 @@ struct GroupInviteCard: View {
         let waiting = model.waitsForAdmin(invite)
         let failed = partial || model.failedJoins.contains(invite) || !verified
         let isJoining = model.joining == invite
-        #if DEBUG
-        let sampleTitle: String? = invite.room == "!sample-book-club:totality.app" ? "Wasatch Book Club" : nil
-        let sampleDetail: String? = invite.room == "!sample-book-club:totality.app" ? "Priya invited you" : nil
-        #else
-        let sampleTitle: String? = nil
-        let sampleDetail: String? = nil
-        #endif
         InviteCard(
             name: invite.inviter ?? link?.creatorHandle,
             icon: "person.2",
             iconColor: Theme.current.plum.color,
-            title: sampleTitle ?? link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
-            detail: sampleDetail ?? detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining)
+            title: link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
+            detail: detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining)
         ) {
             if isJoining {
                 ProgressView()

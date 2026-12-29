@@ -152,13 +152,6 @@ public enum DebugSampleAssets {
     public static var readerHeroBackground: String?
     public static var readerCoverScene: String?
     public static var photoScenes: [String] = []
-    public static var weatherHeadlineOverride: String?
-    public static var weatherHoursOverride: [(label: String, symbol: String, temp: String)]?
-    public static var healthStepsOverride: String?
-    public static var healthLeftOverride: String?
-    public static var healthOuterProgressOverride: Double?
-    public static var healthInnerProgressOverride: Double?
-    public static var hikingSubtitleOverride: String?
     public static var activityUnreadOverride: Int?
 
     public static func faceURL(initials: String) -> URL? {

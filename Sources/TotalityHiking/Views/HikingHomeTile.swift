@@ -69,19 +69,12 @@ public struct HikingHomeTile: View {
         let last = model.hikes.first
         let nearby = model.nearby.first
         if let last {
-            trailCard(title: last.title, subtitle: Self.distanceText(last.metres, units: model.units), targetID: last.id.uuidString)
+            trailCard(title: last.title, subtitle: model.units.distance(last.metres), targetID: last.id.uuidString)
         } else if let nearby {
-            trailCard(title: nearby.name, subtitle: Self.distanceText(nearby.metres, units: model.units), targetID: nearby.id)
+            trailCard(title: nearby.name, subtitle: model.units.distance(nearby.metres), targetID: nearby.id)
         } else {
             quiet("Record a hike or find trails nearby")
         }
-    }
-
-    private static func distanceText(_ metres: Double, units: HikeUnits) -> String {
-        #if DEBUG
-        if let override = DebugSampleAssets.hikingSubtitleOverride { return override }
-        #endif
-        return units.distance(metres)
     }
 
     private func trailCard(title: String, subtitle: String, targetID: String) -> some View {

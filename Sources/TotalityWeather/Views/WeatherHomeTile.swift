@@ -80,13 +80,7 @@ public struct WeatherHomeTile: View {
         let units = model.units
         let now = Date()
         let hours = forecast.hours(from: now, count: 6)
-        #if DEBUG
-        let headline = DebugSampleAssets.weatherHeadlineOverride ?? NextHour.summary(of: forecast, at: now, units: units).headline
-        let overrideHours = DebugSampleAssets.weatherHoursOverride
-        #else
         let headline = NextHour.summary(of: forecast, at: now, units: units).headline
-        let overrideHours: [(label: String, symbol: String, temp: String)]? = nil
-        #endif
         return ZStack {
             SceneArt(Self.skyName(for: forecast.now.condition, isDaylight: forecast.now.isDaylight))
             LinearGradient(
@@ -123,36 +117,19 @@ public struct WeatherHomeTile: View {
                 }
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {
-                    if let overrideHours {
-                        ForEach(Array(overrideHours.enumerated()), id: \.offset) { _, item in
-                            VStack(spacing: 5) {
-                                Text(item.label)
-                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
-                                Image(systemName: item.symbol)
-                                    .font(Typeface.callout.weight(.medium))
-                                    .frame(height: 18)
-                                Text(item.temp)
-                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
+                    ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
+                        VStack(spacing: 5) {
+                            Text(index == 0 ? "Now" : hour.time.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted))))
+                                .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                            Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
+                                .font(Typeface.callout.weight(.medium))
+                                .frame(height: 18)
+                            Text(units.temp(hour.temperature))
+                                .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                .monospacedDigit()
                         }
-                    } else {
-                        ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
-                            VStack(spacing: 5) {
-                                Text(index == 0 ? "Now" : hour.time.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted))))
-                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
-                                Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
-                                    .font(Typeface.callout.weight(.medium))
-                                    .frame(height: 18)
-                                Text(units.temp(hour.temperature))
-                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
                     }
                 }
             }

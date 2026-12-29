@@ -24,7 +24,11 @@ extension WeatherModel {
             minutes: [],
             hours: [
                 Forecast.Hour(time: now, temperature: 5.0, condition: .clear, isDaylight: true, chance: 0, precipitation: 0, snowfall: 0),
-                Forecast.Hour(time: now.addingTimeInterval(3600), temperature: 6.7, condition: .clear, isDaylight: true, chance: 0, precipitation: 0, snowfall: 0),
+                Forecast.Hour(time: now.addingTimeInterval(3_600 * 1), temperature: 6.7, condition: .clear, isDaylight: true, chance: 0, precipitation: 0, snowfall: 0),
+                Forecast.Hour(time: now.addingTimeInterval(3_600 * 2), temperature: 5.6, condition: .partlyCloudy, isDaylight: true, chance: 10, precipitation: 0, snowfall: 0),
+                Forecast.Hour(time: now.addingTimeInterval(3_600 * 3), temperature: 3.3, condition: .partlyCloudy, isDaylight: true, chance: 20, precipitation: 0, snowfall: 0),
+                Forecast.Hour(time: now.addingTimeInterval(3_600 * 4), temperature: 0.6, condition: .snow, isDaylight: true, chance: 70, precipitation: 1.5, snowfall: 2.0),
+                Forecast.Hour(time: now.addingTimeInterval(3_600 * 5), temperature: -1.7, condition: .snow, isDaylight: false, chance: 80, precipitation: 2.0, snowfall: 3.0),
             ],
             days: [
                 Forecast.Day(date: now, high: 7.0, low: -2.0, condition: .snow, chance: 70, sunrise: nil, sunset: nil, uvMax: 3),
@@ -41,15 +45,6 @@ extension WeatherModel {
         places = [place]
         selected = place.id.uuidString
         forecasts = [place.id.uuidString: CachedForecast(name: place.name, forecast: forecast, coordinate: place.coordinate)]
-        DebugSampleAssets.weatherHeadlineOverride = "Snow at 4 PM"
-        DebugSampleAssets.weatherHoursOverride = [
-            ("Now", "sun.max.fill", "41°"),
-            ("11", "sun.max.fill", "44°"),
-            ("1", "cloud.sun.fill", "42°"),
-            ("3", "cloud.sun.fill", "38°"),
-            ("5", "cloud.snow.fill", "33°"),
-            ("7", "cloud.snow.fill", "29°"),
-        ]
         phase = .ready
     }
 }

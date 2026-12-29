@@ -56,17 +56,10 @@ public struct HealthHomeTile: View {
         let stepGoal = 10_000.0
         let stepsCount = model.day?.steps
         let stepProgress = stepsCount.map { min(max(Double($0) / stepGoal, 0), 1) } ?? 0
-        #if DEBUG
-        let stepsLine = DebugSampleAssets.healthStepsOverride ?? stepsCount.map { "\($0.formatted()) steps" }
-        let centerValue = DebugSampleAssets.healthLeftOverride ?? units.energyValue(left).formatted()
-        let outer = DebugSampleAssets.healthOuterProgressOverride ?? kcalProgress
-        let inner = DebugSampleAssets.healthInnerProgressOverride ?? stepProgress
-        #else
         let stepsLine = stepsCount.map { "\($0.formatted()) steps" }
         let centerValue = units.energyValue(left).formatted()
         let outer = kcalProgress
         let inner = stepProgress
-        #endif
         return VStack(spacing: 8) {
             TileHeader("Health", systemImage: "heart")
             DualProgressRing(

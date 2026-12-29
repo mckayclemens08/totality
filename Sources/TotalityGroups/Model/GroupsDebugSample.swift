@@ -17,13 +17,33 @@ extension GroupsModel {
         groups = [sampleGroup]
         verified.insert(Self.pair(sampleGroup.room, channel))
         unread[channel.room] = 2
+        let now = Date()
         let invite = SharedRoomInvite(
             room: "!sample-book-club:totality.app",
             inviter: "priya",
-            date: Date()
+            date: now
+        )
+        let linkInvite = PersistedJoinRequest(
+            id: "sample-join-request",
+            linkId: "sample-link",
+            groupRoomId: invite.room,
+            code: Data(),
+            authHash: Data(),
+            challenge: "sample",
+            proofDeadlineSec: Int64(now.timeIntervalSince1970) + 3_600,
+            status: "invited",
+            receipt: nil,
+            senderMxid: nil,
+            groupInviteEventId: nil,
+            groupName: "Wasatch Book Club",
+            creatorHandle: "priya",
+            createdAt: now,
+            expiresAt: now.addingTimeInterval(3_600),
+            joinsByItself: true
         )
         invites = [invite]
         confirmedInvites = [invite]
+        verifiedLinkInvites = [invite: linkInvite]
         phase = .ready
     }
 }
