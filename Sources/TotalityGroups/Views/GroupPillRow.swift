@@ -27,11 +27,96 @@ public struct GroupRemovalNotice: View {
     }
 }
 
+/// Encrypted on-device snapshot copy of a single Home group pill (HOME-17 / Closing 37).
+public struct GroupPillCopy: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { room }
+    public let room: String
+    public let name: String
+    public let unread: Int
+
+    public init(room: String, name: String, unread: Int) {
+        self.room = room
+        self.name = name
+        self.unread = unread
+    }
+}
+
+extension GroupsModel {
+    public var homePillsCopy: [GroupPillCopy] {
+        visibleGroups.map { GroupPillCopy(room: $0.room, name: $0.name, unread: unreadCount($0)) }
+    }
+}
+
+/// Shown on Home's very first frame before `GroupsModel` is constructed (HOME-17 / Closing 37 & 41).
+public struct SavedGroupPillRow: View {
+    let pills: [GroupPillCopy]
+    let onSelect: (String) -> Void
+    let onAdd: () -> Void
+    let onActivity: (() -> Void)?
+
+    public init(
+        pills: [GroupPillCopy],
+        onSelect: @escaping (String) -> Void = { _ in },
+        onAdd: @escaping () -> Void = {},
+        onActivity: (() -> Void)? = nil
+    ) {
+        self.pills = pills
+        self.onSelect = onSelect
+        self.onAdd = onAdd
+        self.onActivity = onActivity
+    }
+
+    public var body: some View {
+        HStack(spacing: Space.s2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    FilterPill("Home", isSelected: true) {}
+                    ForEach(pills) { pill in
+                        FilterPill(pill.name, badge: pill.unread, isSelected: false) { onSelect(pill.room) }
+                    }
+                }
+                .padding(.vertical, Space.s2)
+                .padding(.trailing, Space.s5)
+            }
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button(action: onAdd) {
+                Image(systemName: "plus")
+                    .font(Typeface.body.weight(.medium))
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .fixedIcon()
+                    .frame(width: Metric.headerButton, height: Metric.headerButton)
+                    .neumorphic(.subtle, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("Add")
+
+            if let onActivity {
+                ActivityButton(action: onActivity)
+            }
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+    }
+}
+
 /// The row of pills at the top of Home: Home, each group, invites waiting, then + (mockup screen 1).
 /// `selected` is the group shown in place of Home's tiles, or nil for Home.
 public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
+    var savedPills: [GroupPillCopy] = []
     var onNewMessage: (() -> Void)? = nil
     var onActivity: (() -> Void)? = nil
     var dismissedInvites: Binding<Set<String>>? = nil
@@ -43,12 +128,14 @@ public struct GroupPillRow: View {
     public init(
         model: GroupsModel,
         selected: Binding<String?>,
+        savedPills: [GroupPillCopy] = [],
         onNewMessage: (() -> Void)? = nil,
         onActivity: (() -> Void)? = nil,
         dismissedInvites: Binding<Set<String>>? = nil
     ) {
         self.model = model
         _selected = selected
+        self.savedPills = savedPills
         self.onNewMessage = onNewMessage
         self.onActivity = onActivity
         self.dismissedInvites = dismissedInvites
@@ -101,6 +188,11 @@ public struct GroupPillRow: View {
                 HStack(spacing: Space.s2) {
                     FilterPill("Home", isSelected: selected == nil) { choose(nil) }
                     let visible = model.visibleGroups
+                    if visible.isEmpty && model.phase == .loading && !savedPills.isEmpty {
+                        ForEach(savedPills) { pill in
+                            FilterPill(pill.name, badge: pill.unread, isSelected: selected == pill.room) { choose(pill.room) }
+                        }
+                    }
                     ForEach(visible) { group in
                         FilterPill(group.name, badge: model.unreadCount(group), isSelected: selected == group.room) { choose(group.room) }
                             .accessibilityLabel(accessibilityTitle(group))
@@ -139,9 +231,20 @@ public struct GroupPillRow: View {
                     }
                 }
                 .padding(.vertical, Space.s2)
+                .padding(.trailing, Space.s5)
             }
-            // Clip sideways so wide pills at large text sizes never bleed over + or the bell.
-            .clipped()
+            // Fade the right edge cleanly before + so wide pill rows never cut off abruptly (Closing 39).
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.90),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            )
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Menu {

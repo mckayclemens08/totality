@@ -1,3 +1,4 @@
+import ImageIO
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -51,6 +52,74 @@ public struct SocialHomeCopy: Codable, Equatable, Sendable {
                               body: headline, date: .distantPast)
         post.groupName = group
         return post
+    }
+}
+
+/// Saved Social Home tile rendering the checked public `SocialHomeCopy` before `SocialModel` loads (Closing 42).
+public struct SavedSocialHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let copy: SocialHomeCopy
+    private let onOpen: @MainActor () -> Void
+
+    public init(copy: SocialHomeCopy, onOpen: @escaping @MainActor () -> Void = {}) {
+        self.copy = copy
+        self.onOpen = onOpen
+    }
+
+    private var pictureImage: CGImage? {
+        guard let data = copy.picture,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    public var body: some View {
+        let displayName = copy.group ?? copy.name
+        ZStack {
+            if let image = pictureImage {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                SceneArt(SceneArt.scene(for: copy.id.uuidString))
+            }
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(0.42), location: 0),
+                    .init(color: Color.black.opacity(0.02), location: 0.36),
+                    .init(color: Color.black.opacity(0.06), location: 0.52),
+                    .init(color: Color.black.opacity(0.70), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s3 : 0) {
+                TileHeader("Social", systemImage: "person.2", onPhoto: true)
+                Spacer(minLength: typeSize.isAccessibilitySize ? Space.s4 : 0)
+                HStack(spacing: Space.s3) {
+                    if let group = copy.group {
+                        GroupFace(group, side: 40)
+                    } else {
+                        PersonFace(photo: copy.avatar, name: displayName, diameter: 40, overPhoto: true)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName)
+                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(copy.headline)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: Space.s2)
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .tileLink(displayName, action: onOpen)
+        .accessibilityElement(children: .combine)
     }
 }
 

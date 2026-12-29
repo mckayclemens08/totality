@@ -13,6 +13,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     var topStories: [NewsArticle] = []
     private(set) var loadingTopStories = false
     private(set) var loading = false
+    public private(set) var hasAttemptedLoad = false
     public var isLoading: Bool { loading || loadingTopStories }
     private(set) var topStoriesFailed = false
     private(set) var discovering = false
@@ -81,7 +82,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     func refresh(force: Bool = true) async {
         guard active, !loading, force || lastRefresh.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            hasAttemptedLoad = true
+        }
         await load()
         let sources = record.sources
         let completed = await fetch(sources)
@@ -131,7 +135,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
               force || lastTopStoriesRequest.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
         lastTopStoriesRequest = now()
         loadingTopStories = true
-        defer { loadingTopStories = false }
+        defer {
+            loadingTopStories = false
+            hasAttemptedLoad = true
+        }
         do {
             let stories = try await network.discover("")
             if active && !Task.isCancelled {

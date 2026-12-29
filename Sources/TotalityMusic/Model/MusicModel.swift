@@ -219,6 +219,11 @@ public final class MusicModel {
         return ModuleGlance(lines: [connectedLibraryStatus ?? "Add music files or connect a service"], isQuiet: true)
     }
 
+    public func cachedArtwork(for track: MusicTrack) -> Data? {
+        guard !closed, let artID = track.artworkID else { return nil }
+        return artworkCache.object(forKey: artID as NSUUID) as Data?
+    }
+
     public func artwork(for track: MusicTrack) async -> Data? {
         guard !closed, let artID = track.artworkID else { return nil }
         if let cached = artworkCache.object(forKey: artID as NSUUID) { return cached as Data }

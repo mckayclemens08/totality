@@ -4,6 +4,7 @@ import SwiftUI
 import TotalityCalendar
 import TotalityClock
 import TotalityCore
+import TotalityGroups
 import TotalityHealth
 import TotalityHiking
 import TotalityMail
@@ -32,6 +33,7 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var musicCard: MusicHomeCopy? = nil
     var newsCard: NewsHomeCopy? = nil
     var clockCard: ClockHomeCopy? = nil
+    var groupPills: [GroupPillCopy]? = nil
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
 

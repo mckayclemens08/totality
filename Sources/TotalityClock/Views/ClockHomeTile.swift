@@ -1,26 +1,32 @@
 import SwiftUI
 import TotalityUI
 
-/// Encrypted on-device snapshot copy of Clock's medium Home card (HOME-17).
+/// Encrypted on-device snapshot copy of Clock's medium Home card (HOME-17 / Closing 43).
 public struct ClockHomeCopy: Codable, Equatable, Sendable {
     public let value: String
     public let primaryLabel: String?
     public let secondaryLabel: String?
     public let targetTab: String?
     public let targetRow: String?
+    public let timerEndDate: Date?
+    public let timerLabel: String?
 
     public init(
         value: String,
         primaryLabel: String?,
         secondaryLabel: String?,
         targetTab: String? = nil,
-        targetRow: String? = nil
+        targetRow: String? = nil,
+        timerEndDate: Date? = nil,
+        timerLabel: String? = nil
     ) {
         self.value = value
         self.primaryLabel = primaryLabel
         self.secondaryLabel = secondaryLabel
         self.targetTab = targetTab
         self.targetRow = targetRow
+        self.timerEndDate = timerEndDate
+        self.timerLabel = timerLabel
     }
 }
 
@@ -82,7 +88,8 @@ struct ClockMediumCard: View {
     }
 }
 
-/// Saved Clock Home tile rendering the exact live medium card while Clock loads.
+/// Saved Clock Home tile rendering a live countdown for saved running timers or the idle alarm/city card.
+/// Always opens Clock itself on tap until the live model arrives (never the wrong item, Closing 43).
 public struct SavedClockHomeTile: View {
     private let copy: ClockHomeCopy
     private let onOpen: @MainActor () -> Void
@@ -93,15 +100,34 @@ public struct SavedClockHomeTile: View {
     }
 
     public var body: some View {
-        ClockMediumCard(
-            value: copy.value,
-            primaryLabel: copy.primaryLabel,
-            secondaryLabel: copy.secondaryLabel,
-            valueLabel: copy.primaryLabel ?? "Alarms",
-            onTapValue: onOpen,
-            onTapPrimary: onOpen,
-            onTapSecondary: onOpen
-        )
+        Group {
+            if let endDate = copy.timerEndDate {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, endDate.timeIntervalSince(context.date))
+                    ClockMediumCard(
+                        value: ClockMath.duration(remaining),
+                        primaryLabel: copy.timerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? "Timer",
+                        secondaryLabel: remaining > 0 ? nil : "Done",
+                        valueLabel: "Clock",
+                        onTapValue: nil,
+                        onTapPrimary: nil,
+                        onTapSecondary: nil
+                    )
+                }
+            } else {
+                ClockMediumCard(
+                    value: copy.value,
+                    primaryLabel: copy.primaryLabel,
+                    secondaryLabel: copy.secondaryLabel,
+                    valueLabel: "Clock",
+                    onTapValue: nil,
+                    onTapPrimary: nil,
+                    onTapSecondary: nil
+                )
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
         .tilePadding()
     }
 }
@@ -110,6 +136,18 @@ extension ClockModel {
     public var homeCopy: ClockHomeCopy? {
         guard phase == .ready else { return nil }
         let date = now
+        if let timer = homeTimer, !timer.isPaused {
+            let endDate = date.addingTimeInterval(max(0, timer.remaining(at: date)))
+            return ClockHomeCopy(
+                value: ClockMath.duration(timer.remaining(at: date)),
+                primaryLabel: timer.label.isEmpty ? "Timer" : timer.label,
+                secondaryLabel: nil,
+                targetTab: nil,
+                targetRow: nil,
+                timerEndDate: endDate,
+                timerLabel: timer.label
+            )
+        }
         let next = nextAlarm
         let value = next.map { HomeTime.compact($0.date, in: calendar) } ?? HomeTime.compact(date, in: calendar)
         let primaryLabel = next.map { ClockHomeTile.alarmLabel($0.date, from: date, calendar: calendar) }
@@ -121,8 +159,10 @@ extension ClockModel {
             value: value,
             primaryLabel: primaryLabel,
             secondaryLabel: secondaryLabel,
-            targetTab: next == nil ? nil : "alarms",
-            targetRow: next?.alarm.id.uuidString
+            targetTab: nil,
+            targetRow: nil,
+            timerEndDate: nil,
+            timerLabel: nil
         )
     }
 }

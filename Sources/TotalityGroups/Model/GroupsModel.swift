@@ -89,6 +89,7 @@ public final class GroupsModel {
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
     var makingGroup = false
+    public func openNewGroupSheet() { makingGroup = true }
     var showingHidden = false
     var homeOrder: [String]
     var hiddenRooms: Set<String>

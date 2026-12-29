@@ -933,10 +933,12 @@ struct RootView: View {
             endLaunch()
             return
         }
-        // Start reading the saved HomeSnapshot as soon as the account ID is known, beside followAccount (Closing 35).
+        // Start reading the saved HomeSnapshot off the main actor as soon as the account ID is known (Closing 47).
         let earlyAccountID = await AccountSetup.accountID?()
         let earlySnapshotTask: Task<HomeSnapshot?, Never>? = earlyAccountID.map { id in
-            Task { await ContentSetup.existingHomeSnapshot(for: id) }
+            Task.detached(priority: .userInitiated) {
+                await ContentSetup.existingHomeSnapshot(for: id)
+            }
         }
         await followAccount(loadPhotos: false, loadContent: false, deferNonHomeWork: true)
         Self.launchMark("account followed")
@@ -961,7 +963,6 @@ struct RootView: View {
                     Self.launchMark("snapshot read")
                     return true
                 }
-                await homeSnapshotRead?.value
                 Self.launchMark("snapshot read")
                 return homeSnapshot != nil
             },
@@ -969,7 +970,10 @@ struct RootView: View {
             isTurnCurrent: { turn == launchTurn },
             onImporting: { bringingThingsOver = true },
             revealHome: { endLaunch() },
-            makeTileJobs: { startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn) },
+            makeTileJobs: {
+                if reader == nil { prepareContent(tellOwner: false) }
+                return startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn)
+            },
             runAccountSetup: { startJobs in
                 await runDeferredLaunchWork(accountID: accountID, session: session, turn: turn, startJobs: startJobs)
             },
@@ -1125,6 +1129,8 @@ struct RootView: View {
         }
         #endif
         guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+        // Build module models only after Home has already been revealed from its saved snapshot (Closing 41, 47).
+        if reader == nil { prepareContent(tellOwner: false) }
         if let accountID {
             SearchRecents.shared.open(owner: accountID)
             DatabaseAutomations.shared.open(owner: accountID)
@@ -1705,6 +1711,7 @@ struct RootView: View {
                 AnyView(GroupPillRow(
                     model: $0,
                     selected: $homeGroup,
+                    savedPills: homeSnapshot?.groupPills ?? [],
                     onNewMessage: { openHomeShortcut(.newMessage) },
                     onActivity: {
                         AlertRouter.shared.navigateManually()
@@ -1712,7 +1719,21 @@ struct RootView: View {
                     },
                     dismissedInvites: $dismissedGroupInvites
                 ))
-            },
+            } ?? AnyView(SavedGroupPillRow(
+                pills: homeSnapshot?.groupPills ?? [],
+                onSelect: { room in
+                    prepareContent()
+                    homeGroup = room
+                },
+                onAdd: {
+                    prepareContent()
+                    groups?.openNewGroupSheet()
+                },
+                onActivity: {
+                    AlertRouter.shared.navigateManually()
+                    showingActivity = true
+                }
+            )),
             groupScreen: groups.flatMap { model in
                 guard let homeGroup else { return nil }
                 if let group = model.group(homeGroup) {
@@ -2781,7 +2802,7 @@ struct RootView: View {
                 case .hiking: hiking == nil || hiking?.phase == .loading
                 case .health: health == nil || health?.phase == .loading
                 case .player: music == nil || music?.phase == .idle || music?.phase == .loading
-                case .news: news == nil || (news?.isLoading == true && news?.todayStories.isEmpty == true)
+                case .news: news == nil || (!((news?.hasAttemptedLoad) ?? false) && news?.todayStories.isEmpty == true) || (news?.isLoading == true && news?.todayStories.isEmpty == true)
                 case .clock: clock == nil || clock?.phase == .loading
                 default: false
                 }
@@ -2802,6 +2823,11 @@ struct RootView: View {
                     )
                 }
             }
+        }
+        if contentSession != nil,
+           (social == nil || (social?.phase == .loading && social?.following.isEmpty == true)),
+           homeSnapshot?.socialCard != nil {
+            glances[.social] = ModuleGlance(lines: ["Social"], isQuiet: false, isSaved: true)
         }
         return glances
     }
@@ -2848,6 +2874,12 @@ struct RootView: View {
             musicCard: savedGlances[.player]?.isSaved == true ? homeSnapshot?.musicCard : music?.homeCopy,
             newsCard: savedGlances[.news]?.isSaved == true ? homeSnapshot?.newsCard : news?.homeCopy,
             clockCard: savedGlances[.clock]?.isSaved == true ? homeSnapshot?.clockCard : clock?.homeCopy,
+            groupPills: {
+                if let groups, !groups.groups.isEmpty || groups.phase == .ready {
+                    return groups.homePillsCopy
+                }
+                return homeSnapshot?.groupPills
+            }(),
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
@@ -2962,9 +2994,6 @@ struct RootView: View {
             if clock == nil || clock?.phase == .loading,
                let copy = homeSnapshot?.clockCard {
                 return AnyView(SavedClockHomeTile(copy: copy) {
-                    if let tab = copy.targetTab, let row = copy.targetRow, let id = UUID(uuidString: row), tab == "alarms" {
-                        clock?.request(tab: .alarms, row: id)
-                    }
                     bringUp(.clock)
                 })
             }
@@ -2981,7 +3010,7 @@ struct RootView: View {
             guard let contacts, contacts.phase == .ready else { return nil }
             return AnyView(ContactsHomeTile(model: contacts, size: size) { bringUp(.contacts) })
         case .news:
-            if (news == nil || (news?.isLoading == true && news?.todayStories.isEmpty == true)),
+            if (news == nil || (news?.hasAttemptedLoad == false && news?.todayStories.isEmpty == true) || (news?.isLoading == true && news?.todayStories.isEmpty == true)),
                let copy = homeSnapshot?.newsCard {
                 return AnyView(SavedNewsHomeTile(copy: copy) { ref in
                     show(ref)
@@ -3015,10 +3044,14 @@ struct RootView: View {
         case .player:
             if (music == nil || music?.phase == .idle || music?.phase == .loading),
                let copy = homeSnapshot?.musicCard {
-                return AnyView(SavedMusicHomeTile(copy: copy) {
+                let savedTrackID = copy.trackID
+                let onPlay: (@MainActor @Sendable () -> Void)? = savedTrackID.map { id in
+                    { @MainActor in playSavedMusicTrack(id) }
+                }
+                return AnyView(SavedMusicHomeTile(copy: copy, onOpen: {
                     if let trackID = copy.trackID { music?.requestOpenPlayer(trackID: trackID) }
                     bringUp(.player)
-                })
+                }, onPlay: onPlay))
             }
             guard let music, music.phase == .ready else { return nil }
             return AnyView(MusicHomeTile(model: music, size: size) { bringUp(.player) })
@@ -3060,6 +3093,11 @@ struct RootView: View {
                 return AnyView(SocialHomeTile(model: social, size: size) { bringUp(.social) })
             }
             #endif
+            if contentSession != nil,
+               (social == nil || (social?.phase == .loading && social?.following.isEmpty == true)),
+               let copy = homeSnapshot?.socialCard {
+                return AnyView(SavedSocialHomeTile(copy: copy) { bringUp(.social) })
+            }
             guard let social, case .signedIn = account?.phase else { return nil }
             return AnyView(SocialHomeTile(model: social, size: size) { bringUp(.social) })
         default:
@@ -3372,6 +3410,21 @@ struct RootView: View {
         AlertRouter.shared.navigateManually()
     }
 
+    private func playSavedMusicTrack(_ trackID: UUID) {
+        prepareContent()
+        bringUp(.player)
+        guard let music else { return }
+        Task { @MainActor in
+            let deadline = ContinuousClock.now + .seconds(5)
+            while (music.phase == .idle || music.phase == .loading), ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard music.phase == .ready,
+                  let track = music.catalog.tracks.first(where: { $0.id == trackID }) else { return }
+            await music.play(track)
+        }
+    }
+
     private func bringUp(_ module: ModuleID, fromAlert: Bool = false, alreadyTimed: Bool = false) {
         if !fromAlert { AlertRouter.shared.navigateManually() }
         if !alreadyTimed { AppTiming.shared.begin(module: module) }
@@ -3589,7 +3642,7 @@ struct RootView: View {
                     let loadedHome = await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
                     guard !Task.isCancelled, self.contentSession == expectedSession,
                           self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return nil }
-                    self.homeSnapshot = loadedHome
+                    if let loadedHome { self.homeSnapshot = loadedHome }
                     return loadedHome
                 }
                 homeSnapshotRead = Task { @MainActor in _ = await fastHome.value }
@@ -4352,11 +4405,11 @@ struct RootView: View {
             return
         }
         if deferNonHomeWork {
-            // Prepare content immediately so homeSnapshotRead begins without waiting for
-            // SearchRecents, DatabaseAutomations, notifications, or key settling (Closing item 28).
-            if reader == nil { prepareContent(tellOwner: false) }
+            // Confirm account ownership and return immediately so Home renders from the early
+            // snapshot before module models are constructed (Closing 41, 47).
             #if DEBUG
             if let debugLaunch, debugLaunch.state == .sample {
+                if reader == nil { prepareContent(tellOwner: false) }
                 applyDebugState(debugLaunch)
             }
             #endif

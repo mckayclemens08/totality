@@ -119,9 +119,9 @@ struct Stage3HomeTests {
         }
     }
 
-    @Test("Saved Home snapshot fallback covers all eleven data modules including Weather, Hiking, Health, Music, News, and Clock")
+    @Test("Saved Home snapshot fallback covers all twelve data modules including Social, Weather, Hiking, Health, Music, News, and Clock")
     func savedSnapshotFallbackCoversAllModules() {
-        let covered: [ModuleID] = [.reader, .messages, .calendar, .tasks, .mail, .weather, .hiking, .health, .player, .news, .clock]
+        let covered: [ModuleID] = [.reader, .messages, .calendar, .tasks, .mail, .social, .weather, .hiking, .health, .player, .news, .clock]
         for module in covered {
             #expect(FixedHomeLayout.acceptsSavedSnapshot(module), "Missing saved fallback for \(module.rawValue)")
         }

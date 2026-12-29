@@ -59,9 +59,9 @@ enum ContentSetup {
         SignedInAccount.shared.id.map { "app.totality.account.\($0)" } ?? "app.totality.signed-out"
     }
 
-    /// Reads an already-saved HomeSnapshot for `account` without creating keys or running migration.
-    /// Used alongside `followAccount` so disk reads overlap account setup (HOME-17 / Closing 35).
-    static func existingHomeSnapshot(for account: String) async -> HomeSnapshot? {
+    /// Reads an already-saved HomeSnapshot for `account` off the main actor without creating keys or running migration.
+    /// Used alongside `followAccount` so disk reads overlap account setup (HOME-17 / Closing 35, 47).
+    nonisolated static func existingHomeSnapshot(for account: String) async -> HomeSnapshot? {
         let keyStore = AccountKeyStore(KeychainKeyStore(), account: account)
         guard let rootKey = try? ContentRootKey.loadExisting(in: keyStore) else { return nil }
         let store = SavedSnapshotStore.encrypted(rootKey: rootKey, account: account)

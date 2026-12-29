@@ -235,7 +235,7 @@ public enum FixedHomeLayout {
     /// Modules that may render their encrypted HomeSnapshot fallback while their live model is still loading (HOME-17).
     public static func acceptsSavedSnapshot(_ id: ModuleID) -> Bool {
         switch id {
-        case .reader, .messages, .calendar, .tasks, .mail, .weather, .hiking, .health, .player, .news, .clock:
+        case .reader, .messages, .calendar, .tasks, .mail, .social, .weather, .hiking, .health, .player, .news, .clock:
             true
         default:
             false
@@ -413,6 +413,7 @@ struct FixedHomeGrid: View {
             .clipped()
         }
         .reportTileFrame(id: entry.id.rawValue)
+        .tileContextMenuShape(shape)
         .contextMenu {
             ForEach(actions) { item in
                 Button(role: item.isDestructive ? .destructive : nil, action: item.action) {
@@ -625,5 +626,16 @@ private struct FirstUseTile: View {
         case .news: ("newspaper", theme.pine.color, "Choose sources")
         default: (module.systemImage, theme.textSecondary.color, "Open \(module.name)")
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func tileContextMenuShape<S: Shape>(_ shape: S) -> some View {
+        #if os(iOS)
+        contentShape(.contextMenuPreview, shape)
+        #else
+        self
+        #endif
     }
 }

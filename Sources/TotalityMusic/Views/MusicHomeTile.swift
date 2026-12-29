@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Encrypted on-device snapshot copy of Music's medium Home card (HOME-17).
+/// Encrypted on-device snapshot copy of Music's medium Home card (HOME-17 / Closing 44).
 public struct MusicHomeCopy: Codable, Equatable, Sendable {
     public let title: String
     public let byline: String
@@ -10,35 +10,71 @@ public struct MusicHomeCopy: Codable, Equatable, Sendable {
     public let sceneName: String
     public let isPlaying: Bool
     public let trackID: UUID?
+    public let coverData: Data?
 
-    public init(title: String, byline: String, artKey: String, sceneName: String, isPlaying: Bool, trackID: UUID?) {
+    public init(
+        title: String,
+        byline: String,
+        artKey: String,
+        sceneName: String,
+        isPlaying: Bool,
+        trackID: UUID?,
+        coverData: Data? = nil
+    ) {
         self.title = title
         self.byline = byline
         self.artKey = artKey
         self.sceneName = sceneName
         self.isPlaying = isPlaying
         self.trackID = trackID
+        self.coverData = coverData
     }
 }
 
-/// Saved Music Home tile rendering the exact live medium card while Music loads.
+/// Saved Music Home tile showing cached album art when available, and drawing the play button
+/// only when a working `onPlay` handler is supplied (Closing 44).
 public struct SavedMusicHomeTile: View {
     private let copy: MusicHomeCopy
     private let onOpen: @MainActor () -> Void
+    private let onPlay: (@MainActor () -> Void)?
 
-    public init(copy: MusicHomeCopy, onOpen: @escaping @MainActor () -> Void = {}) {
+    public init(
+        copy: MusicHomeCopy,
+        onOpen: @escaping @MainActor () -> Void = {},
+        onPlay: (@MainActor () -> Void)? = nil
+    ) {
         self.copy = copy
         self.onOpen = onOpen
+        self.onPlay = onPlay
+    }
+
+    private var coverImage: CGImage? {
+        guard let data = copy.coverData else { return nil }
+        #if canImport(UIKit)
+        return UIImage(data: data)?.cgImage
+        #elseif canImport(AppKit)
+        return NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #else
+        return nil
+        #endif
     }
 
     public var body: some View {
         let theme = Theme.current
         HStack(spacing: Metric.tileGap) {
             HStack(spacing: Metric.tileGap) {
-                SceneArt(copy.sceneName)
-                    .frame(width: 78, height: 78)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .accessibilityHidden(true)
+                Group {
+                    if let image = coverImage {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        SceneArt(copy.sceneName)
+                    }
+                }
+                .frame(width: 78, height: 78)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     TileHeader("Music", systemImage: "music.note", isTinted: copy.isPlaying)
                     Text(copy.title)
@@ -55,14 +91,20 @@ public struct SavedMusicHomeTile: View {
             }
             .contentShape(Rectangle())
             .tileLink(copy.title, action: onOpen)
-            Image(systemName: copy.isPlaying ? "pause.fill" : "play.fill")
-                .font(Typeface.headline.weight(.semibold))
-                .foregroundStyle(theme.accentOn.color)
-                .fixedIcon()
-                .frame(width: 48, height: 48)
-                .background(theme.accent.color, in: Circle())
-                .shadow(color: theme.shadowDark.color, radius: 8, x: 0, y: 4)
-                .accessibilityHidden(true)
+            if let onPlay {
+                Button(action: onPlay) {
+                    Image(systemName: "play.fill")
+                        .font(Typeface.headline.weight(.semibold))
+                        .foregroundStyle(theme.accentOn.color)
+                        .fixedIcon()
+                        .frame(width: 48, height: 48)
+                        .background(theme.accent.color, in: Circle())
+                        .shadow(color: theme.shadowDark.color, radius: 8, x: 0, y: 4)
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("Play \(copy.title)")
+                .tileControl()
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         .tilePadding()
@@ -73,13 +115,16 @@ public struct SavedMusicHomeTile: View {
 extension MusicModel {
     public var homeCopy: MusicHomeCopy? {
         guard phase == .ready, let item = homeMusicItem else { return nil }
+        let cached = item.track.flatMap { cachedArtwork(for: $0) }
+        let coverData = cached.flatMap { $0.count <= 256_000 ? $0 : nil }
         return MusicHomeCopy(
             title: item.title,
             byline: item.byline,
             artKey: item.artKey,
             sceneName: SceneArt.scene(for: item.artKey),
             isPlaying: item.playing?.isPlaying == true,
-            trackID: item.track?.id
+            trackID: item.track?.id,
+            coverData: coverData
         )
     }
 }
