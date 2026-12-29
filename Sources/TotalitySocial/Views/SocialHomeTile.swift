@@ -26,6 +26,12 @@ public struct SocialHomeCopy: Codable, Equatable, Sendable {
     let avatar: Data?
     let picture: Data?
 
+    /// Older uploads can exceed the current picker limit. Resize once, outside view rendering.
+    static func pictureData(_ data: Data) async -> Data? {
+        if data.count <= 2_000_000 { return data }
+        return await Task.detached(priority: .utility) { try? Attachment.photo(data).data }.value
+    }
+
     init?(_ post: SocialPost, avatar: Data?, picture: Data?) {
         guard post.audience == .everyone, post.room == nil, post.bluesky == nil,
               !post.media.contains(where: { $0.isSealed }) else { return nil }
@@ -254,7 +260,7 @@ private struct SocialPictureCard: View {
     var body: some View {
         let name = post.groupName ?? post.displayName
         ZStack {
-            if let photoImage, loadedKey == (firstImage?.path ?? copy?.path) {
+            if let photoImage = model.homeImage(for: copy) ?? (loadedKey == firstImage?.path ? photoImage : nil) {
                 Image(decorative: photoImage, scale: 1)
                     .resizable()
                     .scaledToFill()
@@ -306,26 +312,13 @@ private struct SocialPictureCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .tileLink("\(post.byline): \(post.headline)", action: onOpen)
-        .task(id: firstImage?.path ?? copy?.path) {
-            guard let path = firstImage?.path ?? copy?.path, loadedKey != path else { return }
-            let data: Data
-            if let saved = copy?.picture {
-                data = saved
-            } else if let item = firstImage, let fetched = try? await model.mediaData(item), !Task.isCancelled {
-                data = fetched
-                model.keepHomePicture(for: post)
-            } else { return }
-            #if canImport(UIKit)
-            if let ui = UIImage(data: data), let cg = ui.cgImage {
-                photoImage = cg
-                loadedKey = path
-            }
-            #elseif canImport(AppKit)
-            if let ns = NSImage(data: data), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                photoImage = cg
-                loadedKey = path
-            }
-            #endif
+        .task(id: firstImage?.path) {
+            guard let item = firstImage, loadedKey != item.path, model.homeImage(for: copy) == nil,
+                  let data = try? await model.mediaData(item), !Task.isCancelled,
+                  let image = PhotoDecode.image(data) else { return }
+            photoImage = image
+            loadedKey = item.path
+            await model.keepHomePicture(data, image: image, for: post)
         }
     }
 }

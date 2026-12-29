@@ -80,6 +80,7 @@ extension ReaderModel {
         if isHomeSample { return }
         #endif
         guard case .item(let item)? = frontOfShelf, let places else {
+            if showingSavedCopy, homePlaceID == frontOfShelf?.id { return }
             homePlace = nil
             homePlaceID = nil
             homeReadingFraction = nil
@@ -87,30 +88,30 @@ extension ReaderModel {
         }
         let place = await places.place(of: item.id)
         guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
-        homePlaceID = item.id
-        homePlace = Self.whereYouAre(place)
+        if place == nil, showingSavedCopy, homePlaceID == item.id { return }
+        // Publish the page and progress together, after any local PDF read finishes.
+        var detail = Self.whereYouAre(place)
+        var progress: Double?
         switch place?.spot {
         case .book(_, let fraction)?, .doc(let fraction, _)?:
-            homeReadingFraction = min(max(fraction, 0), 1)
+            progress = min(max(fraction, 0), 1)
         case .pdf(let page)?:
             if item.mime == "application/pdf", let file = try? await vault.file(of: item.id) {
                 let pageCount = await Task.detached(priority: .utility) {
                     LargePDF(file)?.pageCount ?? 0
                 }.value
-                guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
                 if pageCount > 0 {
                     let clamped = min(max(page + 1, 1), pageCount)
-                    homePlace = "Page \(clamped) of \(pageCount)"
-                    homeReadingFraction = Double(clamped) / Double(pageCount)
-                } else {
-                    homeReadingFraction = nil
+                    detail = "Page \(clamped) of \(pageCount)"
+                    progress = Double(clamped) / Double(pageCount)
                 }
-            } else {
-                homeReadingFraction = nil
             }
-        case nil:
-            homeReadingFraction = nil
+        case nil: break
         }
+        guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
+        homePlaceID = item.id
+        homePlace = detail
+        homeReadingFraction = progress
     }
 
     /// Play on the tile: carries on, or starts Listen on the front item.

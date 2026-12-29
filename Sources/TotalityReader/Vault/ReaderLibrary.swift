@@ -59,7 +59,7 @@ public struct ReaderLibrary: Sendable, Equatable {
     private let looped: Set<UUID>
     private let foldersByParent: [UUID?: [ReaderItem]]
     private let itemsByParent: [UUID?: [ReaderItem]]
-    private let opened: [UUID: Date]
+    public let opened: [UUID: Date]
 
     public init(items: [ReaderItem] = [], folders: [ReaderItem] = [], opened: [UUID: Date] = [:]) {
         self.items = items

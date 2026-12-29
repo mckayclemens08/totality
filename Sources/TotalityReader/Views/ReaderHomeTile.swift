@@ -17,7 +17,7 @@ public struct ReaderHomeTile: View {
         self.onOpen = onOpen
     }
 
-    private func open(_ entry: ShelfEntry) {
+    func open(_ entry: ShelfEntry) {
         model.requestedItem = entry.id
         onOpen()
     }
@@ -113,7 +113,7 @@ public struct ReaderHomeTile: View {
     private var hero: some View {
         Group {
             if let front = model.frontOfShelf {
-                ReaderHeroContent(entry: front, model: model, detail: detail(front), onOpen: onOpen)
+                ReaderHeroContent(entry: front, model: model, detail: detail(front)) { open(front) }
             } else {
                 empty.tilePadding()
             }
@@ -152,7 +152,7 @@ private struct ReaderHeroContent: View {
     let onOpen: @MainActor () -> Void
 
     @State private var thumbnail: CGImage?
-    @State private var loadedID: UUID?
+    @State private var loadedItem: ReaderItem?
 
     private var coverSceneName: String {
         #if DEBUG
@@ -176,7 +176,7 @@ private struct ReaderHeroContent: View {
     }
 
     var body: some View {
-        let realCover = loadedID == entry.id ? thumbnail : nil
+        let realCover = model.homeCover(for: entry) ?? (loadedItem == entry.coverItem ? thumbnail : nil)
         let playing = model.homeIsListening && !model.listen.isPaused
         ZStack {
             if let realCover {
@@ -202,7 +202,6 @@ private struct ReaderHeroContent: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 6)
                     .tileLink(entry.title) {
-                        model.requestedItem = entry.id
                         onOpen()
                     }
                 VStack(alignment: .leading, spacing: 0) {
@@ -243,7 +242,6 @@ private struct ReaderHeroContent: View {
                                 Task { await model.playFromHome() }
                             } else {
                                 model.listenWhenOpened = true
-                                model.requestedItem = entry.id
                                 onOpen()
                             }
                         } label: {
@@ -266,7 +264,6 @@ private struct ReaderHeroContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .tileLink(entry.title) {
-                    model.requestedItem = entry.id
                     onOpen()
                 }
             }
@@ -274,17 +271,20 @@ private struct ReaderHeroContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-        .task(id: entry.id) {
+        .task(id: entry.coverItem) {
             #if DEBUG
             if model.isHomeSample { return }
             #endif
-            guard let item = entry.coverItem, item.isBook else { return }
+            guard let item = entry.coverItem, item.isBook, model.homeCover(for: entry) == nil else { return }
             let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
                 await model?.drive?.keptCopy(forShelf: item.id)
             }
             guard !Task.isCancelled else { return }
             thumbnail = image
-            loadedID = entry.id
+            loadedItem = item
+            if let image, entry.localItem != nil {
+                await model.rememberHomeCover(image, for: item)
+            }
         }
     }
 

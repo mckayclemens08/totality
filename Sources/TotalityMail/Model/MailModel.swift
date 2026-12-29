@@ -233,9 +233,9 @@ public final class MailModel {
         phase = .ready
     }
 
-    /// Starts the check the Mail tile waits on, if nothing has and Mail isn't loaded. Safe to call again.
+    /// Showing the stored inbox makes the tile ready before the first live check.
     public func warmForHome() async {
-        guard phase != .ready, !isChecking else { return }
+        guard mailboxIsCurrent, !isChecking, phase != .ready || !checkedMailbox else { return }
         await refresh()
     }
 

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import os
@@ -25,6 +26,27 @@ public final class ReaderModel {
     public private(set) var unreadable = 0
     public internal(set) var libraryRefreshFailed = false
     public internal(set) var showingSavedCopy = false
+    private var coverCopy: ReaderHomeCover?
+    private var coverImage: CGImage?
+
+    public var homeCoverCopy: ReaderHomeCover? {
+        guard let coverCopy, coverCopy.matches(frontOfShelf?.localItem),
+              !deletedItemIDs.contains(coverCopy.id), !closed else { return nil }
+        return coverCopy
+    }
+
+    func homeCover(for entry: ShelfEntry) -> CGImage? {
+        guard !closed, !deletedItemIDs.contains(entry.id), coverCopy?.matches(entry.localItem) == true else { return nil }
+        return coverImage
+    }
+
+    func rememberHomeCover(_ image: CGImage, for item: ReaderItem) async {
+        guard let copy = await CoverThumbnails.shared.homeCopy(image, item: item),
+              !Task.isCancelled, !closed, copy.matches(frontOfShelf?.localItem) else { return }
+        coverImage = image
+        coverCopy = copy
+    }
+
     public private(set) var deletedItemIDs: Set<UUID> = [] {
         didSet { if deletedItemIDs != oldValue { alertRevision += 1 } }
     }
@@ -218,6 +240,8 @@ public final class ReaderModel {
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.
     public func stopForKeyChange() async {
         closed = true
+        coverCopy = nil
+        coverImage = nil
         listen.stop()
         forgetPrepared()
         await vault.close()
@@ -299,11 +323,18 @@ public final class ReaderModel {
 
     /// Populates the live Reader library from its encrypted saved copy so real, tappable rows
     /// appear immediately on open while the vault refresh runs in the background.
-    public func applySavedLibrary(_ items: [ReaderItem], folders: [ReaderItem] = [], hero: GlanceHero? = nil) {
+    public func applySavedLibrary(
+        _ items: [ReaderItem], folders: [ReaderItem] = [], opened: [UUID: Date] = [:],
+        hero: GlanceHero? = nil, cover: ReaderHomeCover? = nil
+    ) {
         guard !closed, phase == .loading, library.items.isEmpty, library.folders.isEmpty else { return }
-        library = ReaderLibrary(items: items, folders: folders)
+        library = ReaderLibrary(items: items, folders: folders, opened: opened)
         showingSavedCopy = true
         phase = .ready
+        if let cover, cover.matches(frontOfShelf?.localItem), let image = cover.image() {
+            coverImage = image
+            coverCopy = cover
+        }
         if let hero, hero.itemID == frontOfShelf?.id {
             homePlaceID = hero.itemID
             homePlace = hero.detail

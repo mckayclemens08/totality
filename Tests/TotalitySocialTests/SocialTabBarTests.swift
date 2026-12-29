@@ -25,6 +25,27 @@ import Testing
 }
 
 @Suite struct SocialHomeTileTests {
+    @MainActor @Test func savedPictureIsReadyBeforeTheFeedAndBoundToItsPath() async throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        var shown = post("ana", 1)
+        var bytes = sampleJPEG(width: 120, height: 80)
+        bytes.append(Data(repeating: 0, count: 2_000_001))
+        shown.media = [PostMedia(kind: .photo, path: path(), size: bytes.count)]
+        let resized = await SocialHomeCopy.pictureData(bytes)
+        let picture = try #require(resized)
+        #expect(picture.count <= MediaLimits.photoBytes)
+        let copy = try #require(SocialHomeCopy(shown, avatar: nil, picture: picture))
+        let encoded = try JSONEncoder().encode(copy)
+        model.restoreHomeCopy(try JSONDecoder().decode(SocialHomeCopy.self, from: encoded))
+        #expect(model.homeImage(for: model.visibleHomeCopy) != nil)
+        model.phase = .ready
+        #expect(model.homeImage(for: model.matchingHomeCopy(for: shown)) != nil)
+        shown.media = [PostMedia(kind: .photo, path: path(), size: picture.count)]
+        #expect(model.matchingHomeCopy(for: shown) == nil)
+        model.forgetAccount()
+        #expect(model.homeImage(for: copy) == nil)
+    }
+
     @MainActor @Test func savedCardOpensByIDWithoutRestoringFeedAccess() throws {
         let model = SocialModel(server: FakeSocialWorld().person("maya"))
         let shown = post("ana", 1)

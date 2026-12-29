@@ -273,6 +273,18 @@ private actor CapturingTaskMaker: TaskMaker {
         #expect(model.glanceConversation(at: 1) == nil)
     }
 
+    @Test func storedHomeInboxStillGetsItsFirstLiveCheck() async {
+        let store = FakeStore(Mailbox(address: "mckay@usetotality.com", messages: [message(MailMarks(isUnread: true))]))
+        let model = MailModel(store: store, now: { now })
+        await model.showStored()
+        #expect(model.phase == .ready)
+        #expect(!model.checkedMailbox)
+        #expect(model.glance.lines.first == "1 unread")
+        await model.warmForHome()
+        #expect(model.checkedMailbox)
+        #expect(model.glance.lines.first == "1 unread")
+    }
+
     @Test func theTileSettlesWhenNothingStartedTheCheck() async {
         let store = FakeStore(Mailbox(address: "mckay@usetotality.com", messages: [message(MailMarks(isUnread: true))]))
         let model = MailModel(store: store, now: { now })

@@ -13,6 +13,7 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var linesByModule: [String: [String]]
     var referencesByModule: [String: ContentRef]? = nil
     var lineTargetsByModule: [String: [NotificationTarget?]]? = nil
+    var readerCover: ReaderHomeCover? = nil
     var socialCard: SocialHomeCopy? = nil
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
@@ -25,6 +26,7 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
 struct ReaderSnapshot: Codable, Sendable {
     var items: [ReaderItem]
     var folders: [ReaderItem]
+    var opened: [UUID: Date]? = nil
     var savedAt: Date
     static let key = "live.reader"
 }

@@ -122,6 +122,17 @@ private func freshDefaults() -> UserDefaults {
         return (HealthModel(book: book, source: source, defaults: defaults), book)
     }
 
+    @Test func savedHomeExcludesAppleHealthReadings() async {
+        let (health, _) = model()
+        await health.load()
+        await health.connect([.steps, .sleep])
+        let before = health.storedHomeGlance
+        health.day = HealthDay(date: .now, steps: 6204, sleep: HealthSleep(asleep: 25200, start: .now, end: .now))
+        #expect(health.glance?.lines.count == 2)
+        #expect(health.storedHomeGlance == before)
+        #expect(health.storedHomeGlance?.isQuiet == true)
+    }
+
     @Test func homeCanOpenBeforeAppleHealthResponds() async {
         let defaults = freshDefaults()
         let (first, _) = model(defaults: defaults)

@@ -4,6 +4,31 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Only the current local book's thumbnail travels with the encrypted Home snapshot.
+public struct ReaderHomeCover: Codable, Equatable, Sendable {
+    let id: UUID
+    let updatedAt: Date
+    let png: Data
+
+    init?(_ image: CGImage, item: ReaderItem) {
+        guard item.isBook, !CoverThumbnails.isMostlyBlank(image),
+              let data = CoverThumbnails.png(image) else { return nil }
+        id = item.id
+        updatedAt = item.updatedAt
+        png = data
+    }
+
+    func matches(_ item: ReaderItem?) -> Bool {
+        guard let item, item.isBook else { return false }
+        return item.id == id && item.updatedAt == updatedAt
+    }
+
+    func image() -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+}
+
 /// Covers are generated from the local vault. The cache keeps only sealed PNGs and
 /// negative results, and uses a process-local key. No thumbnail files are written.
 actor CoverThumbnails {
@@ -15,11 +40,13 @@ actor CoverThumbnails {
     private final class Entry {
         weak var vault: ReaderVault?
         let id: UUID
+        let updatedAt: Date
         let sealed: Data?
 
-        init(vault: ReaderVault, id: UUID, sealed: Data?) {
+        init(vault: ReaderVault, item: ReaderItem, sealed: Data?) {
             self.vault = vault
-            self.id = id
+            id = item.id
+            updatedAt = item.updatedAt
             self.sealed = sealed
         }
     }
@@ -31,7 +58,7 @@ actor CoverThumbnails {
     func image(for item: ReaderItem, in vault: ReaderVault,
                fallback: (@MainActor @Sendable () async -> ReaderFile?)? = nil) async -> CGImage? {
         guard item.isBook, !Task.isCancelled else { return nil }
-        if let index = index(of: item.id, in: vault) {
+        if let index = index(of: item, in: vault) {
             let entry = entries.remove(at: index)
             entries.append(entry)
             guard let sealed = entry.sealed,
@@ -44,7 +71,7 @@ actor CoverThumbnails {
         var found = try? await vault.file(of: item.id)
         if found == nil, let fallback { found = await fallback() }
         guard let file = found, !Task.isCancelled else { return nil }
-        if index(of: item.id, in: vault) != nil {
+        if index(of: item, in: vault) != nil {
             return await image(for: item, in: vault)
         }
         let raw = autoreleasepool { Self.extract(from: file, mime: item.mime) }
@@ -53,14 +80,18 @@ actor CoverThumbnails {
         let sealed = image.flatMap(Self.png).flatMap { try? AES.GCM.seal($0, using: key).combined }
         if image == nil || sealed != nil {
             entries.removeAll { $0.vault == nil }
-            entries.append(Entry(vault: vault, id: item.id, sealed: sealed))
+            entries.append(Entry(vault: vault, item: item, sealed: sealed))
             if entries.count > Self.capacity { entries.removeFirst() }
         }
         return image
     }
 
-    private func index(of id: UUID, in vault: ReaderVault) -> Int? {
-        entries.firstIndex { $0.id == id && $0.vault === vault }
+    func homeCopy(_ image: CGImage, item: ReaderItem) -> ReaderHomeCover? {
+        ReaderHomeCover(image, item: item)
+    }
+
+    private func index(of item: ReaderItem, in vault: ReaderVault) -> Int? {
+        entries.firstIndex { $0.id == item.id && $0.updatedAt == item.updatedAt && $0.vault === vault }
     }
 
     static func extract(from source: any ByteSource, mime: String?) -> CGImage? {
@@ -120,7 +151,7 @@ actor CoverThumbnails {
         return Double(blank) / Double(total) >= 0.90
     }
 
-    private static func png(_ image: CGImage) -> Data? {
+    static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let output = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil) else {
             return nil

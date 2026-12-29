@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
@@ -26,11 +27,17 @@ public final class SocialModel {
     public private(set) var alertRevision = 0
     public internal(set) var phase: Phase = .loading
     private var restoredHomeCopy: SocialHomeCopy?
-    private var homePictureRevision = 0
+    private var restoredPicture: CGImage?
 
     public func restoreHomeCopy(_ copy: SocialHomeCopy?) {
         guard phase == .loading, following.isEmpty else { return }
         restoredHomeCopy = copy
+        restoredPicture = copy?.picture.flatMap { PhotoDecode.image($0) }
+    }
+
+    func homeImage(for copy: SocialHomeCopy?) -> CGImage? {
+        guard let copy, copy.id == restoredHomeCopy?.id, copy.path == restoredHomeCopy?.path else { return nil }
+        return restoredPicture
     }
 
     var visibleHomeCopy: SocialHomeCopy? {
@@ -40,21 +47,28 @@ public final class SocialModel {
 
     func matchingHomeCopy(for post: SocialPost) -> SocialHomeCopy? {
         guard let copy = restoredHomeCopy, copy.id == post.id, copy.author == post.author,
-              copy.path == post.photos.first?.path, post.audience == .everyone, post.room == nil else { return nil }
+              copy.path == post.photos.first?.path, post.audience == .everyone, post.room == nil,
+              post.bluesky == nil, !post.media.contains(where: { $0.isSealed }) else { return nil }
         return copy
     }
 
-    func keepHomePicture(for post: SocialPost) {
-        guard post.id == SocialTileLogic.recent(following, me: me, count: 1).first?.id else { return }
-        homePictureRevision += 1
+    func keepHomePicture(_ data: Data, image: CGImage, for post: SocialPost) async {
+        guard let path = post.photos.first?.path,
+              SocialHomeCopy(post, avatar: nil, picture: nil) != nil else { return }
+        let picture = await SocialHomeCopy.pictureData(data)
+        guard !Task.isCancelled, let picture,
+              let current = SocialTileLogic.recent(following, me: me, count: 1).first,
+              current.id == post.id, current.author == post.author, current.photos.first?.path == path,
+              let copy = SocialHomeCopy(current, avatar: photos[current.author], picture: picture) else { return }
+        restoredHomeCopy = copy
+        restoredPicture = image
     }
 
     public var homeCopy: SocialHomeCopy? {
         guard phase == .ready || phase == .offline else { return visibleHomeCopy }
         guard let post = SocialTileLogic.recent(following, me: me, count: 1).first else { return nil }
-        _ = homePictureRevision
         let cached = matchingHomeCopy(for: post)
-        let picture = post.photos.first.flatMap { mediaCache[$0.path] } ?? cached?.picture
+        let picture = cached?.picture ?? post.photos.first.flatMap { mediaCache[$0.path] }
         return SocialHomeCopy(post, avatar: photos[post.author] ?? cached?.avatar, picture: picture)
     }
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
@@ -432,6 +446,7 @@ public final class SocialModel {
     /// friends and follows, its settings and what For You has shown it.
     func forgetAccount() {
         restoredHomeCopy = nil
+        restoredPicture = nil
         mediaCache = [:]
         photoCopyStates = [:]
         mediaOrder = []

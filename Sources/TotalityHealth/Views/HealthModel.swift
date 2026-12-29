@@ -297,6 +297,12 @@ public final class HealthModel {
             if let sleep = day?.sleep { lines.append("\(HealthClock.duration(sleep.asleep)) asleep") }
             return ModuleGlance(lines: lines)
         }
+        return storedHomeGlance
+    }
+
+    /// Apple Health readings are live-only, even in the encrypted Home copy.
+    public var storedHomeGlance: ModuleGlance? {
+        guard phase == .ready else { return nil }
         if intake.kilocalories > 0 {
             return ModuleGlance(lines: ["\(units.energyText(max(kilocaloriesLeft, 0))) left today"])
         }

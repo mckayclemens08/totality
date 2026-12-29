@@ -382,6 +382,9 @@ struct RootView: View {
             default: break
             }
         }
+        .onChange(of: reader?.homeCoverCopy) { _, cover in
+            if !launching, cover != homeSnapshot?.readerCover { saveHomeSnapshot() }
+        }
         .onChange(of: reader?.glance?.hero) { _, hero in
             if hero != nil, !launching { saveHomeSnapshot() }
         }
@@ -482,17 +485,7 @@ struct RootView: View {
         mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
             .environment(\.calendarCalls, calendarCalls)
-            .onChange(of: social?.homeCopy) { _, _ in
-            guard let social, contentSession != nil else { return }
-            switch social.phase {
-            case .ready, .unavailable: saveHomeSnapshot()
-            default: break
-            }
-        }
-        .onChange(of: reader?.glance?.hero) { _, hero in
-            if hero != nil, !launching { saveHomeSnapshot() }
-        }
-        .onChange(of: ObjectIdentifier(mail.current)) {
+            .onChange(of: ObjectIdentifier(mail.current)) {
                 if case .email = calendarPresentation?.content { calendarPresentation = nil }
             }
     }
@@ -2578,7 +2571,11 @@ struct RootView: View {
         var refs: [String: ContentRef] = [:]
         var targets: [String: [NotificationTarget?]] = [:]
         var heroes: [String: GlanceHero] = [:]
-        for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
+        var savedGlances = glances
+        savedGlances[.health] = health?.storedHomeGlance
+        // Only the checked public card below may persist. Feed lines can include private posts.
+        savedGlances[.social] = nil
+        for (module, glance) in savedGlances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
             if let ref = glance.reference {
                 refs[module.rawValue] = ref
@@ -2595,6 +2592,7 @@ struct RootView: View {
             linesByModule: lines,
             referencesByModule: refs.isEmpty ? nil : refs,
             lineTargetsByModule: targets.isEmpty ? nil : targets,
+            readerCover: reader?.homeCoverCopy,
             socialCard: social?.homeCopy,
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
@@ -2619,6 +2617,7 @@ struct RootView: View {
             let snapshot = ReaderSnapshot(
                 items: reader.library.items.filter { !reader.deletedItemIDs.contains($0.id) },
                 folders: reader.library.folders.filter { !reader.deletedItemIDs.contains($0.id) },
+                opened: reader.library.opened.filter { !reader.deletedItemIDs.contains($0.key) },
                 savedAt: Date()
             )
             readerSnapshot = snapshot
@@ -3198,7 +3197,10 @@ struct RootView: View {
             switch launch.module {
             case .reader:
                 reader?.skipsAutomaticLoad = true
-                reader?.applySavedLibrary(readerSnapshot?.items ?? [], folders: readerSnapshot?.folders ?? [])
+                reader?.applySavedLibrary(readerSnapshot?.items ?? [], folders: readerSnapshot?.folders ?? [],
+                                          opened: readerSnapshot?.opened ?? [:],
+                                          hero: homeSnapshot?.heroesByModule?[ModuleID.reader.rawValue],
+                                          cover: homeSnapshot?.readerCover)
                 reader?.markRefreshFailed()
             case .tasks:
                 tasks?.skipsAutomaticLoad = true
@@ -3276,7 +3278,10 @@ struct RootView: View {
                         social?.restoreHomeCopy(copy)
                     }
                     if let loadedReader {
-                        self.reader?.applySavedLibrary(loadedReader.items, folders: loadedReader.folders, hero: loadedHome?.heroesByModule?[ModuleID.reader.rawValue])
+                        self.reader?.applySavedLibrary(
+                            loadedReader.items, folders: loadedReader.folders, opened: loadedReader.opened ?? [:],
+                            hero: loadedHome?.heroesByModule?[ModuleID.reader.rawValue], cover: loadedHome?.readerCover
+                        )
                     }
                     if let loadedMessages {
                         self.messages.applySavedChats(loadedMessages.chats, archived: ChatPlacement.archived(accountDefaults))
