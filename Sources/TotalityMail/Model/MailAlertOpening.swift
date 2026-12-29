@@ -45,6 +45,14 @@ extension MailModel: AlertOpening {
             return .opened
         }
 
+        if target.kind == "draft", let id = UUID(uuidString: target.item) {
+            guard mailbox.drafts.contains(where: { $0.id == id }) else {
+                return .gone("That draft was sent or discarded.")
+            }
+            place = .folder(.drafts)
+            return .opened
+        }
+
         if target.kind == "conversation", let id = UUID(uuidString: target.item) {
             if let wantedMailbox {
                 if checkedMailbox, outsideAccountsKnown,

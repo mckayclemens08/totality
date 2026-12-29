@@ -11,6 +11,7 @@ struct MailFoldersView: View {
     @State private var removing: MailOwnFolder?
     @State private var editingSignature = false
     @State private var editingOutside = false
+    @State private var undoSendDelay: MailUndoSendDelay = MailUndoSendDelay.current()
 
     private struct FolderName: Identifiable {
         let id = UUID()
@@ -87,6 +88,24 @@ struct MailFoldersView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                HStack(spacing: Space.s3) {
+                    Label("Undo send", systemImage: "arrow.uturn.backward")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Spacer(minLength: 0)
+                    Picker("Undo send", selection: $undoSendDelay) {
+                        ForEach(MailUndoSendDelay.allCases) { option in
+                            Text(option.label).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .onChange(of: undoSendDelay) { _, next in
+                        MailUndoSendDelay.save(next)
+                    }
+                }
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s2)
                 if model.outside != nil {
                     Button {
                         editingOutside = true

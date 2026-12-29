@@ -15,6 +15,7 @@ struct MailComposeView: View {
 
     @State private var importing = false
     @State private var confirmingDiscard = false
+    @State private var remindDraft: RemindMeDraft?
     @FocusState private var focus: Focus?
     @State private var choosingPhotos = false
     @State private var choosingReader = false
@@ -77,6 +78,9 @@ struct MailComposeView: View {
         } message: {
             Text("Its words and files are deleted from this device and your others.")
         }
+        .sheet(item: $remindDraft) { draft in
+            RemindMeSheet(draft: draft) { remindDraft = nil }
+        }
     }
 
     private var isBusy: Bool {
@@ -120,10 +124,20 @@ struct MailComposeView: View {
             Group {
                 switch composer.phase {
                 case .writing:
-                    HeaderPill("Send", isProminent: true) {
-                        Task { await composer.pressSend() }
+                    HStack(spacing: Space.s2) {
+                        HeaderButton("Remind me to send", systemImage: "clock") {
+                            let subject = composer.draft.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                            remindDraft = RemindMeDraft(
+                                target: NotificationTarget(module: .mail, kind: "draft", item: composer.draft.id.uuidString),
+                                title: subject.isEmpty ? "Send draft" : "Send: \(subject)",
+                                source: "Mail · Draft"
+                            )
+                        }
+                        HeaderPill("Send", isProminent: true) {
+                            Task { await composer.pressSend() }
+                        }
+                        .disabled(!composer.canSend)
                     }
-                    .disabled(!composer.canSend)
                 case .finished, .discarded:
                     HeaderPill("Done", isProminent: true, action: onClose)
                 case .holding, .sending:

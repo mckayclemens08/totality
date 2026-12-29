@@ -307,9 +307,10 @@ private actor CountingStore: MailStore {
         #expect(model.mailbox.drafts.isEmpty)
     }
 
-    @Test("Mail uses one Undo time for its actions and for sending")
+    @Test("Mail uses C4 5s Undo for actions and MAIL-20 10s default Undo Send")
     func oneUndoTime() {
-        #expect(MailTiming.undo == .seconds(6))
+        #expect(MailTiming.undo == .seconds(5))
+        #expect(MailTiming.undoSend == .seconds(10))
     }
 
     // MARK: When it doesn't send

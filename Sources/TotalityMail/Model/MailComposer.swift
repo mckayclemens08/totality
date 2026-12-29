@@ -2,11 +2,34 @@ import Foundation
 import Observation
 import TotalityCore
 
+/// Configurable Undo Send delay (MAIL-20). Defaults to 10 seconds.
+public enum MailUndoSendDelay: Int, CaseIterable, Identifiable, Sendable {
+    case five = 5
+    case ten = 10
+    case twenty = 20
+
+    public static let defaultsKey = "mail.undoSendSeconds"
+    public var id: Int { rawValue }
+    public var label: String { "\(rawValue) seconds" }
+    public var duration: Duration { .seconds(rawValue) }
+
+    public static func current(_ defaults: UserDefaults = .standard) -> MailUndoSendDelay {
+        let saved = defaults.integer(forKey: defaultsKey)
+        return MailUndoSendDelay(rawValue: saved) ?? .ten
+    }
+
+    public static func save(_ delay: MailUndoSendDelay, _ defaults: UserDefaults = .standard) {
+        defaults.set(delay.rawValue, forKey: defaultsKey)
+    }
+}
+
 /// How long Mail's short windows last, in one place so the screens and the tests agree.
 public enum MailTiming {
-    /// Undo after an action, and before a send goes.
-    public static let undo = Duration.seconds(6)
-    /// A short note at the bottom of the screen.
+    /// Undo after an action (archive, move, trash), matching C4 (5 seconds).
+    public static let undo = Duration.seconds(5)
+    /// Default Undo Send hold before a message leaves (MAIL-20: 10 seconds).
+    public static let undoSend = Duration.seconds(10)
+    /// A short note at the bottom of the screen, matching C4 (4 seconds).
     public static let notice = Duration.seconds(4)
     /// How long writing pauses before the draft is saved.
     public static let autosave = Duration.seconds(2)
@@ -65,7 +88,7 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored var isClosed = false
 
     public init(
-        draft: MailDraft, model: MailModel, isStored: Bool = false, hold: Duration = MailTiming.undo, now: @escaping () -> Date = { Date() }
+        draft: MailDraft, model: MailModel, isStored: Bool = false, hold: Duration = MailUndoSendDelay.current().duration, now: @escaping () -> Date = { Date() }
     ) {
         self.isStored = isStored
         id = draft.id

@@ -164,7 +164,7 @@ struct MailListView: View {
 
     @ViewBuilder private var empty: some View {
         if case .loading = model.phase {
-            LoadingCard("Mail", status: "Fetching mail")
+            SkeletonList(rows: 6)
                 .padding(Space.s4)
         } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let words = MailWording.empty(model.place)
@@ -228,6 +228,7 @@ struct MailListView: View {
         return MailRow(
             conversation: conversation, heading: conversation.heading(me: model.mailbox.address, showingRecipients: model.place.showsRecipients),
             date: MailDate.short(conversation.latest.date, now: model.today),
+            purgeDate: model.place == .folder(.trash) ? conversation.latest.marks.trashedAt?.addingTimeInterval(30 * 86_400) : nil,
             isSelecting: model.isSelecting, isSelected: isSelected, isOpen: opened == conversation.id
         )
         .tappable {
@@ -285,6 +286,7 @@ struct MailRow: View {
     let conversation: MailConversation
     let heading: String
     let date: String
+    var purgeDate: Date? = nil
     let isSelecting: Bool
     let isSelected: Bool
     let isOpen: Bool
@@ -327,6 +329,11 @@ struct MailRow: View {
                         .font(Typeface.tileDetail)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
+                }
+                if let purgeDate {
+                    Text("Deletes \(purgeDate.formatted(date: .abbreviated, time: .omitted))")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.danger.color)
                 }
                 if conversation.isUnreadable {
                     Text("This message couldn’t be decrypted here.")
