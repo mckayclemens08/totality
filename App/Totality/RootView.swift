@@ -1034,7 +1034,11 @@ struct RootView: View {
         }
         #endif
         guard reader != nil else { return }
+        let expectedSession = contentSession
+        await tellWhoIsHere(loadPhotos: false)
+        guard contentSession == expectedSession, reader != nil else { return }
         async let inbox: Void = mail.current.showStored()
+        async let photoPreview: Void = photos.showStoredForHome()
         async let forecast: Void = { @MainActor in if weather?.phase == .loading { await weather?.load() } }()
         async let hikes: Void = { @MainActor in if hiking?.phase == .loading { await hiking?.load() } }()
         async let catalog: Void = { @MainActor in if music?.phase == .idle { await music?.load() } }()
@@ -1042,7 +1046,7 @@ struct RootView: View {
         async let activity: Void = { @MainActor in if health?.phase == .loading { await health?.loadStoredForHome() } }()
         async let alarms: Void = { @MainActor in if clock?.phase == .loading { await clock?.loadStoredForHome() } }()
         await snapshotRead?.value
-        _ = await (inbox, forecast, hikes, catalog, headlines, activity, alarms)
+        _ = await (inbox, photoPreview, forecast, hikes, catalog, headlines, activity, alarms)
     }
 
     private func warmUp(signInTurn: Int? = nil) async {
@@ -1056,6 +1060,7 @@ struct RootView: View {
         guard turn == launchTurn, session == contentSession, isSignedIn else { return }
         let hasCopies = homeSnapshot != nil || readerSnapshot != nil || tasksSnapshot != nil
             || calendarSnapshot != nil || messagesSnapshot != nil || mail.current.phase == .ready
+            || photos.items.isEmpty == false
             || weather?.current != nil || hiking?.hikes.isEmpty == false || music?.glance?.isQuiet == false
             || health?.glance?.isQuiet == false || news?.todayStories.isEmpty == false
         let importing = FirstContent.shouldImport(afterSignIn: signInTurn == turn, hasCopies: hasCopies)

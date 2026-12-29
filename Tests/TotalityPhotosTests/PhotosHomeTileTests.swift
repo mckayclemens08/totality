@@ -119,6 +119,24 @@ private func grid(_ model: PhotosModel, size: TileSize) -> some View {
         #expect(model.phase == .ready)
     }
 
+    @Test("showStoredForHome reads only cached items and never calls the remote listing")
+    func storedPreviewDoesNotHitNetwork() async throws {
+        final class Flag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var flag = false
+            func set() { lock.withLock { flag = true } }
+            var value: Bool { lock.withLock { flag } }
+        }
+        let listed = Flag()
+        let model = try await library(with: [trip[0]], opened: false) {
+            listed.set()
+        }
+        await model.showStoredForHome()
+        #expect(model.phase == .loading)
+        #expect(model.newest(4).count == 1)
+        #expect(!listed.value)
+    }
+
     @Test("Opening says so; can't-open shows no lines, as the home page's rule says")
     func statesHaveWords() async throws {
         let opening = try await library(with: trip, opened: false)

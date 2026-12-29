@@ -185,13 +185,18 @@ public final class PhotosModel {
 
     @ObservationIgnored private var listingTask: Task<Bool, Never>?
 
-    /// Loads the tile's library metadata without starting uploads or camera-roll backup.
-    func loadHomePreview() async {
+    /// Reads only this account's cached preview from disk so Home opens without waiting for the network.
+    public func showStoredForHome() async {
         guard phase == .loading, let library else { return }
         if let cached = try? await library.cachedHomePreview(), !Task.isCancelled, phase == .loading {
             items = cached
         }
-        guard !Task.isCancelled else { return }
+    }
+
+    /// Loads the tile's library metadata without starting uploads or camera-roll backup.
+    func loadHomePreview() async {
+        await showStoredForHome()
+        guard phase == .loading, library != nil, !Task.isCancelled else { return }
         _ = await loadListing()
     }
 
