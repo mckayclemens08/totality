@@ -162,7 +162,7 @@ body[data-skin="dark"] {
 .land { overflow:hidden; background:linear-gradient(#174d80,#306895 36%,#6997b7 48%,#edc79e 66%); }
 .hero .land { bottom:var(--fade); }
 .hero .land::after { content:""; position:absolute; inset:0; background:linear-gradient(transparent 54%,#152a40 80%); }
-.sun { position:absolute; width:min(20vw,28svh); aspect-ratio:1; top:48%; left:72%; translate:-50% -50%; border-radius:50%; background:#ffe3b0; }
+.sun { position:absolute; width:min(20vw,28svh); aspect-ratio:1; top:41%; left:90%; translate:-50% -50%; border-radius:50%; background:#ffe3b0; }
 .ridge { background:center/100% 100% no-repeat; }
 .r0 { background-image:url(/art/ridge-0.svg); }
 .r1 { background-image:url(/art/ridge-1.svg); }
@@ -249,9 +249,11 @@ body[data-skin="dark"] {
 .disc,.moon { width:var(--sz); height:var(--sz); left:calc(var(--sz)/-2); top:calc(var(--sz)/-2); will-change:transform; }
 .disc { background:#ffe3b0; }
 .night { background:linear-gradient(#0b1025,#25365b 50%,#54527a); }
-#eclipse .land { mask-image:linear-gradient(transparent,black 14%,black 88%,transparent); }
-#eclipse .ridge { top:34%; }
-#eclipse .land::after { content:""; position:absolute; inset:0; background:linear-gradient(transparent 55%,#152a40cc 74%,transparent); }
+/* The fades hang outside the pinned screen, so the sky fills it and only shows an edge while scrolling in or out. */
+#eclipse .pin { overflow:visible; overflow-x:clip; }
+#eclipse .land { top:-16svh; bottom:-16svh; mask-image:linear-gradient(transparent,black 16svh,black calc(100% - 16svh),transparent); }
+#eclipse .ridge { top:50svh; bottom:16svh; }
+#eclipse .land::after { content:""; position:absolute; inset:0; background:linear-gradient(transparent 55%,#152a40cc 72%,#152a40 86%); }
 #eclipse .pin { color:white; }
 .moon { background:#0b0b0c; }
 .corona { width:var(--sz); height:var(--sz); left:calc(var(--sz)/-2); top:calc(var(--sz)/-2); box-shadow:0 0 0 4px #fff4d9; }
@@ -303,12 +305,14 @@ body[data-skin="dark"] {
   .hero-copy p { max-width:23em; }
   .b1,.b4 { display:none; }
   .b2,.b3 { font-size:min(2vw,13px); }
-  .b2 { left:auto; right:max(22px,calc(50% - var(--pw)*.94)); width:10em; top:calc(var(--pw)*1.48); }
-  .b3 { right:auto; left:max(22px,calc(50% - var(--pw)*.94)); top:calc(var(--pw)*1.36); }
+  .b2 { left:calc(50% + var(--pw)*.6); width:10em; top:calc(var(--pw)*1.2); }
+  .b3 { right:calc(50% + var(--pw)*.6); top:calc(var(--pw)*1.1); }
   .hero .land { bottom:calc(var(--fade) + 145px); }
   .hero .ridge { left:-40%; right:-40%; }
-  .sun { left:80%; width:28vw; }
+  .sun { top:48%; left:80%; width:28vw; }
 }
+/* No room beside the phone for a whole tile. */
+@media (max-width:600px) { .drift { display:none; } }
 @media (max-width:480px) {
   .nav { padding-inline:12px; }
   .nav .btn,.mark { font-size:14px; padding-inline:12px; }
