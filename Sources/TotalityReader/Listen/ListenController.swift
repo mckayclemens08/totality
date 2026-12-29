@@ -76,7 +76,7 @@ public final class ListenController {
     private var restartOnResume = false
     private var playsStandalone = false
     /// The silence where a heading or running head was skipped, before the next sentence starts.
-    private var gap: Task<Void, Never>?
+    var gap: Task<Void, Never>?
     static let skippedPause = Duration.milliseconds(450)
 
     public init(engine: any SpeechEngine) {
