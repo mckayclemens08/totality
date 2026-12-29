@@ -42,6 +42,137 @@ public struct HomeTileAction: Identifiable, Sendable {
         actions.append(HomeTileAction("Add to Tasks", systemImage: "checklist", action: onAddToTasks))
         return actions
     }
+
+    /// Approved Messages hold menu (`t-messages-light.jpg`): New message, Mark all read, Search.
+    public static func messagesMenu(
+        onNewMessage: @escaping @MainActor () -> Void,
+        onMarkAllRead: @escaping @MainActor () -> Void,
+        onSearch: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeShortcut.newMessage.action { _ in onNewMessage() },
+            HomeTileAction("Mark all read", systemImage: "checkmark", action: onMarkAllRead),
+            HomeShortcut.searchMessages.action { _ in onSearch() },
+        ]
+    }
+
+    /// Approved Calendar hold menu (`t-calendar-light.jpg`): New event, Today.
+    public static func calendarMenu(
+        onNewEvent: @escaping @MainActor () -> Void,
+        onToday: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeShortcut.newEvent.action { _ in onNewEvent() },
+            HomeTileAction("Today", systemImage: "calendar", action: onToday),
+        ]
+    }
+
+    /// Approved Tasks hold menu (`t-tasks-light.jpg`): Add a task, Upcoming.
+    public static func tasksMenu(
+        onAddTask: @escaping @MainActor () -> Void,
+        onUpcoming: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeTileAction("Add a task", systemImage: "plus", action: onAddTask),
+            HomeShortcut.upcoming.action { _ in onUpcoming() },
+        ]
+    }
+
+    /// Approved Mail hold menu (`t-mail-light.jpg`): Write, Mark all read (when unread), plus item actions.
+    public static func mailMenu(
+        hasUnread: Bool,
+        onWrite: @escaping @MainActor () -> Void,
+        onMarkAllRead: @escaping @MainActor () -> Void,
+        itemActions: [HomeTileAction] = []
+    ) -> [HomeTileAction] {
+        var actions = [HomeShortcut.write.action { _ in onWrite() }]
+        if hasUnread {
+            actions.append(HomeTileAction("Mark all read", systemImage: "checkmark", action: onMarkAllRead))
+        }
+        actions.append(contentsOf: itemActions)
+        return actions
+    }
+
+    /// Approved Photos hold menu (`t-photos-light.jpg`): Add photos, Albums.
+    public static func photosMenu(
+        onAddPhotos: @escaping @MainActor () -> Void,
+        onAlbums: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeShortcut.addPhotos.action { _ in onAddPhotos() },
+            HomeShortcut.albums.action { _ in onAlbums() },
+        ]
+    }
+
+    /// Approved People hold menu (`t-people-light.jpg`): Add a person, Call <name> (or Open People).
+    public static func peopleMenu(
+        callName: String? = nil,
+        onAddPerson: @escaping @MainActor () -> Void,
+        onSecondary: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        if let callName {
+            return [
+                HomeShortcut.addPerson.action { _ in onAddPerson() },
+                HomeTileAction("Call \(callName)", systemImage: "phone", action: onSecondary),
+            ]
+        }
+        return [
+            HomeShortcut.addPerson.action { _ in onAddPerson() },
+            HomeTileAction("Open People", systemImage: "person.crop.circle", action: onSecondary),
+        ]
+    }
+
+    /// Approved Health hold menu (`t-health-light.jpg`): Add food, Start a workout.
+    public static func healthMenu(
+        onAddFood: @escaping @MainActor () -> Void,
+        onWorkout: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeShortcut.addFood.action { _ in onAddFood() },
+            HomeShortcut.workout.action { _ in onWorkout() },
+        ]
+    }
+
+    /// Approved Music hold menu (`t-music-light.jpg`): Play, Liked, Up next.
+    public static func musicMenu(
+        onPlay: @escaping @MainActor () -> Void,
+        onLiked: @escaping @MainActor () -> Void,
+        onUpNext: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeTileAction("Play", systemImage: "play.fill", action: onPlay),
+            HomeShortcut.liked.action { _ in onLiked() },
+            HomeShortcut.upNext.action { _ in onUpNext() },
+        ]
+    }
+
+    /// Approved News hold menu (`t-news-light.jpg`): Saved, Search.
+    public static func newsMenu(
+        onSaved: @escaping @MainActor () -> Void,
+        onSearch: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        [
+            HomeShortcut.savedNews.action { _ in onSaved() },
+            HomeShortcut.searchNews.action { _ in onSearch() },
+        ]
+    }
+
+    /// Approved Clock hold menu (`t-clock-light.jpg`): optional preset, New alarm, New timer.
+    public static func clockMenu(
+        presetName: String? = nil,
+        onPreset: @escaping @MainActor () -> Void = {},
+        onNewAlarm: @escaping @MainActor () -> Void,
+        onNewTimer: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        var actions = [
+            HomeShortcut.newAlarm.action { _ in onNewAlarm() },
+            HomeShortcut.newTimer.action { _ in onNewTimer() },
+        ]
+        if let presetName {
+            actions.insert(HomeTileAction("Start \(presetName)", systemImage: "play.fill", action: onPreset), at: 0)
+        }
+        return actions
+    }
 }
 
 /// The single fixed Home arrangement approved by the owner on 2026-12-26 (HOME-01).

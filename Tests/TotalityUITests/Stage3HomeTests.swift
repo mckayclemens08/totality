@@ -55,6 +55,70 @@ struct Stage3HomeTests {
         #expect(noListen.map(\.title) == ["Open", "Add to Tasks"])
     }
 
+    @MainActor @Test("All eleven HOME-07 hold menus keep the approved actions, order, and working callbacks")
+    func allElevenHoldMenusMatchMockup() {
+        var fired: [String] = []
+        let cases: [(String, [HomeTileAction], [String], [String])] = [
+            ("reader", HomeTileAction.readerMenu(
+                offersListen: true, isPlaying: false,
+                onListen: { fired.append("reader.listen") },
+                onOpen: { fired.append("reader.open") },
+                onAddToTasks: { fired.append("reader.tasks") }
+            ), ["Listen", "Open", "Add to Tasks"], ["reader.listen", "reader.open", "reader.tasks"]),
+            ("messages", HomeTileAction.messagesMenu(
+                onNewMessage: { fired.append("messages.new") },
+                onMarkAllRead: { fired.append("messages.read") },
+                onSearch: { fired.append("messages.search") }
+            ), ["New message", "Mark all read", "Search"], ["messages.new", "messages.read", "messages.search"]),
+            ("calendar", HomeTileAction.calendarMenu(
+                onNewEvent: { fired.append("calendar.new") },
+                onToday: { fired.append("calendar.today") }
+            ), ["New event", "Today"], ["calendar.new", "calendar.today"]),
+            ("tasks", HomeTileAction.tasksMenu(
+                onAddTask: { fired.append("tasks.add") },
+                onUpcoming: { fired.append("tasks.upcoming") }
+            ), ["Add a task", "Upcoming"], ["tasks.add", "tasks.upcoming"]),
+            ("mail", HomeTileAction.mailMenu(
+                hasUnread: true,
+                onWrite: { fired.append("mail.write") },
+                onMarkAllRead: { fired.append("mail.read") }
+            ), ["Write", "Mark all read"], ["mail.write", "mail.read"]),
+            ("photos", HomeTileAction.photosMenu(
+                onAddPhotos: { fired.append("photos.add") },
+                onAlbums: { fired.append("photos.albums") }
+            ), ["Add photos", "Albums"], ["photos.add", "photos.albums"]),
+            ("people", HomeTileAction.peopleMenu(
+                callName: "Leo",
+                onAddPerson: { fired.append("people.add") },
+                onSecondary: { fired.append("people.call") }
+            ), ["Add a person", "Call Leo"], ["people.add", "people.call"]),
+            ("health", HomeTileAction.healthMenu(
+                onAddFood: { fired.append("health.food") },
+                onWorkout: { fired.append("health.workout") }
+            ), ["Add food", "Start a workout"], ["health.food", "health.workout"]),
+            ("music", HomeTileAction.musicMenu(
+                onPlay: { fired.append("music.play") },
+                onLiked: { fired.append("music.liked") },
+                onUpNext: { fired.append("music.next") }
+            ), ["Play", "Liked", "Up next"], ["music.play", "music.liked", "music.next"]),
+            ("news", HomeTileAction.newsMenu(
+                onSaved: { fired.append("news.saved") },
+                onSearch: { fired.append("news.search") }
+            ), ["Saved", "Search"], ["news.saved", "news.search"]),
+            ("clock", HomeTileAction.clockMenu(
+                onNewAlarm: { fired.append("clock.alarm") },
+                onNewTimer: { fired.append("clock.timer") }
+            ), ["New alarm", "New timer"], ["clock.alarm", "clock.timer"]),
+        ]
+
+        for (tile, actions, expectedTitles, expectedFired) in cases {
+            fired.removeAll()
+            #expect(actions.map(\.title) == expectedTitles, "Wrong titles for \(tile)")
+            for action in actions { action.action() }
+            #expect(fired == expectedFired, "Wrong callbacks for \(tile)")
+        }
+    }
+
     @MainActor @Test func accountLabelsOptIntoSentenceCase() {
         #expect(SectionLabel("Recovery key", sentenceCase: true).sentenceCase)
         #expect(!SectionLabel("Library").sentenceCase)
@@ -150,7 +214,10 @@ struct Stage3HomeTests {
                 #expect(app.contains("onAddReading: { openHomeShortcut(.addReading) }"))
                 #expect(app.contains("HomeTileAction.readerMenu("))
             } else {
-                #expect(app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)"))
+                #expect(
+                    app.contains("openHomeShortcut(.\(shortcut))")
+                        || app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)")
+                )
             }
             #expect(screen.contains(".onHomeShortcut(.\(shortcut)"))
         }
