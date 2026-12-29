@@ -1,0 +1,99 @@
+#if DEBUG
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// Disposable `#if DEBUG` previews of the real Group create, join-by-link, and handover sheets.
+/// Never reads or writes the signed-in account's rooms or network.
+@MainActor
+public enum DebugGroupsPreview {
+    private static func makeModel() -> GroupsModel {
+        let model = GroupsModel(rooms: PreviewGroupRooms(), defaults: UserDefaults(suiteName: "debug.groups.\(UUID().uuidString)"))
+        model.phase = .ready
+        model.groups = [sampleGroup]
+        return model
+    }
+
+    private static let sampleGroup = Group(
+        room: "!trail-crew:preview.invalid",
+        name: "Trail Crew",
+        template: .club,
+        showStatus: false,
+        channels: [],
+        members: [
+            GroupMember(username: "mckay", role: .owner),
+            GroupMember(username: "priya", role: .admin),
+            GroupMember(username: "sam", role: .member, customRole: GroupCustomRole(name: "Trip lead", startingFrom: .member, docDefault: .edit)),
+        ]
+    )
+
+    public static func newGroupView(onDone: @escaping () -> Void) -> some View {
+        NewGroupView(model: makeModel()) { _ in onDone() }
+    }
+
+    public static func joinGroupView(onDone: @escaping () -> Void) -> some View {
+        JoinGroupLinkSheet(model: makeModel(), onDone: onDone)
+    }
+
+    public static func handoverView(onDone: @escaping () -> Void) -> some View {
+        NewOwnerView(model: makeModel(), group: sampleGroup, onInvite: onDone, onDone: onDone)
+    }
+}
+
+@MainActor
+private final class PreviewGroupRooms: GroupRooms {
+    var unavailableReason: String?
+    var ownUsername: String? { get async { "mckay" } }
+    var deviceID: String? { get async { "PREVIEW" } }
+
+    func groups() async throws -> [String] { [] }
+    func invites() async throws -> [SharedRoomInvite] { [] }
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? { nil }
+    func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation { throw SharedRoomError.unavailable("Preview only") }
+    func allocate(_ kind: GroupRoomKind, following old: String, handover: UUID, levels: [String: Int], redact: Int?) async throws -> GroupRoomAllocation { throw SharedRoomError.unavailable("Preview only") }
+    func successor(_ room: String) async -> GroupSuccessor? { nil }
+    func allowMove(by heir: String, handover: UUID, until: Date, in room: String) async throws {}
+    func endMove(in room: String) async throws {}
+    func predecessor(of room: String) async throws -> String? { nil }
+    func successors(of old: Set<String>) async throws -> [String: [String]] { [:] }
+    func bringAlong(_ username: String, to room: String) async throws -> GroupBringAlong { .refused }
+    func invite(_ username: String, level: Int, to room: String) async throws {}
+    func setLevel(_ level: Int, for username: String, in room: String) async throws {}
+    func power(of room: String) async throws -> GroupRoomPower {
+        GroupRoomPower(members: [], rules: RoomPowerSettings(eventsDefault: 0))
+    }
+    func change(_ change: RoomLevelChange, in room: String) async throws {}
+    func inviteOnly(_ username: String, to room: String) async throws {}
+    func remove(_ username: String, from room: String) async throws {}
+    func accept(_ room: String) async throws {}
+    func leave(_ room: String) async throws {}
+    func lockChannel(_ room: String) async throws {}
+    func forget(_ room: String) async throws {}
+    func channelOccupants(_ room: String) async throws -> Set<String> { [] }
+    func membership(in room: String) -> GroupMembership? { .joined }
+    func membershipChange(in room: String) async -> GroupMembershipChange? { nil }
+    func channelInvites() async throws -> [SharedRoomInvite] { [] }
+    func docInvites() async throws -> [SharedRoomInvite] { [] }
+    func inviter(of room: String) async -> String? { nil }
+    func isChannelRoom(_ room: String) async -> Bool? { false }
+    func isDocRoom(_ room: String) async -> Bool? { false }
+    func members(of room: String) async throws -> [SharedRoomMember] { [] }
+    func freshMembers(of room: String) async throws -> [SharedRoomMember] { [] }
+    func history(of room: String) async throws -> SharedRoomHistory {
+        SharedRoomHistory(events: [], members: [], isEncrypted: true)
+    }
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        SharedRoomHistory(events: [], members: [], isEncrypted: true)
+    }
+    func publicationHistory(of room: String) async throws -> SharedRoomHistory {
+        SharedRoomHistory(events: [], members: [], isEncrypted: true)
+    }
+    func post(_ body: String, to room: String) async throws {}
+    func post(_ body: String, msgtype: String, to room: String) async throws {}
+    func rotateSession(in room: String) async throws {}
+    func redact(_ event: String, in room: String) async throws {}
+    func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
+    func lastMembershipEvent(of username: String, in room: String) async throws -> String? { nil }
+    func isGroupInvite(for invite: SharedRoomInvite) async -> Bool { false }
+}
+#endif

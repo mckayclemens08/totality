@@ -13,9 +13,10 @@ public final class SearchModel {
 
     public var query = "" {
         didSet {
-            if query != oldValue { start() }
+            if query != oldValue, !suppressAutoSearch { start() }
         }
     }
+    @ObservationIgnored private var suppressAutoSearch = false
     public private(set) var phase = Phase.waiting
     /// Stay on screen during the next search, so results don't blink away between keystrokes.
     public private(set) var results = SearchResults()
@@ -50,6 +51,59 @@ public final class SearchModel {
         phase = .waiting
         lastScrollID = nil
     }
+
+    #if DEBUG
+    /// Populates the approved mockup's restored search state in memory only, with no network or disk writes.
+    public func applyDebugSample() {
+        running?.cancel()
+        running = nil
+        suppressAutoSearch = true
+        query = "permit"
+        suppressAutoSearch = false
+        results = SearchResults(groups: [
+            .init(module: .reader, hits: [
+                SearchHit(
+                    module: .reader,
+                    itemID: "sample-permit-pdf",
+                    title: "Backcountry permit",
+                    detail: "PDF",
+                    snippet: "Groups are limited to 14 people",
+                    date: Date(timeIntervalSince1970: 1_766_534_400)
+                )
+            ]),
+            .init(module: .messages, hits: [
+                SearchHit(
+                    module: .messages,
+                    itemID: "sample-dana-msg",
+                    title: "Dana Whitfield",
+                    detail: "Oct 19",
+                    snippet: "Did the permit come through?",
+                    date: Date(timeIntervalSince1970: 1_760_832_000)
+                )
+            ]),
+            .init(module: .mail, hits: [
+                SearchHit(
+                    module: .mail,
+                    itemID: "sample-permit-mail",
+                    title: "Permit approved",
+                    detail: "Uinta Ranger District",
+                    date: Date(timeIntervalSince1970: 1_766_651_460)
+                )
+            ]),
+            .init(module: .tasks, hits: [
+                SearchHit(
+                    module: .tasks,
+                    itemID: "sample-print-permit",
+                    title: "Print permit",
+                    detail: "Uintas trip",
+                    date: Date(timeIntervalSince1970: 1_766_654_000)
+                )
+            ]),
+        ])
+        phase = .finished
+        lastScrollID = "reader-sample-permit-pdf"
+    }
+    #endif
 
     private func start() {
         running?.cancel()
