@@ -12,25 +12,32 @@
   const near = el => { const r = el.getBoundingClientRect(); return r.bottom > -innerHeight * .5 && r.top < innerHeight * 1.5; };
   const put = (el, transform, opacity) => { el.style.transform = transform; if (opacity !== undefined) el.style.opacity = String(opacity); };
 
-  /* June 2026, which starts on a Monday */
+  /* December 2026 begins on Tuesday */
   const days = $('#days');
   const cell = (text, cls) => { const s = document.createElement('span'); s.textContent = text; if (cls) s.className = cls; days.append(s); };
   for (const d of 'SMTWTFS') cell(d, 'h');
-  cell('');
-  for (let d = 1; d <= 30; d++) cell(String(d), d === 12 ? 'd' : '');
+  cell(''); cell('');
+  const busy = [3, 9, 16, 22, 24, 25, 27, 30];
+  for (let d = 1; d <= 31; d++) cell(String(d), d === 25 ? 'd busy' : busy.includes(d) ? 'busy' : '');
 
-  /* Hero: the word sinks behind the phone as it stands up, and the glass drifts at its own depth */
-  const heroS = $('#hero'), word = $('#word'), sun = $('#hsun'), copy = $('#hcopy'), hphone = $('#hphone'), hin = $('#hphone-in'), bits = $$('.bit');
+  /* Hero: the word clears the phone as it stands up, and the glass drifts at its own depth */
+  const heroS = $('#hero'), word = $('#word'), sun = $('.sun'), ridges = $$('.hero .ridge'), nav = $('.nav'), hphone = $('#hphone'), hin = $('#hphone-in'), bits = $$('.bit');
   let mx = 0, my = 0, tx = 0, ty = 0;
   function hero() {
-    const y = scrollY, k = clamp(y / (innerHeight * .9));
+    const y = Math.max(0, scrollY), k = clamp(y / (innerHeight * .9));
     mx += (tx - mx) * .08; my += (ty - my) * .08;
-    put(word, `translate3d(${mx * -16}px, ${y * .46}px, 0) scale(${1 - k * .1})`, 1 - k * .85);
-    put(sun, `translate3d(${mx * -8}px, ${y * .62}px, 0)`);
-    put(copy, `translate3d(0, ${y * -.12}px, 0)`, 1 - clamp(k * 1.7));
-    put(hphone, `translate3d(${mx * 12}px, ${y * -.16}px, 0)`);
-    put(hin, `rotateX(${lerp(24, 0, ease(k))}deg) rotateY(${mx * -7}deg) scale(${lerp(1, 1.06, k)})`);
-    bits.forEach(b => { const d = +b.dataset.d; put(b, `translate3d(${mx * 34 * d}px, ${my * 24 * d - y * d * .8}px, 0) rotate(${mx * d * 2}deg)`); });
+    const fade = clamp(y / Math.min(90, innerWidth * .08));
+    put(word, `translate3d(${mx * -8}px, ${y * .18}px, 0) scale(${1 - fade * .06})`, 1 - fade);
+    put(sun, `translate3d(${mx * -8}px, ${Math.min(y, 380) * .35}px, 0)`);
+    ridges.forEach((ridge, i) => put(ridge, `translate3d(0, ${Math.min(y, 380) * (.21 - i * .07)}px, 0)`));
+    // Take the fixed controls out of the letters' path, then bring them back.
+    put(nav, `translate3d(0, ${-Math.min(y, 100) * (1 - ramp(y, 120, 260))}px, 0)`);
+    put(hphone, `translate3d(${mx * 6}px, ${y * -.12}px, 0)`);
+    put(hin, `rotateX(${lerp(16, 0, ease(k))}deg) rotateY(${mx * -5}deg) scale(${lerp(1, 1.035, k)})`);
+    bits.forEach(b => {
+      const d = +b.dataset.d;
+      put(b, `translate3d(${mx * 10 * d}px, ${my * 8 * d - y * d * .55}px, 0) rotate(${mx * d * 2}deg)`);
+    });
   }
 
   /* Seal: the sentence turns to ciphertext and drifts off */
@@ -64,10 +71,10 @@
 
   /* The flight: the camera moves forward and the phones stay where they are */
   const stops = $$('.stop').map(el => ({ el, phone: $('.phone', el), say: $('.say', el), side: +el.dataset.side }));
-  const GAP = 1500, way = $('#way');
+  const GAP = 1500;
   function fly(p) {
     if (RM) return;
-    const small = innerWidth <= 820, cam = lerp(-.62, stops.length - 1, p);
+    const small = innerWidth <= 820 && innerHeight > 460, cam = lerp(-.62, stops.length - 1, p);
     stops.forEach((s, i) => {
       const d = i - cam;                       // 0 is level with the reader, 1 is one stop ahead
       const shown = d > -.6 && d < 2.1;
@@ -81,23 +88,19 @@
       const t = clamp(1.15 - Math.abs(d) * (d < 0 ? 3.6 : 2.4));
       const tx2 = small ? '-50%' : `calc(${s.side > 0 ? '-100%' : '0%'} + ${-s.side * innerWidth * .02}px)`;
       put(s.say, `translate3d(${tx2}, calc(${small ? innerHeight * .24 + 'px' : '-50%'} + ${d * innerHeight * .32}px), 40px)`, t);
-      if (s.phone.contains(way)) way.style.strokeDashoffset = String(clamp(d * 1.6 + .1));
     });
   }
-  if (!RM) way.style.strokeDasharray = '1';
 
   /* One plan: a message becomes an event, then a tile */
   const morph = $('#morph'), layers = $$('.m'), says = $$('.swap p');
   function once(p) {
     if (RM) return;
-    const a = ease(ramp(p, .22, .42)), b = ease(ramp(p, .6, .8)), w = Math.min(innerWidth - 44, 520);
-    const size = [[Math.min(w, 420), 92, 46], [w, 172, 34], [Math.min(w, 270), 270, 44]];
-    const at = i => lerp(lerp(size[0][i], size[1][i], a), size[2][i], b);
-    morph.style.width = at(0) + 'px'; morph.style.height = at(1) + 'px'; morph.style.borderRadius = at(2) + 'px';
-    morph.style.transform = `translate3d(${lerp(lerp(-innerWidth * .1, 0, a), innerWidth * .06, b)}px, ${lerp(30, 0, a)}px, 0) rotate(${lerp(lerp(-3, 0, a), 2, b)}deg) scale(${1 + b * .12})`;
-    const show = [1 - ramp(a, .1, .5), ramp(a, .5, .9) * (1 - ramp(b, .1, .5)), ramp(b, .5, .9)];
+    const a = ease(ramp(p, .22, .42)), b = ease(ramp(p, .6, .8));
+    const shift = Math.min(innerWidth * .04, 80);
+    put(morph, `translate3d(${shift * (a + b - 1)}px, ${30 * (1 - a)}px, 0) rotate(${-3 + 3 * a + 2 * b}deg)`);
+    const show = [1 - a, a * (1 - b), b];
     const talk = [1 - ramp(a, .2, .5), ramp(a, .5, .85) * (1 - ramp(b, .2, .5)), ramp(b, .5, .85)];
-    layers.forEach((l, i) => { l.style.opacity = String(show[i]); });
+    layers.forEach((l, i) => { put(l, `scale(${.84 + .16 * show[i]})`, show[i]); });
     says.forEach((s, i) => put(s, `translate3d(0, ${(1 - talk[i]) * (i ? 30 : -30)}px, 0)`, talk[i]));
   }
 
@@ -114,43 +117,36 @@
   }
 
   /* The eclipse carries the whole page between the app's two looks (values from Tokens.swift) */
-  const KEYS = ['--bg', '--glow', '--shade', '--surface', '--edge', '--cast', '--fg', '--muted', '--on', '--hl', '--hls'];
-  const LOOKS = [
-    ['#ECECED', '#FBFBFC', '#E2E2E5', '#FAFAFA', [255, 255, 255, .95], [0, 0, 0, .08], '#111111', '#55555A', '#FFFFFF', '#DCDCDF', '#C6C6CB'],
-    ['#0E0E0F', '#2A2A2E', '#070708', '#1B1B1D', [255, 255, 255, 0], [0, 0, 0, .18], '#F5F5F5', '#B3B3B8', '#111111', '#2C2C30', '#3E3E44']
-  ];
-  const rgba = v => typeof v === 'string' ? [1, 3, 5].map(i => parseInt(v.slice(i, i + 2), 16)).concat(1) : v;
-  const mix = (a, b, t) => { const A = rgba(a), B = rgba(b); return `rgba(${A.map((v, i) => i < 3 ? Math.round(lerp(v, B[i], t)) : +lerp(v, B[i], t).toFixed(3)).join(',')})`; };
   const prefers = matchMedia('(prefers-color-scheme: dark)');
-  let dark = -1;
+  const nightSky = $('.night');
   function paint(d) {
-    if (d === dark) return; dark = d;
-    const body = document.body, still = d === 0 || d === 1;
-    if (still) { KEYS.forEach(k => body.style.removeProperty(k)); body.dataset.skin = d ? 'dark' : 'light'; return; }
-    // The backdrop fades. Everything on it changes in one step, where black and white read equally well, so words
-    // never turn into the grey behind them.
-    KEYS.forEach((k, j) => body.style.setProperty(k, mix(LOOKS[0][j], LOOKS[1][j], j < 3 ? d : d < .535 ? 0 : 1)));
+    const skin = d >= .5 ? 'dark' : 'light';
+    if (document.body.dataset.skin !== skin) document.body.dataset.skin = skin;
+    nightSky.style.opacity = String(d);
   }
-  const eclS = $('#eclipse'), corona = $('#corona'), disc = $('#disc'), moon = $('#moon'), e1 = $('#ecl1'), e2 = $('#ecl2'), e3 = $('#ecl3'), noneS = $('#none');
+  const eclS = $('#eclipse'), corona = $('#corona'), moon = $('#moon'), e1 = $('#ecl1'), e2 = $('#ecl2'), e3 = $('#ecl3'), noneS = $('#none');
   function eclipse(p) {
     const base = prefers.matches ? 1 : 0;
     if (RM) { paint(base); put(moon, `translate3d(${base ? 0 : 34}%, ${base ? 0 : -22}%, 0)`); corona.style.opacity = String(base); return; }
     // How much of the sun is covered. Someone whose phone is dark starts at totality and sees it end.
     const run = ramp(p, .1, .66), cover = base ? 1 - run : run;
-    const off = 1 - cover, size = disc.offsetWidth;
-    put(moon, `translate3d(${off * size * 1.35}px, ${off * size * -.62}px, 0)`);
+    const off = 1 - cover;
+    put(moon, `translate3d(${off * 135}%, ${off * -62}%, 0)`);
     const total = ramp(cover, .9, 1);
     put(corona, `scale(${.9 + total * .1}) rotate(${p * 24}deg)`, total);
     const light = clamp(1 - ramp(cover, .55, .97)), night = ramp(cover, .9, 1);
     const [first, second] = base ? [night, light] : [light, night];
-    e1.textContent = base ? 'Dark.' : 'Light.'; e2.textContent = base ? 'Light.' : 'Dark.';
+    if (e1.textContent !== (base ? 'Dark.' : 'Light.')) {
+      e1.textContent = base ? 'Dark.' : 'Light.';
+      e2.textContent = base ? 'Light.' : 'Dark.';
+    }
     put(e1, `translate3d(${(1 - first) * -60}px, 0, 0)`, first);
     put(e2, `translate3d(${(1 - second) * 60}px, 0, 0)`, second);
     e3.style.opacity = String(ramp(p, .74, .84));
     // Most of the darkness comes in the last moments, as it does outside. The page comes back at the sign-up lines.
     const turned = base ? 1 - ramp(cover, .5, 1) : ramp(cover, .5, 1);
     const back = clamp((innerHeight - noneS.getBoundingClientRect().top) / (innerHeight * .9));
-    const swung = +(turned * turned * (1 - back)).toFixed(3);
+    const swung = turned * turned * (1 - back);
     paint(base ? 1 - swung : swung);
   }
 
@@ -189,7 +185,8 @@
   function frame() {
     queued = false;
     if (!RM && near(heroS)) hero();
-    if (RM || near(sealS)) seal(RM ? .42 : prog(sealS));
+    else if (!RM) nav.style.transform = '';
+    if (RM || near(sealS)) seal(RM ? 0 : prog(sealS));
     if (near(flyS)) fly(prog(flyS));
     if (near(onceS)) once(prog(onceS));
     if (RM || near(askS)) ask(prog(askS));

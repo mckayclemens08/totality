@@ -1,7 +1,7 @@
 // Checks the public site keeps the strict-CSP rules and the theme contrast rules.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 
 const dir = new URL('../site/', import.meta.url);
 const read = f => readFileSync(new URL(f, dir), 'utf8');
@@ -37,7 +37,7 @@ test('fonts are self-hosted', () => {
 
 test('strict headers', () => {
   const csp = headers.match(/Content-Security-Policy: (.+)/)[1];
-  for (const d of ["default-src 'none'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "connect-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "require-trusted-types-for 'script'"]) assert.ok(csp.includes(d), d);
+  for (const d of ["default-src 'none'", "script-src 'self'", "style-src 'self'", "font-src 'self'", "img-src 'self'", "connect-src 'none'", "frame-ancestors 'none'", "object-src 'none'", "require-trusted-types-for 'script'"]) assert.ok(csp.includes(d), d);
   assert.doesNotMatch(csp, /unsafe|\*|https?:/);
   assert.match(headers, /Strict-Transport-Security/);
   assert.match(headers, /X-Content-Type-Options: nosniff/);
@@ -56,11 +56,48 @@ test('light and dark meet AA', () => {
   }
 });
 
-test('the eclipse turns the page with the same colours the stylesheet uses', () => {
-  const looks = [...js.matchAll(/^ {4}\[('#[^\n]+)\],?$/gm)].map(m => m[1].match(/#[0-9A-F]{6}/g));
-  const skins = [...css.matchAll(/body\[data-skin="\w+"\]\{([^}]+)\}/g)].map(m => m[1].match(/#[0-9A-F]{6}/g));
-  assert.equal(looks.length, 2);
-  assert.deepEqual(looks, skins);
+test('the eclipse uses the two tested CSS themes and only scrubs transforms and opacity', () => {
+  assert.match(js, /const skin = d >= .5 \? 'dark' : 'light'/);
+  assert.match(js, /document.body.dataset.skin = skin/);
+  assert.match(js, /prefers-color-scheme: dark/);
+  assert.match(js, /prefers-reduced-motion: reduce/);
+  assert.doesNotMatch(js, /\.style\.(?!transform\b|opacity\b|visibility\b)/);
+  assert.doesNotMatch(css, /transition:[^;}]*?(color|width|height|radius)/);
+});
+
+test('art is local, decorative, static and under 150 kB in total', () => {
+  const files = readdirSync(new URL('art/', dir));
+  let bytes = 0;
+  for (const name of files) {
+    const svg = read('art/' + name);
+    assert.ok((html + css).includes('/art/' + name), name);
+    assert.match(svg, /^<svg [^>]*viewBox=/);
+    assert.doesNotMatch(svg, /<(script|style|foreignObject|animate|image)|\s(on\w+|style|href)=|url\((?!#)/i);
+    bytes += Buffer.byteLength(svg);
+  }
+  assert.ok(bytes < 150000, bytes);
+  for (const [, name] of (html + css).matchAll(/\/art\/([\w-]+\.svg)/g)) assert.ok(files.includes(name), name);
+  for (const [tag] of html.matchAll(/<img [^>]+>/g)) assert.match(tag, /alt=""/);
+  const hero = html.split('id="seal"')[0];
+  for (const [tag, src] of html.matchAll(/<img [^>]*src="([^"]+)"[^>]*>/g)) {
+    if (!hero.includes(src)) assert.match(tag, /loading="lazy"/);
+  }
+});
+
+test('the phone and the six stops use the December examples', () => {
+  assert.equal(html.match(/class="stop"/g).length, 6);
+  assert.equal(html.match(/class="dock g"/g).length, 7);
+  for (const label of ['Good morning', 'Dana Whitfield', 'Priya Nair', 'Trail Crew', 'Dentist',
+    'The Living Mountain', 'Lake Blanche', 'Harbor Lights', 'Alarm tomorrow', 'Coming soon to iPhone'])
+    assert.ok(html.includes(label), label);
+  assert.doesNotMatch(html, /\bAva\b|Ridge loop|Lighthouse Keeper|in 1 d/);
+  assert.equal(html.match(/class="ridge r[0-3]"/g).length, 8);
+});
+
+test('text on the sky, covers and reader highlights meets AA', () => {
+  for (const [ink, background] of [['#ffffff', '#306895'], ['#ffffff', '#152a40'],
+    ['#291e29', '#f1b98a'], ['#111111', '#ffe27a'], ['#f5f5f5', '#6b5712']])
+    assert.ok(ratio(ink, background) >= 4.5, ink + ' on ' + background);
 });
 
 test('the colours are the app\u2019s own', () => {
