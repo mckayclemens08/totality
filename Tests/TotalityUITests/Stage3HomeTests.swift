@@ -21,6 +21,40 @@ struct Stage3HomeTests {
         #expect(SearchView.emptyDetail.contains("Google"))
     }
 
+    @MainActor @Test func readerHoldMenuMatchesApprovedActions() {
+        var called: [String] = []
+        let actions = HomeTileAction.readerMenu(
+            offersListen: true,
+            isPlaying: false,
+            onListen: { called.append("listen") },
+            onOpen: { called.append("open") },
+            onAddToTasks: { called.append("tasks") }
+        )
+        #expect(actions.map(\.title) == ["Listen", "Open", "Add to Tasks"])
+        #expect(actions.map(\.systemImage) == ["play.fill", "book", "checklist"])
+        for action in actions { action.action() }
+        #expect(called == ["listen", "open", "tasks"])
+
+        let paused = HomeTileAction.readerMenu(
+            offersListen: true,
+            isPlaying: true,
+            onListen: {},
+            onOpen: {},
+            onAddToTasks: {}
+        )
+        #expect(paused.map(\.title) == ["Pause", "Open", "Add to Tasks"])
+        #expect(paused.map(\.systemImage) == ["pause.fill", "book", "checklist"])
+
+        let noListen = HomeTileAction.readerMenu(
+            offersListen: false,
+            isPlaying: false,
+            onListen: {},
+            onOpen: {},
+            onAddToTasks: {}
+        )
+        #expect(noListen.map(\.title) == ["Open", "Add to Tasks"])
+    }
+
     @MainActor @Test func accountLabelsOptIntoSentenceCase() {
         #expect(SectionLabel("Recovery key", sentenceCase: true).sentenceCase)
         #expect(!SectionLabel("Library").sentenceCase)
@@ -110,7 +144,14 @@ struct Stage3HomeTests {
             let view = shortcut == .addReading ? "ReaderFolderView" : "\(package)HomeView"
             let file = "Sources/Totality\(package)/\(folder)\(view).swift"
             let screen = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
-            #expect(app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)"))
+            if shortcut == .addReading {
+                // Approved `m-tile-light.jpg` puts Listen, Open, and Add to Tasks in the hold menu;
+                // Add reading stays wired to the empty Reader tile button.
+                #expect(app.contains("onAddReading: { openHomeShortcut(.addReading) }"))
+                #expect(app.contains("HomeTileAction.readerMenu("))
+            } else {
+                #expect(app.contains("HomeShortcut.\(shortcut).action(open: openHomeShortcut)"))
+            }
             #expect(screen.contains(".onHomeShortcut(.\(shortcut)"))
         }
     }

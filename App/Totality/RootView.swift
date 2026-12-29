@@ -224,7 +224,6 @@ struct RootView: View {
     @State private var showingNewGroupDebug = false
     @State private var showingJoinGroupDebug = false
     @State private var showingHandoverDebug = false
-    @State private var showingHoldMenuDebug = false
     #endif
     /// True when a Home refresh failed, shown as an inline recovery card above saved tiles.
     @State private var homeRefreshFailed = false
@@ -1722,10 +1721,6 @@ struct RootView: View {
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
                         showingHandoverDebug = true
-                    case "home:menu":
-                        prepareContent()
-                        applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
-                        showingHoldMenuDebug = true
                     case "activity":
                         showingActivity = true
                     case "outbox":
@@ -2183,25 +2178,6 @@ struct RootView: View {
                 DebugGroupsPreview.handoverView { showingHandoverDebug = false }
                     .presentationDetents([.fraction(0.65), .large])
             }
-            .sheet(isPresented: $showingHoldMenuDebug) {
-                NavigationStack {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        ForEach(homeTileActions(.reader)) { item in
-                            Button(role: item.isDestructive ? .destructive : nil) {
-                                showingHoldMenuDebug = false
-                            } label: {
-                                SettingsRow(item.title, value: nil, systemImage: item.systemImage, hasChevron: false)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(Space.s4)
-                    .background(Backdrop())
-                    .sheetHeader("Reader actions") { showingHoldMenuDebug = false }
-                }
-                .presentationDetents([.fraction(0.45), .medium])
-            }
             #endif
             .modifier(contentSheets(presenter: presenter))
     }
@@ -2349,15 +2325,14 @@ struct RootView: View {
     private func homeTileActions(_ module: ModuleID) -> [HomeTileAction] {
         switch module {
         case .reader:
-            var actions = [HomeTileAction("Open Reader", systemImage: "book") {
-                prepareContent()
-                bringUp(.reader)
-            }]
-            actions.append(HomeShortcut.addReading.action(open: openHomeShortcut))
-            if let reader, reader.homeOffersListen {
-                let playing = reader.homeIsListening && !reader.listen.isPaused
-                actions.insert(HomeTileAction(playing ? "Pause" : "Listen", systemImage: playing ? "pause.fill" : "play.fill") {
-                    guard self.reader === reader else { return }
+            // Approved `m-tile-light.jpg`: Listen (when offered), Open, Add to Tasks.
+            let offersListen = reader?.homeOffersListen == true
+            let playing = offersListen && reader?.homeIsListening == true && reader?.listen.isPaused == false
+            return HomeTileAction.readerMenu(
+                offersListen: offersListen,
+                isPlaying: playing,
+                onListen: {
+                    guard let reader, self.reader === reader else { return }
                     if playing {
                         if reader.homeIsListening && !reader.listen.isPaused { reader.listen.togglePause() }
                     } else if reader.homeCanListen {
@@ -2367,9 +2342,17 @@ struct RootView: View {
                         reader.requestedItem = front.id
                         bringUp(.reader)
                     }
-                }, at: 0)
-            }
-            return actions
+                },
+                onOpen: {
+                    prepareContent()
+                    bringUp(.reader)
+                },
+                onAddToTasks: {
+                    prepareContent()
+                    let title = reader?.frontOfShelf?.title ?? homeSnapshot?.heroesByModule?[ModuleID.reader.rawValue]?.title ?? ""
+                    newTaskRequest = NewTaskRequest(title: title)
+                }
+            )
         case .messages:
             return [
                 HomeShortcut.newMessage.action(open: openHomeShortcut),

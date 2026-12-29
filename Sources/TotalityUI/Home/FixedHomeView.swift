@@ -21,6 +21,27 @@ public struct HomeTileAction: Identifiable, Sendable {
         self.isDestructive = isDestructive
         self.action = action
     }
+
+    /// Approved Reader tile hold menu (`m-tile-light.jpg`): Listen/Pause (when offered), Open, Add to Tasks.
+    public static func readerMenu(
+        offersListen: Bool,
+        isPlaying: Bool,
+        onListen: @escaping @MainActor () -> Void,
+        onOpen: @escaping @MainActor () -> Void,
+        onAddToTasks: @escaping @MainActor () -> Void
+    ) -> [HomeTileAction] {
+        var actions: [HomeTileAction] = []
+        if offersListen {
+            actions.append(HomeTileAction(
+                isPlaying ? "Pause" : "Listen",
+                systemImage: isPlaying ? "pause.fill" : "play.fill",
+                action: onListen
+            ))
+        }
+        actions.append(HomeTileAction("Open", systemImage: "book", action: onOpen))
+        actions.append(HomeTileAction("Add to Tasks", systemImage: "checklist", action: onAddToTasks))
+        return actions
+    }
 }
 
 /// The single fixed Home arrangement approved by the owner on 2026-12-26 (HOME-01).
