@@ -1233,6 +1233,43 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(await service.matrixReplacements.last?.replacing == oldBackup.keyID)
     }
 
+    @Test("A second replacement while Matrix still waits for the first is refused until Matrix catches up")
+    func replaceKeyRefusesSecondWhileMatrixPendingThenSucceeds() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let backupA = try #require(await service.stored)
+
+        // Replace A -> B while Matrix is offline.
+        await service.setReplaceMatrixWorks(false)
+        let first = await model.replaceKey()
+        #expect(first == .replaced(matrixUpdated: false))
+        let backupB = try #require(await service.stored)
+        #expect(backupB.keyID != backupA.keyID)
+        let keyB = try #require(await model.savedKey())
+
+        // Attempt B -> C while Matrix is still offline: refused, backup stays B, marker stays A -> B.
+        let callsBefore = await service.replaceCalls
+        let blocked = await model.replaceKey()
+        #expect(blocked == .failed("Totality is still updating your last recovery key. Try again when you're online."))
+        #expect(await service.replaceCalls == callsBefore)
+        #expect(await service.stored == backupB)
+        #expect(await model.savedKey() == keyB)
+
+        // Matrix comes back: trying C first rotates Matrix A -> B, then replaces B -> C on both servers.
+        await service.setReplaceMatrixWorks(true)
+        let second = await model.replaceKey()
+        #expect(second == .replaced(matrixUpdated: true))
+        let backupC = try #require(await service.stored)
+        #expect(backupC.keyID != backupB.keyID)
+        let swaps = await service.matrixReplacements
+        #expect(swaps.suffix(2).map { "\($0.replacing)->\($0.backup.keyID)" } == [
+            "\(backupA.keyID)->\(backupB.keyID)",
+            "\(backupB.keyID)->\(backupC.keyID)",
+        ])
+        #expect(model.phase == ready)
+    }
+
     @Test("An older account without a reset key registers its old key first, or refuses if another key is on file")
     func replaceKeyRegistersMissingResetKeyOrRefusesMismatch() async throws {
         let keychain = MemoryKeychain()

@@ -513,6 +513,28 @@ public final class BackupModel {
         notice = nil
         phase = .working
 
+        // Finish any pending Matrix rotation first so a second replacement never strands Matrix on an older key (Closing item 27).
+        if let pending = pendingMatrixReplacement(for: account) {
+            let cleared: Bool
+            if pending.fingerprint == old.backup.fingerprint {
+                if let replacingKeyID = pending.replacingKeyID {
+                    cleared = await service.replaceBackupInMatrix(old.backup, replacing: replacingKeyID, for: account)
+                } else {
+                    cleared = await service.copyBackupToMatrix(old.backup, for: account)
+                }
+            } else {
+                cleared = false
+            }
+            if cleared {
+                setMatrixDue(false, old.backup, account)
+            } else {
+                phase = pending.fingerprint == old.backup.fingerprint
+                    ? .ready(BackupCopies(supabase: old.inSupabase, matrix: false))
+                    : previousPhase
+                return .failed("Totality is still updating your last recovery key. Try again when you're online.")
+            }
+        }
+
         if let twoFactorCode, let proveTwoFactor {
             do {
                 try await proveTwoFactor(twoFactorCode)

@@ -38,3 +38,11 @@ verify_jwt = false
 # Replaces a forgotten password, so nobody is signed in. It checks the recovery key's signature itself.
 [functions.password-reset]
 verify_jwt = false
+
+# Checks the caller's session token (for asymmetric JWT signing keys) or the cron secret itself, and runs with service_role.
+[functions.delete-account]
+verify_jwt = false
+
+# Checks the caller's session token itself (for asymmetric JWT signing keys) and the old recovery key's signature.
+[functions.replace-key-backup]
+verify_jwt = false
