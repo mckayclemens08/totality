@@ -89,8 +89,11 @@ struct AccountPage: View {
         .navigationDestination(isPresented: $settingUpTwoFactor) {
             if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
         }
-        .navigationDestination(isPresented: $showingRecoveryKey) {
-            if let backup = model.backup { BackupView(model: backup) }
+        .sheet(isPresented: $showingRecoveryKey) {
+            if let backup = model.backup {
+                BackupView(model: backup, isSheet: true) { showingRecoveryKey = false }
+                    .presentationDetents([.fraction(0.72), .large])
+            }
         }
         #if DEBUG
         .navigationDestination(item: $debugDestination) { route in
@@ -113,10 +116,6 @@ struct AccountPage: View {
                 if let activity { AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity) }
             case "twofactor":
                 if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
-            case "recovery":
-                if let backup = model.backup {
-                    BackupView(model: backup)
-                }
             case "yourein":
                 YoureInView(model: model, onStart: {})
             case "setup-welcome":
@@ -178,6 +177,8 @@ struct AccountPage: View {
                     confirmingSignOut = true
                 } else if debugRoute == "appearance" {
                     showingAppearance = true
+                } else if debugRoute == "recovery" {
+                    showingRecoveryKey = true
                 } else if debugRoute == "changepassword" {
                     showingChangePasswordDebug = true
                 } else if debugRoute == "shareprofile" {
@@ -242,9 +243,10 @@ struct AccountPage: View {
 
             GlassGroup {
                 if let backup = model.backup {
-                    NavigationLink { BackupView(model: backup) } label: {
+                    Button { showingRecoveryKey = true } label: {
                         SettingsRow("Recovery key", value: Self.recoveryValue(backup), systemImage: "key", iconColor: theme.gold.color, hasChevron: false)
                     }
+                    .buttonStyle(.plain)
                 }
                 NavigationLink { PasswordAndTwoFactorScreen(model: model) } label: {
                     SettingsRow("Password and two-factor", value: model.twoFactor?.statusLabel, systemImage: "lock", iconColor: theme.plum.color, hasChevron: false)
@@ -496,7 +498,7 @@ private struct AccountPrivacyPreviewScreen: View {
             AccountDetail(text: "What we can’t read: messages, files, photos, notes, journal, tasks, calendar, health, contacts, hikes, and personal music files.")
             AccountDetail(text: "Outside email is readable briefly in memory when it arrives or leaves, then sealed on arrival. Public profile details, articles, and published docs are unencrypted by choice.")
             GlassGroup {
-                SectionLabel("Who else this iPhone talks to")
+                SectionLabel("Who else this iPhone talks to", sentenceCase: true)
                     .padding(.top, Space.s2)
                 ForEach([
                     ("Apple", "Weather, Music, alerts"),
@@ -726,71 +728,100 @@ private struct DevicesScreen: View {
     @State private var confirmingSignOutOthers = false
     @State private var signedOutOthers = false
     @State private var confirmingDevice: AccountDevice?
+    @State private var confirmingBrowser: WebBrowser?
+    @State private var pairingBrowser = false
 
     var body: some View {
         let theme = Theme.current
-        DetailScreen(title: "Devices and browsers") {
-            if !model.registeredDevices.isEmpty {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                // Approved `devices-light.jpg`: one unified card for this iPhone, other phones, and paired browsers.
                 GlassGroup {
-                    SectionLabel("Phones and Macs")
-                        .padding(.top, Space.s2)
-                    ForEach(model.registeredDevices) { device in
-                        HStack(spacing: Space.s3) {
-                            Image(systemName: device.platform == "macos" ? "laptopcomputer" : "iphone")
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.blue.color)
-                                .accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                                Text(device.displayName)
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                if let createdAt = device.createdAt {
-                                    Text("Added \(createdAt.ago())")
+                    if !model.registeredDevices.contains(where: { $0.isThisDevice }) {
+                        deviceRow(
+                            icon: "iphone",
+                            title: "This iPhone",
+                            subtitle: model.deviceRegistered ? "This device" : "Not added yet",
+                            actionTitle: nil,
+                            action: nil
+                        )
+                    }
+                    ForEach(model.devicesForDisplay) { device in
+                        deviceRow(
+                            icon: device.platform == "macos" ? "laptopcomputer" : "iphone",
+                            title: device.isThisDevice ? "This iPhone" : device.displayName,
+                            subtitle: device.isThisDevice ? "This device" : (device.createdAt.map { "Added \($0.ago())" } ?? ""),
+                            actionTitle: device.isThisDevice ? nil : (device.binding == nil ? "Remove" : "Sign out"),
+                            action: device.isThisDevice ? nil : { confirmingDevice = device }
+                        )
+                    }
+
+                    if let browsers = model.browsers, case .loaded(let list) = browsers.phase {
+                        ForEach(list) { browser in
+                            HStack(spacing: Space.s3) {
+                                Image(systemName: "globe")
+                                    .font(Typeface.headline)
+                                    .foregroundStyle(theme.pine.color)
+                                    .frame(width: Space.s5)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                    Text(browser.label)
+                                        .font(Typeface.tileRow.weight(.semibold))
+                                        .foregroundStyle(theme.textPrimary.color)
+                                    Text(BrowsersModel.lastActive(browser.lastSeen))
                                         .font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
+                                Spacer(minLength: Space.s2)
+                                if browsers.removing == browser.id {
+                                    ProgressView().accessibilityLabel("Removing \(browser.label)")
+                                } else {
+                                    HeaderPill("Remove") { confirmingBrowser = browser }
+                                        .disabled(model.isWorking || browsers.removing != nil)
+                                        .accessibilityLabel("Remove \(browser.label)")
+                                }
                             }
-                            Spacer(minLength: Space.s2)
-                            if !device.isThisDevice {
-                                HeaderPill(device.binding == nil ? "Remove" : "Sign out") { confirmingDevice = device }
-                                    .disabled(model.isWorking)
-                            }
+                            .padding(.vertical, Space.s2)
                         }
-                        .padding(.vertical, Space.s2)
                     }
                 }
-            } else {
-                AccountDetail(text: model.deviceRegistered ? "This device is added to your account." : "This device isn't added to your account yet.")
-            }
 
-            if let browsers = model.browsers {
-                BrowsersSection(model: browsers)
-            }
-            if let pairing = model.pairing {
-                GlassGroup {
-                    NavigationLink { PairBrowserScreen(model: pairing) } label: {
-                        SettingsRow("Add a browser", value: nil)
-                    }
-                    .buttonStyle(.plain)
+                if let browsers = model.browsers, case .failed(let message) = browsers.phase {
+                    AccountDetail(text: message)
+                }
+
+                if let message = model.browsers?.message { AccountDetail(text: message) }
+
+                Button { confirmingSignOutOthers = true } label: {
+                    Text(signedOutOthers ? "Other devices signed out" : "Sign out all the others")
+                        .font(Typeface.tileRow.weight(.semibold))
+                        .foregroundStyle(theme.danger.color)
+                        .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                        .neumorphic(.raised, in: Capsule())
+                }
+                .buttonStyle(SoftPress())
+                .disabled(model.isWorking)
+
+                if let notice = model.notice {
+                    AccountDetail(text: notice)
                 }
             }
-            HeaderPill(
-                signedOutOthers ? "Other devices signed out" : "Sign out all the others",
-                systemImage: "rectangle.portrait.and.arrow.right",
-                expands: true,
-                isDestructive: true
-            ) {
-                confirmingSignOutOthers = true
-            }
-            .disabled(model.isWorking)
-            if let notice = model.notice {
-                AccountDetail(text: notice)
+            .padding(Space.s4)
+        }
+        .background(Backdrop())
+        .pushedHeader("Devices and browsers") {
+            if model.pairing != nil {
+                HeaderButton("Add a browser", systemImage: "barcode.viewfinder") { pairingBrowser = true }
             }
         }
-        .task { await model.loadDevices() }
+        .navigationDestination(isPresented: $pairingBrowser) {
+            if let pairing = model.pairing { PairBrowserScreen(model: pairing) }
+        }
+        .task {
+            await model.loadDevicesAndBrowsers()
+        }
         .refreshable {
-            await model.loadDevices()
-            await model.browsers?.load()
+            await model.loadDevicesAndBrowsers()
         }
         .confirmationDialog(confirmingDevice?.displayName ?? "Device", isPresented: Binding(get: { confirmingDevice != nil }, set: { if !$0 { confirmingDevice = nil } }), titleVisibility: .visible, presenting: confirmingDevice) { device in
             Button(device.binding == nil ? "Remove" : "Sign out", role: .destructive) {
@@ -806,6 +837,14 @@ private struct DevicesScreen: View {
                 Text("This signs out the account and Messages on this device. Saved copies may remain on it.")
             }
         }
+        .confirmationDialog(confirmingBrowser.map { "Remove \($0.label)?" } ?? "", isPresented: Binding(get: { confirmingBrowser != nil }, set: { if !$0 { confirmingBrowser = nil } }), titleVisibility: .visible, presenting: confirmingBrowser) { browser in
+            Button("Remove browser", role: .destructive) {
+                if let browsers = model.browsers { Task { await browsers.remove(browser) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { browser in
+            Text("\(BrowsersModel.lastActive(browser.lastSeen)). It's signed out of the website and Messages within 5 minutes, or the next time it opens, and its message keys are deleted from your account. To use it again, sign in and pair it with this iPhone. Removing can't make a browser forget what it already opened.")
+        }
         .confirmationDialog("Sign out all other devices?", isPresented: $confirmingSignOutOthers, titleVisibility: .visible) {
             Button("Sign out other devices", role: .destructive) {
                 Task {
@@ -817,6 +856,39 @@ private struct DevicesScreen: View {
         } message: {
             Text("This signs out other phones, paired browsers and Messages sessions. This device stays signed in.")
         }
+    }
+
+    private func deviceRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        actionTitle: String?,
+        action: (() -> Void)?
+    ) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            Image(systemName: icon)
+                .font(Typeface.headline)
+                .foregroundStyle(theme.blue.color)
+                .frame(width: Space.s5)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                Text(title)
+                    .font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                if !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            Spacer(minLength: Space.s2)
+            if let actionTitle, let action {
+                HeaderPill(actionTitle, action: action)
+                    .disabled(model.isWorking)
+            }
+        }
+        .padding(.vertical, Space.s2)
     }
 }
 
@@ -883,67 +955,6 @@ private struct ChangePasswordSheet: View {
             .sheetHeader("Change password", onClose: onClose)
         }
         .onDisappear { current = ""; next = "" }
-    }
-}
-
-private struct BrowsersSection: View {
-    let model: BrowsersModel
-    @State private var confirming: WebBrowser?
-
-    var body: some View {
-        GlassGroup {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                SectionLabel("Browsers")
-                switch model.phase {
-                case .loading:
-                    SkeletonList(rows: 2)
-                case .failed(let text):
-                    AccountDetail(text: text)
-                case .loaded(let list) where list.isEmpty:
-                    AccountDetail(text: "No browsers are signed in. Pair one to use Totality on a computer.")
-                case .loaded(let list):
-                    VStack(spacing: 0) {
-                        ForEach(list) { browser in row(browser) }
-                    }
-                    AccountDetail(text: "Every browser you paired. Removing one signs it out of the website and ends Messages there.")
-                }
-                if let message = model.message { AccountDetail(text: message) }
-            }
-            .padding(.vertical, Space.s2)
-        }
-        .task { await model.load() }
-        .confirmationDialog(confirming.map { "Remove \($0.label)?" } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .visible, presenting: confirming) { browser in
-            Button("Remove browser", role: .destructive) { Task { await model.remove(browser) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { browser in
-            Text("\(BrowsersModel.lastActive(browser.lastSeen)). It's signed out of the website and Messages within 5 minutes, or the next time it opens, and its message keys are deleted from your account. To use it again, sign in and pair it with this iPhone. Removing can't make a browser forget what it already opened.")
-        }
-    }
-
-    private func row(_ browser: WebBrowser) -> some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s3) {
-            Image(systemName: "globe")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.pine.color)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(browser.label).font(Typeface.body.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
-                Text(BrowsersModel.lastActive(browser.lastSeen) + (browser.matrixDevice == nil ? "" : " · Messages on"))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            Spacer(minLength: Space.s2)
-            if model.removing == browser.id {
-                ProgressView()
-                    .accessibilityLabel("Removing \(browser.label)")
-            } else {
-                HeaderPill("Remove") { confirming = browser }
-                    .disabled(model.removing != nil)
-                    .accessibilityLabel("Remove \(browser.label)")
-            }
-        }
-        .padding(.vertical, Space.s3)
     }
 }
 
@@ -1015,7 +1026,7 @@ private struct SyncScreen: View {
             }
 
             GlassGroup {
-                SectionLabel("Stays on this iPhone")
+                SectionLabel("Stays on this iPhone", sentenceCase: true)
                     .padding(.top, Space.s2)
                 SettingsRow("Ask’s conversations", value: nil)
                 SettingsRow("Apple Health", value: nil)

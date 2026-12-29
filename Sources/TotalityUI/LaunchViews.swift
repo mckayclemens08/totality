@@ -77,43 +77,48 @@ public struct LaunchView: View {
     /// The longest the launch screen stays up, even when a module is slow to open: the 1 s launch target (B1).
     public static let limit = Duration.seconds(1)
 
+    public var showsProgress: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = false
 
-    public init() {}
+    public init(showsProgress: Bool = false) {
+        self.showsProgress = showsProgress
+    }
 
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s5) {
-            // Approved launch artwork (`launch-light.jpg` / `launch-dark.jpg`): white serif T in a dark rounded square.
-            Text("T")
-                .font(.custom("Geist Serif", size: 52, relativeTo: .largeTitle))
-                .foregroundStyle(.white)
-                .frame(width: 88, height: 88)
-                .background(
-                    Color(red: 17/255, green: 17/255, blue: 17/255),
-                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-                )
-                .accessibilityHidden(true)
-            Capsule()
-                .fill(theme.highlightStrong.color)
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(theme.accent.color)
-                        .scaleEffect(x: 0.58, y: 1, anchor: .leading)
-                        .opacity(!reduceMotion && lit ? Motion.pressOpacity : 1)
-                        .animation(reduceMotion ? nil : Motion.pulse, value: lit)
-                }
-                .frame(width: Space.s8 * 2 + Space.s3, height: Space.s1)
-                .accessibilityHidden(true)
-            Text("Bringing your things over")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
+            if showsProgress {
+                // Approved first-open artwork (`launch-light.jpg` / `launch-dark.jpg`): white serif T in a dark rounded square.
+                Text("T")
+                    .font(Typeface.launchLetter)
+                    .foregroundStyle(Theme.light.accentOn.color)
+                    .frame(width: Metric.launchArtwork, height: Metric.launchArtwork)
+                    .background(
+                        Theme.light.accent.color,
+                        in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous)
+                    )
+                    .accessibilityHidden(true)
+                Capsule()
+                    .fill(theme.highlightStrong.color)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(theme.accent.color)
+                            .scaleEffect(x: 0.58, y: 1, anchor: .leading)
+                            .opacity(!reduceMotion && lit ? Motion.pressOpacity : 1)
+                            .animation(reduceMotion ? nil : Motion.pulse, value: lit)
+                    }
+                    .frame(width: Space.s8 * 2 + Space.s3, height: Space.s1)
+                    .accessibilityHidden(true)
+                Text("Bringing your things over")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop().ignoresSafeArea())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Totality is opening")
+        .accessibilityLabel(showsProgress ? "Bringing your things over" : "Totality is opening")
         .onAppear { lit = true }
     }
 }

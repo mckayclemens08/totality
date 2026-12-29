@@ -54,6 +54,14 @@ private actor FakeAccountSecurityService: AccountService, BrowsersService {
 @MainActor
 @Suite("Password change (A9) and per-device sign-out (B9)")
 struct PasswordAndDevicesTests {
+    @Test func currentPhoneLeadsWithoutReorderingOtherDevices() {
+        let phones = [false, true, false].map {
+            AccountDevice(id: UUID(), name: "iPhone", platform: "ios", isThisDevice: $0)
+        }
+        #expect(AccountModel.currentDeviceFirst(phones) == [phones[1], phones[0], phones[2]])
+        #expect(AccountModel.currentDeviceFirst([]).isEmpty)
+    }
+
     @Test func passwordValidationAndDefaultSignOutOthers() async {
         let service = FakeAccountSecurityService()
         let model = AccountModel(service: service)

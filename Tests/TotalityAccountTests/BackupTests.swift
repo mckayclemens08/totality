@@ -180,6 +180,34 @@ actor FakeContentKeys: ContentKeyAccess {
         )
     }
 
+    @Test func localCopyIsUsableBeforeTheSecondServerAnswers() async throws {
+        let (model, _, _) = try setUp(MemoryKeychain())
+        await model.joinIfPossible()
+        #expect(model.phase == .checking)
+        let key = try #require(await model.savedKey())
+        #expect(model.canUseRecoveryCopy)
+        #expect(model.matchesSavedCopy(key.encoded))
+        #expect(!model.matchesSavedCopy("wrong copy"))
+        #expect(!model.verify(key.encoded))
+        await model.accountSignedOut()
+        #expect(!model.matchesSavedCopy(key.encoded))
+    }
+
+    @Test func openingRecoveryReusesTheVerifiedCopy() async throws {
+        let (model, service, _) = try setUp(MemoryKeychain())
+        #expect(!model.canUseRecoveryCopy)
+        await model.openRecoverySheet()
+        #expect(model.canUseRecoveryCopy)
+        let key = try #require(await model.savedKey())
+        #expect(model.verify(key.encoded))
+        #expect(!model.verify("wrong copy"))
+        await model.openRecoverySheet()
+        #expect(await service.matrixCopies.count == 1)
+        await model.accountSignedOut()
+        #expect(!model.canUseRecoveryCopy)
+        #expect(!model.verify(key.encoded))
+    }
+
     private let ready = BackupModel.Phase.ready(BackupCopies(supabase: true, matrix: true))
 
     @Test("A new account's key is made by itself, kept here, and opens the backup that went up")

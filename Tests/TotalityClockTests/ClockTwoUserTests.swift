@@ -10,6 +10,18 @@ import TotalityCore
 /// 3. Same-phone switch: second key sees `nil` for both `loadDevice()` and `loadItems()` on shared storage.
 /// 4-5. Sharing / block: N/A (Clock alarms, timers, and world cities are private per account and never shared).
 @Suite struct ClockAccountSwitchTwoUserTests {
+    @MainActor @Test func savedAlarmIsVisibleBeforeRescheduling() async throws {
+        let book = ClockBook(store: MemoryBlobs(), rootKey: try .generate())
+        let alarm = ClockAlarm(hour: 6, minute: 10, label: "Flight")
+        try await book.save(ClockDevice(alarms: [alarm]))
+        let model = ClockModel(book: book, scheduler: FakeAlarms(), calendar: denver,
+                               defaults: try #require(UserDefaults(suiteName: UUID().uuidString)), now: { friday })
+        await model.loadStoredForHome()
+        #expect(model.phase == .ready)
+        #expect(model.device.alarms.first?.id == alarm.id)
+        #expect(model.glance != nil)
+    }
+
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let store = MemoryBlobs()
         let a = ClockBook(store: store, rootKey: try .generate())

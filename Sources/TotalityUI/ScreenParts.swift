@@ -202,13 +202,18 @@ public struct SharePill: View {
 public struct SectionLabel: View {
     private let title: String
 
-    public init(_ title: String) { self.title = title }
+    let sentenceCase: Bool
+
+    public init(_ title: String, sentenceCase: Bool = false) {
+        self.title = title
+        self.sentenceCase = sentenceCase
+    }
 
     public var body: some View {
         Text(title)
             .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
+            .tracking(sentenceCase ? 0 : Typeface.tileLabelTracking)
+            .textCase(sentenceCase ? nil : .uppercase)
             .foregroundStyle(Theme.current.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)

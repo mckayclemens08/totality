@@ -50,7 +50,7 @@ import TotalityCore
     @Test func nextHourSaysWhenSnowStarts() {
         let us = WeatherUnits(temperature: .fahrenheit, speed: .mph)
         let line = NextHour.summary(of: sampleForecast(), at: friday, units: us)
-        #expect(line.headline == "Snow likely after 7 pm")
+        #expect(line.headline == "Snow likely after 7 PM")
         #expect(line.detail == "About 1 inch overnight. Dry until then.")
         #expect(line.isSnow)
     }
@@ -64,7 +64,7 @@ import TotalityCore
         var forecast = sampleForecast(snowFrom: 40)
         forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 >= 2 ? 0.3 : 0) }
         let line = NextHour.summary(of: forecast, at: friday, units: WeatherUnits(locale: Locale(identifier: "en_US")))
-        #expect(line.headline == "Rain starting around 3:00 pm")
+        #expect(line.headline == "Rain starting around 3:00 PM")
     }
 
     @Test func nextHourSaysWhenRainStops() {
@@ -73,7 +73,7 @@ import TotalityCore
         forecast.now.precipitation = 1
         forecast.minutes = (0..<8).map { Forecast.Minutes(start: friday.addingTimeInterval(Double($0) * 900), precipitation: $0 < 3 ? 0.4 : 0) }
         let line = NextHour.summary(of: forecast, at: friday, units: WeatherUnits(locale: Locale(identifier: "en_US")))
-        #expect(line.headline == "Rain stopping around 3:15 pm")
+        #expect(line.headline == "Rain stopping around 3:15 PM")
     }
 
     @Test func daysAndHoursAreInThePlacesOwnTime() throws {
@@ -83,7 +83,7 @@ import TotalityCore
         #expect(forecast.hours(on: today).allSatisfy { forecast.calendar.isDate($0.time, inSameDayAs: friday) })
         #expect(forecast.hours(from: friday).count == 24)
         #expect(WeatherClock.day(today.date, in: denver, today: friday) == "Today")
-        #expect(WeatherClock.time(try #require(today.sunset), in: denver) == "5:04 pm")
+        #expect(WeatherClock.time(try #require(today.sunset), in: denver) == "5:04 PM")
     }
 }
 
@@ -388,6 +388,19 @@ import TotalityCore
         )
     }
 
+    #if DEBUG
+    @Test func sampleUsesForecastTimeAndProductionFormatters() throws {
+        let weather = try model()
+        weather.applyDebugSample()
+        let place = try #require(weather.current)
+        let forecast = try #require(weather.forecast(for: place))
+        let hours = forecast.homeHours(at: weather.now())
+        #expect(hours.map { WeatherClock.shortHour($0.time, in: forecast.zone) } == ["9", "11", "1", "3", "5", "7"])
+        let summary = NextHour.summary(of: forecast, at: weather.now(), units: weather.units, compact: true)
+        #expect(summary.headline == "Snow at 4 PM")
+    }
+    #endif
+
     @Test func emptyUntilAPlaceIsAdded() async throws {
         let model = try model()
         await model.load()
@@ -405,7 +418,7 @@ import TotalityCore
         #expect(model.forecast(for: model.shown[0]) != nil)
         #expect(source.asked == [provo.coordinate.rough])
         model.units = WeatherUnits(temperature: .fahrenheit, speed: .mph)
-        #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 pm"])
+        #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 PM"])
     }
 
     @Test func aPhoneThatCannotFindItselfSaysSo() async throws {

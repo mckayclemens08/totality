@@ -44,7 +44,7 @@ public struct WeatherHomeTile: View {
     private func small(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let theme = Theme.current
         let units = model.units
-        let today = forecast.today(at: Date())
+        let today = forecast.today(at: model.now())
         return VStack(alignment: .leading, spacing: Space.s1) {
             TileHeader(shown.name, systemImage: shown.isHere ? "location.fill" : "cloud.sun")
             HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
@@ -66,7 +66,7 @@ public struct WeatherHomeTile: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: 0)
-            Text(NextHour.summary(of: forecast, at: Date(), units: units).headline)
+            Text(NextHour.summary(of: forecast, at: model.now(), units: units).headline)
                 .font(Typeface.tileDetail)
                 .foregroundStyle(theme.accent.color)
                 .lineLimit(2)
@@ -78,9 +78,9 @@ public struct WeatherHomeTile: View {
 
     private func skyCard(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let units = model.units
-        let now = Date()
-        let hours = forecast.hours(from: now, count: 6)
-        let headline = NextHour.summary(of: forecast, at: now, units: units).headline
+        let now = model.now()
+        let hours = forecast.homeHours(at: now)
+        let headline = NextHour.summary(of: forecast, at: now, units: units, compact: true).headline
         return ZStack {
             SceneArt(Self.skyName(for: forecast.now.condition, isDaylight: forecast.now.isDaylight))
             LinearGradient(
@@ -119,7 +119,7 @@ public struct WeatherHomeTile: View {
                 HStack(spacing: 0) {
                     ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
                         VStack(spacing: 5) {
-                            Text(index == 0 ? "Now" : hour.time.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted))))
+                            Text(index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone))
                                 .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
                             Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
                                 .font(Typeface.callout.weight(.medium))
@@ -156,7 +156,7 @@ public struct WeatherHomeTile: View {
     private func large(_ shown: WeatherModel.Shown, _ forecast: Forecast) -> some View {
         let theme = Theme.current
         let units = model.units
-        let date = Date()
+        let date = model.now()
         let hours = forecast.hours(from: date, count: 6)
         let days = Array(forecast.days(from: date).prefix(3))
         let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)

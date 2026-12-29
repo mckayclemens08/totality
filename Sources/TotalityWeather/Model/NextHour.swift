@@ -17,7 +17,7 @@ public struct NextHour: Equatable, Sendable {
     /// How far ahead the line looks.
     static let lookAhead = 12
 
-    public static func summary(of forecast: Forecast, at date: Date, units: WeatherUnits) -> NextHour {
+    public static func summary(of forecast: Forecast, at date: Date, units: WeatherUnits, compact: Bool = false) -> NextHour {
         let zone = forecast.zone
         let hours = forecast.hours(from: date, count: lookAhead + 1)
 
@@ -49,6 +49,10 @@ public struct NextHour: Equatable, Sendable {
             let kind = snow ? "Snow" : "Rain"
             let word = first.chance >= likely || first.precipitation >= wetEnough * 5 ? "likely" : "possible"
             let when = first.time <= date ? "now" : "after \(WeatherClock.hour(first.time, in: zone))"
+            if compact, word == "likely", first.time > date {
+                return NextHour(headline: "\(kind) at \(WeatherClock.hour(first.time, in: zone))",
+                                detail: nil, isWet: true, isSnow: snow)
+            }
             let headline = word == "likely" ? "\(kind) likely \(when)" : "\(kind) possible \(when)"
             var parts: [String] = []
             let snowfall = hours.filter { $0.time >= first.time }.reduce(0) { $0 + $1.snowfall }

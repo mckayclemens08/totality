@@ -299,11 +299,16 @@ public final class ReaderModel {
 
     /// Populates the live Reader library from its encrypted saved copy so real, tappable rows
     /// appear immediately on open while the vault refresh runs in the background.
-    public func applySavedLibrary(_ items: [ReaderItem], folders: [ReaderItem] = []) {
+    public func applySavedLibrary(_ items: [ReaderItem], folders: [ReaderItem] = [], hero: GlanceHero? = nil) {
         guard !closed, phase == .loading, library.items.isEmpty, library.folders.isEmpty else { return }
         library = ReaderLibrary(items: items, folders: folders)
         showingSavedCopy = true
         phase = .ready
+        if let hero, hero.itemID == frontOfShelf?.id {
+            homePlaceID = hero.itemID
+            homePlace = hero.detail
+            homeReadingFraction = hero.progress
+        }
     }
 
     /// Records a confirmed refresh failure while keeping the live library interactive.

@@ -162,6 +162,11 @@ public final class HealthModel {
     public var keepsItems: Bool { vault != nil }
 
     public func load() async {
+        await loadStoredForHome()
+        if phase == .ready { await refresh() }
+    }
+
+    public func loadStoredForHome() async {
         guard vault != nil || book != nil else {
             phase = .failed
             return
@@ -173,7 +178,6 @@ public final class HealthModel {
             return
         }
         phase = .ready
-        await refresh()
     }
 
     /// Opens what's kept again, as after a sync brought changes.

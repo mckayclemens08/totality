@@ -25,6 +25,24 @@ import Testing
 }
 
 @Suite struct SocialHomeTileTests {
+    @MainActor @Test func savedCardOpensByIDWithoutRestoringFeedAccess() throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        let shown = post("ana", 1)
+        let copy = try #require(SocialHomeCopy(shown, avatar: nil, picture: nil))
+        model.restoreHomeCopy(try JSONDecoder().decode(SocialHomeCopy.self, from: JSONEncoder().encode(copy)))
+        let tile = SocialHomeTile(model: model, size: .large)
+        let preview = try #require(model.visibleHomeCopy?.preview)
+        #expect(model.glance?.lines == [shown.headline])
+        #expect(model.following.isEmpty)
+        tile.open(preview)
+        #expect(model.requestedPost == shown.id)
+        model.phase = .ready
+        #expect(model.visibleHomeCopy == nil)
+        #expect(model.homeCopy == nil)
+        let privatePost = SocialPost(id: UUID(), author: "ana", audience: .friends, body: "Dinner", date: .now)
+        #expect(SocialHomeCopy(privatePost, avatar: nil, picture: nil) == nil)
+    }
+
     #if DEBUG
     @MainActor @Test func homeSampleSurvivesRefreshAndOpensTheDisplayedPost() async throws {
         let model = SocialModel(server: FakeSocialWorld().person("maya"))

@@ -25,6 +25,38 @@ public final class SocialModel {
 
     public private(set) var alertRevision = 0
     public internal(set) var phase: Phase = .loading
+    private var restoredHomeCopy: SocialHomeCopy?
+    private var homePictureRevision = 0
+
+    public func restoreHomeCopy(_ copy: SocialHomeCopy?) {
+        guard phase == .loading, following.isEmpty else { return }
+        restoredHomeCopy = copy
+    }
+
+    var visibleHomeCopy: SocialHomeCopy? {
+        guard phase == .loading, following.isEmpty else { return nil }
+        return restoredHomeCopy
+    }
+
+    func matchingHomeCopy(for post: SocialPost) -> SocialHomeCopy? {
+        guard let copy = restoredHomeCopy, copy.id == post.id, copy.author == post.author,
+              copy.path == post.photos.first?.path, post.audience == .everyone, post.room == nil else { return nil }
+        return copy
+    }
+
+    func keepHomePicture(for post: SocialPost) {
+        guard post.id == SocialTileLogic.recent(following, me: me, count: 1).first?.id else { return }
+        homePictureRevision += 1
+    }
+
+    public var homeCopy: SocialHomeCopy? {
+        guard phase == .ready || phase == .offline else { return visibleHomeCopy }
+        guard let post = SocialTileLogic.recent(following, me: me, count: 1).first else { return nil }
+        _ = homePictureRevision
+        let cached = matchingHomeCopy(for: post)
+        let picture = post.photos.first.flatMap { mediaCache[$0.path] } ?? cached?.picture
+        return SocialHomeCopy(post, avatar: photos[post.author] ?? cached?.avatar, picture: picture)
+    }
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
@@ -399,6 +431,7 @@ public final class SocialModel {
     /// Drops everything that was the signed-in account's: its feeds, its private posts, its lists of
     /// friends and follows, its settings and what For You has shown it.
     func forgetAccount() {
+        restoredHomeCopy = nil
         mediaCache = [:]
         photoCopyStates = [:]
         mediaOrder = []
@@ -531,6 +564,7 @@ public final class SocialModel {
     /// The home tile: the newest from people you follow, else what For You has. Nil until Social has
     /// loaded, so the tile never claims it's empty while it's loading.
     public var glance: ModuleGlance? {
+        if let copy = visibleHomeCopy { return ModuleGlance(lines: [copy.headline]) }
         guard phase == .ready || phase == .offline else { return nil }
         let source = following.filter { $0.author != me }.isEmpty ? forYou : following.filter { $0.author != me }
         guard !source.isEmpty else { return ModuleGlance(lines: ["Nothing new yet"], isQuiet: true) }

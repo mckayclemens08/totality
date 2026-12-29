@@ -41,6 +41,13 @@ public final class BackupModel {
     /// Whether a typed key is this account's.
     func verify(_ typed: String) -> Bool { opened(typed) != nil }
 
+    /// The sheet can check a copy while the second server is still being updated.
+    /// Other uses of verify (including two-factor setup) still require the ready phase.
+    func matchesSavedCopy(_ typed: String) -> Bool {
+        guard canUseRecoveryCopy, let existing, let key = try? RecoveryKey(encoded: typed) else { return false }
+        return existing.backup.opens(with: key) && (try? existing.backup.open(with: key)) != nil
+    }
+
     /// Checks a typed key and keeps it on this device. The backup isn't touched. Nil when it's the wrong key, false when
     /// it's right but couldn't be kept.
     @discardableResult
@@ -111,6 +118,8 @@ public final class BackupModel {
     public private(set) var canResetPassword: Bool?
     private var loading: Task<Void, Never>?
     private var existing: FetchedBackup?
+    /// Set only after this device has joined and kept the verified key for this backup.
+    private var verifiedFingerprint: String?
     private var confirmedWrite: (fingerprint: String, date: Date)?
     /// Which account said the content here is theirs. A "yes" proves nothing, so it's held only in
     /// memory, the claim waits until setup or joining succeeds, and it never carries over to anyone else.
@@ -200,6 +209,7 @@ public final class BackupModel {
 
     public func accountSignedOut() async {
         turns += 1
+        verifiedFingerprint = nil
         existing = nil
         account = nil
         hasContent = false
@@ -224,6 +234,21 @@ public final class BackupModel {
               let joined = try? await content.joinedBackup()
         else { return false }
         return !joined.isEmpty
+    }
+
+    /// Opening the sheet must not restart an already completed server check.
+    func openRecoverySheet() async {
+        if case .ready = phase { return }
+        guard phase != .working else { return }
+        await load()
+    }
+
+    var canUseRecoveryCopy: Bool {
+        guard isKeyHere, let verifiedFingerprint, verifiedFingerprint == existing?.backup.fingerprint else { return false }
+        switch phase {
+        case .checking, .ready: return true
+        default: return false
+        }
     }
 
     /// Finds out where this account's key stands and does whatever it can alone: makes the key for an account
@@ -363,6 +388,7 @@ public final class BackupModel {
         do {
             try saved.save(recovery, account: turn.account, username: username, madeAt: nil)
             saved.removeOthers(account: turn.account, than: recovery)
+            verifiedFingerprint = existing?.backup.fingerprint
             isKeyHere = true
         } catch {
             // The person typed it, so they have it. Account says this device doesn't.

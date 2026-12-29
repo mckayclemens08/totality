@@ -5,6 +5,7 @@ import TotalityCalendar
 import TotalityCore
 import TotalityMessages
 import TotalityReader
+import TotalitySocial
 import TotalityTasks
 
 /// Encrypted on-device snapshot payload for Home tile glances (Ruling A1).
@@ -12,6 +13,7 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var linesByModule: [String: [String]]
     var referencesByModule: [String: ContentRef]? = nil
     var lineTargetsByModule: [String: [NotificationTarget?]]? = nil
+    var socialCard: SocialHomeCopy? = nil
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
 

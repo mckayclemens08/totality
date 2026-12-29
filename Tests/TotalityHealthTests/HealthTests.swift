@@ -122,6 +122,18 @@ private func freshDefaults() -> UserDefaults {
         return (HealthModel(book: book, source: source, defaults: defaults), book)
     }
 
+    @Test func homeCanOpenBeforeAppleHealthResponds() async {
+        let defaults = freshDefaults()
+        let (first, _) = model(defaults: defaults)
+        await first.connect([.steps])
+        let (restored, _) = model(defaults: defaults)
+        await restored.loadStoredForHome()
+        #expect(restored.phase == .ready)
+        #expect(restored.day == nil)
+        await restored.refresh()
+        #expect(restored.day?.steps == 8412)
+    }
+
     @Test func nothingIsReadUntilConnected() async {
         let source = FakeHealth()
         let (model, _) = model(source)

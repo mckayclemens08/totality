@@ -79,7 +79,7 @@ public final class WeatherModel {
     @ObservationIgnored private let location: (any WeatherLocating)?
     @ObservationIgnored private let notices: (any WeatherAlertNotifying)?
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored let now: @Sendable () -> Date
+    @ObservationIgnored var now: @Sendable () -> Date
     @ObservationIgnored private var placesRecord = WeatherPlaces()
     @ObservationIgnored private var forceNext = false
     @ObservationIgnored private var namedHere: (coordinate: Coordinate, name: String)?

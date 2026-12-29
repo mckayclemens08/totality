@@ -69,9 +69,9 @@ public struct HikingHomeTile: View {
         let last = model.hikes.first
         let nearby = model.nearby.first
         if let last {
-            trailCard(title: last.title, subtitle: model.units.distance(last.metres), targetID: last.id.uuidString)
+            trailCard(title: last.title, subtitle: model.units.homeDistance(last.metres), targetID: last.id.uuidString)
         } else if let nearby {
-            trailCard(title: nearby.name, subtitle: model.units.distance(nearby.metres), targetID: nearby.id)
+            trailCard(title: nearby.name, subtitle: model.units.homeDistance(nearby.metres), targetID: nearby.id)
         } else {
             quiet("Record a hike or find trails nearby")
         }

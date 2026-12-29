@@ -15,6 +15,39 @@ enum SocialTileLogic {
     }
 }
 
+/// Only the visible portion of a public Following card belongs in the encrypted Home copy.
+public struct SocialHomeCopy: Codable, Equatable, Sendable {
+    let id: UUID
+    let author: String
+    let name: String
+    let group: String?
+    let headline: String
+    let path: String?
+    let avatar: Data?
+    let picture: Data?
+
+    init?(_ post: SocialPost, avatar: Data?, picture: Data?) {
+        guard post.audience == .everyone, post.room == nil, post.bluesky == nil,
+              !post.media.contains(where: { $0.isSealed }) else { return nil }
+        id = post.id
+        author = post.author
+        name = post.displayName
+        group = post.groupName
+        headline = String(post.headline.prefix(160))
+        path = post.photos.first?.path
+        self.avatar = avatar.flatMap { $0.count <= 256_000 ? $0 : nil }
+        self.picture = picture.flatMap { $0.count <= 2_000_000 ? $0 : nil }
+    }
+
+    // A display value only. It never enters the feed or grants access to the full post.
+    var preview: SocialPost {
+        var post = SocialPost(id: id, author: author, authorName: name, audience: .everyone,
+                              body: headline, date: .distantPast)
+        post.groupName = group
+        return post
+    }
+}
+
 /// Social's home tile at each size (approved mockup, 2026-11-21). The avatar opens your profile, the
 /// newest post from someone you follow opens that post, and the two pills open the composer and Search.
 public struct SocialHomeTile: View {
@@ -40,7 +73,9 @@ public struct SocialHomeTile: View {
             case .small: small.tilePadding()
             case .medium, .large:
                 if let post = posts.first {
-                    SocialPictureCard(model: model, post: post, onOpen: { open(post) })
+                    SocialPictureCard(model: model, post: post, copy: model.matchingHomeCopy(for: post), onOpen: { open(post) })
+                } else if let copy = model.visibleHomeCopy {
+                    SocialPictureCard(model: model, post: copy.preview, copy: copy, onOpen: { open(copy.preview) })
                 } else {
                     list.tilePadding()
                 }
@@ -199,6 +234,7 @@ public struct SocialHomeTile: View {
 private struct SocialPictureCard: View {
     let model: SocialModel
     let post: SocialPost
+    let copy: SocialHomeCopy?
     let onOpen: @MainActor () -> Void
 
     @State private var photoImage: CGImage?
@@ -218,7 +254,7 @@ private struct SocialPictureCard: View {
     var body: some View {
         let name = post.groupName ?? post.displayName
         ZStack {
-            if let photoImage, loadedKey == firstImage?.path {
+            if let photoImage, loadedKey == (firstImage?.path ?? copy?.path) {
                 Image(decorative: photoImage, scale: 1)
                     .resizable()
                     .scaledToFill()
@@ -242,7 +278,7 @@ private struct SocialPictureCard: View {
                     if let group = post.groupName {
                         GroupFace(group, side: 40)
                     } else {
-                        PersonFace(photo: model.photos[post.author], name: name, diameter: 40, overPhoto: true)
+                        PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(name)
@@ -270,18 +306,24 @@ private struct SocialPictureCard: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .tileLink("\(post.byline): \(post.headline)", action: onOpen)
-        .task(id: firstImage?.path) {
-            guard let item = firstImage, loadedKey != item.path else { return }
-            guard let data = try? await model.mediaData(item), !Task.isCancelled else { return }
+        .task(id: firstImage?.path ?? copy?.path) {
+            guard let path = firstImage?.path ?? copy?.path, loadedKey != path else { return }
+            let data: Data
+            if let saved = copy?.picture {
+                data = saved
+            } else if let item = firstImage, let fetched = try? await model.mediaData(item), !Task.isCancelled {
+                data = fetched
+                model.keepHomePicture(for: post)
+            } else { return }
             #if canImport(UIKit)
             if let ui = UIImage(data: data), let cg = ui.cgImage {
                 photoImage = cg
-                loadedKey = item.path
+                loadedKey = path
             }
             #elseif canImport(AppKit)
             if let ns = NSImage(data: data), let cg = ns.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 photoImage = cg
-                loadedKey = item.path
+                loadedKey = path
             }
             #endif
         }

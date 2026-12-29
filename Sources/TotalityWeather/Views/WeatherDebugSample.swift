@@ -5,8 +5,18 @@ import TotalityUI
 extension WeatherModel {
     /// Seeds the approved mockup's sample Weather (`41°`, `Snow at 4 PM`, `Salt Lake City`, 6 hourly slots) in memory only.
     public func applyDebugSample() {
-        let now = Date()
-        let zone = TimeZone.current.identifier
+        let zone = "America/Denver"
+        let morning = Date(timeIntervalSince1970: 1_766_678_400) // 9 AM in Salt Lake City
+        self.now = { morning }
+        let now = morning
+        let temperatures = [5.0, 5.8, 6.7, 6.2, 5.6, 4.4, 3.3, 1.5, 0.6, -0.4, -1.7]
+        let hours = temperatures.enumerated().map { offset, temperature in
+            Forecast.Hour(time: now.addingTimeInterval(Double(offset) * 3600),
+                          temperature: temperature,
+                          condition: offset >= 7 ? .snow : (offset >= 4 ? .partlyCloudy : .clear),
+                          isDaylight: offset < 9, chance: offset >= 7 ? 80 : 10,
+                          precipitation: offset >= 7 ? 1.5 : 0, snowfall: offset >= 7 ? 2 : 0)
+        }
         let forecast = Forecast(
             fetchedAt: now,
             timeZone: zone,
@@ -22,14 +32,7 @@ extension WeatherModel {
                 precipitation: 0
             ),
             minutes: [],
-            hours: [
-                Forecast.Hour(time: now, temperature: 5.0, condition: .clear, isDaylight: true, chance: 0, precipitation: 0, snowfall: 0),
-                Forecast.Hour(time: now.addingTimeInterval(3_600 * 1), temperature: 6.7, condition: .clear, isDaylight: true, chance: 0, precipitation: 0, snowfall: 0),
-                Forecast.Hour(time: now.addingTimeInterval(3_600 * 2), temperature: 5.6, condition: .partlyCloudy, isDaylight: true, chance: 10, precipitation: 0, snowfall: 0),
-                Forecast.Hour(time: now.addingTimeInterval(3_600 * 3), temperature: 3.3, condition: .partlyCloudy, isDaylight: true, chance: 20, precipitation: 0, snowfall: 0),
-                Forecast.Hour(time: now.addingTimeInterval(3_600 * 4), temperature: 0.6, condition: .snow, isDaylight: true, chance: 70, precipitation: 1.5, snowfall: 2.0),
-                Forecast.Hour(time: now.addingTimeInterval(3_600 * 5), temperature: -1.7, condition: .snow, isDaylight: false, chance: 80, precipitation: 2.0, snowfall: 3.0),
-            ],
+            hours: hours,
             days: [
                 Forecast.Day(date: now, high: 7.0, low: -2.0, condition: .snow, chance: 70, sunrise: nil, sunset: nil, uvMax: 3),
             ],

@@ -101,7 +101,7 @@ struct AccountActivityCard: View {
                                 .font(Typeface.headline)
                                 .accessibilityHidden(true)
                         }
-                        SectionLabel(metric.title)
+                        SectionLabel(metric.title, sentenceCase: true)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .layoutPriority(1)

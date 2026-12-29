@@ -80,6 +80,12 @@ public enum FixedHomeLayout {
     /// Every module shown on Home, in exact fixed order.
     public static let allModules: [ModuleID] = [hero] + sections.flatMap { $0.rows.flatMap(\.modules) }
 
+    static func containsControl(_ frame: CGRect, in size: CGSize) -> Bool {
+        guard size.width > 0, size.height > 0, frame.width > 1, frame.height > 1 else { return false }
+        // Allow subpixel rounding at an edge, but never lift an anchor from a different tile.
+        return CGRect(origin: .zero, size: size).insetBy(dx: -1, dy: -1).contains(frame)
+    }
+
     #if DEBUG
     static func scrollSection(named name: String) -> Section? {
         sections.first { $0.title.lowercased() == name.lowercased() }
@@ -217,13 +223,15 @@ struct FixedHomeGrid: View {
             GeometryReader { proxy in
                 ForEach(Array(links.enumerated()), id: \.offset) { _, link in
                     let frame = proxy[link.bounds]
-                    Button(action: link.action) {
-                        Color.clear.contentShape(Rectangle())
+                    if FixedHomeLayout.containsControl(frame, in: proxy.size) {
+                        Button(action: link.action) {
+                            Color.clear.contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(link.name)
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(link.name)
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
                 }
             }
         }
@@ -231,11 +239,14 @@ struct FixedHomeGrid: View {
             GeometryReader { proxy in
                 ForEach(Array(controls.enumerated()), id: \.offset) { _, control in
                     let frame = proxy[control.bounds]
-                    control.view
-                        .frame(width: frame.width, height: frame.height)
-                        .position(x: frame.midX, y: frame.midY)
+                    if FixedHomeLayout.containsControl(frame, in: proxy.size) {
+                        control.view
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
+                    }
                 }
             }
+            .clipped()
         }
         .reportTileFrame(id: entry.id.rawValue)
         .contextMenu {

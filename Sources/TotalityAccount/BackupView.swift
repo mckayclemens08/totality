@@ -6,6 +6,8 @@ import TotalityUI
 /// warning is deliberately blunt: losing it is the one thing in the app that can't be undone by anyone.
 struct BackupView: View {
     let model: BackupModel
+    var isSheet = false
+    var onClose: (() -> Void)? = nil
     @State private var typed = ""
     @State private var shown: RecoveryKey?
     @State private var problem: String?
@@ -37,15 +39,15 @@ struct BackupView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
-            if canShow {
+            if canShow && (shown != nil || model.phase == .notSetUp) {
                 actions
                     .padding(Space.s4)
             }
         }
         .background(Backdrop())
-        .pushedHeader("Recovery key", isBackDisabled: model.phase == .working)
+        .modifier(BackupHeader(isSheet: isSheet, isDisabled: model.phase == .working, onClose: onClose))
         .interactiveDismissDisabled(model.phase == .working)
-        .task { await model.load() }
+        .task { await model.openRecoverySheet() }
         .onChange(of: model.phase) { typed = ""; problem = nil; hide() }
         .onDisappear(perform: hide)
         // Seeing it again takes Face ID again.
@@ -64,7 +66,11 @@ struct BackupView: View {
     private func show() async {
         let answer = await OwnerCheck.ask("Show your recovery key")
         problem = answer.problem
-        if answer == .passed { shown = await model.savedKey() }
+        guard answer == .passed, scenePhase == .active, canShow else { return }
+        let key = await model.savedKey()
+        guard scenePhase == .active, canShow else { return }
+        shown = key
+        if key == nil { problem = "Couldn’t open the saved key. Try again." }
     }
 
     private func keep() async {
@@ -90,7 +96,8 @@ struct BackupView: View {
     /// Kept here, whether or not a server has its copy of what it opens yet.
     private var canShow: Bool {
         switch model.phase {
-        case .ready, .notSetUp: model.isKeyHere
+        case .checking, .ready: model.canUseRecoveryCopy
+        case .notSetUp: model.isKeyHere
         default: false
         }
     }
@@ -116,8 +123,10 @@ struct BackupView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .checking, .working:
-            LoadingCard("Recovery key", status: model.phase == .working ? "Working. Keep Totality open." : "Loading")
+        case .checking:
+            readyLocalKeyView
+        case .working:
+            LoadingCard("Recovery key", status: "Working. Keep Totality open.")
         case .unavailable:
             StepCard("Couldn’t reach Totality", detail: "Your recovery key is unchanged", systemImage: "exclamationmark.triangle") {
                 HeaderPill("Try again", isProminent: true, expands: true) { Task { await model.load() } }
@@ -163,36 +172,7 @@ struct BackupView: View {
             }
         case .ready(let copies):
             if model.isKeyHere {
-                StepCard("Saved on this iPhone", detail: "iCloud Keychain can bring it to your next iPhone", systemImage: "lock")
-                keyCard
-                GlassGroup {
-                    Button {
-                        checkingCopy.toggle()
-                        copyToCheck = ""
-                        copyCheckResult = nil
-                    } label: {
-                        SettingsRow("Check a copy", value: nil)
-                    }
-                    .buttonStyle(.plain)
-                    if checkingCopy {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            RecoveryKeyField(typed: $copyToCheck)
-                                .onChange(of: copyToCheck) { copyCheckResult = nil }
-                            HeaderPill("Check", isProminent: true, expands: true) {
-                                copyCheckResult = model.verify(copyToCheck)
-                                    ? "Matches your recovery key."
-                                    : AccountError.wrongRecoveryKey.message
-                            }
-                            .disabled(copyToCheck.isEmpty)
-                            if let copyCheckResult {
-                                Text(copyCheckResult)
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(copyCheckResult.hasPrefix("Matches") ? Theme.current.success.color : Theme.current.danger.color)
-                            }
-                        }
-                        .padding(.bottom, Space.s2)
-                    }
-                }
+                readyLocalKeyView
                 if model.canResetPassword == false {
                     ProblemText("This key can’t replace a forgotten password right now. Changing your password fixes that.")
                 }
@@ -206,13 +186,107 @@ struct BackupView: View {
             if !copies.matrix, !copies.supabase {
                 HeaderPill("Try the backup again", expands: true) { Task { await model.load() } }
             }
-            warning
+        }
+    }
+
+    private var recoveryExplanation: String {
+        guard model.canUseRecoveryCopy else { return "Checking whether your recovery key is saved on this iPhone…" }
+        if model.canResetPassword == true {
+            return "It opens your messages and files on a new phone, and resets a forgotten password. Saved in this iPhone’s passwords."
+        }
+        return "It opens your messages and files on a new phone. Saved in this iPhone’s passwords."
+    }
+
+    /// Approved `reckey-light.jpg`: masked dots card, plain explanation, and 4 action rows.
+    private var readyLocalKeyView: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s4) {
+            VStack(spacing: Space.s2) {
+                if let shown {
+                    Text(shown.encoded)
+                        .font(Typeface.code)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .hiddenFromPictures(when: true)
+                        .accessibilityLabel(shown.encoded)
+                } else {
+                    Text("•••• •••• ••••\n•••• •••• ••••")
+                        .font(Typeface.code.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .multilineTextAlignment(.center)
+                        .lineSpacing(Space.s2)
+                        .accessibilityLabel("Hidden")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Space.s5)
+            .itemCard()
+
+            Text(recoveryExplanation)
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+
+            GlassGroup {
+                Button { Task { await show() } } label: {
+                    SettingsRow("Show with Face ID", value: nil, systemImage: "eye", hasChevron: false)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    checkingCopy.toggle()
+                    copyToCheck = ""
+                    copyCheckResult = nil
+                } label: {
+                    SettingsRow("Check a copy", value: nil, systemImage: "checkmark", hasChevron: false)
+                }
+                .buttonStyle(.plain)
+                if checkingCopy {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        RecoveryKeyField(typed: $copyToCheck)
+                            .onChange(of: copyToCheck) { copyCheckResult = nil }
+                        HeaderPill("Check", isProminent: true, expands: true) {
+                            copyCheckResult = model.matchesSavedCopy(copyToCheck)
+                                ? "Matches your recovery key."
+                                : AccountError.wrongRecoveryKey.message
+                        }
+                        .disabled(copyToCheck.isEmpty)
+                        if let copyCheckResult {
+                            Text(copyCheckResult)
+                                .font(Typeface.caption)
+                                .foregroundStyle(copyCheckResult.hasPrefix("Matches") ? theme.success.color : theme.danger.color)
+                        }
+                    }
+                    .padding(.bottom, Space.s2)
+                }
+
+                Button {
+                    if let shown {
+                        sharing = Shared(key: shown.encoded)
+                    } else {
+                        Task {
+                            await show()
+                            if let shown { sharing = Shared(key: shown.encoded) }
+                        }
+                    }
+                } label: {
+                    SettingsRow("Save another copy", value: nil, systemImage: "square.and.arrow.up", hasChevron: true)
+                }
+                .buttonStyle(.plain)
+
+                // The service only creates missing backups. Never claim an existing key was revoked.
+                SettingsRow("Make a new one", value: "Unavailable", systemImage: "arrow.triangle.2.circlepath", hasChevron: false)
+                    .disabled(true)
+            }
+            .disabled(!model.canUseRecoveryCopy)
         }
     }
 
     private var keyCard: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Recovery key")
+            SectionLabel("Recovery key", sentenceCase: true)
             Text(shown?.encoded ?? "•••• •••• •••• •••• •••• ••••")
                 .font(Typeface.code)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -234,6 +308,20 @@ struct BackupView: View {
             .font(Typeface.callout)
             .foregroundStyle(Theme.current.danger.color)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct BackupHeader: ViewModifier {
+    let isSheet: Bool
+    let isDisabled: Bool
+    let onClose: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if isSheet {
+            content.sheetHeader("Recovery key", isCloseDisabled: isDisabled, onClose: { onClose?() })
+        } else {
+            content.pushedHeader("Recovery key", isBackDisabled: isDisabled)
+        }
     }
 }
 

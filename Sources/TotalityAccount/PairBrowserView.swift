@@ -63,7 +63,7 @@ struct PairBrowserScreen: View {
     private func confirm(label: String, code: String) -> some View {
         return VStack(alignment: .leading, spacing: Space.s4) {
             GlassGroup {
-                SectionLabel("Check before you approve")
+                SectionLabel("Check before you approve", sentenceCase: true)
                     .padding(.top, Space.s2)
                 detail("Website", PairBrowserModel.website)
                 detail("Browser", label)

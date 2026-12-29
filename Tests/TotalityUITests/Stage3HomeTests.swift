@@ -5,6 +5,27 @@ import TotalityCore
 
 @Suite("Stage 3 Home & Search")
 struct Stage3HomeTests {
+    @Test func controlsStayInsideTheirOwnTile() {
+        let size = CGSize(width: 320, height: 224)
+        let listen = CGRect(x: 180, y: 160, width: 105, height: 44)
+        #expect(FixedHomeLayout.containsControl(listen, in: size))
+        #expect(!FixedHomeLayout.containsControl(.zero, in: size))
+        #expect(!FixedHomeLayout.containsControl(listen, in: .zero))
+        #expect(!FixedHomeLayout.containsControl(listen.offsetBy(dx: 0, dy: 224), in: size))
+        #expect(!FixedHomeLayout.containsControl(listen.offsetBy(dx: -200, dy: 0), in: size))
+    }
+
+    @MainActor @Test func emptySearchKeepsDisclosureWithoutRepeatingPrompt() {
+        #expect(SearchView.fieldPrompt == "Search everything")
+        #expect(!SearchView.emptyDetail.contains(SearchView.fieldPrompt))
+        #expect(SearchView.emptyDetail.contains("Google"))
+    }
+
+    @MainActor @Test func accountLabelsOptIntoSentenceCase() {
+        #expect(SectionLabel("Recovery key", sentenceCase: true).sentenceCase)
+        #expect(!SectionLabel("Library").sentenceCase)
+    }
+
     @MainActor
     @Test("An unchanged Home ends the pull immediately")
     func refreshEndsWithWork() async {

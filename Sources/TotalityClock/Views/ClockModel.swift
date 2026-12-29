@@ -187,6 +187,11 @@ public final class ClockModel {
 
     /// Reads both sealed records and sets every alarm with iOS again, so what rings matches what's shown.
     public func load() async {
+        await loadStoredForHome()
+        await resumeStoredAlarms()
+    }
+
+    public func loadStoredForHome() async {
         guard let book else {
             phase = .failed
             return
@@ -204,6 +209,10 @@ public final class ClockModel {
             if !hasLeft { phase = .failed }
             return
         }
+    }
+
+    public func resumeStoredAlarms() async {
+        guard phase == .ready, !hasLeft else { return }
         access = await scheduler.access()
         await dropFinishedTimers()
         guard !hasLeft else { return }

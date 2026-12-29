@@ -59,7 +59,7 @@ struct DeleteAccountView: View {
                         }
                     } else if !blockers.isEmpty {
                         GlassGroup {
-                            SectionLabel("Hand over groups you own first")
+                            SectionLabel("Hand over groups you own first", sentenceCase: true)
                                 .padding(.top, Space.s2)
                             ForEach(blockers) { group in
                                 HStack(spacing: Space.s3) {
@@ -114,7 +114,7 @@ struct DeleteAccountView: View {
                     }
 
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Type your username")
+                        SectionLabel("Type your username", sentenceCase: true)
                         TextField(username, text: $typedUsername, prompt: placeholder(username))
                             .font(Typeface.body)
                             .foregroundStyle(theme.textPrimary.color)
@@ -196,7 +196,7 @@ struct DeleteAccountView: View {
                 .foregroundStyle(theme.textSecondary.color)
             if !status.completedSteps.isEmpty || !status.pendingSteps.isEmpty {
                 GlassGroup {
-                    SectionLabel("Steps")
+                    SectionLabel("Steps", sentenceCase: true)
                         .padding(.top, Space.s2)
                     ForEach(AccountDeletionStep.allCases, id: \.self) { step in
                         let done = status.completedSteps.contains(step)

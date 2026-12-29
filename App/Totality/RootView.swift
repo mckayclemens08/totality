@@ -238,6 +238,8 @@ struct RootView: View {
     @Environment(\.openURL) private var systemOpenURL
     /// The branded screen while the session is restored and each module opens what it has saved.
     @State private var launching = true
+    @State private var bringingThingsOver = false
+    @State private var snapshotRead: Task<Void, Never>?
     /// Counts each launch screen, so a later launch overrides an earlier one.
     @State private var launchTurn = 0
     private static let launchLog = Logger(subsystem: "app.totality.client", category: "launch")
@@ -288,13 +290,13 @@ struct RootView: View {
                 screens
             }
             if launching {
-                LaunchView()
+                LaunchView(showsProgress: bringingThingsOver)
                     .transition(.opacity)
                     .zIndex(1)
             }
             #if DEBUG
             if debugLaunch?.screen == "launch" {
-                LaunchView()
+                LaunchView(showsProgress: true)
                     .zIndex(2)
             }
             #endif
@@ -372,6 +374,16 @@ struct RootView: View {
             if !launching, isSignedIn, let pendingDoc = launchDocURL {
                 deliverDocURL(pendingDoc)
             }
+        }
+        .onChange(of: social?.homeCopy) { _, _ in
+            guard let social, contentSession != nil else { return }
+            switch social.phase {
+            case .ready, .unavailable: saveHomeSnapshot()
+            default: break
+            }
+        }
+        .onChange(of: reader?.glance?.hero) { _, hero in
+            if hero != nil, !launching { saveHomeSnapshot() }
         }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
@@ -470,7 +482,17 @@ struct RootView: View {
         mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
             .environment(\.calendarCalls, calendarCalls)
-            .onChange(of: ObjectIdentifier(mail.current)) {
+            .onChange(of: social?.homeCopy) { _, _ in
+            guard let social, contentSession != nil else { return }
+            switch social.phase {
+            case .ready, .unavailable: saveHomeSnapshot()
+            default: break
+            }
+        }
+        .onChange(of: reader?.glance?.hero) { _, hero in
+            if hero != nil, !launching { saveHomeSnapshot() }
+        }
+        .onChange(of: ObjectIdentifier(mail.current)) {
                 if case .email = calendarPresentation?.content { calendarPresentation = nil }
             }
     }
@@ -873,24 +895,17 @@ struct RootView: View {
         if case .signedIn = account?.phase { true } else { false }
     }
 
-    /// Shows the launch screen while the signed-in account's space opens and each module reads what it
-    /// has saved on this device, so Home's tiles are filled in when it appears (owner, 2026-11-25). Network
-    /// tiles wait up to `LaunchView.limit`, while sign-in and local saved content always finish first.
-    private func launch(after first: () async -> Void = {}) async {
+    /// A restored session opens as soon as its local copies have been published.
+    private func launch(afterSignIn: Bool = false) async {
         launchTurn += 1
         let turn = launchTurn
+        bringingThingsOver = false
         launching = true
         await ProtectedDataGate.system.waitUntilAvailable()
-        await first()
-        // Never hold the launch screen past `LaunchView.limit`, even if account setup or a module stalls.
-        await FirstContent.wait(
-            for: [{
-                await account?.restoreIfNeeded()
-                // Signed out this is quick: each module finds no account and opens nothing.
-                await warmUp()
-            }],
-            cap: LaunchView.limit
-        )
+        if afterSignIn { await account?.waitForSignIn() }
+        await account?.restoreIfNeeded()
+        guard turn == launchTurn else { return }
+        await warmUp(signInTurn: afterSignIn ? turn : nil)
         if turn == launchTurn { endLaunch() }
     }
 
@@ -911,7 +926,7 @@ struct RootView: View {
     /// key to, and one that already holds content that may be someone else's, which Account settles.
     private func openAfterSignIn() async {
         // The device is claimed for the account before it's settled, never the other way round.
-        await launch(after: { await account?.waitForSignIn() })
+        await launch(afterSignIn: true)
         await messages.checkAccount()
         await messages.settleKeys()
         if let backup = account?.backup {
@@ -1011,23 +1026,51 @@ struct RootView: View {
         groups?.incomingInviteURL = url
     }
 
-    /// Opens each module from its cache, then waits up to `LaunchView.limit` for network tiles.
-    private func warmUp() async {
-        // Prepare the signed-in account's space immediately without serializing module loads ahead of the cap.
-        await followAccount(loadPhotos: false, loadContent: false)
-        guard isSignedIn else {
-            logLaunchState("warmUp.signedOut")
+    /// Read each module’s own local records into the same models its Home cards use.
+    private func readHomeCopies() async {
+        #if DEBUG
+        if let state = debugLaunch?.state, state == .sample || state == .empty || state == .loading || state == .failed {
+            await snapshotRead?.value
             return
         }
+        #endif
+        guard reader != nil else { return }
+        async let inbox: Void = mail.current.showStored()
+        async let forecast: Void = { @MainActor in if weather?.phase == .loading { await weather?.load() } }()
+        async let hikes: Void = { @MainActor in if hiking?.phase == .loading { await hiking?.load() } }()
+        async let catalog: Void = { @MainActor in if music?.phase == .idle { await music?.load() } }()
+        async let headlines: Void = news?.load() ?? ()
+        async let activity: Void = { @MainActor in if health?.phase == .loading { await health?.loadStoredForHome() } }()
+        async let alarms: Void = { @MainActor in if clock?.phase == .loading { await clock?.loadStoredForHome() } }()
+        await snapshotRead?.value
+        _ = await (inbox, forecast, hikes, catalog, headlines, activity, alarms)
+    }
+
+    private func warmUp(signInTurn: Int? = nil) async {
+        await followAccount(loadPhotos: false, loadContent: false)
+        guard isSignedIn else { return }
+        let turn = launchTurn
+        let session = contentSession
+        let openingClock = clock?.phase == .loading ? clock : nil
+        let openingHealth = health?.phase == .loading ? health : nil
+        await readHomeCopies()
+        guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+        let hasCopies = homeSnapshot != nil || readerSnapshot != nil || tasksSnapshot != nil
+            || calendarSnapshot != nil || messagesSnapshot != nil || mail.current.phase == .ready
+            || weather?.current != nil || hiking?.hikes.isEmpty == false || music?.glance?.isQuiet == false
+            || health?.glance?.isQuiet == false || news?.todayStories.isEmpty == false
+        let importing = FirstContent.shouldImport(afterSignIn: signInTurn == turn, hasCopies: hasCopies)
+        if signInTurn == turn { bringingThingsOver = importing }
         connectSync()
-        // All local & network warm-ups race together under `LaunchView.limit` so nothing hangs launch.
         var jobs: [@MainActor () async -> Void] = []
-        jobs.append { await openContentForHome(loadPhotos: false) }
+        jobs.append { await openContentForHome(loadPhotos: false, refreshSaved: true) }
+        if let openingClock { jobs.append { await openingClock.resumeStoredAlarms() } }
+        if let openingHealth, openingHealth.phase == .ready { jobs.append { await openingHealth.refresh() } }
         jobs.append { await messages.connect() }
         jobs.append { await warmMailForHome() }
         jobs.append { await openSocialForHome() }
         if photos.phase == .loading { jobs.append { await photos.load() } }
-        await FirstContent.wait(for: jobs, cap: LaunchView.limit)
+        await FirstContent.start(jobs, importing: importing, cap: LaunchView.limit)
         logLaunchState("warmUp.done")
     }
 
@@ -2502,7 +2545,7 @@ struct RootView: View {
                 case .calendar: calendar == nil || calendar?.phase == .loading
                 case .tasks: tasks == nil || tasks?.phase == .loading
                 case .messages: messages.phase == .idle || messages.phase == .loading
-                case .mail: mail.current.phase != .ready
+                case .mail: if case .loading = mail.current.phase { true } else { false }
                 default: false
                 }
                 if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
@@ -2552,6 +2595,7 @@ struct RootView: View {
             linesByModule: lines,
             referencesByModule: refs.isEmpty ? nil : refs,
             lineTargetsByModule: targets.isEmpty ? nil : targets,
+            socialCard: social?.homeCopy,
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
@@ -3210,14 +3254,14 @@ struct RootView: View {
             snapshotStore = content.snapshots
             if let store = content.snapshots, let expectedSession = contentSession {
                 let expectedStoreID = ObjectIdentifier(store)
-                Task {
+                snapshotRead = Task { @MainActor in
                     let loadedHome = await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
                     let loadedReader = await store.load(ReaderSnapshot.self, key: ReaderSnapshot.key)
                     let loadedMessages = await store.load(MessagesSnapshot.self, key: MessagesSnapshot.key)
                     let loadedTasks = await store.load(TasksSnapshot.self, key: TasksSnapshot.key)
                     let loadedCalendar = await store.load(CalendarSnapshot.self, key: CalendarSnapshot.key)
                     // Verify originating session AND exact store instance before publishing snapshots.
-                    guard self.contentSession == expectedSession,
+                    guard !Task.isCancelled, self.contentSession == expectedSession,
                           self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
                     self.homeSnapshot = loadedHome
                     self.readerSnapshot = loadedReader
@@ -3227,8 +3271,12 @@ struct RootView: View {
                     #if DEBUG
                     if debugLaunch?.state == .loading || debugLaunch?.state == .empty || debugLaunch?.state == .sample { return }
                     #endif
+                    if let copy = loadedHome?.socialCard {
+                        if social == nil { social = makeSocial() }
+                        social?.restoreHomeCopy(copy)
+                    }
                     if let loadedReader {
-                        self.reader?.applySavedLibrary(loadedReader.items, folders: loadedReader.folders)
+                        self.reader?.applySavedLibrary(loadedReader.items, folders: loadedReader.folders, hero: loadedHome?.heroesByModule?[ModuleID.reader.rawValue])
                     }
                     if let loadedMessages {
                         self.messages.applySavedChats(loadedMessages.chats, archived: ChatPlacement.archived(accountDefaults))
@@ -3533,7 +3581,7 @@ struct RootView: View {
 
     /// The tiles show live content, so it opens with the home page. This has to come after the device
     /// is settled, and it follows the same rules as opening a module.
-    private func openContentForHome(loadPhotos: Bool = true) async {
+    private func openContentForHome(loadPhotos: Bool = true, refreshSaved: Bool = false) async {
         if reader == nil { prepareContent(tellOwner: false) }
         #if DEBUG
         if debugLaunch?.state == .sample {
@@ -3544,9 +3592,9 @@ struct RootView: View {
         guard reader != nil else { return }
         let interval = Self.launchTiming.beginInterval("Home content")
         defer { Self.launchTiming.endInterval("Home content", interval) }
-        let needsReader = reader?.phase == .loading
-        let needsCalendar = calendar?.phase == .loading
-        let needsTasks = tasks?.phase == .loading
+        let needsReader = reader?.phase == .loading || (refreshSaved && readerSnapshot != nil)
+        let needsCalendar = calendar?.phase == .loading || (refreshSaved && calendarSnapshot != nil)
+        let needsTasks = tasks?.phase == .loading || (refreshSaved && tasksSnapshot != nil)
         // Every fixed tile loads, even on a phone with an older hidden-module list.
         let needsWeather = weather?.phase == .loading
         let needsClock = clock?.phase == .loading
@@ -3565,7 +3613,7 @@ struct RootView: View {
         async let hikingLoad: Void = { @MainActor in if needsHiking { await hiking?.load() } }()
         async let aiLoad: Void = { @MainActor in if needsAI { await ai?.load() } }()
         async let musicLoad: Void = { @MainActor in if needsMusic { await music?.load() } }()
-        async let newsLoad: Void = self.news?.load() ?? ()
+        async let newsLoad: Void = { @MainActor in if !refreshSaved { await news?.load() } }()
         async let healthLoad: Void = { @MainActor in if needsHealth { await health?.load() } }()
         _ = await (ownerReady, readerLoad, calendarLoad, tasksLoad, weatherLoad, clockLoad, contactsLoad, hikingLoad, aiLoad, musicLoad, newsLoad, healthLoad)
         await warmMailForHome(waitForCheck: false)
@@ -3810,6 +3858,8 @@ struct RootView: View {
         clearContentPresentations()
         social?.forgetBlueskyAccount()
         social = nil
+        snapshotRead?.cancel()
+        snapshotRead = nil
         snapshotStore = nil
         homeSnapshot = nil
         readerSnapshot = nil

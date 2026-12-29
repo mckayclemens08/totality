@@ -212,6 +212,7 @@ public enum Typeface {
     // Open Font License (Resources/Fonts/OFL.txt) and scale with Dynamic Type.
     static let sans = "Geist"
     static let serif = "Geist Serif"
+    static let launchLetter = Font.custom(serif, fixedSize: 52)
 
     /// A screen's big title, like "Calendar": Geist Serif.
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
@@ -332,6 +333,7 @@ public enum Metric {
     public static let formWidth: CGFloat = 440
     /// Totality's mark on the launch screen.
     public static let launchMark: CGFloat = 84
+    static let launchArtwork: CGFloat = 88
     /// One of the launch screen's three loading dots.
     public static let launchDot: CGFloat = 6
     /// A page dot under a set of pictures, or the dot that starts a timeline's "now" line.

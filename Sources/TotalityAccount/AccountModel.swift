@@ -602,6 +602,20 @@ public final class AccountModel {
 
     @ObservationIgnored private var deviceRevision = 0
 
+    var devicesForDisplay: [AccountDevice] {
+        Self.currentDeviceFirst(registeredDevices)
+    }
+
+    static func currentDeviceFirst(_ devices: [AccountDevice]) -> [AccountDevice] {
+        devices.filter(\.isThisDevice) + devices.filter { !$0.isThisDevice }
+    }
+
+    func loadDevicesAndBrowsers() async {
+        async let phones: Void = loadDevices()
+        _ = await browsers?.load()
+        await phones
+    }
+
     public func loadDevices() async {
         let requestedFor = phase
         guard case .signedIn = requestedFor else { return }

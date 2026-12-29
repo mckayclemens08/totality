@@ -150,6 +150,13 @@ public struct HikeUnits: Sendable, Equatable {
         return HikeUnits(metric: app.distance == .kilometers)
     }
 
+    func homeDistance(_ metres: Double) -> String {
+        let (value, _) = distanceInDisplayUnits(metres)
+        let number = String(format: value < 10 ? "%.1f" : "%.0f", value)
+        let unit = metric ? "kilometer" : "mile"
+        return number + " " + unit + (number == "1.0" ? "" : "s")
+    }
+
     public func distance(_ metres: Double) -> String {
         let (value, unit) = distanceInDisplayUnits(metres)
         return String(format: value < 10 ? "%.1f" : "%.0f", value) + " " + unit

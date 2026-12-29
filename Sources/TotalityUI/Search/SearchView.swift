@@ -17,6 +17,8 @@ public struct SearchCreate {
 /// Search inside Totality. It opens from the home page, finds things in every module, and hands a
 /// tapped result back to the app to open where it lives.
 public struct SearchView: View {
+    static let fieldPrompt = "Search everything"
+    static let emptyDetail = "Linked Drive folders are searched at Google."
     @State private var model: SearchModel
     @State private var visibleResult: String?
     @FocusState private var isTyping: Bool
@@ -111,7 +113,7 @@ public struct SearchView: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityHidden(true)
-                    TextField("Search", text: $model.query, prompt: .prompt("Search everything"))
+                    TextField("Search", text: $model.query, prompt: .prompt(Self.fieldPrompt))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .textFieldStyle(.plain)
@@ -187,10 +189,11 @@ public struct SearchView: View {
                     if showsInShell {
                         searchFilterPills
                     }
-                    EmptyCard(
-                        "Search everything", systemImage: "magnifyingglass",
-                        detail: "Linked Drive folders are searched at Google."
-                    )
+                    Text(Self.emptyDetail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, Space.s2)
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)

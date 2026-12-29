@@ -7,6 +7,19 @@ import TotalityCore
 /// What the Reader's home square shows (issue 127).
 @MainActor
 @Suite struct ReaderHomeTileTests {
+    @Test func savedHeroBelongsOnlyToItsOwnBook() throws {
+        let item = ReaderItem(id: UUID(), kind: .note, title: "Kiln schedule", byteCount: 0,
+                              createdAt: .now, updatedAt: .now, listenPosition: 0)
+        let hero = GlanceHero(itemID: item.id, title: item.title, detail: "Page 2 of 4", progress: 0.5)
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        model.applySavedLibrary([item], hero: hero)
+        #expect(model.glance?.hero == hero)
+        let other = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        other.applySavedLibrary([item], hero: GlanceHero(itemID: UUID(), title: "Other", detail: "Page 7", progress: 0.7))
+        #expect(other.glance?.hero?.detail == nil)
+        #expect(other.glance?.hero?.progress == nil)
+    }
+
     @Test("The hero uses the saved position and clears it when a page has no total")
     func homeReadingProgress() async throws {
         let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))

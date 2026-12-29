@@ -127,6 +127,13 @@ public struct Forecast: Codable, Equatable, Sendable {
         return Array(hours.filter { $0.time > start }.prefix(count))
     }
 
+    /// Six readings across ten hours. Keep the current observation in the first slot.
+    func homeHours(at date: Date) -> [Hour] {
+        let strip = hoursForStrip(at: date)
+        guard strip.count >= 11 else { return Array(strip.prefix(6)) }
+        return stride(from: 0, through: 10, by: 2).map { strip[$0] }
+    }
+
     /// The strip labels an in-progress hour “Now”, so use the same observation as the hero.
     func hoursForStrip(at date: Date) -> [Hour] {
         var visible = hours(from: date)
