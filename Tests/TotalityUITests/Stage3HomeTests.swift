@@ -119,6 +119,20 @@ struct Stage3HomeTests {
         }
     }
 
+    @Test("Saved Home snapshot fallback covers all eleven data modules including Weather, Hiking, Health, Music, News, and Clock")
+    func savedSnapshotFallbackCoversAllModules() {
+        let covered: [ModuleID] = [.reader, .messages, .calendar, .tasks, .mail, .weather, .hiking, .health, .player, .news, .clock]
+        for module in covered {
+            #expect(FixedHomeLayout.acceptsSavedSnapshot(module), "Missing saved fallback for \(module.rawValue)")
+        }
+        let comma = SavedCalendarHomeTile.parseFirstLine("Dentist, 10:41 AM")
+        #expect(comma.title == "Dentist")
+        #expect(comma.time == "10:41 AM")
+        let dot = SavedCalendarHomeTile.parseFirstLine("Standup · 9:00 AM")
+        #expect(dot.title == "Standup")
+        #expect(dot.time == "9:00 AM")
+    }
+
     @MainActor @Test func accountLabelsOptIntoSentenceCase() {
         #expect(SectionLabel("Recovery key", sentenceCase: true).sentenceCase)
         #expect(!SectionLabel("Library").sentenceCase)

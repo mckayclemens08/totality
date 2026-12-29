@@ -117,4 +117,34 @@ import Testing
         #expect(jobRuns == 1)
         #expect(events == ["snapshot", "importing", "job", "reveal", "setup:false"])
     }
+
+    @Test("Returning open waits on the returned setup task before automatic sync without delaying Home")
+    func returningOpenConnectsSyncBeforeSyncNow() async {
+        var revealed = false
+        var syncConnected = false
+        var setupTask: Task<Void, Never>?
+        var connectGate: CheckedContinuation<Void, Never>?
+        await FirstContent.open(
+            afterSignIn: false,
+            readSnapshot: { true },
+            isCurrent: { true },
+            onImporting: {},
+            revealHome: { revealed = true },
+            makeTileJobs: { [] },
+            runAccountSetup: { _ in
+                await withCheckedContinuation { connectGate = $0 }
+                syncConnected = true
+            },
+            onBackgroundSetup: { setupTask = $0 },
+            cap: .seconds(5)
+        )
+        #expect(revealed)
+        #expect(setupTask != nil)
+        #expect(!syncConnected)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while connectGate == nil && ContinuousClock.now < deadline { await Task.yield() }
+        connectGate?.resume()
+        await setupTask?.value
+        #expect(syncConnected)
+    }
 }

@@ -232,6 +232,16 @@ public enum FixedHomeLayout {
     /// Every module shown on Home, in exact fixed order.
     public static let allModules: [ModuleID] = [hero] + sections.flatMap { $0.rows.flatMap(\.modules) }
 
+    /// Modules that may render their encrypted HomeSnapshot fallback while their live model is still loading (HOME-17).
+    public static func acceptsSavedSnapshot(_ id: ModuleID) -> Bool {
+        switch id {
+        case .reader, .messages, .calendar, .tasks, .mail, .weather, .hiking, .health, .player, .news, .clock:
+            true
+        default:
+            false
+        }
+    }
+
     static func containsControl(_ frame: CGRect, in size: CGSize) -> Bool {
         guard size.width > 0, size.height > 0, frame.width > 1, frame.height > 1 else { return false }
         // Allow subpixel rounding at an edge, but never lift an anchor from a different tile.
@@ -256,6 +266,7 @@ struct FixedHomeGrid: View {
     let onOpen: (ModuleID) -> Void
     let onAddReading: () -> Void
     var onOpenReference: ((ContentRef) -> Void)? = nil
+    var readerCoverImage: CGImage? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let tileShape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
@@ -302,7 +313,7 @@ struct FixedHomeGrid: View {
                 onOpenReference.map { handler in { handler(ref) } }
             }
             tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width, customOpen: customOpen) {
-                ReaderSavedHeroCard(entry: entry, lines: glance.lines, hero: glance.hero)
+                ReaderSavedHeroCard(entry: entry, lines: glance.lines, hero: glance.hero, coverImage: readerCoverImage)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         } else if let glance, !glance.isQuiet, let content = bigTile(FixedHomeLayout.hero, .large) {
@@ -322,7 +333,7 @@ struct FixedHomeGrid: View {
         let glance = glances[id]
         let isSaved = glance?.isSaved == true && !(glance?.lines.isEmpty ?? true)
         let isQuiet = glance == nil || (glance?.isQuiet == true && !isSaved)
-        let hasSavedCard = isSaved && (id == .messages || id == .mail)
+        let hasSavedCard = isSaved && (id == .messages || id == .mail || id == .calendar || id == .tasks)
         let content = (isSaved && !hasSavedCard) || (isQuiet && id != .clock) ? nil : bigTile(id, size)
         return tileContainer(entry: entry, height: height, width: width) {
             if let content {
@@ -428,6 +439,7 @@ private struct ReaderSavedHeroCard: View {
     let entry: ModuleEntry
     let lines: [String]
     let hero: GlanceHero?
+    var coverImage: CGImage? = nil
 
     var body: some View {
         let title = hero?.title ?? lines.first ?? ""
@@ -436,24 +448,41 @@ private struct ReaderSavedHeroCard: View {
         let sceneName = SceneArt.scene(for: (hero?.itemID.uuidString ?? title))
         let isLightTop = sceneName.hasPrefix("dawn")
         ZStack {
-            SceneArt(sceneName)
-            LinearGradient(
-                colors: [
-                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.62),
-                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.82),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+            if let coverImage {
+                Image(decorative: coverImage, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .scaleEffect(1.18)
+                    .blur(radius: 26)
+                Color.black.opacity(0.46)
+            } else {
+                SceneArt(sceneName)
+                LinearGradient(
+                    colors: [
+                        Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.62),
+                        Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.82),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
             HStack(alignment: .top, spacing: 18) {
-                ZStack(alignment: .topLeading) {
-                    SceneArt(sceneName)
-                    Text(title)
-                        .font(.custom("Geist Serif", size: 19, relativeTo: .headline))
-                        .foregroundStyle(isLightTop ? Color(red: 61/255, green: 44/255, blue: 58/255) : .white)
-                        .shadow(color: isLightTop ? .clear : Color.black.opacity(0.35), radius: 4, x: 0, y: 1)
-                        .padding(10)
-                        .multilineTextAlignment(.leading)
+                Group {
+                    if let coverImage {
+                        Image(decorative: coverImage, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            SceneArt(sceneName)
+                            Text(title)
+                                .font(.custom("Geist Serif", size: 19, relativeTo: .headline))
+                                .foregroundStyle(isLightTop ? Color(red: 61/255, green: 44/255, blue: 58/255) : .white)
+                                .shadow(color: isLightTop ? .clear : Color.black.opacity(0.35), radius: 4, x: 0, y: 1)
+                                .padding(10)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
                 }
                 .frame(width: 126, height: 184)
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -507,6 +536,126 @@ private struct ReaderSavedHeroCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
+    }
+}
+
+/// Saved Calendar tile matching the live card layout while Calendar loads (HOME-17).
+public struct SavedCalendarHomeTile: View {
+    private let lines: [String]
+
+    public init(lines: [String]) {
+        self.lines = lines
+    }
+
+    /// Parses `CalendarModel.glanceLine(for:at:)` ("Dentist, 10:41 AM") or legacy "Title · Time".
+    static func parseFirstLine(_ line: String) -> (title: String, time: String) {
+        if let range = line.range(of: "·") {
+            return (
+                line[..<range.lowerBound].trimmingCharacters(in: .whitespaces),
+                line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            )
+        }
+        if let range = line.range(of: ", ", options: .backwards) {
+            return (
+                line[..<range.lowerBound].trimmingCharacters(in: .whitespaces),
+                line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            )
+        }
+        return (line, "")
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        let parsed = Self.parseFirstLine(lines.first ?? "")
+        let eventTitle = parsed.title
+        let eventTime = parsed.time
+        let subtitle = lines.dropFirst().first ?? ""
+        VStack(alignment: .leading, spacing: 0) {
+            TileHeader("Calendar", systemImage: "calendar")
+            if !eventTime.isEmpty {
+                Text(eventTime)
+                    .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                    .tracking(-1.0)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .padding(.top, Space.s2)
+            }
+            Spacer(minLength: Space.s2)
+            HStack(spacing: 10) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(theme.eventBar.color)
+                    .frame(width: 4)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(eventTitle)
+                        .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                            .foregroundStyle(theme.eventDetail.color)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 12)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(theme.eventFill.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .tilePadding()
+    }
+}
+
+/// Saved Tasks tile matching the live card layout while Tasks loads (HOME-17).
+public struct SavedTasksHomeTile: View {
+    private let lines: [String]
+
+    public init(lines: [String]) {
+        self.lines = lines
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        let countLine = lines.first.flatMap { $0.contains(" of ") || $0.contains(" left") ? $0 : nil }
+        let items = Array((countLine == nil ? lines : Array(lines.dropFirst())).prefix(4))
+        let colors = [theme.teal.color, theme.gold.color, theme.clay.color, theme.plum.color]
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                TileHeader("Tasks", systemImage: "checklist")
+                if let countLine {
+                    Text(countLine)
+                        .font(Typeface.tileName)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.offset) { index, title in
+                    HStack(spacing: Space.s2) {
+                        Circle()
+                            .strokeBorder(colors[index % colors.count], lineWidth: 1.8)
+                            .frame(width: Space.s4 + Space.s1 / 2, height: Space.s4 + Space.s1 / 2)
+                        Text(title)
+                            .font(Typeface.tileRow)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(minHeight: Space.s5 + Space.s1 / 2)
+                    }
+                    .frame(minHeight: Space.s5 + Space.s1 / 2)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .tilePadding()
     }
 }
 

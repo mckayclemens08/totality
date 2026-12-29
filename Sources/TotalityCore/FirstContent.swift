@@ -30,6 +30,7 @@ public enum FirstContent {
         revealHome: @MainActor () -> Void,
         makeTileJobs: @MainActor () -> [@MainActor () async -> Void],
         runAccountSetup: @escaping @MainActor (_ startJobs: Bool) async -> Void,
+        onBackgroundSetup: @MainActor (Task<Void, Never>) -> Void = { _ in },
         cap: Duration
     ) async {
         let hasSnapshot = await readSnapshot()
@@ -43,10 +44,11 @@ public enum FirstContent {
             await runAccountSetup(false)
         } else {
             revealHome()
-            Task { @MainActor in
+            let task = Task { @MainActor in
                 guard isCurrent() else { return }
                 await runAccountSetup(true)
             }
+            onBackgroundSetup(task)
         }
     }
 

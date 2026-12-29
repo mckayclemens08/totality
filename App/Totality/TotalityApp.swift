@@ -14,17 +14,31 @@ import TotalityPhotos
 import TotalityTasks
 import TotalityUI
 
+enum AppLaunchClock {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var startUptime: TimeInterval?
+
+    static func markStart() {
+        lock.withLock {
+            if startUptime == nil { startUptime = ProcessInfo.processInfo.systemUptime }
+        }
+    }
+
+    static func elapsedMilliseconds() -> Int {
+        let start = lock.withLock { startUptime ?? ProcessInfo.processInfo.systemUptime }
+        return Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    }
+}
+
 @main
 struct TotalityApp: App {
-    /// Monotonic process-start timestamp for cold-launch millisecond logs (HOME-17).
-    static let startedUptime = ProcessInfo.processInfo.systemUptime
-
     #if os(iOS)
     // Instant Gmail sync's push token and wake-ups come through here.
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
     #endif
 
     init() {
+        AppLaunchClock.markStart()
         AppTiming.shared.begin("launch")
         #if os(iOS)
         NetworkMonitor.shared.start()

@@ -244,12 +244,15 @@ struct RootView: View {
     @State private var bringingThingsOver = false
     @State private var homeSnapshotRead: Task<Void, Never>?
     @State private var snapshotRead: Task<Void, Never>?
+    @State private var launchSetupTask: Task<Void, Never>?
+    @State private var syncReadyTask: Task<Void, Never>?
+    @State private var loggedHomeAppeared = false
     /// Counts each launch screen, so a later launch overrides an earlier one.
     @State private var launchTurn = 0
     private static let launchLog = Logger(subsystem: "app.totality.client", category: "launch")
 
     static func launchMark(_ step: String) {
-        let ms = Int((ProcessInfo.processInfo.systemUptime - TotalityApp.startedUptime) * 1000)
+        let ms = AppLaunchClock.elapsedMilliseconds()
         launchLog.notice("\(step, privacy: .public) (+\(ms, privacy: .public)ms)")
     }
 
@@ -341,7 +344,7 @@ struct RootView: View {
             // Beside the refresh, which mostly doesn't need it.
             Task { await settleAccount() }
             await refreshAhead()
-            await account?.sync?.syncNow()
+            await syncWhenConnected()
         }
         // Signing in on the sign-in page opens Home already filled in, as launching does. Signing in from
         // the Account sheet is followed when the sheet closes.
@@ -949,8 +952,17 @@ struct RootView: View {
             runAccountSetup: { startJobs in
                 await runDeferredLaunchWork(accountID: accountID, session: session, turn: turn, startJobs: startJobs)
             },
+            onBackgroundSetup: { task in
+                launchSetupTask = task
+            },
             cap: LaunchView.limit
         )
+    }
+
+    private func syncWhenConnected() async {
+        await launchSetupTask?.value
+        await syncReadyTask?.value
+        await account?.sync?.syncNow()
     }
 
     /// Finishes whatever a slow connection left undone: the recovery key, and signing out everywhere else after a
@@ -986,7 +998,7 @@ struct RootView: View {
         }
         await account?.finishPasswordReset()
         await refreshAhead()
-        await account?.sync?.syncNow()
+        await syncWhenConnected()
     }
 
     /// The page went, with a key or without one.
@@ -995,7 +1007,7 @@ struct RootView: View {
         Task {
             await messages.settleKeys()
             await refreshAhead()
-            await account?.sync?.syncNow()
+            await syncWhenConnected()
         }
     }
 
@@ -1004,9 +1016,9 @@ struct RootView: View {
 
     private func endLaunch() {
         guard launching else { return }
+        withMotion(Motion.smooth) { launching = false }
         Self.launchTiming.emitEvent("Home shown")
         Self.launchMark("Home shown")
-        withMotion(Motion.smooth) { launching = false }
         if let launchGPXURL {
             self.launchGPXURL = nil
             openURL(launchGPXURL)
@@ -1108,19 +1120,24 @@ struct RootView: View {
         }
         #endif
         if startJobs {
-            Task { @MainActor in
+            let ready = Task { @MainActor in
                 await self.account?.backup?.settleDevice()
                 guard turn == self.launchTurn, session == self.contentSession, self.isSignedIn else { return }
                 self.connectSync()
             }
+            syncReadyTask = ready
             let jobs = startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn)
             for job in jobs {
                 Task { @MainActor in await job() }
             }
         } else {
-            await account?.backup?.settleDevice()
-            guard turn == launchTurn, session == contentSession, isSignedIn else { return }
-            connectSync()
+            let ready = Task { @MainActor in
+                await self.account?.backup?.settleDevice()
+                guard turn == self.launchTurn, session == self.contentSession, self.isSignedIn else { return }
+                self.connectSync()
+            }
+            syncReadyTask = ready
+            await ready.value
         }
         logLaunchState("warmUp.done")
     }
@@ -1651,6 +1668,13 @@ struct RootView: View {
     }
     #endif
 
+    private var savedReaderCoverImage: CGImage? {
+        guard let cover = homeSnapshot?.readerCover,
+              let heroID = homeSnapshot?.heroesByModule?[ModuleID.reader.rawValue]?.itemID,
+              cover.itemID == heroID else { return nil }
+        return cover.image()
+    }
+
     private var home: some View {
         HomeView(
             glances: homeGlancesForDisplay, bigTile: bigTile, lineLink: lineLink,
@@ -1714,7 +1738,14 @@ struct RootView: View {
                 #else
                 nil
                 #endif
-            }()
+            }(),
+            readerCoverImage: savedReaderCoverImage,
+            onHomeAppear: {
+                if !loggedHomeAppeared {
+                    loggedHomeAppeared = true
+                    Self.launchMark("Home view appeared")
+                }
+            }
         ) { module in
             AlertRouter.shared.navigateManually()
             AppTiming.shared.begin(module: module)
@@ -2715,13 +2746,19 @@ struct RootView: View {
         // Fall back to encrypted saved snapshot lines ONLY while a module is still loading (never after failure or access loss).
         if contentSession != nil, let saved = homeSnapshot?.linesByModule {
             for (raw, lines) in saved where !lines.isEmpty {
-                guard let id = ModuleID(rawValue: raw) else { continue }
+                guard let id = ModuleID(rawValue: raw), FixedHomeLayout.acceptsSavedSnapshot(id) else { continue }
                 let stillLoading: Bool = switch id {
                 case .reader: reader == nil || reader?.phase == .loading
                 case .calendar: calendar == nil || calendar?.phase == .loading
                 case .tasks: tasks == nil || tasks?.phase == .loading
                 case .messages: messages.phase == .idle || messages.phase == .loading
                 case .mail: if case .loading = mail.current.phase { true } else { false }
+                case .weather: weather == nil || weather?.phase == .loading
+                case .hiking: hiking == nil || hiking?.phase == .loading
+                case .health: health == nil || health?.phase == .loading
+                case .player: music == nil || music?.phase == .idle || music?.phase == .loading
+                case .news: news == nil || (news?.isLoading == true && news?.todayStories.isEmpty == true)
+                case .clock: clock == nil || clock?.phase == .loading
                 default: false
                 }
                 if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
@@ -2863,12 +2900,20 @@ struct RootView: View {
             guard let reader, reader.glance?.isQuiet == false else { return nil }
             return AnyView(ReaderHomeTile(model: reader, size: size) { bringUp(.reader) })
         case .calendar:
+            if calendar == nil || calendar?.phase == .loading,
+               let glance = glances[.calendar], glance.isSaved, !glance.lines.isEmpty {
+                return AnyView(SavedCalendarHomeTile(lines: glance.lines))
+            }
             guard let calendar, calendar.glance != nil else { return nil }
             return AnyView(CalendarHomeTile(model: calendar, size: size) { bringUp(.calendar) })
         case .web:
             guard let web, web.glance != nil else { return nil }
             return AnyView(WebHomeTile(model: web, size: size) { bringUp(.web) })
         case .tasks:
+            if tasks == nil || tasks?.phase == .loading,
+               let glance = glances[.tasks], glance.isSaved, !glance.lines.isEmpty {
+                return AnyView(SavedTasksHomeTile(lines: glance.lines))
+            }
             guard let tasks, tasks.phase == .ready else { return nil }
             return AnyView(TasksHomeTile(model: tasks, size: size, onOpen: { bringUp(.tasks) }, onQuickAdd: { quickAddingTask = true }))
         case .clock:
@@ -4092,6 +4137,10 @@ struct RootView: View {
         clearContentPresentations()
         social?.forgetBlueskyAccount()
         social = nil
+        launchSetupTask?.cancel()
+        launchSetupTask = nil
+        syncReadyTask?.cancel()
+        syncReadyTask = nil
         homeSnapshotRead?.cancel()
         homeSnapshotRead = nil
         snapshotRead?.cancel()

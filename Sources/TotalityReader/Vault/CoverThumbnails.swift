@@ -18,12 +18,14 @@ public struct ReaderHomeCover: Codable, Equatable, Sendable {
         png = data
     }
 
+    public var itemID: UUID { id }
+
     func matches(_ item: ReaderItem?) -> Bool {
         guard let item, item.isBook else { return false }
         return item.id == id && item.updatedAt == updatedAt
     }
 
-    func image() -> CGImage? {
+    public func image() -> CGImage? {
         guard let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }

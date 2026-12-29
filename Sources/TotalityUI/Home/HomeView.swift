@@ -45,6 +45,8 @@ public struct HomeView: View {
     private let groupScreen: AnyView?
     private let onRefresh: (() async -> Void)?
     private let onLeaveGroup: (() -> Void)?
+    private let readerCoverImage: CGImage?
+    private let onHomeAppear: (() -> Void)?
     #if DEBUG
     private let debugScroll: String?
     #endif
@@ -78,6 +80,8 @@ public struct HomeView: View {
         onLeaveGroup: (() -> Void)? = nil,
         onOutbox: (() -> Void)? = nil,
         debugScroll: String? = nil,
+        readerCoverImage: CGImage? = nil,
+        onHomeAppear: (() -> Void)? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onOpenReference: ((ContentRef) -> Void)? = nil,
         onSearch: @escaping () -> Void = {},
@@ -99,6 +103,8 @@ public struct HomeView: View {
         self.greeting = greeting
         self.onRefresh = onRefresh
         self.onLeaveGroup = onLeaveGroup
+        self.readerCoverImage = readerCoverImage
+        self.onHomeAppear = onHomeAppear
         #if DEBUG
         self.debugScroll = debugScroll
         #endif
@@ -160,9 +166,11 @@ public struct HomeView: View {
                                     width: width,
                                     onOpen: onOpen,
                                     onAddReading: onAddReading,
-                                    onOpenReference: onOpenReference
+                                    onOpenReference: onOpenReference,
+                                    readerCoverImage: readerCoverImage
                                 )
                                 .id(Self.middleID)
+                                .onAppear { onHomeAppear?() }
                                 #if DEBUG
                                 // Leave enough scroll range to align even the final heading at the top.
                                 if let debugScroll, FixedHomeLayout.scrollSection(named: debugScroll) != nil {

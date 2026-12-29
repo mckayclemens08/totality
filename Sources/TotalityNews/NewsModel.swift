@@ -13,6 +13,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     var topStories: [NewsArticle] = []
     private(set) var loadingTopStories = false
     private(set) var loading = false
+    public var isLoading: Bool { loading || loadingTopStories }
     private(set) var topStoriesFailed = false
     private(set) var discovering = false
     private(set) var discoveryLoaded = false
