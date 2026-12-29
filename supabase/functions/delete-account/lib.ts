@@ -18,6 +18,9 @@ export interface DeletionRecord {
   mxid?: string | null;
   scheduledFor: string;
   ownershipVerifiedAt?: string | null;
+  accessRevokedAt?: string | null;
+  attemptCount?: number;
+  nextRetryAt?: string | null;
   completedSteps: DeletionStep[];
 }
 
@@ -219,6 +222,9 @@ export interface DueWorkerDeps {
   resolveMxid: (ownerId: string) => Promise<string | null>;
   checkOwnership: (ownerId: string, mxid: string) => Promise<OwnedGroupRoom[]>;
   checkpointOwnership: (ownerId: string, mxid: string) => Promise<void>;
+  /** Disables Auth access (bans user / blocks new writes & refreshes) BEFORE destructive cleanup begins. */
+  revokeAccess: (ownerId: string) => Promise<void>;
+  markAccessRevoked: (ownerId: string) => Promise<void>;
   executors: PurgeExecutors;
   markDone: (ownerId: string, step: DeletionStep) => Promise<void>;
   markFailed: (ownerId: string, error: string) => Promise<void>;
@@ -234,11 +240,20 @@ export interface DueWorkerSummary {
 }
 
 /**
+ * Stores that accept authenticated user uploads and must be re-cleaned once if a legacy job
+ * ran before `access_revoked_at` was recorded.
+ */
+const WRITABLE_UPLOAD_STEPS: readonly DeletionStep[] = ["sealed_files", "social_media", "mailbox"];
+
+/**
  * Processes overdue deletion requests safely:
  * 1. Before destructive work starts, resolves/checks Matrix ownership and checkpoints `mxid` + timestamp.
- * 2. On retries after destructive steps already started (e.g. after `profile_and_photo` deleted `profiles`
+ * 2. Bans/revokes Auth access BEFORE destructive cleanup starts so other signed-in devices cannot upload
+ *    files into already-cleaned stores while retries are in flight. If a legacy job had already completed
+ *    writable upload steps before access was revoked, re-runs those cleanups once access is blocked.
+ * 3. On retries after destructive steps already started (e.g. after `profile_and_photo` deleted `profiles`
  *    or during Auth deletion), resumes directly from recorded progress without re-querying `profiles`.
- * 3. Calls finish() and deletes the authentication account strictly last.
+ * 4. Calls finish() and deletes the authentication account strictly last.
  */
 export async function runDueDeletions(deps: DueWorkerDeps): Promise<DueWorkerSummary> {
   const jobs = await deps.dueJobs();
@@ -287,6 +302,29 @@ export async function runDueDeletions(deps: DueWorkerDeps): Promise<DueWorkerSum
         continue;
       }
       activeJob = { ...job, mxid, ownershipVerifiedAt: new Date().toISOString() };
+    }
+
+    // Block further logins/refreshes/uploads BEFORE deleting or skipping any writable store.
+    if (!activeJob.accessRevokedAt) {
+      try {
+        await deps.revokeAccess(job.ownerId);
+        await deps.markAccessRevoked(job.ownerId);
+      } catch {
+        await deps.markFailed(job.ownerId, "access_revoke_failed");
+        summary.failed.push({ ownerId: job.ownerId, step: "revoke_access" });
+        continue;
+      }
+      // A legacy job that previously completed writable upload steps while Auth was still active
+      // must re-clean those stores now that further writes are blocked.
+      const priorSet = new Set<DeletionStep>(activeJob.completedSteps);
+      const needsReclean = WRITABLE_UPLOAD_STEPS.some((s) => priorSet.has(s));
+      activeJob = {
+        ...activeJob,
+        accessRevokedAt: new Date().toISOString(),
+        completedSteps: needsReclean
+          ? activeJob.completedSteps.filter((s) => !WRITABLE_UPLOAD_STEPS.includes(s))
+          : activeJob.completedSteps,
+      };
     }
 
     const result = await runIdempotentPurge(activeJob, deps.executors, deps.markDone);

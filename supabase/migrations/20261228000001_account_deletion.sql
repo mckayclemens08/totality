@@ -12,6 +12,9 @@ create table if not exists private.account_deletions (
   cancelled_at          timestamptz,
   mxid                  text,
   ownership_verified_at timestamptz,
+  access_revoked_at     timestamptz,
+  attempt_count         int not null default 0,
+  next_retry_at         timestamptz not null default now(),
   completed_steps       text[] not null default '{}',
   last_error            text,
   updated_at            timestamptz not null default now()
@@ -192,12 +195,25 @@ begin
   set mxid = coalesce(p_mxid, mxid),
       ownership_verified_at = now(),
       last_error = null,
+      next_retry_at = now(),
       updated_at = now()
   where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
   if not found then raise exception 'deletion not due' using errcode = '42501'; end if;
 end $$;
 
--- Lists overdue, uncancelled deletion jobs for the scheduled purge worker (service_role only).
+-- Records that Auth access was revoked before destructive cleanup starts (service_role only).
+create or replace function public.account_deletion_mark_access_revoked(p_owner uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  update private.account_deletions
+  set access_revoked_at = coalesce(access_revoked_at, now()),
+      last_error = null,
+      updated_at = now()
+  where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
+  if not found then raise exception 'deletion not due' using errcode = '42501'; end if;
+end $$;
+
+-- Lists overdue, uncancelled deletion jobs eligible for retry now, ordered fairly so backed-off jobs never block newer ones (service_role only).
 create or replace function public.account_deletion_due_jobs(p_limit int default 25) returns jsonb
 language sql stable security definer set search_path = '' as $$
   select coalesce(jsonb_agg(jsonb_build_object(
@@ -206,23 +222,30 @@ language sql stable security definer set search_path = '' as $$
     'mxid', d.mxid,
     'scheduledFor', d.scheduled_for,
     'ownershipVerifiedAt', d.ownership_verified_at,
+    'accessRevokedAt', d.access_revoked_at,
+    'attemptCount', d.attempt_count,
+    'nextRetryAt', d.next_retry_at,
     'completedSteps', d.completed_steps
-  ) order by d.scheduled_for asc), '[]'::jsonb)
+  ) order by d.next_retry_at asc, d.scheduled_for asc), '[]'::jsonb)
   from (
-    select owner_id, username, mxid, scheduled_for, ownership_verified_at, completed_steps
+    select owner_id, username, mxid, scheduled_for, ownership_verified_at, access_revoked_at, attempt_count, next_retry_at, completed_steps
     from private.account_deletions
-    where cancelled_at is null and scheduled_for <= now()
-    order by scheduled_for asc
+    where cancelled_at is null
+      and scheduled_for <= now()
+      and next_retry_at <= now()
+    order by next_retry_at asc, scheduled_for asc
     limit greatest(1, least(coalesce(p_limit, 25), 100))
   ) d;
 $$;
 
--- Records a recoverable error on a due deletion job while keeping completed_steps intact (service_role only).
+-- Records a recoverable error on a due deletion job with exponential backoff while keeping completed_steps intact (service_role only).
 create or replace function public.account_deletion_fail(p_owner uuid, p_error text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
   update private.account_deletions
-  set last_error = left(coalesce(p_error, 'failed'), 200),
+  set attempt_count = attempt_count + 1,
+      next_retry_at = now() + make_interval(secs => least(86400, 300 * power(2, least(attempt_count, 8))::int)),
+      last_error = left(coalesce(p_error, 'failed'), 200),
       updated_at = now()
   where owner_id = p_owner and cancelled_at is null and scheduled_for <= now();
 end $$;
@@ -258,6 +281,7 @@ revoke all on function
   public.account_deletion_purge_db(uuid),
   public.account_deletion_purge_step(uuid, text),
   public.account_deletion_checkpoint_ownership(uuid, text),
+  public.account_deletion_mark_access_revoked(uuid),
   public.account_deletion_due_jobs(int),
   public.account_deletion_fail(uuid, text),
   public.account_deletion_finish(uuid)
@@ -274,6 +298,7 @@ grant execute on function
   public.account_deletion_purge_db(uuid),
   public.account_deletion_purge_step(uuid, text),
   public.account_deletion_checkpoint_ownership(uuid, text),
+  public.account_deletion_mark_access_revoked(uuid),
   public.account_deletion_due_jobs(int),
   public.account_deletion_fail(uuid, text),
   public.account_deletion_finish(uuid)

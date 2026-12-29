@@ -122,6 +122,8 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
     resolveMxid: async () => "@owner:usetotality.com",
     checkOwnership: async () => [{ roomId: "!owned:usetotality.com", name: "Unpublished Group" }],
     checkpointOwnership: async () => { throw new Error("should not checkpoint blocked owner"); },
+    revokeAccess: async () => { throw new Error("should not revoke blocked owner"); },
+    markAccessRevoked: async () => { throw new Error("should not mark blocked owner"); },
     executors: makeExecutors(events),
     markDone: async (_id, s) => { marked.push(s); },
     markFailed: async (_id, e) => { failed.push(e); },
@@ -138,12 +140,15 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
   const partialMarked: DeletionStep[] = [];
   const partialFailed: string[] = [];
   let checkpointedMxid: string | null = null;
+  let accessRevoked = false;
   const retryExecs = makeExecutors(partialEvents, "push_tokens");
   const firstRun = await runDueDeletions({
     dueJobs: async () => [{ ownerId: "u-1", username: "throwaway", scheduledFor: "2027-01-01T00:00:00Z", completedSteps: [] }],
     resolveMxid: async () => "@throwaway:usetotality.com",
     checkOwnership: async () => [],
     checkpointOwnership: async (_id, mxid) => { checkpointedMxid = mxid; },
+    revokeAccess: async () => { partialEvents.push("revoke_access"); },
+    markAccessRevoked: async () => { accessRevoked = true; },
     executors: retryExecs,
     markDone: async (_id, s) => { partialMarked.push(s); },
     markFailed: async (_id, e) => { partialFailed.push(e); },
@@ -151,6 +156,8 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
     deleteAuthUser: async () => { partialEvents.push("delete_auth_user"); },
   });
   assertEquals(checkpointedMxid, "@throwaway:usetotality.com");
+  assertEquals(accessRevoked, true);
+  assertEquals(partialEvents[0], "revoke_access");
   assertEquals(firstRun.deleted, []);
   assertEquals(firstRun.failed, [{ ownerId: "u-1", step: "push_tokens" }]);
   assertEquals(partialEvents.includes("delete_auth_user"), false);
@@ -164,12 +171,15 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
       username: "throwaway",
       mxid: checkpointedMxid,
       ownershipVerifiedAt: "2027-01-01T00:00:01Z",
+      accessRevokedAt: "2027-01-01T00:00:02Z",
       scheduledFor: "2027-01-01T00:00:00Z",
       completedSteps: partialMarked,
     }],
     resolveMxid: async () => { throw new Error("profiles row already deleted"); },
     checkOwnership: async () => { throw new Error("must not re-check after destructive steps began"); },
     checkpointOwnership: async () => { throw new Error("already checkpointed"); },
+    revokeAccess: async () => { throw new Error("access already revoked"); },
+    markAccessRevoked: async () => { throw new Error("already marked"); },
     executors: makeExecutors(resumeEvents),
     markDone: async (_id, s) => { partialMarked.push(s); },
     markFailed: async () => { throw new Error("unexpected failure"); },
@@ -188,12 +198,15 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
       username: "throwaway",
       mxid: checkpointedMxid,
       ownershipVerifiedAt: "2027-01-01T00:00:01Z",
+      accessRevokedAt: "2027-01-01T00:00:02Z",
       scheduledFor: "2027-01-01T00:00:00Z",
       completedSteps: [...DELETION_STEPS],
     }],
     resolveMxid: async () => { throw new Error("profiles row already deleted"); },
     checkOwnership: async () => { throw new Error("must not re-check"); },
     checkpointOwnership: async () => { throw new Error("already checkpointed"); },
+    revokeAccess: async () => { throw new Error("already revoked"); },
+    markAccessRevoked: async () => { throw new Error("already marked"); },
     executors: makeExecutors(finalEvents),
     markDone: async () => { throw new Error("no steps left"); },
     markFailed: async () => { throw new Error("unexpected failure"); },
@@ -202,6 +215,66 @@ Deno.test("runDueDeletions blocks owned groups, retries failed steps, and delete
   });
   assertEquals(thirdRun.deleted, ["u-1"]);
   assertEquals(finalEvents, ["finish", "delete_auth_user"]);
+});
+
+Deno.test("legacy retry re-cleans upload stores after revoking access, and 25 blocked jobs never starve a newer job", async () => {
+  // P1-2: Legacy partial job without accessRevokedAt must ban access AND re-run sealed_files/social_media/mailbox.
+  const legacyCalls: string[] = [];
+  const legacy = await runDueDeletions({
+    dueJobs: async () => [{
+      ownerId: "u-legacy",
+      username: "legacy",
+      mxid: "@legacy:usetotality.com",
+      ownershipVerifiedAt: "2027-01-01T00:00:01Z",
+      scheduledFor: "2027-01-01T00:00:00Z",
+      completedSteps: ["account_database", "matrix_account", "sealed_files", "social_media", "mailbox"],
+    }],
+    resolveMxid: async () => { throw new Error("already verified"); },
+    checkOwnership: async () => { throw new Error("already verified"); },
+    checkpointOwnership: async () => { throw new Error("already verified"); },
+    revokeAccess: async () => { legacyCalls.push("revoke_access"); },
+    markAccessRevoked: async () => { legacyCalls.push("mark_access_revoked"); },
+    executors: makeExecutors(legacyCalls),
+    markDone: async () => {},
+    markFailed: async () => { throw new Error("unexpected"); },
+    finish: async () => { legacyCalls.push("finish"); },
+    deleteAuthUser: async () => { legacyCalls.push("delete_auth_user"); },
+  });
+  assertEquals(legacy.deleted, ["u-legacy"]);
+  assertEquals(legacyCalls.slice(0, 5), ["revoke_access", "mark_access_revoked", "sealed_files", "social_media", "mailbox"]);
+
+  // P1-1: 25 blocked jobs ahead of 1 eligible job in a batch still let the eligible job complete.
+  const blocked25 = Array.from({ length: 25 }, (_, i) => ({
+    ownerId: `blocked-${i}`,
+    username: `b${i}`,
+    mxid: `@b${i}:usetotality.com`,
+    scheduledFor: "2027-01-01T00:00:00Z",
+    completedSteps: [] as DeletionStep[],
+  }));
+  const goodJob = {
+    ownerId: "good-26",
+    username: "good",
+    mxid: "@good:usetotality.com",
+    scheduledFor: "2027-01-02T00:00:00Z",
+    completedSteps: [] as DeletionStep[],
+  };
+  const goodEvents: string[] = [];
+  const fair = await runDueDeletions({
+    dueJobs: async () => [...blocked25, goodJob],
+    resolveMxid: async () => { throw new Error("mxid present"); },
+    checkOwnership: async (id) => id.startsWith("blocked-") ? [{ roomId: `!r-${id}:usetotality.com` }] : [],
+    checkpointOwnership: async () => {},
+    revokeAccess: async () => { goodEvents.push("revoke_access"); },
+    markAccessRevoked: async () => {},
+    executors: makeExecutors(goodEvents),
+    markDone: async () => {},
+    markFailed: async () => {},
+    finish: async () => { goodEvents.push("finish"); },
+    deleteAuthUser: async () => { goodEvents.push("delete_auth_user"); },
+  });
+  assertEquals(fair.blocked.length, 25);
+  assertEquals(fair.deleted, ["good-26"]);
+  assertEquals(goodEvents[0], "revoke_access");
 });
 
 Deno.test("requireStoreDeletion and checkGuardOwnedGroups reject 404 and unconfirmed payloads", async () => {

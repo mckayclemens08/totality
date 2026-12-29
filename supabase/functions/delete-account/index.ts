@@ -206,6 +206,18 @@ const handler = url && serviceKey
           checkpointOwnership: async (ownerId, mxid) => {
             await serviceRpc("account_deletion_checkpoint_ownership", { p_owner: ownerId, p_mxid: mxid });
           },
+          revokeAccess: async (ownerId) => {
+            const res = await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(ownerId)}`, {
+              method: "PUT",
+              headers: serviceHeaders(),
+              body: JSON.stringify({ ban_duration: "876000h" }),
+              signal: AbortSignal.timeout(10_000),
+            });
+            if (!res.ok) throw new Error(`auth_ban:${res.status}`);
+          },
+          markAccessRevoked: async (ownerId) => {
+            await serviceRpc("account_deletion_mark_access_revoked", { p_owner: ownerId });
+          },
           executors,
           markDone: async (ownerId, step: DeletionStep) => {
             await serviceRpc("account_deletion_mark_step", { p_owner: ownerId, p_step: step });
