@@ -138,9 +138,10 @@ public struct GroupPillRow: View {
                         EmptyView()
                     }
                 }
-                .padding(.vertical, Space.s1)
+                .padding(.vertical, Space.s2)
             }
-            .scrollClipDisabled()
+            // Clip sideways so wide pills at large text sizes never bleed over + or the bell.
+            .clipped()
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Menu {
