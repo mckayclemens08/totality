@@ -191,12 +191,14 @@ struct Stage3HomeTests {
             module: .reader, kind: .file, id: UUID(),
             keyRef: .crk(objectID: UUID()), preview: ContentRef.Preview(title: "Kiln schedule")
         )
-        let saved = ModuleGlance(lines: ["Kiln schedule", "PDF"], isQuiet: false, isSaved: true, reference: ref)
+        let hero = GlanceHero(itemID: UUID(), title: "Kiln schedule", detail: "Page 5 of 12", progress: 5.0 / 12.0)
+        let saved = ModuleGlance(lines: ["Kiln schedule", "Page 5 of 12"], isQuiet: false, isSaved: true, reference: ref, hero: hero)
         let empty = ModuleGlance(lines: ["No items"], isQuiet: true)
         #expect(saved.isSaved)
         #expect(!saved.isQuiet)
         #expect(saved.reference == ref)
-        #expect(saved.lines == ["Kiln schedule", "PDF"])
+        #expect(saved.hero == hero)
+        #expect(saved.lines == ["Kiln schedule", "Page 5 of 12"])
         #expect(!empty.isSaved)
         #expect(empty.isQuiet)
     }
@@ -240,11 +242,31 @@ struct Stage3HomeTests {
     @Test("Saved glance lineTargets preserve exact row destinations across tasks, calendar, messages, and mail")
     func savedGlanceLineTargetsRoundTrip() throws {
         let taskID = UUID().uuidString
-        let target = NotificationTarget(module: .tasks, kind: "task", item: taskID)
+        let target = NotificationTarget(module: .tasks, kind: "task", item: taskID).owned(by: "owner-1")
         let glance = ModuleGlance(lines: ["Water plants", "1 overdue"], isQuiet: false, isSaved: true, lineTargets: [target, nil])
         let encoded = try JSONEncoder().encode(glance.lineTargets)
         let decoded = try JSONDecoder().decode([NotificationTarget?].self, from: encoded)
         #expect(decoded == [target, nil])
         #expect(decoded[0]?.item == taskID)
+        #expect(decoded[0]?.owner == "owner-1")
+    }
+
+    @MainActor
+    @Test("Saved owned Home target survives same-account reset while ownerless target is rejected")
+    func savedTargetSurvivesResetAfterReactivation() async {
+        let router = AlertRouter()
+        router.activate(owner: "owner-1")
+        router.reset(keepForOwner: "owner-1")
+
+        let ownerless = NotificationTarget(module: .tasks, kind: "task", item: UUID().uuidString)
+        _ = router.request(ownerless)
+        #expect(router.current == nil)
+
+        let owned = ownerless.owned(by: "owner-1")
+        _ = router.request(owned)
+        #expect(router.current?.target == owned)
+
+        router.activate(owner: "owner-1")
+        #expect(router.current?.target == owned)
     }
 }

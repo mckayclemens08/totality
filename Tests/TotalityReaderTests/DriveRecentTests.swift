@@ -195,7 +195,9 @@ private let start = Date(timeIntervalSince1970: 1_794_000_000)
     func onlyDrive() async throws {
         let (model, _) = try reader(try await shelf())
         await model.load()
-        #expect(model.glance == ModuleGlance(lines: ["School notes", "In Google Drive"], isQuiet: false))
+        #expect(model.glance?.lines == ["School notes", "In Google Drive"])
+        #expect(model.glance?.isQuiet == false)
+        #expect(model.glance?.hero?.title == "School notes")
     }
 
     @Test("Tapping a Drive file opens it from the folder that lists it")

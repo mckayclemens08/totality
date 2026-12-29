@@ -12,6 +12,7 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var linesByModule: [String: [String]]
     var referencesByModule: [String: ContentRef]? = nil
     var lineTargetsByModule: [String: [NotificationTarget?]]? = nil
+    var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
 
     static let key = "home.glances"

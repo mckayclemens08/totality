@@ -174,7 +174,19 @@ public final class ReaderModel {
                 return nil
             }
         }
-        return ModuleGlance(lines: (playing.map { ["Listening to \($0.title)"] } ?? []) + recent + [count], reference: frontRef)
+        let hero: GlanceHero? = frontOfShelf.map { entry in
+            GlanceHero(
+                itemID: entry.id,
+                title: entry.title,
+                detail: homePlaceID == entry.id ? homePlace : nil,
+                progress: homePlaceID == entry.id ? homeReadingFraction : nil
+            )
+        }
+        return ModuleGlance(
+            lines: (playing.map { ["Listening to \($0.title)"] } ?? []) + recent + [count],
+            reference: frontRef,
+            hero: hero
+        )
     }
 
     private var glanceTrack: ListenTrack? {

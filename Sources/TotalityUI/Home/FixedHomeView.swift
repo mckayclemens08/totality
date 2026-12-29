@@ -144,7 +144,7 @@ struct FixedHomeGrid: View {
                 onOpenReference.map { handler in { handler(ref) } }
             }
             tileContainer(entry: entry, height: FixedHomeLayout.heroHeight, width: width, customOpen: customOpen) {
-                ReaderSavedHeroCard(entry: entry, lines: glance.lines)
+                ReaderSavedHeroCard(entry: entry, lines: glance.lines, hero: glance.hero)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         } else if let glance, !glance.isQuiet, let content = bigTile(FixedHomeLayout.hero, .large) {
@@ -259,30 +259,90 @@ struct FixedHomeGrid: View {
     }
 }
 
-/// Saved Reader hero lines shown immediately while Reader finishes loading (HOME-17).
+/// Saved Reader hero card reusing the live full-bleed cover/scene layout so opening never flashes gray (HOME-17 / Closing 13).
 private struct ReaderSavedHeroCard: View {
     let entry: ModuleEntry
     let lines: [String]
+    let hero: GlanceHero?
 
     var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            TileHeader(entry.name, systemImage: entry.systemImage)
-            if let title = lines.first {
-                Text(title)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
+        let title = hero?.title ?? lines.first ?? ""
+        let detail = hero?.detail ?? ""
+        let progress = hero?.progress ?? 0
+        let sceneName = SceneArt.scene(for: (hero?.itemID.uuidString ?? title))
+        let isLightTop = sceneName.hasPrefix("dawn")
+        ZStack {
+            SceneArt(sceneName)
+            LinearGradient(
+                colors: [
+                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.62),
+                    Color(red: 10/255, green: 24/255, blue: 24/255, opacity: 0.82),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            HStack(alignment: .top, spacing: 18) {
+                ZStack(alignment: .topLeading) {
+                    SceneArt(sceneName)
+                    Text(title)
+                        .font(.custom("Geist Serif", size: 19, relativeTo: .headline))
+                        .foregroundStyle(isLightTop ? Color(red: 61/255, green: 44/255, blue: 58/255) : .white)
+                        .shadow(color: isLightTop ? .clear : Color.black.opacity(0.35), radius: 4, x: 0, y: 1)
+                        .padding(10)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(width: 126, height: 184)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: Color.black.opacity(0.28), radius: 10, x: 0, y: 6)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    TileHeader(entry.name, systemImage: entry.systemImage, onPhoto: true)
+                    Text(title)
+                        .font(.custom("Geist Serif", size: 30, relativeTo: .title))
+                        .lineSpacing(-2)
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.75)
+                        .padding(.top, 8)
+                        .padding(.bottom, 6)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if progress > 0 {
+                        GeometryReader { proxy in
+                            Capsule()
+                                .fill(Color.white.opacity(0.3))
+                                .overlay(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color.white)
+                                        .frame(width: max(4, proxy.size.width * min(max(progress, 0), 1)))
+                                }
+                        }
+                        .frame(height: 4)
+                        .padding(.bottom, 14)
+                    }
+                    HStack(spacing: 6) {
+                        Image(systemName: "play.fill")
+                            .font(.caption.weight(.bold))
+                        Text("Listen")
+                            .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                    }
+                    .foregroundStyle(Color(red: 17/255, green: 17/255, blue: 17/255))
+                    .padding(.horizontal, 16)
+                    .frame(height: 42)
+                    .background(Color.white, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.18), radius: 8, x: 0, y: 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            ForEach(Array(lines.dropFirst().prefix(2)), id: \.self) { detail in
-                Text(detail)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
+            .padding(20)
         }
-        .tilePadding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }
 

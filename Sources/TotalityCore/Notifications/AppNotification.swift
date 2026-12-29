@@ -84,6 +84,15 @@ public struct NotificationTarget: Hashable, Codable, Sendable {
         self.mailbox = mailbox
     }
 
+    /// Returns a copy carrying `owner` when it isn't already stamped, so saved targets stay bound to their account.
+    public func owned(by owner: String?) -> NotificationTarget {
+        guard let owner, self.owner == nil else { return self }
+        return NotificationTarget(
+            module: module, kind: kind, item: item, owner: owner,
+            event: event, thread: thread, comment: comment, call: call, mailbox: mailbox
+        )
+    }
+
     /// The keys an alert carries it under. Only IDs: never words from the content.
     public var userInfo: [String: String] {
         var info = ["totality.module": module.rawValue, "totality.kind": kind, "totality.item": item]

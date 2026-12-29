@@ -2506,12 +2506,19 @@ struct RootView: View {
                 default: false
                 }
                 if stillLoading && (glances[id] == nil || glances[id]?.isQuiet == true) {
+                    let owner = contentSession?.owner
+                    let restoredTargets: [NotificationTarget?] = (homeSnapshot?.lineTargetsByModule?[raw] ?? []).map { target in
+                        guard let target else { return nil }
+                        if let existingOwner = target.owner, let owner, existingOwner != owner { return nil }
+                        return target.owned(by: owner)
+                    }
                     glances[id] = ModuleGlance(
                         lines: lines,
                         isQuiet: false,
                         isSaved: true,
                         reference: homeSnapshot?.referencesByModule?[raw],
-                        lineTargets: homeSnapshot?.lineTargetsByModule?[raw] ?? []
+                        lineTargets: restoredTargets,
+                        hero: homeSnapshot?.heroesByModule?[raw]
                     )
                 }
             }
@@ -2527,13 +2534,17 @@ struct RootView: View {
         var lines: [String: [String]] = [:]
         var refs: [String: ContentRef] = [:]
         var targets: [String: [NotificationTarget?]] = [:]
+        var heroes: [String: GlanceHero] = [:]
         for (module, glance) in glances where !glance.isQuiet && !glance.lines.isEmpty {
             lines[module.rawValue] = Array(glance.lines.prefix(4))
             if let ref = glance.reference {
                 refs[module.rawValue] = ref
             }
             if !glance.lineTargets.isEmpty {
-                targets[module.rawValue] = Array(glance.lineTargets.prefix(4))
+                targets[module.rawValue] = glance.lineTargets.prefix(4).map { $0?.owned(by: session.owner) }
+            }
+            if let hero = glance.hero {
+                heroes[module.rawValue] = hero
             }
         }
         // Always overwrite (including empty) so obsolete saved glances never resurrect after deletion (#7).
@@ -2541,6 +2552,7 @@ struct RootView: View {
             linesByModule: lines,
             referencesByModule: refs.isEmpty ? nil : refs,
             lineTargetsByModule: targets.isEmpty ? nil : targets,
+            heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
         homeSnapshot = snapshot
@@ -2688,7 +2700,7 @@ struct RootView: View {
     private func lineLink(_ module: ModuleID, _ line: Int) -> (@MainActor () -> Void)? {
         if let saved = glances[module], saved.isSaved,
            saved.lineTargets.indices.contains(line),
-           let target = saved.lineTargets[line] {
+           let target = saved.lineTargets[line]?.owned(by: contentSession?.owner) {
             return {
                 prepareContent()
                 _ = AlertRouter.shared.request(target)
