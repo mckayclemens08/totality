@@ -47,25 +47,19 @@ public struct CalendarHomeTile: View {
 
     private var small: some View {
         let theme = Theme.current
-        let next = model.nextEntry
+        let next = homeEntry
         return VStack(alignment: .leading, spacing: 0) {
             TileHeader("Calendar", systemImage: "calendar")
             if let next {
-                Group {
-                    if next.isAllDay {
-                        Text("\(model.today.day)")
-                    } else {
-                        Text(Self.compactTime(next.start))
-                    }
-                }
-                .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
-                .tracking(-1.0)
-                .monospacedDigit()
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .padding(.top, Space.s2)
-                .tileLink("Open \(next.title)") { open(.entry(next)) }
+                Text(homeValue(for: next))
+                    .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                    .tracking(-1.0)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .padding(.top, Space.s2)
+                    .tileLink("Open \(next.title)") { open(.entry(next)) }
                 Spacer(minLength: Space.s2)
                 HStack(spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -104,11 +98,13 @@ public struct CalendarHomeTile: View {
         }
     }
 
-    private static func compactTime(_ date: Date) -> String {
-        let comps = Calendar.current.dateComponents([.hour, .minute], from: date)
-        let h = comps.hour ?? 0
-        let h12 = h % 12 == 0 ? 12 : h % 12
-        return String(format: "%d:%02d", h12, comps.minute ?? 0)
+    // Keep timed events first. An all-day-only calendar still has something to open today.
+    var homeEntry: CalendarEntry? {
+        model.nextEntry ?? model.entries(on: model.today).first(where: { $0.isAllDay })
+    }
+
+    func homeValue(for entry: CalendarEntry) -> String {
+        entry.isAllDay ? String(model.today.day) : HomeTime.compact(entry.start, in: model.display)
     }
 
     private func relativeSubtitle(_ entry: CalendarEntry) -> String {

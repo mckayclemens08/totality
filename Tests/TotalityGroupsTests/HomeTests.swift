@@ -5,6 +5,20 @@ import Testing
 @MainActor
 struct HomeTests {
     #if DEBUG
+    @Test func homeDismissMenuLeavesInvitationAvailableInGroups() throws {
+        let model = GroupsModel(rooms: FakeRooms())
+        model.applyDebugSample()
+        let invite = try #require(model.invites.first)
+        var hidden = Set<String>()
+        let cards = GroupInviteCards(model: model) { hidden.insert($0) }
+        let dismiss = try #require(cards.invitationCard(for: invite).onDismiss)
+        dismiss()
+        #expect(hidden == [invite.room])
+        #expect(!GroupInviteCards.shows(model, dismissed: hidden))
+        #expect(model.invites == [invite])
+        #expect(model.confirmedInvites.contains(invite))
+    }
+
     @Test func homeSamplePillAndInvitation() throws {
         let model = GroupsModel(rooms: FakeRooms())
         model.applyDebugSample()

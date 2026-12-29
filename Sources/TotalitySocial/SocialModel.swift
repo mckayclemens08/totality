@@ -28,6 +28,9 @@ public final class SocialModel {
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
+    #if DEBUG
+    var usesHomeSample = false
+    #endif
     private var loading: Task<RefreshOutcome, Never>?
     private var lastFeedLoad: ContinuousClock.Instant?
     private let feedNow: @MainActor () -> ContinuousClock.Instant
@@ -325,6 +328,9 @@ public final class SocialModel {
 
     @discardableResult
     private func load(excludingShown: Bool) async -> RefreshOutcome {
+        #if DEBUG
+        if usesHomeSample { return .done }
+        #endif
         // Whoever asks while a load is running waits for that one. It runs on its own, so closing Social
         // partway doesn't stop it and leave the next visit with nothing.
         if let loading { return await loading.value }

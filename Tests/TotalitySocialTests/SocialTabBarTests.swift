@@ -25,6 +25,26 @@ import Testing
 }
 
 @Suite struct SocialHomeTileTests {
+    #if DEBUG
+    @MainActor @Test func homeSampleSurvivesRefreshAndOpensTheDisplayedPost() async throws {
+        let model = SocialModel(server: FakeSocialWorld().person("maya"))
+        model.applyDebugSample()
+        var opened: UUID?
+        let tile = SocialHomeTile(model: model, size: .large) {
+            opened = model.requestedPost
+        }
+        let shown = try #require(tile.posts.first)
+        await model.refreshForHome()
+        await model.load()
+        #expect(tile.posts.first?.id == shown.id)
+        tile.open(shown)
+        let id = try #require(opened)
+        #expect(id == shown.id)
+        #expect(model.post(id)?.displayName == "Ana Reyes")
+        #expect(model.post(id)?.headline == "Sunrise at the pass")
+    }
+    #endif
+
     private func post(_ author: String, _ minutes: Double) -> SocialPost {
         SocialPost(id: UUID(), author: author, audience: .everyone, body: "hi", date: Date(timeIntervalSince1970: minutes * 60))
     }

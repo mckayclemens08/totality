@@ -2905,7 +2905,6 @@ struct RootView: View {
             tasks?.applyDebugSample()
             mail.current.applyDebugSample()
             if social == nil { social = makeSocial() }
-            social?.applyDebugSample()
             photos.applyDebugSample()
             contacts?.applyDebugSample()
             weather?.applyDebugSample()
@@ -3503,6 +3502,14 @@ struct RootView: View {
     /// in their own encrypted rooms, which only the iPhone build has.
     private func makeSocial() -> SocialModel? {
         guard let server = makeArticleServer() else { return nil }
+        #if DEBUG
+        // Seed before any Home refresh can start, including when the model is recreated.
+        if debugLaunch?.state == .sample {
+            let sample = SocialModel(server: server)
+            sample.applyDebugSample()
+            return sample
+        }
+        #endif
         #if canImport(MatrixRustSDK)
         let rooms: (any SharedRooms)? = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.social)
         #else

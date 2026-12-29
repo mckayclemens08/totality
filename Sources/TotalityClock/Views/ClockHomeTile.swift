@@ -43,8 +43,13 @@ public struct ClockHomeTile: View {
         .tilePadding()
     }
 
-    private func open(_ tab: ClockModel.Tab, row: UUID? = nil) {
-        if let row {
+    func open(_ tab: ClockModel.Tab, row: UUID? = nil) {
+        model.clearRequestedDestination()
+        if tab == .alarms, row == SleepSchedule.wakeID {
+            // Wake-up belongs to the sleep schedule and has no ordinary alarm row.
+            model.requestedTab = .alarms
+            model.requestRow("bedtime:\(SleepSchedule.wakeID)")
+        } else if let row {
             model.request(tab: tab, row: row)
         } else {
             model.requestedTab = tab
@@ -115,7 +120,7 @@ public struct ClockHomeTile: View {
                     .tileControl()
                 } else {
                     let next = model.nextAlarm
-                    Text(next.map { Self.compactClockTime(hour: $0.alarm.hour, minute: $0.alarm.minute) } ?? Self.compactDateTime(now))
+                    Text(next.map { HomeTime.compact($0.date, in: model.calendar) } ?? HomeTime.compact(now, in: model.calendar))
                         .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
                         .tracking(-1.5)
                         .monospacedDigit()
@@ -158,15 +163,6 @@ public struct ClockHomeTile: View {
             .foregroundStyle(theme.textPrimary.color)
             Spacer(minLength: 0)
         }
-    }
-
-    private static func compactClockTime(hour: Int, minute: Int) -> String {
-        let h12 = hour % 12 == 0 ? 12 : hour % 12
-        return String(format: "%d:%02d", h12, minute)
-    }
-
-    private static func compactDateTime(_ date: Date) -> String {
-        date.formatted(.dateTime.hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits))
     }
 
     // MARK: Medium

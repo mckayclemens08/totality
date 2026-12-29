@@ -451,6 +451,21 @@ let friday = moment(2026, 11, 20, 14, 35)
         _ = book
     }
 
+    @Test func homeWakeTimeOpensBedtimeInsteadOfAnAbsentAlarmRow() async throws {
+        let (clock, _) = try await model()
+        await clock.save(SleepSchedule(isOn: true))
+        let wake = try #require(clock.nextAlarm)
+        clock.request(tab: .timers, row: UUID())
+        var opened = false
+        let tile = ClockHomeTile(model: clock, size: .medium) { opened = true }
+        tile.open(.alarms, row: wake.alarm.id)
+        #expect(opened)
+        #expect(clock.requestedTab == .alarms)
+        #expect(!clock.hasRequestedRow)
+        #expect(clock.takeRequestedSection() == "bedtime")
+        #expect(clock.takeRequestedSection() == nil)
+    }
+
     @Test("Bedtime's wake-up is an alarm and its reminder goes to iOS")
     func bedtime() async throws {
         let fake = FakeAlarms()

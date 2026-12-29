@@ -28,7 +28,7 @@ public struct SocialHomeTile: View {
         self.onOpen = onOpen
     }
 
-    private var posts: [SocialPost] {
+    var posts: [SocialPost] {
         SocialTileLogic.recent(model.following, me: model.me, count: size == .large ? 3 : 1)
     }
 
@@ -59,7 +59,7 @@ public struct SocialHomeTile: View {
         onOpen()
     }
 
-    private func open(_ post: SocialPost) {
+    func open(_ post: SocialPost) {
         model.requestedPost = post.id
         onOpen()
     }

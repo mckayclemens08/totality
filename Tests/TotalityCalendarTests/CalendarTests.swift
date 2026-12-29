@@ -1529,6 +1529,23 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(devices.askedFor.count == asked + 1)
     }
 
+    @Test func homeAllDayEventOpensInsteadOfShowingNothingToday() async throws {
+        let model = try model()
+        var holiday = draft("Field day")
+        holiday.isAllDay = true
+        holiday.end = holiday.start
+        _ = await model.create(holiday)
+        let tile = CalendarHomeTile(model: model, size: .small)
+        let entry = try #require(tile.homeEntry)
+        #expect(entry.title == "Field day")
+        #expect(tile.homeValue(for: entry) == "15")
+        tile.open(.entry(entry))
+        #expect(model.selectedDay.day == 15)
+        #expect(model.takeRequestedEntry()?.id == entry.id)
+        _ = await model.create(draft("Dentist", hour: 11))
+        #expect(tile.homeEntry?.title == "Dentist")
+    }
+
     @Test func homeTimeOpensTheDisplayedEventEvenOnAnotherDay() async throws {
         let model = try model()
         _ = await model.create(draft("Dentist", day: 17, hour: 10))

@@ -111,8 +111,12 @@ public struct GroupInviteCards: View {
         if let opened = model.openedLink, let step = opened.shown, !isListed(opened) {
             card(opened, step)
         } else if let invite = Self.visibleInvites(model, dismissed: dismissed).first {
-            GroupInviteCard(model: model, invite: invite, onDismiss: onDismiss.map { fn in { fn(invite.room) } })
+            invitationCard(for: invite)
         }
+    }
+
+    func invitationCard(for invite: SharedRoomInvite) -> GroupInviteCard {
+        GroupInviteCard(model: model, invite: invite, onDismiss: onDismiss.map { fn in { fn(invite.room) } })
     }
 
     /// Once the invitation itself has arrived, its own card says where it stands.
@@ -155,7 +159,6 @@ struct InviteCard<Answers: View>: View {
     var iconColor: Color? = nil
     let title: String
     let detail: String
-    var onDismiss: (() -> Void)? = nil
     @ViewBuilder let answers: Answers
 
     var body: some View {
@@ -178,16 +181,6 @@ struct InviteCard<Answers: View>: View {
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if let onDismiss {
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(Typeface.caption.weight(.semibold))
-                            .foregroundStyle(theme.textSecondary.color)
-                            .touchTarget()
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss invitation")
-                }
             }
             .accessibilityElement(children: .contain)
             if Answers.self != EmptyView.self {
@@ -227,8 +220,7 @@ struct GroupInviteCard: View {
             icon: "person.2",
             iconColor: Theme.current.plum.color,
             title: sampleTitle ?? link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
-            detail: sampleDetail ?? detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining),
-            onDismiss: isJoining ? nil : onDismiss
+            detail: sampleDetail ?? detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining)
         ) {
             if isJoining {
                 ProgressView()
@@ -243,6 +235,11 @@ struct GroupInviteCard: View {
                 if !partial {
                     HeaderPill("Decline", expands: true) { Task { await model.decline(invite) } }
                 }
+            }
+        }
+        .accessibilityActions {
+            if let onDismiss {
+                Button("Dismiss invitation", action: onDismiss)
             }
         }
         .contextMenu {

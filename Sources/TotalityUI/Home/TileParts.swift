@@ -408,3 +408,19 @@ struct TileNeedsKey: PreferenceKey {
         value.merge(nextValue()) { $1 }
     }
 }
+
+/// Calendar and Clock use the same compact hour cycle, in the displayed time zone.
+public enum HomeTime {
+    public static func compact(_ date: Date, in calendar: Calendar) -> String {
+        let style = Date.FormatStyle(
+            locale: calendar.locale ?? .autoupdatingCurrent,
+            calendar: calendar,
+            timeZone: calendar.timeZone
+        ).hour(.defaultDigits(amPM: .omitted)).minute(.twoDigits)
+        let text = date.formatted(style)
+        if text.first == "0", text.dropFirst().first?.isNumber == true {
+            return String(text.dropFirst())
+        }
+        return text
+    }
+}

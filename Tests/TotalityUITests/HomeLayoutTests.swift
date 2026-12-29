@@ -278,6 +278,18 @@ struct HomeLayoutTests {
         #expect(TileSize.allCases.map(\.letter) == ["S", "M", "L"])
     }
 
+    @Test func homeTimeUsesTheDisplayedZoneAndHourCycle() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        calendar.locale = Locale(identifier: "en_GB")
+        let evening = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 18, minute: 5)))
+        #expect(HomeTime.compact(evening, in: calendar) == "18:05")
+        calendar.locale = Locale(identifier: "en_US")
+        #expect(HomeTime.compact(evening, in: calendar) == "6:05")
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Denver"))
+        #expect(HomeTime.compact(evening, in: calendar) == "11:05")
+    }
+
     @Test("The greeting follows the time of day")
     func greeting() throws {
         var calendar = Calendar(identifier: .gregorian)
@@ -286,6 +298,10 @@ struct HomeLayoutTests {
             try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 17, hour: hour)))
         }
         #expect(HomeGreeting.title(at: try at(8), calendar: calendar) == "Good morning")
+        #expect(HomeGreeting.title(at: try at(11), calendar: calendar) == "Good morning")
+        #expect(HomeGreeting.title(at: try at(12), calendar: calendar) == "Good afternoon")
+        #expect(HomeGreeting.title(at: try at(17), calendar: calendar) == "Good afternoon")
+        #expect(HomeGreeting.title(at: try at(18), calendar: calendar) == "Good evening")
         #expect(HomeGreeting.title(at: try at(14), calendar: calendar) == "Good afternoon")
         #expect(HomeGreeting.title(at: try at(21), calendar: calendar) == "Good evening")
     }
