@@ -16,7 +16,7 @@ The signed-out public site. The signed-in web app is `web/site` at app.usetotali
 ## Homepage artwork and motion
 
 The phone screens are static HTML scaled to a 402-point canvas using container units.
-Their sample day and illustrations come from the December 26 app mockups. The four
+They show Friday, January 15, 2027 with illustrations from the December 26 app mockups. The four
 `site/art/ridge-*.svg` paths come from `sky-sun.svg`. CSS draws the sky and sun separately
 so each horizon can move independently. The eclipse fades in a night sky and switches
 between the same two CSS palettes used for system appearance.

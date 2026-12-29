@@ -61,7 +61,7 @@ test('the eclipse uses the two tested CSS themes and only scrubs transforms and 
   assert.match(js, /document.body.dataset.skin = skin/);
   assert.match(js, /prefers-color-scheme: dark/);
   assert.match(js, /prefers-reduced-motion: reduce/);
-  assert.doesNotMatch(js, /\.style\.(?!transform\b|opacity\b|visibility\b)/);
+  assert.doesNotMatch(js, /\.style\.(?!transform\b|opacity\b)/);
   assert.doesNotMatch(css, /transition:[^;}]*?(color|width|height|radius)/);
 });
 
@@ -84,14 +84,31 @@ test('art is local, decorative, static and under 150 kB in total', () => {
   }
 });
 
-test('the phone and the six stops use the December examples', () => {
+test('the phone and the six stops use the January examples', () => {
   assert.equal(html.match(/class="stop"/g).length, 6);
   assert.equal(html.match(/class="dock g"/g).length, 7);
-  for (const label of ['Good morning', 'Dana Whitfield', 'Priya Nair', 'Trail Crew', 'Dentist',
-    'The Living Mountain', 'Lake Blanche', 'Harbor Lights', 'Alarm tomorrow', 'Coming soon to iPhone'])
+  for (const label of ['Good morning', 'Friday, Jan 15', 'January', 'Dana Whitfield', 'Priya Nair', 'Trail Crew', 'Dentist',
+    'The Lighthouse Keeper', 'Lake Blanche', 'Buoy No. 37', 'Alarm tomorrow', 'Coming soon to iPhone'])
     assert.ok(html.includes(label), label);
-  assert.doesNotMatch(html, /\bAva\b|Ridge loop|Lighthouse Keeper|in 1 d/);
+  assert.doesNotMatch(html, /\bAva\b|Ridge loop|Living Mountain|Desert Solitaire|Arctic Dreams|Snow Leopard|Avalanche Essentials|Dec 25|in 1 d/);
   assert.equal(html.match(/class="ridge r[0-3]"/g).length, 8);
+});
+
+test('event text meets AA on each tinted surface', () => {
+  const amount = Number(css.match(/\.event \{[^}]*var\(--accent\) (\d+)%/)[1]) / 100;
+  const palettes = [...css.matchAll(/--pine:(#\w+); --blue:(#\w+); --event:(#\w+)/g)];
+  assert.equal(palettes.length, 2);
+  for (const [i, [, pine, blue, orange]] of palettes.entries()) {
+    const [fg, surface] = i ? ['#f5f5f5', '#1b1b1d'] : ['#111111', '#fafafa'];
+    assert.ok(ratio(fg, orange) >= 4.5);
+    for (const accent of [pine, blue]) {
+      const tint = '#' + [1, 3, 5].map(j => {
+        const channel = hex => parseInt(hex.slice(j, j + 2), 16);
+        return Math.round(channel(accent) * amount + channel(surface) * (1 - amount)).toString(16).padStart(2, '0');
+      }).join('');
+      assert.ok(ratio(fg, tint) >= 4.5, fg + ' on ' + tint);
+    }
+  }
 });
 
 test('text on the sky, covers and reader highlights meets AA', () => {

@@ -12,13 +12,13 @@
   const near = el => { const r = el.getBoundingClientRect(); return r.bottom > -innerHeight * .5 && r.top < innerHeight * 1.5; };
   const put = (el, transform, opacity) => { el.style.transform = transform; if (opacity !== undefined) el.style.opacity = String(opacity); };
 
-  /* December 2026 begins on Tuesday */
+  /* January 2027 begins on Friday */
   const days = $('#days');
   const cell = (text, cls) => { const s = document.createElement('span'); s.textContent = text; if (cls) s.className = cls; days.append(s); };
   for (const d of 'SMTWTFS') cell(d, 'h');
-  cell(''); cell('');
-  const busy = [3, 9, 16, 22, 24, 25, 27, 30];
-  for (let d = 1; d <= 31; d++) cell(String(d), d === 25 ? 'd busy' : busy.includes(d) ? 'busy' : '');
+  for (let i = 0; i < 5; i++) cell('');
+  const busy = [3, 9, 14, 16, 17, 22, 30];
+  for (let d = 1; d <= 31; d++) cell(String(d), d === 15 ? 'd busy' : busy.includes(d) ? 'busy' : '');
 
   /* Hero: the word clears the phone as it stands up, and the glass drifts at its own depth */
   const heroS = $('#hero'), word = $('#word'), sun = $('.sun'), ridges = $$('.hero .ridge'), nav = $('.nav'), hphone = $('#hphone'), hin = $('#hphone-in'), bits = $$('.bit');
@@ -78,7 +78,7 @@
     stops.forEach((s, i) => {
       const d = i - cam;                       // 0 is level with the reader, 1 is one stop ahead
       const shown = d > -.6 && d < 2.1;
-      s.el.style.visibility = shown ? 'visible' : 'hidden';
+      s.el.style.opacity = shown ? '1' : '0';
       if (!shown) return;
       // It slows down as it arrives, so there's time to look at it.
       const z = d > 0 ? -GAP * Math.pow(d, 1.5) : GAP * .62 * Math.pow(-d / .6, 2.1);
@@ -131,7 +131,7 @@
     // How much of the sun is covered. Someone whose phone is dark starts at totality and sees it end.
     const run = ramp(p, .1, .66), cover = base ? 1 - run : run;
     const off = 1 - cover;
-    put(moon, `translate3d(${off * 135}%, ${off * -62}%, 0)`);
+    put(moon, `translate3d(${off * 80}vw, ${off * -62}%, 0)`);
     const total = ramp(cover, .9, 1);
     put(corona, `scale(${.9 + total * .1}) rotate(${p * 24}deg)`, total);
     const light = clamp(1 - ramp(cover, .55, .97)), night = ramp(cover, .9, 1);
