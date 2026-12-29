@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import TotalityCore
@@ -95,5 +96,26 @@ import TotalityCore
         await model.playFromHome()
         #expect(!model.listen.isPaused)
         #expect(engine.resumes == 1)
+    }
+
+    @Test("Home Reader hero never shows file types and rejects mostly blank white thumbnails")
+    func neverShowsTypeNameAndRejectsBlankCover() throws {
+        let id = UUID()
+        #expect(ReaderHomeTile.detailText(entryID: id, homePlaceID: nil, homePlace: nil) == "")
+        #expect(ReaderHomeTile.detailText(entryID: id, homePlaceID: UUID(), homePlace: "Page 5 of 12") == "")
+        #expect(ReaderHomeTile.detailText(entryID: id, homePlaceID: id, homePlace: "Page 5 of 12") == "Page 5 of 12")
+
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        func makeImage(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> CGImage {
+            let ctx = try #require(CGContext(
+                data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 64 * 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            return try #require(ctx.makeImage())
+        }
+        #expect(CoverThumbnails.isMostlyBlank(try makeImage(red: 1, green: 1, blue: 1)))
+        #expect(!CoverThumbnails.isMostlyBlank(try makeImage(red: 0.2, green: 0.4, blue: 0.35)))
     }
 }

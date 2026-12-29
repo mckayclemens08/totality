@@ -47,7 +47,9 @@ actor CoverThumbnails {
         if index(of: item.id, in: vault) != nil {
             return await image(for: item, in: vault)
         }
-        let image = autoreleasepool { Self.extract(from: file, mime: item.mime) }
+        let raw = autoreleasepool { Self.extract(from: file, mime: item.mime) }
+        // Mostly blank white pages (e.g. a text-heavy PDF cover) fall back to the drawn SceneArt card (Closing 14).
+        let image = raw.flatMap { Self.isMostlyBlank($0) ? nil : $0 }
         let sealed = image.flatMap(Self.png).flatMap { try? AES.GCM.seal($0, using: key).combined }
         if image == nil || sealed != nil {
             entries.removeAll { $0.vault == nil }
@@ -92,6 +94,30 @@ actor CoverThumbnails {
             kCGImageSourceThumbnailMaxPixelSize: pixels,
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary)
+    }
+
+    /// Returns true when at least 90% of sampled pixels are near-white or transparent,
+    /// so blank document first pages fall back to a drawn cover scene instead of a white card.
+    static func isMostlyBlank(_ image: CGImage) -> Bool {
+        let side = 32
+        var pixels = [UInt8](repeating: 255, count: side * side * 4)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: &pixels, width: side, height: side,
+                  bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return false }
+        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var blank = 0
+        let total = side * side
+        for i in 0..<total {
+            let offset = i * 4
+            let r = Int(pixels[offset]), g = Int(pixels[offset + 1]), b = Int(pixels[offset + 2])
+            if r >= 240 && g >= 240 && b >= 240 { blank += 1 }
+        }
+        return Double(blank) / Double(total) >= 0.90
     }
 
     private static func png(_ image: CGImage) -> Data? {

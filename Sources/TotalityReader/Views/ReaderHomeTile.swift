@@ -26,10 +26,14 @@ public struct ReaderHomeTile: View {
         model.homeIsListening ? "Listening · Reader" : "Reader"
     }
 
-    /// Where you are, or what it is.
+    /// Where you are, or empty (never the file type — Closing 9 / 14).
     private func detail(_ entry: ShelfEntry) -> String {
-        guard model.homePlaceID == nil || model.homePlaceID == entry.id else { return entry.typeName }
-        return model.homePlace ?? entry.typeName
+        Self.detailText(entryID: entry.id, homePlaceID: model.homePlaceID, homePlace: model.homePlace)
+    }
+
+    static func detailText(entryID: UUID, homePlaceID: UUID?, homePlace: String?) -> String {
+        guard homePlaceID == entryID, let homePlace, !homePlace.isEmpty else { return "" }
+        return homePlace
     }
 
     public var body: some View {
@@ -211,10 +215,12 @@ private struct ReaderHeroContent: View {
                         .minimumScaleFactor(0.75)
                         .padding(.top, 8)
                         .padding(.bottom, 6)
-                    Text(detail)
-                        .font(.custom("Geist", size: 14, relativeTo: .subheadline))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .lineLimit(1)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 8)
                     if progress > 0 {
                         GeometryReader { proxy in

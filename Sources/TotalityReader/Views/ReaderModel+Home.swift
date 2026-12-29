@@ -92,8 +92,23 @@ extension ReaderModel {
         switch place?.spot {
         case .book(_, let fraction)?, .doc(let fraction, _)?:
             homeReadingFraction = min(max(fraction, 0), 1)
-        case .pdf?, nil:
-            // A saved PDF page alone doesn't tell us the total page count.
+        case .pdf(let page)?:
+            if item.mime == "application/pdf", let file = try? await vault.file(of: item.id) {
+                let pageCount = await Task.detached(priority: .utility) {
+                    LargePDF(file)?.pageCount ?? 0
+                }.value
+                guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
+                if pageCount > 0 {
+                    let clamped = min(max(page + 1, 1), pageCount)
+                    homePlace = "Page \(clamped) of \(pageCount)"
+                    homeReadingFraction = Double(clamped) / Double(pageCount)
+                } else {
+                    homeReadingFraction = nil
+                }
+            } else {
+                homeReadingFraction = nil
+            }
+        case nil:
             homeReadingFraction = nil
         }
     }
