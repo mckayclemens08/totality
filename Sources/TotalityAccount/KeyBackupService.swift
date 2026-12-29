@@ -33,6 +33,14 @@ public protocol KeyBackupService: Sendable {
     func restoreSupabaseCopy(_ backup: KeyBackup, for account: String) async -> Bool
     /// Returns whether the Matrix server now holds its copy.
     func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool
+    /// Atomically replaces the existing backup, password-reset key, and (when two-factor is on) two-factor reset key.
+    /// Returns false when another device replaced the backup first.
+    func replaceBackup(
+        _ backup: KeyBackup, replacing expectedKeyID: String,
+        passwordResetKey: String, twoFactorResetKey: String?, for account: String
+    ) async throws -> Bool
+    /// Swaps Matrix's secret-storage copy from `expectedKeyID` to `backup.keyID` and drops the old ciphertext.
+    func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool
     /// Puts the public half of the password-reset key on file, where there's none. False when a different one
     /// is there, and nil when the server couldn't be asked.
     func setPasswordResetKey(_ key: String, for account: String) async -> Bool?
@@ -40,6 +48,15 @@ public protocol KeyBackupService: Sendable {
 }
 
 public extension KeyBackupService {
+    func replaceBackup(
+        _ backup: KeyBackup, replacing expectedKeyID: String,
+        passwordResetKey: String, twoFactorResetKey: String?, for account: String
+    ) async throws -> Bool {
+        throw AccountError.recoveryReplacementUnavailable
+    }
+    func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool {
+        false
+    }
     func setPasswordResetKey(_ key: String, for account: String) async -> Bool? { nil }
     func signedInUsername() async -> String? { nil }
 }
@@ -70,6 +87,15 @@ extension SupabaseAccountService: KeyBackupService {
         let owner_id: UUID
         let key_id: String
         let backup: KeyBackup
+    }
+
+    private struct ReplaceBackupParams: Encodable {
+        let p_owner: UUID
+        let p_expected_key_id: String
+        let p_key_id: String
+        let p_backup: KeyBackup
+        let p_reset_key: String
+        let p_two_factor_reset_key: String?
     }
 
     private struct AnyRow: Decodable { let id: UUID }
@@ -137,6 +163,43 @@ extension SupabaseAccountService: KeyBackupService {
     public func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool {
         do {
             try await withMatrix(for: account) { try await $0.writeBackup(backup) }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    public func replaceBackup(
+        _ backup: KeyBackup, replacing expectedKeyID: String,
+        passwordResetKey: String, twoFactorResetKey: String?, for account: String
+    ) async throws -> Bool {
+        try await mapErrors {
+            let owner = try await client.auth.session.user.id
+            guard owner.uuidString.lowercased() == account else { throw AccountError.failed }
+            do {
+                let swapped: Bool = try await client.rpc(
+                    "replace_key_backup",
+                    params: ReplaceBackupParams(
+                        p_owner: owner,
+                        p_expected_key_id: expectedKeyID,
+                        p_key_id: backup.keyID,
+                        p_backup: backup,
+                        p_reset_key: passwordResetKey,
+                        p_two_factor_reset_key: twoFactorResetKey
+                    )
+                ).execute().value
+                return swapped
+            } catch let error as PostgrestError where error.code == "PGRST202" {
+                throw AccountError.recoveryReplacementUnavailable
+            } catch let error as PostgrestError where error.code == "PT403" {
+                throw AccountError.freshCodeNeeded
+            }
+        }
+    }
+
+    public func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool {
+        do {
+            try await withMatrix(for: account) { try await $0.replaceBackup(backup, replacing: expectedKeyID) }
             return true
         } catch {
             return false
@@ -247,6 +310,32 @@ struct MatrixSession: Sendable {
         )
         try await put(SecretContent(encrypted: [backup.keyID: .init(backup.secret)]), type: KeyBackup.secretName)
         try await put(DefaultKey(key: backup.keyID), type: Self.defaultKeyType)
+    }
+
+    /// Swaps `default_key` from `expectedKeyID` to `backup.keyID`, keeping the old secret alive until the
+    /// default pointer moves, then drops the old secret ciphertext.
+    func replaceBackup(_ backup: KeyBackup, replacing expectedKeyID: String) async throws {
+        guard backup.hasValidID, Self.isValidID(expectedKeyID) else { throw AccountError.failed }
+        if let current = try await get(DefaultKey.self, type: Self.defaultKeyType)?.key,
+           current != expectedKeyID, current != backup.keyID {
+            throw AccountError.backupExists
+        }
+        var secrets: [String: LockedSecret.Stored] = [:]
+        if expectedKeyID != backup.keyID,
+           let existingSecrets = try await get(SecretContent.self, type: KeyBackup.secretName)?.encrypted,
+           let oldSecret = existingSecrets[expectedKeyID] {
+            secrets[expectedKeyID] = oldSecret
+        }
+        secrets[backup.keyID] = .init(backup.secret)
+        try await put(
+            KeyDescription(algorithm: KeyBackup.algorithm, iv: backup.check.iv, mac: backup.check.mac),
+            type: "m.secret_storage.key.\(backup.keyID)"
+        )
+        try await put(SecretContent(encrypted: secrets), type: KeyBackup.secretName)
+        try await put(DefaultKey(key: backup.keyID), type: Self.defaultKeyType)
+        if expectedKeyID != backup.keyID {
+            try await put(SecretContent(encrypted: [backup.keyID: .init(backup.secret)]), type: KeyBackup.secretName)
+        }
     }
 
     /// Nil only when there's no default key at all. A default key with parts missing means a backup

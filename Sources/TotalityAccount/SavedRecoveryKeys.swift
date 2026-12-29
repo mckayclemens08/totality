@@ -73,6 +73,11 @@ public struct SavedRecoveryKeys: Sendable {
         }
     }
 
+    /// Removes one saved recovery key for this account without touching any others.
+    func remove(_ recovery: RecoveryKey, account: String) {
+        try? store.delete(Self.name(account, recovery))
+    }
+
     /// An account only ever has one backup. Once this device has joined it, keys from tries that never landed open nothing.
     func removeOthers(account: String, than recovery: RecoveryKey) {
         for name in (try? store.names()) ?? [] where name.hasPrefix(account + "/") && name != Self.name(account, recovery) {

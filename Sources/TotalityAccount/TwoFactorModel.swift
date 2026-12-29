@@ -246,6 +246,12 @@ public final class TwoFactorModel {
         step = .currentCode(purpose)
     }
 
+    /// Confirms a fresh authenticator code for sensitive actions outside two-factor setup (e.g., rotating the recovery key).
+    public func proveFreshCode(_ code: String) async throws {
+        guard let valid = Self.code(code) else { throw AccountError.wrongCode }
+        try await service.proveTwoFactor(code: valid)
+    }
+
     public func enterCurrentCode(_ code: String) async {
         guard case .currentCode(let purpose) = step, let code = Self.code(code) else { return }
         await work {

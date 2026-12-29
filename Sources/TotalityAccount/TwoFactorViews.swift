@@ -230,7 +230,7 @@ struct TwoFactorScreen: View {
     }
 }
 
-private struct VerificationField: View {
+struct VerificationField: View {
     @Binding var code: String
     let prompt: String
     let modelBusy: Bool

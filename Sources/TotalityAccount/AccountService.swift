@@ -33,6 +33,10 @@ public enum AccountError: Error, Equatable {
     case passwordReset
     /// The new password was sent and no answer came back.
     case resetUnsure
+    /// The server does not yet support replacing an existing recovery key atomically.
+    case recoveryReplacementUnavailable
+    /// Replacing a recovery key with two-factor on requires a fresh TOTP code.
+    case freshCodeNeeded
 }
 
 extension AccountError {
@@ -61,6 +65,8 @@ extension AccountError {
         case .resetRefused: "That username and recovery key don’t match. If they’re right, open the newest Totality on a device that’s still signed in, then try again."
         case .passwordReset: "Your new password is saved. Sign in with it."
         case .resetUnsure: "Totality couldn’t tell if your password changed. Try signing in with the new one, then the old one."
+        case .recoveryReplacementUnavailable: "Replacing your recovery key isn’t available yet. Your current key is unchanged."
+        case .freshCodeNeeded: "Enter a new code from your authenticator app to replace your recovery key."
         }
     }
 }
@@ -930,6 +936,8 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         case let error as PostgrestError where error.code == "PT401":
             // gate.check_session refused a session that never gave its code.
             return .signInEnded
+        case let error as PostgrestError where error.code == "PT403":
+            return .freshCodeNeeded
         default:
             return .failed
         }

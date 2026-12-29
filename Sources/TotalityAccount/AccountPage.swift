@@ -91,7 +91,7 @@ struct AccountPage: View {
         }
         .sheet(isPresented: $showingRecoveryKey) {
             if let backup = model.backup {
-                BackupView(model: backup, isSheet: true) { showingRecoveryKey = false }
+                BackupView(model: backup, twoFactor: model.twoFactor, isSheet: true) { showingRecoveryKey = false }
                     .presentationDetents([.fraction(0.72), .large])
             }
         }

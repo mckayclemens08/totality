@@ -40,11 +40,20 @@ actor FakeBackupService: KeyBackupService {
     /// Stands in for another device saving first.
     var raceWinner: KeyBackup?
     private(set) var matrixCopies: [KeyBackup] = []
+    private(set) var matrixReplacements: [(backup: KeyBackup, replacing: String)] = []
     private(set) var supabaseRestoreCount = 0
     private(set) var saves = 0
+    var replaceError: AccountError?
+    var replaceResult = true
+    var replaceMatrixWorks = true
     /// The public half of the password-reset key, as the server keeps it: the first one stays.
     private(set) var resetKey: String?
+    private(set) var twoFactorResetKey: String?
+    private(set) var replaceCalls = 0
     func clearResetKey() { resetKey = nil }
+    func setReplaceError(_ error: AccountError?) { replaceError = error }
+    func setReplaceResult(_ result: Bool) { replaceResult = result }
+    func setReplaceMatrixWorks(_ works: Bool) { replaceMatrixWorks = works }
     func setPasswordResetKey(_ key: String, for account: String) async -> Bool? {
         guard account == self.account else { return nil }
         if resetKey == nil { resetKey = key }
@@ -95,6 +104,23 @@ actor FakeBackupService: KeyBackupService {
     func copyBackupToMatrix(_ backup: KeyBackup, for account: String) async -> Bool {
         matrixCopies.append(backup)
         return matrixWorks
+    }
+    func replaceBackup(
+        _ backup: KeyBackup, replacing expectedKeyID: String,
+        passwordResetKey: String, twoFactorResetKey: String?, for account: String
+    ) async throws -> Bool {
+        replaceCalls += 1
+        guard account == self.account else { throw AccountError.failed }
+        if let replaceError { throw replaceError }
+        guard replaceResult, stored?.keyID == expectedKeyID else { return false }
+        stored = backup
+        resetKey = passwordResetKey
+        self.twoFactorResetKey = twoFactorResetKey
+        return true
+    }
+    func replaceBackupInMatrix(_ backup: KeyBackup, replacing expectedKeyID: String, for account: String) async -> Bool {
+        matrixReplacements.append((backup, expectedKeyID))
+        return replaceMatrixWorks
     }
 }
 
@@ -962,6 +988,114 @@ actor FakeContentKeys: ContentKeyAccess {
         #expect(await service.stored == nil)
         #expect(await content.owner == nil)
         #expect(model.notice?.contains("not the key") == true)
+    }
+
+    @Test("Replacing the recovery key keeps the content key and rotates both backups and reset keys")
+    func replaceKeyRotatesAtomically() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, content) = try setUp(keychain)
+        let own = await content.key
+        await model.load()
+        let oldBackup = try #require(await service.stored)
+        let oldKey = try #require(await model.savedKey())
+        model.settleCopy()
+        #expect(!model.remindsToCopy)
+
+        let result = await model.replaceKey()
+        #expect(result == .replaced(matrixUpdated: true))
+
+        let newBackup = try #require(await service.stored)
+        let newKey = try #require(await model.savedKey())
+        #expect(newBackup.keyID != oldBackup.keyID)
+        #expect(newKey.encoded != oldKey.encoded)
+        #expect(try newBackup.open(with: newKey) == own)
+        #expect(!newBackup.opens(with: oldKey))
+        #expect(await content.joined == newBackup.fingerprint)
+        #expect(await service.resetKey == (try PasswordResetKey(newKey).publicKey))
+        #expect(await service.twoFactorResetKey == (try TwoFactorResetKey(newKey).publicKey))
+        #expect(await service.matrixReplacements.count == 1)
+        #expect(await service.matrixReplacements.first?.replacing == oldBackup.keyID)
+        #expect(await service.matrixReplacements.first?.backup.keyID == newBackup.keyID)
+        #expect(model.remindsToCopy)
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("A failed replacement keeps the old key, backup, and reset credential untouched")
+    func replaceKeyFailureKeepsOldKey() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let oldBackup = try #require(await service.stored)
+        let oldKey = try #require(await model.savedKey())
+        let oldReset = await service.resetKey
+
+        await service.setReplaceError(.recoveryReplacementUnavailable)
+        let result = await model.replaceKey()
+        #expect(result == .failed(AccountError.recoveryReplacementUnavailable.message))
+        #expect(await service.stored == oldBackup)
+        #expect(await model.savedKey() == oldKey)
+        #expect(await service.resetKey == oldReset)
+        #expect(model.matchesSavedCopy(oldKey.encoded))
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("Two-factor accounts must supply a fresh code before replacing the recovery key")
+    func replaceKeyRequiresFreshCodeThenSucceeds() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let oldBackup = try #require(await service.stored)
+        let oldKey = try #require(await model.savedKey())
+
+        await service.setReplaceError(.freshCodeNeeded)
+        let first = await model.replaceKey()
+        #expect(first == .needsCode)
+        #expect(await service.stored == oldBackup)
+        #expect(await model.savedKey() == oldKey)
+        #expect(try keychain.names().count == 1)
+
+        var provedCode: String?
+        let second = await model.replaceKey(twoFactorCode: "123456") { code in
+            provedCode = code
+            await service.setReplaceError(nil)
+        }
+        #expect(provedCode == "123456")
+        #expect(second == .replaced(matrixUpdated: true))
+        #expect(await service.stored?.keyID != oldBackup.keyID)
+    }
+
+    @Test("A race conflict drops the candidate key and loads the winning backup")
+    func replaceKeyConflictReloads() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let oldKey = try #require(await model.savedKey())
+
+        await service.setReplaceResult(false)
+        let result = await model.replaceKey()
+        #expect(result == .failed("Your recovery key was already changed on another device."))
+        #expect(await model.savedKey() == oldKey)
+        #expect(try keychain.names().count == 1)
+    }
+
+    @Test("A pending Matrix swap retries with the previous key ID on the next load")
+    func replaceKeyRetriesMatrixSwap() async throws {
+        let keychain = MemoryKeychain()
+        let (model, service, _) = try setUp(keychain)
+        await model.load()
+        let oldBackup = try #require(await service.stored)
+
+        await service.setReplaceMatrixWorks(false)
+        let result = await model.replaceKey()
+        #expect(result == .replaced(matrixUpdated: false))
+        #expect(model.phase == .ready(BackupCopies(supabase: true, matrix: false)))
+        #expect(await service.matrixReplacements.count == 1)
+
+        await service.setReplaceMatrixWorks(true)
+        await model.load()
+        #expect(model.phase == ready)
+        #expect(await service.matrixReplacements.count == 2)
+        #expect(await service.matrixReplacements.last?.replacing == oldBackup.keyID)
     }
 }
 

@@ -151,12 +151,18 @@ public final class BackupModel {
     }
 
     private func isMatrixDue(_ account: String?) -> Bool {
-        guard let account else { return false }
-        return marks.string(forKey: Self.matrixDueKey)?.hasPrefix(account + "/") == true
+        pendingMatrixReplacement(for: account) != nil
     }
-    private func setMatrixDue(_ due: Bool, _ backup: KeyBackup, _ account: String) {
+    private func pendingMatrixReplacement(for account: String?) -> (fingerprint: String, replacingKeyID: String?)? {
+        guard let account, let raw = marks.string(forKey: Self.matrixDueKey) else { return nil }
+        let parts = raw.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, parts[0] == account else { return nil }
+        return (parts[1], parts.count >= 3 && !parts[2].isEmpty ? parts[2] : nil)
+    }
+    private func setMatrixDue(_ due: Bool, _ backup: KeyBackup, _ account: String, replacing oldKeyID: String? = nil) {
         if due {
-            marks.set("\(account)/\(backup.fingerprint)", forKey: Self.matrixDueKey)
+            let suffix = oldKeyID.map { "/\($0)" } ?? ""
+            marks.set("\(account)/\(backup.fingerprint)\(suffix)", forKey: Self.matrixDueKey)
         } else if isMatrixDue(account) {
             marks.removeObject(forKey: Self.matrixDueKey)
         }
@@ -444,9 +450,16 @@ public final class BackupModel {
 
     private func copies(of fetched: FetchedBackup, for account: String) async -> BackupCopies {
         let supabase = fetched.inSupabase ? true : await service.restoreSupabaseCopy(fetched.backup, for: account)
-        let matrix = await service.copyBackupToMatrix(fetched.backup, for: account)
-        // Kept across launches, so a copy that never got there is tried again.
-        setMatrixDue(!matrix, fetched.backup, account)
+        let pending = pendingMatrixReplacement(for: account)
+        let matrix: Bool
+        if let replacingKeyID = pending?.replacingKeyID, pending?.fingerprint == fetched.backup.fingerprint {
+            matrix = await service.replaceBackupInMatrix(fetched.backup, replacing: replacingKeyID, for: account)
+            setMatrixDue(!matrix, fetched.backup, account, replacing: matrix ? nil : replacingKeyID)
+        } else {
+            matrix = await service.copyBackupToMatrix(fetched.backup, for: account)
+            // Kept across launches, so a copy that never got there is tried again.
+            setMatrixDue(!matrix, fetched.backup, account)
+        }
         // Only a confirmed write gets today's date. Reading an existing row isn't a backup.
         let fingerprint = fetched.backup.fingerprint
         if matrix || (supabase && !fetched.inSupabase) {
@@ -455,6 +468,128 @@ public final class BackupModel {
         let known = confirmedWrite?.fingerprint == fingerprint ? confirmedWrite?.date : nil
         lastBackup = [known, fetched.savedAt].compactMap { $0 }.max()
         return BackupCopies(supabase: supabase, matrix: matrix)
+    }
+
+    /// Outcome of replacing the recovery key (ACC-05).
+    public enum ReplaceResult: Equatable {
+        case replaced(matrixUpdated: Bool)
+        case needsCode
+        case failed(String)
+    }
+
+    /// Atomically replaces the recovery key backup and reset credentials while keeping the same `ContentRootKey`.
+    /// Never removes the old key from this device until the server confirms the replacement transaction.
+    public func replaceKey(
+        twoFactorCode: String? = nil,
+        proveTwoFactor: (@MainActor (String) async throws -> Void)? = nil
+    ) async -> ReplaceResult {
+        var result: ReplaceResult = .failed("Your recovery key couldn’t be replaced right now. Nothing changed.")
+        await next {
+            result = await self.performReplace(twoFactorCode: twoFactorCode, proveTwoFactor: proveTwoFactor)
+        }
+        return result
+    }
+
+    private func performReplace(
+        twoFactorCode: String?,
+        proveTwoFactor: (@MainActor (String) async throws -> Void)?
+    ) async -> ReplaceResult {
+        guard canUseRecoveryCopy, let old = existing, let turn = await begin() else {
+            return .failed("Your recovery key isn’t ready to replace right now. Nothing changed.")
+        }
+        let previousPhase = phase
+        let account = turn.account
+        notice = nil
+        phase = .working
+
+        if let twoFactorCode, let proveTwoFactor {
+            do {
+                try await proveTwoFactor(twoFactorCode)
+                try await check(turn)
+            } catch where error is Ended || turn.number != turns {
+                return .failed(AccountError.signInEnded.message)
+            } catch let error as AccountError {
+                phase = previousPhase
+                return .failed(error.message)
+            } catch {
+                phase = previousPhase
+                return .failed(AccountError.wrongCode.message)
+            }
+        }
+
+        var candidate: RecoveryKey?
+        var committed = false
+        do {
+            try await requireOwnership(turn)
+            let rootKey = try await content.rootKey()
+            let newRecovery = try RecoveryKey.generate()
+            let newBackup = try KeyBackup.seal(rootKey, with: newRecovery)
+            let passwordKey = try PasswordResetKey(newRecovery).publicKey
+            let twoFactorKey = try TwoFactorResetKey(newRecovery).publicKey
+            let username = await service.signedInUsername()
+            try await check(turn)
+            // Keep the candidate locally alongside the old key before sending the atomic swap.
+            try saved.save(newRecovery, account: account, username: username, madeAt: now())
+            candidate = newRecovery
+
+            let swapped = try await service.replaceBackup(
+                newBackup,
+                replacing: old.backup.keyID,
+                passwordResetKey: passwordKey,
+                twoFactorResetKey: twoFactorKey,
+                for: account
+            )
+            if !swapped {
+                saved.remove(newRecovery, account: account)
+                candidate = nil
+                await read(copying: true, mayMake: false)
+                return .failed("Your recovery key was already changed on another device.")
+            }
+            committed = true
+            try await check(turn)
+
+            marks.set(SavedRecoveryKeys.name(account, newRecovery), forKey: Self.usedKey)
+            try await content.markJoined(newBackup.fingerprint)
+            saved.removeOthers(account: account, than: newRecovery)
+            let fetched = FetchedBackup(backup: newBackup, inSupabase: true, savedAt: now())
+            existing = fetched
+            verifiedFingerprint = newBackup.fingerprint
+            isKeyHere = true
+            canResetPassword = true
+            remindToCopy(account)
+            setMatrixDue(true, newBackup, account, replacing: old.backup.keyID)
+            await onRecoveryKey?(newRecovery, account)
+
+            let matrixOK = await service.replaceBackupInMatrix(newBackup, replacing: old.backup.keyID, for: account)
+            setMatrixDue(!matrixOK, newBackup, account, replacing: matrixOK ? nil : old.backup.keyID)
+            if matrixOK {
+                confirmedWrite = (newBackup.fingerprint, now())
+                lastBackup = confirmedWrite?.date
+            }
+            phase = .ready(BackupCopies(supabase: true, matrix: matrixOK))
+            if !matrixOK {
+                notice = "Your recovery key was replaced. Save a copy of the new one; the second backup copy will finish updating when you’re online."
+            }
+            return .replaced(matrixUpdated: matrixOK)
+        } catch where error is Ended || turn.number != turns {
+            if !committed, let candidate { saved.remove(candidate, account: account) }
+            return .failed(AccountError.signInEnded.message)
+        } catch AccountError.freshCodeNeeded {
+            if !committed, let candidate { saved.remove(candidate, account: account) }
+            phase = previousPhase
+            return .needsCode
+        } catch is SavedRecoveryKeys.NotKept {
+            phase = previousPhase
+            return .failed("Your new recovery key couldn’t be saved on this device, so nothing changed.")
+        } catch let error as AccountError {
+            if !committed, let candidate { saved.remove(candidate, account: account) }
+            phase = previousPhase
+            return .failed(error.message)
+        } catch {
+            if !committed, let candidate { saved.remove(candidate, account: account) }
+            phase = previousPhase
+            return .failed("Your recovery key couldn’t be replaced. Nothing changed.")
+        }
     }
 
     /// For someone whose servers lost their backup, or whose key couldn't be made alone.

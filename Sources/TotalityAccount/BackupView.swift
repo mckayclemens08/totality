@@ -6,16 +6,22 @@ import TotalityUI
 /// warning is deliberately blunt: losing it is the one thing in the app that can't be undone by anyone.
 struct BackupView: View {
     let model: BackupModel
+    var twoFactor: TwoFactorModel? = nil
     var isSheet = false
     var onClose: (() -> Void)? = nil
     @State private var typed = ""
     @State private var shown: RecoveryKey?
     @State private var problem: String?
+    @State private var confirmation: String?
     @State private var copied = false
     @State private var isSaving = false
     @State private var checkingCopy = false
     @State private var copyToCheck = ""
     @State private var copyCheckResult: String?
+    @State private var confirmingReplace = false
+    @State private var askingReplaceCode = false
+    @State private var replaceCode = ""
+    @State private var replaceCodeError: String?
     @State private var sharing: Shared?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -32,6 +38,12 @@ struct BackupView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 content
+                if let confirmation {
+                    Text(confirmation)
+                        .font(Typeface.callout)
+                        .foregroundStyle(Theme.current.success.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let notice = problem ?? model.notice { ProblemText(notice) }
             }
             .padding(Space.s4)
@@ -61,6 +73,88 @@ struct BackupView: View {
             SystemShareSheet(items: [shared.key], onDone: { sharing = nil }, onShared: { model.settleCopy() })
         }
         #endif
+        .confirmationDialog("Make a new recovery key?", isPresented: $confirmingReplace, titleVisibility: .visible) {
+            Button("Make a new one", role: .destructive) { Task { await startReplace() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your old recovery key won’t open a new phone or reset your password once it’s replaced. Save a copy of the new one.")
+        }
+        .sheet(isPresented: $askingReplaceCode) {
+            replaceCodeSheet
+        }
+    }
+
+    private var replaceCodeSheet: some View {
+        let working = model.phase == .working
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                SmallText("Enter a new 6-digit code from your authenticator app to finish replacing your recovery key.")
+                VerificationField(code: $replaceCode, prompt: "Code", modelBusy: working) {
+                    replaceCodeError = nil
+                }
+                if let replaceCodeError { ProblemText(replaceCodeError) }
+                HeaderPill(working ? "Replacing…" : "Replace recovery key", isProminent: true, expands: true) {
+                    let code = replaceCode
+                    replaceCode = ""
+                    Task { await submitReplace(code: code) }
+                }
+                .disabled(working || TwoFactorModel.code(replaceCode) == nil)
+                HeaderPill("Cancel", expands: true) {
+                    replaceCode = ""
+                    replaceCodeError = nil
+                    askingReplaceCode = false
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Space.s4)
+            .background(Backdrop())
+            .sheetHeader("Enter code", isCloseDisabled: working) {
+                replaceCode = ""
+                replaceCodeError = nil
+                askingReplaceCode = false
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(working)
+    }
+
+    private func startReplace() async {
+        confirmation = nil
+        problem = nil
+        let answer = await OwnerCheck.ask("Make a new recovery key")
+        problem = answer.problem
+        guard answer == .passed, scenePhase == .active, model.canUseRecoveryCopy else { return }
+        await applyReplaceResult(await model.replaceKey())
+    }
+
+    private func submitReplace(code: String) async {
+        guard let twoFactor else {
+            replaceCodeError = AccountError.freshCodeNeeded.message
+            return
+        }
+        let result = await model.replaceKey(twoFactorCode: code) { try await twoFactor.proveFreshCode($0) }
+        if case .failed(let message) = result {
+            replaceCodeError = message
+            return
+        }
+        askingReplaceCode = false
+        replaceCodeError = nil
+        await applyReplaceResult(result)
+    }
+
+    private func applyReplaceResult(_ result: BackupModel.ReplaceResult) async {
+        switch result {
+        case .replaced(let matrixUpdated):
+            hide()
+            problem = nil
+            confirmation = matrixUpdated ? "Your recovery key was replaced. Save a copy of the new one." : nil
+        case .needsCode:
+            replaceCode = ""
+            replaceCodeError = nil
+            askingReplaceCode = true
+        case .failed(let message):
+            problem = message
+        }
     }
 
     private func show() async {
@@ -276,9 +370,12 @@ struct BackupView: View {
                 }
                 .buttonStyle(.plain)
 
-                // The service only creates missing backups. Never claim an existing key was revoked.
-                SettingsRow("Make a new one", value: "Unavailable", systemImage: "arrow.triangle.2.circlepath", hasChevron: false)
-                    .disabled(true)
+                Button {
+                    confirmingReplace = true
+                } label: {
+                    SettingsRow("Make a new one", value: nil, systemImage: "arrow.triangle.2.circlepath", hasChevron: false)
+                }
+                .buttonStyle(.plain)
             }
             .disabled(!model.canUseRecoveryCopy)
         }
