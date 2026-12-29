@@ -9,7 +9,7 @@
 // so a file that went wrong on the way never takes a real name, and a finished blob never changes.
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { link, lstat, mkdir, open, readdir, rm, statfs, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readdir, rm, statfs, unlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -98,6 +98,22 @@ export class Blobs {
     this.usage = new Map()
     this.counts = new Map()
     this.locks = new Map()
+    this.deleted = new Set()
+  }
+
+  deletedMarker(account) {
+    if (!ID.test(account)) throw new Error('not an account')
+    return join(this.root, 'deleted', account)
+  }
+
+  async isDeleted(account) {
+    if (!ID.test(account)) return false
+    if (this.deleted.has(account)) return true
+    if ((await lstatIfThere(this.deletedMarker(account))) !== null) {
+      this.deleted.add(account)
+      return true
+    }
+    return false
   }
 
   folder(account) {
@@ -273,8 +289,12 @@ export class Blobs {
     return removed
   }
 
-  /** Removes every blob and unfinished upload for an account, verifies the folder is gone. */
+  /** Marks the account deleted, removes every blob and unfinished upload, and verifies the folder is gone. */
   async removeAccount(account) {
+    const marker = this.deletedMarker(account)
+    await mkdir(join(this.root, 'deleted'), { recursive: true })
+    await writeFile(marker, '')
+    this.deleted.add(account)
     const dir = this.folder(account)
     await rm(dir, { recursive: true, force: true })
     this.usage.delete(account)
@@ -316,7 +336,7 @@ export class Blobs {
  *  Only a hash of the token is kept, and only for accounts. */
 export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60, most = 1_000 } = {}) {
   const known = new Map()
-  return async (token) => {
+  const lookup = async (token) => {
     const key = createHash('sha256').update(token).digest('base64')
     const held = known.get(key)
     if (held && held.until > clock()) return held.account
@@ -329,6 +349,12 @@ export function rememberingSignIns(checkSignIn, { clock = Date.now, seconds = 60
     }
     return account
   }
+  lookup.forget = (accountID) => {
+    for (const [key, held] of known) {
+      if (held.account?.id === accountID) known.delete(key)
+    }
+  }
+  return lookup
 }
 
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null, and
@@ -359,7 +385,11 @@ export class BlobGate {
       if (!this.deletionAuthorized(headers.authorization)) return empty(401)
       if (!ID.test(adminAccount)) return empty(400)
       try {
-        const result = await this.blobs.alone(adminAccount, () => this.blobs.removeAccount(adminAccount))
+        const result = await this.blobs.alone(adminAccount, async () => {
+          const out = await this.blobs.removeAccount(adminAccount)
+          this.checkSignIn.forget?.(adminAccount)
+          return out
+        })
         return json(200, result)
       } catch {
         return empty(503)
@@ -460,6 +490,7 @@ export class BlobGate {
     const declared = headers['content-length']
     if (declared !== undefined && Number(declared) > MAX_PIECE) return empty(413, { Connection: 'close' })
     return this.blobs.alone(account.id, async () => {
+      if (await this.blobs.isDeleted(account.id)) return empty(401)
       const used = await this.blobs.used(account.id)
       const free = await this.diskFree()
       const room = (more) => used + more <= limit && free - more >= this.floor
@@ -484,7 +515,10 @@ export class BlobGate {
     }
     const { size, sha256 } = request ?? {}
     if (!Number.isSafeInteger(size) || size < 1 || typeof sha256 !== 'string' || !SHA256.test(sha256)) return empty(400)
-    const status = await this.blobs.alone(account.id, () => this.blobs.finish(account.id, id, size, sha256))
+    const status = await this.blobs.alone(account.id, async () => {
+      if (await this.blobs.isDeleted(account.id)) return 401
+      return this.blobs.finish(account.id, id, size, sha256)
+    })
     return empty(status)
   }
 }
