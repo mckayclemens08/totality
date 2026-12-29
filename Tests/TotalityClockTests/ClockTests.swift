@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+import TotalityUI
 @testable import TotalityClock
 
 final class MemoryBlobs: BlobStore, @unchecked Sendable {
@@ -641,6 +642,23 @@ extension ClockModelTests {
         #expect(clock.requestedRow?.tab == .world)
         #expect(clock.requestedRow?.row == cityID)
     }
+
+    #if DEBUG
+    @Test("Debug sample clock shows 6:30 alarm tomorrow and London 4:41 PM")
+    func debugSampleClockTime() async throws {
+        let (clock, _) = try await model()
+        clock.applyDebugSample()
+        let next = try #require(clock.nextAlarm)
+        #expect(HomeTime.compact(next.date, in: clock.calendar) == "6:30")
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        #expect(tile.alarmLabel(next.date, from: clock.now) == "Alarm tomorrow")
+        let city = try #require(clock.items.shownCities.first)
+        let parts = cityTime(city, at: clock.now, calendar: clock.calendar)
+        #expect(city.name == "London")
+        #expect(parts.time == "4:41")
+        #expect(parts.suffix.uppercased() == "PM")
+    }
+    #endif
 }
 
 

@@ -8,7 +8,9 @@ extension ClockModel {
         london.timeZone = TimeZone(identifier: "Europe/London") ?? calendar.timeZone
         homeSampleDate = london.date(from: DateComponents(year: 2026, month: 12, day: 25, hour: 16, minute: 41))
         let cal = calendar
-        let tomorrow = cal.date(byAdding: .day, value: 1, to: now) ?? now
+        let startOfToday = cal.startOfDay(for: now)
+        let nextDay = cal.date(byAdding: .day, value: 1, to: startOfToday) ?? now
+        let tomorrow = cal.date(bySettingHour: 6, minute: 30, second: 0, of: nextDay) ?? nextDay
         let alarm = ClockAlarm(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000901")!,
             hour: 6,
