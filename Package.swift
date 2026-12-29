@@ -40,7 +40,7 @@ let package = Package(
         .target(name: "TotalityCore", dependencies: [
             .product(name: "Sodium", package: "swift-sodium"),
         ]),
-        .target(name: "TotalityUI", dependencies: ["TotalityCore"], resources: [.copy("Resources/Fonts")]),
+        .target(name: "TotalityUI", dependencies: ["TotalityCore"], resources: [.copy("Resources/Fonts"), .copy("Resources/Scenes")]),
         .target(name: "TotalityReader", dependencies: [
             "TotalityCore", "TotalityUI",
             .product(name: "FluidAudio", package: "FluidAudio"),
