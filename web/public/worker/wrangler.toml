@@ -8,5 +8,6 @@ routes = [
   { pattern = "usetotality.com/styles.css", zone_name = "usetotality.com" },
   { pattern = "usetotality.com/main.js", zone_name = "usetotality.com" },
   { pattern = "usetotality.com/favicon.svg", zone_name = "usetotality.com" },
+  { pattern = "usetotality.com/art/*", zone_name = "usetotality.com" },
   { pattern = "usetotality.com/fonts/*", zone_name = "usetotality.com" },
 ]
