@@ -37,6 +37,13 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
 
+    /// Same payload with `savedAt` normalized so snapshot equality detects real content changes only (Closing 48).
+    var contentCopy: HomeSnapshot {
+        var copy = self
+        copy.savedAt = .distantPast
+        return copy
+    }
+
     static let key = "home.glances"
 }
 

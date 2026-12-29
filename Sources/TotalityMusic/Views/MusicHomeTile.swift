@@ -115,8 +115,8 @@ public struct SavedMusicHomeTile: View {
 extension MusicModel {
     public var homeCopy: MusicHomeCopy? {
         guard phase == .ready, let item = homeMusicItem else { return nil }
-        let cached = item.track.flatMap { cachedArtwork(for: $0) }
-        let coverData = cached.flatMap { $0.count <= 256_000 ? $0 : nil }
+        _ = coverThumbRevision
+        let cached = item.track.flatMap { cachedCoverThumbnail(for: $0) }
         return MusicHomeCopy(
             title: item.title,
             byline: item.byline,
@@ -124,7 +124,7 @@ extension MusicModel {
             sceneName: SceneArt.scene(for: item.artKey),
             isPlaying: item.playing?.isPlaying == true,
             trackID: item.track?.id,
-            coverData: coverData
+            coverData: cached
         )
     }
 }

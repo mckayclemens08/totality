@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 import Observation
 import TotalityCore
 #if canImport(UIKit)
@@ -32,6 +34,18 @@ public final class MusicModel {
     /// One-shot request from the Music Home tile to open a track or the active player (HOME-06).
     public var requestedPlayerTrackID: UUID?
     public var requestedNowPlaying = false
+    /// Queued from the saved Music Home card so playback starts as soon as `load()` finishes, however long that takes (Closing 48).
+    public private(set) var pendingPlayTrackID: UUID?
+
+    public func requestPlayWhenReady(_ trackID: UUID) {
+        requestOpenPlayer(trackID: trackID)
+        if phase == .ready {
+            guard let track = catalog.tracks.first(where: { $0.id == trackID }) else { return }
+            Task { await play(track) }
+        } else {
+            pendingPlayTrackID = trackID
+        }
+    }
 
     public func requestOpenPlayer(trackID: UUID?) {
         if let trackID {
@@ -138,6 +152,9 @@ public final class MusicModel {
         cache.countLimit = 128
         return cache
     }()
+    /// Compact ≤ 200px JPEG thumbnails for HomeSnapshot persistence (observable via `coverThumbRevision`, Closing 48).
+    private var coverThumbnails: [UUID: Data] = [:]
+    public private(set) var coverThumbRevision = 0
 
     public init(
         vault: MusicVault,
@@ -221,18 +238,57 @@ public final class MusicModel {
 
     public func cachedArtwork(for track: MusicTrack) -> Data? {
         guard !closed, let artID = track.artworkID else { return nil }
-        return artworkCache.object(forKey: artID as NSUUID) as Data?
+        return coverThumbnails[artID] ?? (artworkCache.object(forKey: artID as NSUUID) as Data?)
+    }
+
+    public func cachedCoverThumbnail(for track: MusicTrack) -> Data? {
+        guard !closed, let artID = track.artworkID else { return nil }
+        return coverThumbnails[artID]
     }
 
     public func artwork(for track: MusicTrack) async -> Data? {
         guard !closed, let artID = track.artworkID else { return nil }
-        if let cached = artworkCache.object(forKey: artID as NSUUID) { return cached as Data }
+        if let cached = artworkCache.object(forKey: artID as NSUUID) {
+            if coverThumbnails[artID] == nil {
+                let data = cached as Data
+                Task { @MainActor [weak self] in
+                    await self?.storeCoverThumbnail(data, for: artID)
+                }
+            }
+            return cached as Data
+        }
         if let loaded = await vault.loadArtwork(for: track) {
             guard !closed, !Task.isCancelled else { return nil }
             artworkCache.setObject(loaded as NSData, forKey: artID as NSUUID, cost: loaded.count)
+            await storeCoverThumbnail(loaded, for: artID)
             return loaded
         }
         return nil
+    }
+
+    private func storeCoverThumbnail(_ data: Data, for artID: UUID) async {
+        guard !closed, coverThumbnails[artID] == nil else { return }
+        if let thumb = await Task.detached(priority: .utility, operation: { Self.downsampleCover(data) }).value {
+            guard !closed else { return }
+            coverThumbnails[artID] = thumb
+            coverThumbRevision &+= 1
+        }
+    }
+
+    /// Downsamples cover art of any size to a compact JPEG (max 200px) safe for `HomeSnapshot` (Closing 48).
+    nonisolated public static func downsampleCover(_ data: Data, maxPixel: Int = 200) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let output = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(output, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return output as Data
     }
 
     // MARK: Lifecycle
@@ -249,7 +305,21 @@ public final class MusicModel {
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         // Each is marked removed, so saving doesn't merge it back in from the copy on disk.
         if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await vault.saveCatalog(catalog) }
-        if catalogRead == read { phase = .ready }
+        if catalogRead == read {
+            phase = .ready
+            await fulfillPendingPlay()
+            if let first = homeMusicItem?.track, first.artworkID != nil, cachedCoverThumbnail(for: first) == nil {
+                Task { @MainActor [weak self] in _ = await self?.artwork(for: first) }
+            }
+        }
+    }
+
+    private func fulfillPendingPlay() async {
+        guard let trackID = pendingPlayTrackID else { return }
+        pendingPlayTrackID = nil
+        if let track = catalog.tracks.first(where: { $0.id == trackID }) {
+            await play(track)
+        }
     }
 
     /// Resolve after loading, with one fresh read when the search hit came from a just-synced catalog.
@@ -283,6 +353,7 @@ public final class MusicModel {
         guard catalogRead == read else { return }
         if let loaded { catalog = catalog == before ? loaded : MusicCatalog.merged(loaded, catalog) }
         phase = .ready
+        await fulfillPendingPlay()
     }
 
     public func close() async {
@@ -294,7 +365,10 @@ public final class MusicModel {
         activeYouTubeTrack = nil
         stopSpotify()
         queue = []
+        pendingPlayTrackID = nil
         artworkCache.removeAllObjects()
+        coverThumbnails.removeAll()
+        coverThumbRevision = 0
         catalog = MusicCatalog()
         await vault.close()
         phase = .idle

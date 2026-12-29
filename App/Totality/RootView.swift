@@ -247,6 +247,7 @@ struct RootView: View {
     @State private var launchSetupTask: Task<Void, Never>?
     @State private var syncReadyTask: Task<Void, Never>?
     @State private var loggedHomeAppeared = false
+    @State private var homeSnapshotCoordinator: HomeSnapshotCoordinator<HomeSnapshot>?
     /// Counts each launch screen, so a later launch overrides an earlier one.
     @State private var launchTurn = 0
     private static let launchLog = Logger(subsystem: "app.totality.client", category: "launch")
@@ -390,24 +391,9 @@ struct RootView: View {
                 deliverDocURL(pendingDoc)
             }
         }
-        .onChange(of: social?.homeCopy) { _, _ in
-            guard let social, contentSession != nil else { return }
-            switch social.phase {
-            case .ready, .unavailable: saveHomeSnapshot()
-            default: break
-            }
-        }
-        .onChange(of: reader?.homeCoverCopy) { _, cover in
-            if !launching, cover != homeSnapshot?.readerCover { saveHomeSnapshot() }
-        }
-        .onChange(of: reader?.glance?.hero) { _, hero in
-            if hero != nil, !launching { saveHomeSnapshot() }
-        }
-        .onChange(of: launching ? nil : currentMessagesCard) { _, card in
-            if !launching, card != nil, card != homeSnapshot?.messagesCard { saveHomeSnapshot() }
-        }
-        .onChange(of: launching ? nil : currentMailCard) { _, card in
-            if !launching, card != nil, card != homeSnapshot?.mailCard { saveHomeSnapshot() }
+        .onChange(of: currentHomeSnapshotContent) { _, content in
+            guard !launching, let content else { return }
+            scheduleHomeSnapshotSave(content)
         }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
@@ -756,6 +742,8 @@ struct RootView: View {
                 }
             case .background:
                 AppRefresh.shared.scheduleBackground()
+                if let content = currentHomeSnapshotContent { scheduleHomeSnapshotSave(content) }
+                Task { await homeSnapshotCoordinator?.flush() }
                 #if os(iOS)
                 // What was just read comes off the icon now, not at the next refresh.
                 Task { await NotificationHub.shared.updateBadge() }
@@ -2832,63 +2820,141 @@ struct RootView: View {
         return glances
     }
 
-    private func saveHomeSnapshot() {
+    /// Builds the normalized HomeSnapshot from all live models without ever overwriting a tile whose
+    /// live model hasn't finished loading yet (HOME-17 / Closing 48).
+    private var currentHomeSnapshotContent: HomeSnapshot? {
         #if DEBUG
-        if debugLaunch?.state == .empty || debugLaunch?.state == .loading || debugLaunch?.state == .sample { return }
+        if debugLaunch?.state == .empty || debugLaunch?.state == .loading || debugLaunch?.state == .sample { return nil }
         #endif
-        guard let session = contentSession, let store = snapshotStore else { return }
-        var lines: [String: [String]] = [:]
-        var refs: [String: ContentRef] = [:]
-        var targets: [String: [NotificationTarget?]] = [:]
-        var heroes: [String: GlanceHero] = [:]
-        var savedGlances = glances
-        savedGlances[.health] = health?.storedHomeGlance
-        // Only the checked public card below may persist. Feed lines can include private posts.
-        savedGlances[.social] = nil
-        for (module, glance) in savedGlances where !glance.isQuiet && !glance.lines.isEmpty {
-            lines[module.rawValue] = Array(glance.lines.prefix(4))
-            if let ref = glance.reference {
-                refs[module.rawValue] = ref
+        guard let session = contentSession, snapshotStore != nil else { return nil }
+        return buildHomeSnapshot(session: session).contentCopy
+    }
+
+    private func buildHomeSnapshot(session: ContentSession) -> HomeSnapshot {
+        let readerReady = reader?.phase == .ready
+        let mailReady = mail.current.phase == .ready
+        let messagesReady = messages.phase == .ready
+        let socialReady: Bool = {
+            guard let social else { return false }
+            switch social.phase {
+            case .ready, .unavailable: return true
+            default: return false
             }
-            if !glance.lineTargets.isEmpty {
-                targets[module.rawValue] = glance.lineTargets.prefix(4).map { $0?.owned(by: session.owner) }
-            }
-            if let hero = glance.hero {
-                heroes[module.rawValue] = hero
+        }()
+        let calendarReady = calendar?.phase == .ready
+        let tasksReady = tasks?.phase == .ready
+        let weatherReady = weather?.phase == .ready
+        let hikingReady = hiking?.phase == .ready
+        let healthReady = health?.phase == .ready
+        let musicReady = music?.phase == .ready
+        let newsReady = news?.hasAttemptedLoad == true
+        let clockReady = clock?.phase == .ready
+        let groupsReady = groups?.phase == .ready
+
+        var lines = homeSnapshot?.linesByModule ?? [:]
+        var refs = homeSnapshot?.referencesByModule ?? [:]
+        var targets = homeSnapshot?.lineTargetsByModule ?? [:]
+        var heroes = homeSnapshot?.heroesByModule ?? [:]
+
+        let readyPairs: [(ModuleID, ModuleGlance?)] = [
+            (.reader, readerReady ? reader?.glance : nil),
+            (.mail, mailReady ? mail.current.glance : nil),
+            (.messages, messagesReady ? messages.glance : nil),
+            (.calendar, calendarReady ? calendar?.glance : nil),
+            (.tasks, tasksReady ? tasks?.glance : nil),
+            (.weather, weatherReady ? weather?.glance : nil),
+            (.hiking, hikingReady ? hiking?.glance : nil),
+            (.health, healthReady ? health?.storedHomeGlance : nil),
+            (.player, musicReady ? music?.glance : nil),
+            (.news, newsReady ? news.map { n in
+                let titles = n.todayStories.prefix(2).map(\.title)
+                return titles.isEmpty ? ModuleGlance(lines: ["Your headlines"], isQuiet: true) : ModuleGlance(lines: Array(titles))
+            } : nil),
+            (.clock, clockReady ? clock?.glance : nil),
+        ]
+        let isModuleReady: [ModuleID: Bool] = [
+            .reader: readerReady, .mail: mailReady, .messages: messagesReady,
+            .calendar: calendarReady, .tasks: tasksReady, .weather: weatherReady,
+            .hiking: hikingReady, .health: healthReady, .player: musicReady,
+            .news: newsReady, .clock: clockReady,
+        ]
+        // Never persist Social feed lines; only the checked public SocialHomeCopy below may persist.
+        lines.removeValue(forKey: ModuleID.social.rawValue)
+        refs.removeValue(forKey: ModuleID.social.rawValue)
+        targets.removeValue(forKey: ModuleID.social.rawValue)
+        heroes.removeValue(forKey: ModuleID.social.rawValue)
+
+        for (module, glance) in readyPairs where isModuleReady[module] == true {
+            let key = module.rawValue
+            if let glance, !glance.isQuiet, !glance.lines.isEmpty {
+                lines[key] = Array(glance.lines.prefix(4))
+                if let ref = glance.reference { refs[key] = ref } else { refs.removeValue(forKey: key) }
+                if !glance.lineTargets.isEmpty {
+                    targets[key] = glance.lineTargets.prefix(4).map { $0?.owned(by: session.owner) }
+                } else {
+                    targets.removeValue(forKey: key)
+                }
+                if let hero = glance.hero { heroes[key] = hero } else { heroes.removeValue(forKey: key) }
+            } else {
+                lines.removeValue(forKey: key)
+                refs.removeValue(forKey: key)
+                targets.removeValue(forKey: key)
+                heroes.removeValue(forKey: key)
             }
         }
-        // Always overwrite (including empty) so obsolete saved glances never resurrect after deletion (#7).
-        let snapshot = HomeSnapshot(
+
+        return HomeSnapshot(
             linesByModule: lines,
             referencesByModule: refs.isEmpty ? nil : refs,
             lineTargetsByModule: targets.isEmpty ? nil : targets,
-            readerCover: reader?.homeCoverCopy,
-            mailCard: savedGlances[.mail]?.isSaved == true ? homeSnapshot?.mailCard : currentMailCard,
-            messagesCard: savedGlances[.messages]?.isSaved == true ? homeSnapshot?.messagesCard : currentMessagesCard,
-            socialCard: social?.homeCopy,
-            calendarCard: savedGlances[.calendar]?.isSaved == true ? homeSnapshot?.calendarCard : calendar?.homeCopy?.owned(by: session.owner),
-            tasksCard: savedGlances[.tasks]?.isSaved == true ? homeSnapshot?.tasksCard : tasks?.homeCopy?.owned(by: session.owner),
-            weatherCard: savedGlances[.weather]?.isSaved == true ? homeSnapshot?.weatherCard : weather?.homeCopy,
-            hikingCard: savedGlances[.hiking]?.isSaved == true ? homeSnapshot?.hikingCard : hiking?.homeCopy,
-            healthCard: savedGlances[.health]?.isSaved == true ? homeSnapshot?.healthCard : health?.storedHomeCopy,
-            musicCard: savedGlances[.player]?.isSaved == true ? homeSnapshot?.musicCard : music?.homeCopy,
-            newsCard: savedGlances[.news]?.isSaved == true ? homeSnapshot?.newsCard : news?.homeCopy,
-            clockCard: savedGlances[.clock]?.isSaved == true ? homeSnapshot?.clockCard : clock?.homeCopy,
-            groupPills: {
-                if let groups, !groups.groups.isEmpty || groups.phase == .ready {
-                    return groups.homePillsCopy
-                }
-                return homeSnapshot?.groupPills
-            }(),
+            readerCover: readerReady ? reader?.homeCoverCopy : homeSnapshot?.readerCover,
+            mailCard: mailReady ? currentMailCard : homeSnapshot?.mailCard,
+            messagesCard: messagesReady ? currentMessagesCard : homeSnapshot?.messagesCard,
+            socialCard: socialReady ? social?.homeCopy : homeSnapshot?.socialCard,
+            calendarCard: calendarReady ? calendar?.homeCopy?.owned(by: session.owner) : homeSnapshot?.calendarCard,
+            tasksCard: tasksReady ? tasks?.homeCopy?.owned(by: session.owner) : homeSnapshot?.tasksCard,
+            weatherCard: weatherReady ? weather?.homeCopy : homeSnapshot?.weatherCard,
+            hikingCard: hikingReady ? hiking?.homeCopy : homeSnapshot?.hikingCard,
+            healthCard: healthReady ? health?.storedHomeCopy : homeSnapshot?.healthCard,
+            musicCard: musicReady ? music?.homeCopy : homeSnapshot?.musicCard,
+            newsCard: newsReady ? news?.homeCopy : homeSnapshot?.newsCard,
+            clockCard: clockReady ? clock?.homeCopy : homeSnapshot?.clockCard,
+            groupPills: groupsReady ? groups?.homePillsCopy : homeSnapshot?.groupPills,
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
+    }
+
+    private func scheduleHomeSnapshotSave(_ content: HomeSnapshot) {
+        let coordinator: HomeSnapshotCoordinator<HomeSnapshot>
+        if let existing = homeSnapshotCoordinator {
+            coordinator = existing
+        } else {
+            let created = HomeSnapshotCoordinator<HomeSnapshot>(delay: .seconds(1)) { snapshot in
+                persistHomeSnapshot(snapshot)
+            }
+            created.setInitial(homeSnapshot?.contentCopy)
+            homeSnapshotCoordinator = created
+            coordinator = created
+        }
+        coordinator.update(content)
+    }
+
+    private func persistHomeSnapshot(_ content: HomeSnapshot) {
+        guard let session = contentSession, let store = snapshotStore else { return }
+        var snapshot = content
+        snapshot.savedAt = Date()
         homeSnapshot = snapshot
         let storeID = ObjectIdentifier(store)
         Task {
             guard self.contentSession == session, self.snapshotStore.map(ObjectIdentifier.init) == storeID else { return }
             try? await store.save(snapshot, key: HomeSnapshot.key)
         }
+    }
+
+    private func saveHomeSnapshot() {
+        guard let content = currentHomeSnapshotContent else { return }
+        scheduleHomeSnapshotSave(content)
     }
 
     private func saveModuleSnapshot(_ module: ModuleID) {
@@ -3412,17 +3478,8 @@ struct RootView: View {
 
     private func playSavedMusicTrack(_ trackID: UUID) {
         prepareContent()
+        music?.requestPlayWhenReady(trackID)
         bringUp(.player)
-        guard let music else { return }
-        Task { @MainActor in
-            let deadline = ContinuousClock.now + .seconds(5)
-            while (music.phase == .idle || music.phase == .loading), ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            guard music.phase == .ready,
-                  let track = music.catalog.tracks.first(where: { $0.id == trackID }) else { return }
-            await music.play(track)
-        }
     }
 
     private func bringUp(_ module: ModuleID, fromAlert: Bool = false, alreadyTimed: Bool = false) {
@@ -4273,6 +4330,8 @@ struct RootView: View {
         launchSetupTask = nil
         syncReadyTask?.cancel()
         syncReadyTask = nil
+        homeSnapshotCoordinator?.reset()
+        homeSnapshotCoordinator = nil
         homeSnapshotRead?.cancel()
         homeSnapshotRead = nil
         snapshotRead?.cancel()
