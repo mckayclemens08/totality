@@ -48,4 +48,73 @@ import Testing
     @Test func noJobsReturnsAtOnce() async {
         await FirstContent.wait(for: [], cap: .seconds(5))
     }
+
+    @Test("Returning open reveals Home after snapshot read while every module load stays suspended")
+    func homeShowsWhileAllModuleLoadsStuck() async {
+        var snapshotGate: CheckedContinuation<Bool, Never>?
+        var moduleGates: [CheckedContinuation<Void, Never>] = []
+        var revealed = false
+        var importingShown = false
+        var setupFlags: [Bool] = []
+        var finishedLoads = 0
+
+        let stuckLoad: @MainActor () async -> Void = {
+            await withCheckedContinuation { moduleGates.append($0) }
+            finishedLoads += 1
+        }
+        let openTask = Task { @MainActor in
+            await FirstContent.open(
+                afterSignIn: false,
+                readSnapshot: { await withCheckedContinuation { snapshotGate = $0 } },
+                isCurrent: { true },
+                onImporting: { importingShown = true },
+                revealHome: { revealed = true },
+                makeTileJobs: { Array(repeating: stuckLoad, count: 8) },
+                runAccountSetup: { startJobs in
+                    setupFlags.append(startJobs)
+                    if startJobs {
+                        for _ in 0..<8 { Task { @MainActor in await stuckLoad() } }
+                    }
+                },
+                cap: .seconds(10)
+            )
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while snapshotGate == nil && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(!revealed)
+        snapshotGate?.resume(returning: true)
+        await openTask.value
+        #expect(revealed)
+        #expect(!importingShown)
+
+        while (setupFlags.isEmpty || moduleGates.count < 8) && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(setupFlags == [true])
+        #expect(moduleGates.count == 8)
+        #expect(finishedLoads == 0)
+
+        for gate in moduleGates { gate.resume() }
+        while finishedLoads < 8 && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(finishedLoads == 8)
+    }
+
+    @Test("First sign-in with no snapshot runs account setup and sync without starting tile jobs twice")
+    func firstSignInRunsAccountSetupOnce() async {
+        var events: [String] = []
+        var jobRuns = 0
+        await FirstContent.open(
+            afterSignIn: true,
+            readSnapshot: { events.append("snapshot"); return false },
+            isCurrent: { true },
+            onImporting: { events.append("importing") },
+            revealHome: { events.append("reveal") },
+            makeTileJobs: { [{ jobRuns += 1; events.append("job") }] },
+            runAccountSetup: { startJobs in
+                events.append("setup:\(startJobs)")
+            },
+            cap: .seconds(2)
+        )
+        #expect(jobRuns == 1)
+        #expect(events == ["snapshot", "importing", "job", "reveal", "setup:false"])
+    }
 }

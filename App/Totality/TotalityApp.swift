@@ -16,6 +16,9 @@ import TotalityUI
 
 @main
 struct TotalityApp: App {
+    /// Monotonic process-start timestamp for cold-launch millisecond logs (HOME-17).
+    static let startedUptime = ProcessInfo.processInfo.systemUptime
+
     #if os(iOS)
     // Instant Gmail sync's push token and wake-ups come through here.
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
@@ -28,10 +31,13 @@ struct TotalityApp: App {
         #endif
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
-        MessagesStorePaths.sweepVideoStaging()
-        GroupDocAttachmentCrypto.sweepDecryptedStaging()
-        ReaderCopies.sweep()
-        PlainLeftovers.sweep()
+        // Temp-file sweeps do not affect the first Home frame; keep them off the launch path.
+        Task.detached(priority: .utility) {
+            MessagesStorePaths.sweepVideoStaging()
+            GroupDocAttachmentCrypto.sweepDecryptedStaging()
+            ReaderCopies.sweep()
+            PlainLeftovers.sweep()
+        }
         #if canImport(UIKit)
         SystemAppearance.apply()
         #endif

@@ -242,10 +242,16 @@ struct RootView: View {
     /// The branded screen while the session is restored and each module opens what it has saved.
     @State private var launching = true
     @State private var bringingThingsOver = false
+    @State private var homeSnapshotRead: Task<Void, Never>?
     @State private var snapshotRead: Task<Void, Never>?
     /// Counts each launch screen, so a later launch overrides an earlier one.
     @State private var launchTurn = 0
     private static let launchLog = Logger(subsystem: "app.totality.client", category: "launch")
+
+    static func launchMark(_ step: String) {
+        let ms = Int((ProcessInfo.processInfo.systemUptime - TotalityApp.startedUptime) * 1000)
+        launchLog.notice("\(step, privacy: .public) (+\(ms, privacy: .public)ms)")
+    }
 
     init() {
         let keys = DeviceContentKeys()
@@ -283,6 +289,7 @@ struct RootView: View {
         let mail = MailAccountModel { wiring.makeStore(account: $0) }
         (messages.blockList as? AppBlockList)?.mail = mail
         _mail = State(initialValue: mail)
+        Self.launchMark("app init done")
     }
 
     private var launchAndSignIn: some View {
@@ -321,14 +328,16 @@ struct RootView: View {
             }
             contentKeys.didMove = { account?.sync?.resume() }
             watchAccountChanges()
-            // A push or a background refresh can start Totality while the phone is locked, when the saved
-            // sign-in and the content key can't be read. Opening then would find nobody here and leave
-            // Home empty, so launch waits for the unlock (owner, 2026-11-26).
-            await ProtectedDataGate.system.waitUntilAvailable()
-            await account?.restoreIfNeeded()
-            // Beside the launch, so a slow connection doesn't hold Home up.
-            Task { await account?.checkSession() }
+            #if DEBUG
+            if debugLaunch?.state == .sample {
+                await launch()
+                return
+            }
+            #endif
+            // launch() waits for unlock once, restores the session once, and reveals Home as soon as
+            // the signed-in account's HomeSnapshot is read (Closing item 28).
             await launch()
+            Task { await account?.checkSession() }
             // Beside the refresh, which mostly doesn't need it.
             Task { await settleAccount() }
             await refreshAhead()
@@ -897,18 +906,51 @@ struct RootView: View {
         if case .signedIn = account?.phase { true } else { false }
     }
 
-    /// A restored session opens as soon as its local copies have been published.
+    /// Reveals Home as soon as the signed-in account's HomeSnapshot is read (or immediately with quiet tiles
+    /// when there is no snapshot yet). Every other setup and module load runs behind it (Closing item 28).
     private func launch(afterSignIn: Bool = false) async {
         launchTurn += 1
         let turn = launchTurn
         bringingThingsOver = false
         launching = true
+        #if DEBUG
+        if let debugLaunch, debugLaunch.state == .sample {
+            prepareContent(tellOwner: false)
+            applyDebugState(debugLaunch)
+            if turn == launchTurn { endLaunch() }
+            return
+        }
+        #endif
         await ProtectedDataGate.system.waitUntilAvailable()
         if afterSignIn { await account?.waitForSignIn() }
         await account?.restoreIfNeeded()
+        Self.launchMark("session restored")
         guard turn == launchTurn else { return }
-        await warmUp(signInTurn: afterSignIn ? turn : nil)
-        if turn == launchTurn { endLaunch() }
+        guard isSignedIn else {
+            endLaunch()
+            return
+        }
+        await followAccount(loadPhotos: false, loadContent: false, deferNonHomeWork: true)
+        Self.launchMark("account followed")
+        guard turn == launchTurn, isSignedIn else { return }
+        let session = contentSession
+        let accountID = followedAccount
+        await FirstContent.open(
+            afterSignIn: afterSignIn,
+            readSnapshot: {
+                await homeSnapshotRead?.value
+                Self.launchMark("snapshot read")
+                return homeSnapshot != nil
+            },
+            isCurrent: { turn == launchTurn && session == contentSession && isSignedIn },
+            onImporting: { bringingThingsOver = true },
+            revealHome: { endLaunch() },
+            makeTileJobs: { startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn) },
+            runAccountSetup: { startJobs in
+                await runDeferredLaunchWork(accountID: accountID, session: session, turn: turn, startJobs: startJobs)
+            },
+            cap: LaunchView.limit
+        )
     }
 
     /// Finishes whatever a slow connection left undone: the recovery key, and signing out everywhere else after a
@@ -963,6 +1005,7 @@ struct RootView: View {
     private func endLaunch() {
         guard launching else { return }
         Self.launchTiming.emitEvent("Home shown")
+        Self.launchMark("Home shown")
         withMotion(Motion.smooth) { launching = false }
         if let launchGPXURL {
             self.launchGPXURL = nil
@@ -1028,57 +1071,118 @@ struct RootView: View {
         groups?.incomingInviteURL = url
     }
 
-    /// Read each module’s own local records into the same models its Home cards use.
-    private func readHomeCopies() async {
-        #if DEBUG
-        if let state = debugLaunch?.state, state == .sample || state == .empty || state == .loading || state == .failed {
-            await snapshotRead?.value
-            return
-        }
-        #endif
-        guard reader != nil else { return }
-        let expectedSession = contentSession
-        await tellWhoIsHere(loadPhotos: false)
-        guard contentSession == expectedSession, reader != nil else { return }
-        async let inbox: Void = mail.current.showStored()
-        async let photoPreview: Void = photos.showStoredForHome()
-        async let forecast: Void = { @MainActor in if weather?.phase == .loading { await weather?.load() } }()
-        async let hikes: Void = { @MainActor in if hiking?.phase == .loading { await hiking?.load() } }()
-        async let catalog: Void = { @MainActor in if music?.phase == .idle { await music?.load() } }()
-        async let headlines: Void = news?.load() ?? ()
-        async let activity: Void = { @MainActor in if health?.phase == .loading { await health?.loadStoredForHome() } }()
-        async let alarms: Void = { @MainActor in if clock?.phase == .loading { await clock?.loadStoredForHome() } }()
-        await snapshotRead?.value
-        _ = await (inbox, photoPreview, forecast, hikes, catalog, headlines, activity, alarms)
-    }
-
-    private func warmUp(signInTurn: Int? = nil) async {
-        await followAccount(loadPhotos: false, loadContent: false)
+    /// Re-warms Home after returning from Account or sign-in.
+    private func warmUp() async {
+        await followAccount(loadPhotos: false, loadContent: false, deferNonHomeWork: true)
         guard isSignedIn else { return }
         let turn = launchTurn
         let session = contentSession
+        await homeSnapshotRead?.value
+        guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+        await runDeferredLaunchWork(accountID: followedAccount, session: session, turn: turn)
+    }
+
+    /// Non-critical setup and per-tile reads/refreshes run independently behind the already-visible Home.
+    /// On first sign-in (`startJobs: false`), tile jobs already started during the capped import wait, and
+    /// device settling + `connectSync()` run synchronously before `openAfterSignIn()` asks to sync.
+    private func runDeferredLaunchWork(accountID: String?, session: ContentSession?, turn: Int, startJobs: Bool = true) async {
+        #if DEBUG
+        if let state = debugLaunch?.state, state == .sample || state == .empty || state == .loading || state == .failed {
+            return
+        }
+        #endif
+        guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+        if let accountID {
+            SearchRecents.shared.open(owner: accountID)
+            DatabaseAutomations.shared.open(owner: accountID)
+            if let book = DatabaseAutomations.shared.rulesBook {
+                Task { await DatabaseAutomations.shared.attachRulesBook(book) }
+            }
+        }
+        wireAccountHooks()
+        account?.startedNewAccount()
+        #if os(iOS)
+        if let owner = SignedInAccount.shared.id {
+            NotificationHub.shared.activate(owner: owner)
+            NotificationsSetup.connectMessages(messages)
+        }
+        #endif
+        if startJobs {
+            Task { @MainActor in
+                await self.account?.backup?.settleDevice()
+                guard turn == self.launchTurn, session == self.contentSession, self.isSignedIn else { return }
+                self.connectSync()
+            }
+            let jobs = startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn)
+            for job in jobs {
+                Task { @MainActor in await job() }
+            }
+        } else {
+            await account?.backup?.settleDevice()
+            guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+            connectSync()
+        }
+        logLaunchState("warmUp.done")
+    }
+
+    private func startBackgroundHomeJobs(accountID: String?, session: ContentSession?, turn: Int) -> [@MainActor () async -> Void] {
+        #if DEBUG
+        if let state = debugLaunch?.state, state == .sample || state == .empty || state == .loading || state == .failed {
+            return []
+        }
+        #endif
+        guard reader != nil else { return [] }
         let openingClock = clock?.phase == .loading ? clock : nil
         let openingHealth = health?.phase == .loading ? health : nil
-        await readHomeCopies()
-        guard turn == launchTurn, session == contentSession, isSignedIn else { return }
-        let hasCopies = homeSnapshot != nil || readerSnapshot != nil || tasksSnapshot != nil
-            || calendarSnapshot != nil || messagesSnapshot != nil || mail.current.phase == .ready
-            || photos.items.isEmpty == false
-            || weather?.current != nil || hiking?.hikes.isEmpty == false || music?.glance?.isQuiet == false
-            || health?.glance?.isQuiet == false || news?.todayStories.isEmpty == false
-        let importing = FirstContent.shouldImport(afterSignIn: signInTurn == turn, hasCopies: hasCopies)
-        if signInTurn == turn { bringingThingsOver = importing }
-        connectSync()
         var jobs: [@MainActor () async -> Void] = []
-        jobs.append { await openContentForHome(loadPhotos: false, refreshSaved: true) }
-        if let openingClock { jobs.append { await openingClock.resumeStoredAlarms() } }
-        if let openingHealth, openingHealth.phase == .ready { jobs.append { await openingHealth.refresh() } }
-        jobs.append { await messages.connect() }
-        jobs.append { await warmMailForHome() }
-        jobs.append { await openSocialForHome() }
-        if photos.phase == .loading { jobs.append { await photos.load() } }
-        await FirstContent.start(jobs, importing: importing, cap: LaunchView.limit)
-        logLaunchState("warmUp.done")
+        jobs.append {
+            guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+            await tellWhoIsHere(loadPhotos: false)
+            guard turn == launchTurn, session == contentSession, isSignedIn else { return }
+            Task { @MainActor in
+                await mail.current.showStored()
+                await warmMailForHome()
+            }
+            Task { @MainActor in
+                await photos.showStoredForHome()
+                if photos.phase == .loading { await photos.load() }
+            }
+        }
+        jobs.append {
+            guard weather?.phase == .loading else { return }
+            await weather?.load()
+        }
+        jobs.append {
+            guard hiking?.phase == .loading else { return }
+            await hiking?.load()
+        }
+        jobs.append {
+            guard music?.phase == .idle else { return }
+            await music?.load()
+        }
+        jobs.append {
+            await news?.load()
+        }
+        jobs.append {
+            guard let openingHealth else { return }
+            await openingHealth.loadStoredForHome()
+            if openingHealth.phase == .ready { await openingHealth.refresh() }
+        }
+        jobs.append {
+            guard let openingClock else { return }
+            await openingClock.loadStoredForHome()
+            await openingClock.resumeStoredAlarms()
+        }
+        jobs.append {
+            await openContentForHome(loadPhotos: false, refreshSaved: true)
+        }
+        jobs.append {
+            await messages.connect()
+        }
+        jobs.append {
+            await openSocialForHome()
+        }
+        return jobs
     }
 
     private func logLaunchState(_ stage: String) {
@@ -2354,9 +2458,9 @@ struct RootView: View {
                 }
             )
         case .messages:
-            return [
-                HomeShortcut.newMessage.action(open: openHomeShortcut),
-                HomeTileAction("Mark all read", systemImage: "checkmark") {
+            return HomeTileAction.messagesMenu(
+                onNewMessage: { openHomeShortcut(.newMessage) },
+                onMarkAllRead: {
                     guard let service = messages.connectedService else { return }
                     Task { @MainActor in
                         guard messages.connectedService === service else { return }
@@ -2365,44 +2469,35 @@ struct RootView: View {
                         homeNotice = ToastNotice(message: complete ? "All read" : "Some chats couldn’t be marked read")
                     }
                 },
-                HomeShortcut.searchMessages.action(open: openHomeShortcut),
-            ]
+                onSearch: { openHomeShortcut(.searchMessages) }
+            )
         case .calendar:
-            return [
-                HomeShortcut.newEvent.action(open: openHomeShortcut),
-                HomeTileAction("Today", systemImage: "calendar") {
+            return HomeTileAction.calendarMenu(
+                onNewEvent: { openHomeShortcut(.newEvent) },
+                onToday: {
                     prepareContent()
                     calendar?.showToday()
                     calendar?.mode = .day
                     bringUp(.calendar)
-                },
-            ]
+                }
+            )
         case .tasks:
-            return [
-                HomeTileAction("Add a task", systemImage: "plus") {
+            return HomeTileAction.tasksMenu(
+                onAddTask: {
                     prepareContent()
                     quickAddingTask = true
                 },
-                HomeShortcut.upcoming.action(open: openHomeShortcut),
-            ]
+                onUpcoming: { openHomeShortcut(.upcoming) }
+            )
         case .mail:
             let inbox = mail.current
-            var actions = [HomeShortcut.write.action(open: openHomeShortcut)]
-            if !inbox.homeUnreadConversations.isEmpty {
-                actions.append(HomeTileAction("Mark all read", systemImage: "checkmark") {
-                    Task { @MainActor in
-                        guard mail.current === inbox else { return }
-                        await inbox.markAllReadFromHome()
-                        showHomeUndo(inbox)
-                    }
-                })
-            }
+            var itemActions: [HomeTileAction] = []
             if let target = inbox.homeOpen {
                 for (title, icon, operation) in [
                     ("Mark read", "envelope.open", MailHomeAction.markRead),
                     ("Archive", "archivebox", MailHomeAction.archive)
                 ] {
-                    actions.append(HomeTileAction(title, systemImage: icon) {
+                    itemActions.append(HomeTileAction(title, systemImage: icon) {
                         Task { @MainActor in
                             guard mail.current === inbox,
                                   let current = inbox.homeUnreadConversations.first(where: { $0.id == target.id }),
@@ -2413,7 +2508,18 @@ struct RootView: View {
                     })
                 }
             }
-            return actions
+            return HomeTileAction.mailMenu(
+                hasUnread: !inbox.homeUnreadConversations.isEmpty,
+                onWrite: { openHomeShortcut(.write) },
+                onMarkAllRead: {
+                    Task { @MainActor in
+                        guard mail.current === inbox else { return }
+                        await inbox.markAllReadFromHome()
+                        showHomeUndo(inbox)
+                    }
+                },
+                itemActions: itemActions
+            )
         case .social:
             return [
                 HomeTileAction("New post", systemImage: "plus") {
@@ -2426,31 +2532,32 @@ struct RootView: View {
                 },
             ]
         case .photos:
-            return [
-                HomeShortcut.addPhotos.action(open: openHomeShortcut),
-                HomeShortcut.albums.action(open: openHomeShortcut),
-            ]
+            return HomeTileAction.photosMenu(
+                onAddPhotos: { openHomeShortcut(.addPhotos) },
+                onAlbums: { openHomeShortcut(.albums) }
+            )
         case .contacts:
             #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
             if let contacts, let call = contacts.homeCallback(in: Set(voiceChats.map(\.id))) {
-                return [
-                    HomeShortcut.addPerson.action(open: openHomeShortcut),
-                    HomeTileAction("Call \(call.name)", systemImage: "phone") {
+                return HomeTileAction.peopleMenu(
+                    callName: call.name,
+                    onAddPerson: { openHomeShortcut(.addPerson) },
+                    onSecondary: {
                         guard self.contacts === contacts,
                               contacts.homeCallback(in: Set(voiceChats.map(\.id))) == call else { return }
                         AlertRouter.shared.navigateManually()
                         contacts.onCallBack?(call)
                     }
-                ]
+                )
             }
             #endif
-            return [
-                HomeShortcut.addPerson.action(open: openHomeShortcut),
-                HomeTileAction("Open People", systemImage: "person.crop.circle") {
+            return HomeTileAction.peopleMenu(
+                onAddPerson: { openHomeShortcut(.addPerson) },
+                onSecondary: {
                     prepareContent()
                     bringUp(.contacts)
-                },
-            ]
+                }
+            )
         case .weather:
             return [
                 HomeShortcut.addPlace.action(open: openHomeShortcut),
@@ -2464,13 +2571,13 @@ struct RootView: View {
                 HomeShortcut.recordHike.action(open: openHomeShortcut),
             ]
         case .health:
-            return [
-                HomeShortcut.addFood.action(open: openHomeShortcut),
-                HomeShortcut.workout.action(open: openHomeShortcut),
-            ]
+            return HomeTileAction.healthMenu(
+                onAddFood: { openHomeShortcut(.addFood) },
+                onWorkout: { openHomeShortcut(.workout) }
+            )
         case .player:
-            return [
-                HomeTileAction("Play", systemImage: "play.fill") {
+            return HomeTileAction.musicMenu(
+                onPlay: {
                     prepareContent()
                     if let music, music.nowPlaying != nil {
                         music.resumePlayback()
@@ -2480,28 +2587,28 @@ struct RootView: View {
                         bringUp(.player)
                     }
                 },
-                HomeShortcut.liked.action(open: openHomeShortcut),
-                HomeShortcut.upNext.action(open: openHomeShortcut),
-            ]
+                onLiked: { openHomeShortcut(.liked) },
+                onUpNext: { openHomeShortcut(.upNext) }
+            )
         case .news:
-            return [
-                HomeShortcut.savedNews.action(open: openHomeShortcut),
-                HomeShortcut.searchNews.action(open: openHomeShortcut),
-            ]
+            return HomeTileAction.newsMenu(
+                onSaved: { openHomeShortcut(.savedNews) },
+                onSearch: { openHomeShortcut(.searchNews) }
+            )
         case .clock:
-            var actions = [
-                HomeShortcut.newAlarm.action(open: openHomeShortcut),
-                HomeShortcut.newTimer.action(open: openHomeShortcut),
-            ]
-            if let clock, let preset = clock.homeMenuPreset {
-                actions.insert(HomeTileAction("Start \(preset.name)", systemImage: "play.fill") {
+            let preset = clock?.homeMenuPreset
+            return HomeTileAction.clockMenu(
+                presetName: preset?.name,
+                onPreset: {
+                    guard let clock, let preset else { return }
                     Task { @MainActor in
                         guard self.clock === clock else { return }
                         await clock.startHomePreset(preset)
                     }
-                }, at: 0)
-            }
-            return actions
+                },
+                onNewAlarm: { openHomeShortcut(.newAlarm) },
+                onNewTimer: { openHomeShortcut(.newTimer) }
+            )
         default:
             return []
         }
@@ -3354,8 +3461,16 @@ struct RootView: View {
             snapshotStore = content.snapshots
             if let store = content.snapshots, let expectedSession = contentSession {
                 let expectedStoreID = ObjectIdentifier(store)
-                snapshotRead = Task { @MainActor in
+                let fastHome = Task { @MainActor () -> HomeSnapshot? in
                     let loadedHome = await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
+                    guard !Task.isCancelled, self.contentSession == expectedSession,
+                          self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return nil }
+                    self.homeSnapshot = loadedHome
+                    return loadedHome
+                }
+                homeSnapshotRead = Task { @MainActor in _ = await fastHome.value }
+                snapshotRead = Task { @MainActor in
+                    let loadedHome = await fastHome.value
                     let loadedReader = await store.load(ReaderSnapshot.self, key: ReaderSnapshot.key)
                     let loadedMessages = await store.load(MessagesSnapshot.self, key: MessagesSnapshot.key)
                     let loadedTasks = await store.load(TasksSnapshot.self, key: TasksSnapshot.key)
@@ -3363,7 +3478,6 @@ struct RootView: View {
                     // Verify originating session AND exact store instance before publishing snapshots.
                     guard !Task.isCancelled, self.contentSession == expectedSession,
                           self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
-                    self.homeSnapshot = loadedHome
                     self.readerSnapshot = loadedReader
                     self.messagesSnapshot = loadedMessages
                     self.tasksSnapshot = loadedTasks
@@ -3978,6 +4092,8 @@ struct RootView: View {
         clearContentPresentations()
         social?.forgetBlueskyAccount()
         social = nil
+        homeSnapshotRead?.cancel()
+        homeSnapshotRead = nil
         snapshotRead?.cancel()
         snapshotRead = nil
         snapshotStore = nil
@@ -4066,7 +4182,7 @@ struct RootView: View {
 
     /// Opens the signed-in account's own space, after anyone else's has closed. Each account on this
     /// device sees only its own notes, calendar, tasks and Home; signed out, the modules ask to sign in.
-    private func followAccount(loadPhotos: Bool = true, loadContent: Bool = true) async {
+    private func followAccount(loadPhotos: Bool = true, loadContent: Bool = true, deferNonHomeWork: Bool = false) async {
         let now = await AccountSetup.accountID?()
         guard now != followedAccount || (now != nil && SignedInAccount.shared.id == nil) else { return }
         if reader != nil || registry != nil || groups != nil {
@@ -4093,15 +4209,6 @@ struct RootView: View {
             lapsedAccount = nil
         }
         ContentSetup.follow(account: now)
-        if let now { SearchRecents.shared.open(owner: now) } else { SearchRecents.shared.close() }
-        if let now {
-            DatabaseAutomations.shared.open(owner: now)
-            if let book = DatabaseAutomations.shared.rulesBook {
-                Task { await DatabaseAutomations.shared.attachRulesBook(book) }
-            }
-        } else {
-            DatabaseAutomations.shared.close()
-        }
         followedAccount = now
         if now != nil, case .signedIn(let username) = account?.phase {
             followedUsername = username
@@ -4110,8 +4217,29 @@ struct RootView: View {
         }
         accountDefaults = ContentSetup.defaults()
         messages.placementDefaults = accountDefaults
+        guard now != nil else {
+            SearchRecents.shared.close()
+            DatabaseAutomations.shared.close()
+            wireAccountHooks()
+            return
+        }
+        if deferNonHomeWork {
+            // Prepare content immediately so homeSnapshotRead begins without waiting for
+            // SearchRecents, DatabaseAutomations, notifications, or key settling (Closing item 28).
+            if reader == nil { prepareContent(tellOwner: false) }
+            #if DEBUG
+            if let debugLaunch, debugLaunch.state == .sample {
+                applyDebugState(debugLaunch)
+            }
+            #endif
+            return
+        }
+        SearchRecents.shared.open(owner: now!)
+        DatabaseAutomations.shared.open(owner: now!)
+        if let book = DatabaseAutomations.shared.rulesBook {
+            Task { await DatabaseAutomations.shared.attachRulesBook(book) }
+        }
         wireAccountHooks()
-        guard now != nil else { return }
         account?.startedNewAccount()
         #if os(iOS)
         if let owner = SignedInAccount.shared.id {

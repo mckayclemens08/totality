@@ -17,6 +17,39 @@ public enum FirstContent {
         }
     }
 
+    /// Production launch orchestration (HOME-17 / Closing item 28):
+    /// waits ONLY for `readSnapshot()`, reveals Home immediately on returning opens (never waiting on any
+    /// module load), runs deferred account/sync setup on BOTH branches without starting tile jobs twice,
+    /// and waits up to `cap` only for a brand-new sign-in with no saved snapshot.
+    @MainActor
+    public static func open(
+        afterSignIn: Bool,
+        readSnapshot: @MainActor () async -> Bool,
+        isCurrent: @escaping @MainActor () -> Bool,
+        onImporting: @MainActor () -> Void,
+        revealHome: @MainActor () -> Void,
+        makeTileJobs: @MainActor () -> [@MainActor () async -> Void],
+        runAccountSetup: @escaping @MainActor (_ startJobs: Bool) async -> Void,
+        cap: Duration
+    ) async {
+        let hasSnapshot = await readSnapshot()
+        guard isCurrent() else { return }
+        if shouldImport(afterSignIn: afterSignIn, hasCopies: hasSnapshot) {
+            onImporting()
+            let jobs = makeTileJobs()
+            await wait(for: jobs, cap: cap)
+            if isCurrent() { revealHome() }
+            guard isCurrent() else { return }
+            await runAccountSetup(false)
+        } else {
+            revealHome()
+            Task { @MainActor in
+                guard isCurrent() else { return }
+                await runAccountSetup(true)
+            }
+        }
+    }
+
     @MainActor
     public static func wait(for jobs: [@MainActor () async -> Void], cap: Duration) async {
         guard !jobs.isEmpty else { return }
