@@ -211,11 +211,7 @@ public final class MusicModel {
 
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
-        if let active = player.currentTrack {
-            let prefix = player.isPlaying ? "Playing" : "Paused"
-            let artistPart = active.artist.isEmpty ? "" : " · \(active.artist)"
-            return ModuleGlance(lines: ["\(prefix): \(active.title)\(artistPart)"])
-        }
+        if let active = homeMusicItem?.playbackGlance { return active }
         if let latest = catalog.tracks.first {
             let suffix = catalog.tracks.count == 1 ? "" : " (+\(catalog.tracks.count - 1) more)"
             return ModuleGlance(lines: ["\(latest.title)\(suffix)"])

@@ -247,6 +247,7 @@ public enum Typeface {
     public static let tileDetail = Font.custom(sans, size: 12, relativeTo: .caption)
     /// A task or other one-line item on a tile.
     public static let tileRow = Font.custom(sans, size: 15, relativeTo: .subheadline)
+    public static let homeMusicArtist = Font.custom(sans, size: 14, relativeTo: .footnote)
     /// Keys and codes, where every character has to be told apart.
     public static let code = Font.body.monospaced()
 }

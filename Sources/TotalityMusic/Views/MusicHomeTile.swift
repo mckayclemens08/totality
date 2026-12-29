@@ -2,6 +2,55 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Keep the artwork, label and tap tied to the same Home row across queue changes.
+struct HomeMusicItem {
+    let track: MusicTrack?
+    let playing: MusicNowPlaying?
+    let title: String
+    let byline: String
+    let artKey: String
+
+    var playbackGlance: ModuleGlance? {
+        guard let playing else { return nil }
+        let prefix = playing.isPlaying ? "Playing" : "Paused"
+        let artist = byline == playing.sourceName ? "" : " · \(byline)"
+        return ModuleGlance(lines: ["\(prefix): \(title)\(artist)"])
+    }
+
+    init(track: MusicTrack, playing: MusicNowPlaying? = nil) {
+        self.track = track
+        self.playing = playing
+        title = track.title
+        let artist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        byline = artist.isEmpty ? track.source.displayName : artist
+        artKey = track.id.uuidString
+    }
+
+    init(spotify: SpotifyCurrentTrack?, playing: MusicNowPlaying) {
+        track = nil
+        self.playing = playing
+        title = playing.title
+        let artists = spotify?.artists.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        byline = artists.isEmpty ? playing.sourceName : artists
+        artKey = spotify?.uri ?? playing.title
+    }
+}
+
+extension MusicModel {
+    var homeMusicItem: HomeMusicItem? {
+        if let playing = nowPlaying {
+            if playing.isSpotify { return HomeMusicItem(spotify: spotify.track, playing: playing) }
+            guard let current = appleMusicTrack ?? player.currentTrack else { return nil }
+            return HomeMusicItem(track: current, playing: playing)
+        }
+        return catalog.tracks.first.map { HomeMusicItem(track: $0) }
+    }
+
+    func openHomeMusic(_ item: HomeMusicItem) {
+        requestOpenPlayer(trackID: item.playing == nil ? item.track?.id : nil)
+    }
+}
+
 /// Home tile for Music (`ModuleID.player`), supporting Small, Medium, and Large sizes.
 public struct MusicHomeTile: View {
     private let model: MusicModel
@@ -76,51 +125,34 @@ public struct MusicHomeTile: View {
 
     private func mediumView(theme: Theme) -> some View {
         Group {
-            if let playing = model.nowPlaying {
-                HStack(spacing: 14) {
-                    MusicTileArtwork(model: model, track: model.player.currentTrack, key: playing.title)
-                    VStack(alignment: .leading, spacing: 2) {
-                        TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
-                        Text(playing.title)
-                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(1)
-                            .padding(.top, 2)
-                        Text(playing.subtitle.isEmpty ? playing.sourceName : playing.subtitle)
-                            .font(.custom("Geist", size: 14, relativeTo: .footnote))
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
+            if let item = model.homeMusicItem {
+                HStack(spacing: Metric.tileGap) {
+                    HStack(spacing: Metric.tileGap) {
+                        MusicTileArtwork(model: model, track: item.track, key: item.artKey)
+                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                            TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
+                            Text(item.title)
+                                .font(Typeface.callout.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(1)
+                                .padding(.top, Space.s1 / 2)
+                            Text(item.byline)
+                                .font(Typeface.homeMusicArtist)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
-                    .tileLink(playing.title) {
-                        model.requestOpenPlayer(trackID: nil)
+                    .tileLink(item.title) {
+                        model.openHomeMusic(item)
                         onOpen()
                     }
-                    nowPlayingPill(playing, theme: theme)
-                }
-            } else if let track = model.catalog.tracks.first {
-                HStack(spacing: 14) {
-                    MusicTileArtwork(model: model, track: track, key: track.id.uuidString)
-                    VStack(alignment: .leading, spacing: 2) {
-                        TileHeader("Music", systemImage: "music.note")
-                        Text(track.title)
-                            .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(1)
-                            .padding(.top, 2)
-                        Text(track.artist.isEmpty ? track.subtitle : track.artist)
-                            .font(.custom("Geist", size: 14, relativeTo: .footnote))
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
+                    if let playing = item.playing {
+                        nowPlayingPill(playing, theme: theme)
+                    } else if let track = item.track {
+                        playPill(for: track, theme: theme)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .tileLink(track.title) {
-                        model.requestOpenPlayer(trackID: track.id)
-                        onOpen()
-                    }
-                    playPill(for: track, theme: theme)
                 }
             } else {
                 VStack(alignment: .leading, spacing: Space.s2) {

@@ -27,6 +27,20 @@ import TotalityCore
     }
     #endif
 
+    @Test func lastHomeCompletionOpensItsOwnLogbookDetail() async throws {
+        let (model, _) = try model()
+        await model.load()
+        let task = try #require(await model.addTask(title: "Print permit", scheduled: model.today))
+        await model.toggle(task.id)
+        let row = try #require(model.homeTasks.first)
+        #expect(model.requestHomeTask(row.id))
+        let detail = try #require(model.takeRequestedTask())
+        #expect(detail.id == task.id)
+        #expect(TaskRules.bucket(of: detail, today: model.today) == .logbook)
+        #expect(model.logbook().flatMap(\.tasks).map(\.id) == [task.id])
+        #expect(model.takeRequestedTask() == nil)
+    }
+
     @Test func homeIncludesOverdueAndDeadlineOnlyTasksUntilFinishedToday() async throws {
         let (model, _) = try model()
         await model.load()
