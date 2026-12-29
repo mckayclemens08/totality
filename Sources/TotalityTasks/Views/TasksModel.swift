@@ -934,6 +934,17 @@ extension TasksModel {
         requestedTaskStillArriving = nil
     }
 
+    /// Older Home copies have titles only. Read the local records without scheduling
+    /// reminders, processing actions or waiting on the calendar and replies.
+    public func restoreHomeTasks() async {
+        guard !closed, phase == .loading, let vault,
+              let listing = try? await vault.everything(),
+              !Task.isCancelled, !closed, phase == .loading else { return }
+        now = clock()
+        unreadable = listing.unreadable
+        applySavedSnapshot(tasks: listing.tasks, lists: listing.lists)
+    }
+
     /// Populates the live Tasks screen from its encrypted saved copy so real, tappable tasks
     /// appear immediately while vault sync runs.
     public func applySavedSnapshot(tasks savedTasks: [TaskItem], lists savedLists: [TaskList]) {

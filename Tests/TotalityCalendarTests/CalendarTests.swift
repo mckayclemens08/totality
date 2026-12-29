@@ -1529,6 +1529,21 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(devices.askedFor.count == asked + 1)
     }
 
+    @Test func legacyHomeOpensTheStoredEventBeforeDeviceRefresh() async throws {
+        let vault = CalendarVault(store: blobs, rootKey: try ContentRootKey.generate())
+        let writer = try model(vault: vault)
+        #expect(await writer.create(draft("Dentist", hour: 10)))
+        let event = try #require(writer.nextEntry)
+        let restored = try model(vault: vault)
+        let reads = devices.askedFor.count
+        await restored.restoreHomeEvents()
+        #expect(devices.askedFor.count == reads)
+        let tile = CalendarHomeTile(model: restored, size: .small)
+        let entry = try #require(tile.homeEntry)
+        tile.open(.entry(entry))
+        #expect(restored.takeRequestedEntry()?.id == event.id)
+    }
+
     @Test func homeAllDayEventOpensInsteadOfShowingNothingToday() async throws {
         let model = try model()
         var holiday = draft("Field day")

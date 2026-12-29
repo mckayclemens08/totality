@@ -121,6 +121,13 @@ public final class DriveModel {
             // Once per run: anything another key left in the cache folder goes.
             swept = (try? await drive.sweepCache()) != nil
         }
+        await loadHomeShelf()
+        files = (try? await drive.files()) ?? []
+    }
+
+    /// Read only local account, link and recency records before Home picks its front book.
+    /// Cache sweeping and indexing every linked folder can wait for the library refresh.
+    func loadHomeShelf() async {
         do {
             accounts = try await drive.connections()
             signInUnreadable = false
@@ -141,7 +148,7 @@ public final class DriveModel {
         } catch {
             problem = "Your linked Drive folders couldn't be read on this device."
         }
-        await loadRecent()
+        recent = (try? await drive.recent()) ?? []
     }
 
     /// Sends what was opened lately into the synced record, as the app goes to the background.

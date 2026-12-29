@@ -30,19 +30,19 @@ public final class ReaderModel {
     private var coverImage: CGImage?
 
     public var homeCoverCopy: ReaderHomeCover? {
-        guard let coverCopy, coverCopy.matches(frontOfShelf?.localItem),
+        guard let coverCopy, coverCopy.matches(frontOfShelf?.coverItem),
               !deletedItemIDs.contains(coverCopy.id), !closed else { return nil }
         return coverCopy
     }
 
     func homeCover(for entry: ShelfEntry) -> CGImage? {
-        guard !closed, !deletedItemIDs.contains(entry.id), coverCopy?.matches(entry.localItem) == true else { return nil }
+        guard let copy = homeCoverCopy, copy.matches(entry.coverItem) else { return nil }
         return coverImage
     }
 
     func rememberHomeCover(_ image: CGImage, for item: ReaderItem) async {
         guard let copy = await CoverThumbnails.shared.homeCopy(image, item: item),
-              !Task.isCancelled, !closed, copy.matches(frontOfShelf?.localItem) else { return }
+              !Task.isCancelled, !closed, copy.matches(frontOfShelf?.coverItem) else { return }
         coverImage = image
         coverCopy = copy
     }
@@ -321,6 +321,24 @@ public final class ReaderModel {
         }
     }
 
+    /// Old Home copies stored titles or omitted opening dates. Rebuild those from
+    /// the sealed local index so the first tap uses the same shelf as a refresh.
+    public func restoreHomeLibrary(
+        items: [ReaderItem]?, folders: [ReaderItem], opened: [UUID: Date]?,
+        hero: GlanceHero?, cover: ReaderHomeCover?
+    ) async {
+        guard !closed, phase == .loading else { return }
+        await drive?.loadHomeShelf()
+        let listing: ReaderListing? = opened == nil ? (try? await vault.list()) : nil
+        guard !closed, !Task.isCancelled, phase == .loading else { return }
+        if let listing, listing.unreadable == 0 {
+            applySavedLibrary(listing.items, folders: listing.folders, opened: listing.opened,
+                              hero: hero, cover: cover)
+        } else if let items {
+            applySavedLibrary(items, folders: folders, opened: opened ?? [:], hero: hero, cover: cover)
+        }
+    }
+
     /// Populates the live Reader library from its encrypted saved copy so real, tappable rows
     /// appear immediately on open while the vault refresh runs in the background.
     public func applySavedLibrary(
@@ -331,7 +349,7 @@ public final class ReaderModel {
         library = ReaderLibrary(items: items, folders: folders, opened: opened)
         showingSavedCopy = true
         phase = .ready
-        if let cover, cover.matches(frontOfShelf?.localItem), let image = cover.image() {
+        if let cover, cover.matches(frontOfShelf?.coverItem), let image = cover.image() {
             coverImage = image
             coverCopy = cover
         }

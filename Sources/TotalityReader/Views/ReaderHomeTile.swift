@@ -282,7 +282,7 @@ private struct ReaderHeroContent: View {
             guard !Task.isCancelled else { return }
             thumbnail = image
             loadedItem = item
-            if let image, entry.localItem != nil {
+            if let image {
                 await model.rememberHomeCover(image, for: item)
             }
         }

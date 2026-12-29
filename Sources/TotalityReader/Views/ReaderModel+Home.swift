@@ -79,7 +79,7 @@ extension ReaderModel {
         #if DEBUG
         if isHomeSample { return }
         #endif
-        guard case .item(let item)? = frontOfShelf, let places else {
+        guard let entry = frontOfShelf, let item = entry.coverItem, let places else {
             if showingSavedCopy, homePlaceID == frontOfShelf?.id { return }
             homePlace = nil
             homePlaceID = nil
@@ -87,7 +87,7 @@ extension ReaderModel {
             return
         }
         let place = await places.place(of: item.id)
-        guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
+        guard !Task.isCancelled, frontOfShelf?.coverItem == item else { return }
         if place == nil, showingSavedCopy, homePlaceID == item.id { return }
         // Publish the page and progress together, after any local PDF read finishes.
         var detail = Self.whereYouAre(place)
@@ -96,7 +96,13 @@ extension ReaderModel {
         case .book(_, let fraction)?, .doc(let fraction, _)?:
             progress = min(max(fraction, 0), 1)
         case .pdf(let page)?:
-            if item.mime == "application/pdf", let file = try? await vault.file(of: item.id) {
+            guard item.mime == "application/pdf" else { break }
+            let file: ReaderFile?
+            switch entry {
+            case .item: file = try? await vault.file(of: item.id)
+            case .drive: file = await drive?.keptCopy(forShelf: item.id)
+            }
+            if let file {
                 let pageCount = await Task.detached(priority: .utility) {
                     LargePDF(file)?.pageCount ?? 0
                 }.value
@@ -108,7 +114,7 @@ extension ReaderModel {
             }
         case nil: break
         }
-        guard !Task.isCancelled, frontOfShelf?.id == item.id else { return }
+        guard !Task.isCancelled, frontOfShelf?.coverItem == item else { return }
         homePlaceID = item.id
         homePlace = detail
         homeReadingFraction = progress

@@ -1033,6 +1033,16 @@ public final class CalendarModel {
         requestedHit = SearchHit(module: .calendar, itemID: normalized, title: "", date: Date(timeIntervalSince1970: seconds))
     }
 
+    /// Recover a line-only Home copy from local events before connected calendars refresh.
+    public func restoreHomeEvents() async {
+        guard !connectionsClosed, phase == .loading, let listing = try? await vault.list(),
+              !Task.isCancelled, !connectionsClosed, phase == .loading else { return }
+        unreadable = listing.unreadable
+        deletedEventIDs.formUnion(listing.deleted)
+        deletedEventIDs.subtract(listing.present)
+        applySavedEvents(listing.events)
+    }
+
     /// Populates the live Calendar screen from its encrypted saved copy so real, tappable events
     /// show immediately while the vault refresh runs.
     public func applySavedEvents(_ saved: [CalendarEvent]) {

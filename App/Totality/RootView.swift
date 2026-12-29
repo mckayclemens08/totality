@@ -3277,20 +3277,31 @@ struct RootView: View {
                         if social == nil { social = makeSocial() }
                         social?.restoreHomeCopy(copy)
                     }
-                    if let loadedReader {
-                        self.reader?.applySavedLibrary(
-                            loadedReader.items, folders: loadedReader.folders, opened: loadedReader.opened ?? [:],
-                            hero: loadedHome?.heroesByModule?[ModuleID.reader.rawValue], cover: loadedHome?.readerCover
+                    let readerKey = ModuleID.reader.rawValue
+                    if let reader = self.reader, loadedReader != nil || loadedHome?.linesByModule[readerKey] != nil {
+                        await reader.restoreHomeLibrary(
+                            items: loadedReader?.items, folders: loadedReader?.folders ?? [], opened: loadedReader?.opened,
+                            hero: loadedHome?.heroesByModule?[readerKey], cover: loadedHome?.readerCover
                         )
+                        guard !Task.isCancelled, self.reader === reader, self.contentSession == expectedSession,
+                              self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
                     }
                     if let loadedMessages {
                         self.messages.applySavedChats(loadedMessages.chats, archived: ChatPlacement.archived(accountDefaults))
                     }
                     if let loadedTasks {
                         self.tasks?.applySavedSnapshot(tasks: loadedTasks.tasks, lists: loadedTasks.lists)
+                    } else if loadedHome?.linesByModule[ModuleID.tasks.rawValue] != nil {
+                        await self.tasks?.restoreHomeTasks()
+                        guard !Task.isCancelled, self.contentSession == expectedSession,
+                              self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
                     }
                     if let loadedCalendar {
                         self.calendar?.applySavedEvents(loadedCalendar.events)
+                    } else if loadedHome?.linesByModule[ModuleID.calendar.rawValue] != nil {
+                        await self.calendar?.restoreHomeEvents()
+                        guard !Task.isCancelled, self.contentSession == expectedSession,
+                              self.snapshotStore.map(ObjectIdentifier.init) == expectedStoreID else { return }
                     }
                     #if DEBUG
                     if let debugLaunch, debugLaunch.state == .failed {
@@ -3597,9 +3608,9 @@ struct RootView: View {
         guard reader != nil else { return }
         let interval = Self.launchTiming.beginInterval("Home content")
         defer { Self.launchTiming.endInterval("Home content", interval) }
-        let needsReader = reader?.phase == .loading || (refreshSaved && readerSnapshot != nil)
-        let needsCalendar = calendar?.phase == .loading || (refreshSaved && calendarSnapshot != nil)
-        let needsTasks = tasks?.phase == .loading || (refreshSaved && tasksSnapshot != nil)
+        let needsReader = reader?.phase == .loading || (refreshSaved && (readerSnapshot != nil || reader?.showingSavedCopy == true))
+        let needsCalendar = calendar?.phase == .loading || (refreshSaved && calendar?.phase == .ready)
+        let needsTasks = tasks?.phase == .loading || (refreshSaved && tasks?.phase == .ready)
         // Every fixed tile loads, even on a phone with an older hidden-module list.
         let needsWeather = weather?.phase == .loading
         let needsClock = clock?.phase == .loading

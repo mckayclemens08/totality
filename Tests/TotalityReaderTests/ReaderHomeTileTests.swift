@@ -7,6 +7,25 @@ import TotalityCore
 /// What the Reader's home square shows (issue 127).
 @MainActor
 @Suite struct ReaderHomeTileTests {
+    @Test func legacyHomeUsesVaultOpeningDatesAndIgnoresRemovedTitles() async throws {
+        let vault = try newVault()
+        let guide = try await vault.createNote(title: "Orchard guide")
+        let schedule = try await vault.createNote(title: "Picking schedule")
+        try await vault.markOpened(guide.id, at: schedule.updatedAt.addingTimeInterval(60))
+        let stale = GlanceHero(itemID: UUID(), title: "Old harvest", detail: "Page 8", progress: 0.5)
+        for items: [ReaderItem]? in [nil, [schedule, guide]] {
+            let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+            await model.restoreHomeLibrary(items: items, folders: [], opened: nil, hero: stale, cover: nil)
+            let front = try #require(model.frontOfShelf)
+            #expect(front.id == guide.id)
+            #expect(model.glance?.hero?.detail == nil)
+            var tapped: UUID?
+            let tile = ReaderHomeTile(model: model, size: .large) { tapped = model.requestedItem }
+            tile.open(front)
+            #expect(tapped == guide.id)
+        }
+    }
+
     @Test func coldOpenRestoresOnlyTheMatchingCoverRevision() async throws {
         let context = try #require(CGContext(data: nil, width: 64, height: 96, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),

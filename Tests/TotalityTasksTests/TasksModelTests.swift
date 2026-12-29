@@ -27,6 +27,17 @@ import TotalityCore
     }
     #endif
 
+    @Test func legacyHomeOpensTheStoredTaskBeforeRefresh() async throws {
+        let (writer, vault) = try model()
+        await writer.load()
+        let permit = try #require(await writer.addTask(title: "Print permit", scheduled: writer.today))
+        let restored = TasksModel(vault: vault, calendar: denver, now: { agreed })
+        await restored.restoreHomeTasks()
+        let row = try #require(restored.homeTasks.first)
+        #expect(restored.requestHomeTask(row.id))
+        #expect(restored.takeRequestedTask()?.id == permit.id)
+    }
+
     @Test func lastHomeCompletionOpensItsOwnLogbookDetail() async throws {
         let (model, _) = try model()
         await model.load()
