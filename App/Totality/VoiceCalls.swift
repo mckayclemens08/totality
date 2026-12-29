@@ -35,9 +35,28 @@ final class VoiceCalls {
     /// One for the whole app: a push can bring a call before any screen exists.
     static let shared = VoiceCalls()
 
+    /// Optional Cloudflare TURN edge endpoint and session bearer provider (D4 / GAP-04).
+    /// When unconfigured or unreachable, falls back cleanly to Matrix's turnServer and direct Wi-Fi ICE.
+    @ObservationIgnored private var turnEndpoint: URL?
+    @ObservationIgnored private var turnAuthToken: (@Sendable () async -> String?)?
+    @ObservationIgnored private var peerDelegate: CallPeerDelegate?
+    @ObservationIgnored private var localDescriptionReady = false
+    @ObservationIgnored private var pendingLocalCandidates: [VoiceCandidate] = []
+    @ObservationIgnored private var pendingRemoteCandidates: [UUID: [VoiceCandidate]] = [:]
+    @ObservationIgnored private var remoteDescriptionSetFor: UUID?
+    @ObservationIgnored private var activeRoom: Room?
+    /// Highlighted call UUID when opened from a missed-call alert (Stage 1/4 carry).
+    var highlightedCallID: UUID?
+
+    func configureRelay(endpoint: URL?, authToken: (@Sendable () async -> String?)?) {
+        turnEndpoint = endpoint
+        turnAuthToken = authToken
+    }
+
     private(set) var call: Call?
     private(set) var muted = false
     private(set) var speaker = false
+    private(set) var isOnHold = false
     var notice: String?
     /// Whether iOS itself shows and rings calls (CallKit). Then Totality's own screen waits until one is answered.
     private(set) var usesCallKit = false
@@ -306,6 +325,7 @@ final class VoiceCalls {
         hold(service)
         do {
             let room = try await eligibleRoom(chat, service: service)
+            activeRoom = room
             try requireCurrent(id)
             let peer = try await makePeer(id, service: service)
             let offer = try await localDescription(peer, offer: true, id: id)
@@ -314,6 +334,8 @@ final class VoiceCalls {
             // Marked before it goes: one that might have reached them still has to be ended.
             self.call?.invited = true
             try await send(.init(id: id, kind: .invite, sdp: offer), to: room, whileCurrent: whileCurrent)
+            localDescriptionReady = true
+            await flushLocalCandidates(for: id, to: room)
             Task {
                 // Their phones ring even with Totality closed. The chat already has the invitation.
                 guard await !service.ring(room: chat.id, call: id), call?.id == id, call?.phase == .dialing else { return }
@@ -347,10 +369,15 @@ final class VoiceCalls {
         hold(service)
         do {
             let room = try await eligibleRoom(call.chat, service: service)
+            activeRoom = room
             let peer = try await makePeer(call.id, service: service)
             try await peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer))
+            remoteDescriptionSetFor = call.id
+            await drainRemoteCandidates(for: call.id, on: peer)
             let answer = try await localDescription(peer, offer: false, id: call.id)
             try await send(.init(id: call.id, kind: .answer, sdp: answer), to: room)
+            localDescriptionReady = true
+            await flushLocalCandidates(for: call.id, to: room)
             monitorPeer(call.id)
         } catch { failed(call.id) }
     }
@@ -404,7 +431,12 @@ final class VoiceCalls {
     /// On hold neither side is heard here. iOS holds a call when the person takes one from another app.
     func setHeld(_ on: Bool) {
         held = on
+        isOnHold = on
         applyAudio()
+    }
+
+    func toggleHold() {
+        setHeld(!held)
     }
 
     private func applyAudio() {
@@ -468,6 +500,8 @@ final class VoiceCalls {
             expire(signal.id, after: .seconds(30))
             do {
                 try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer))
+                remoteDescriptionSetFor = signal.id
+                await drainRemoteCandidates(for: signal.id, on: peer)
                 monitorPeer(signal.id)
             } catch { failed(signal.id) }
         case .end, .decline:
@@ -518,8 +552,14 @@ final class VoiceCalls {
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
         configuration.iceServers = servers
+        let delegate = CallPeerDelegate { [weak self] candidate in
+            Task { @MainActor in
+                self?.didGatherCandidate(candidate, for: id)
+            }
+        }
+        peerDelegate = delegate
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
-        guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: nil) else {
+        guard let peer = factory.peerConnection(with: configuration, constraints: constraints, delegate: delegate) else {
             throw CallFailure.unavailable
         }
         self.peer = peer
@@ -533,7 +573,71 @@ final class VoiceCalls {
         return peer
     }
 
+    private func didGatherCandidate(_ candidate: VoiceCandidate, for id: UUID) {
+        guard call?.id == id else { return }
+        pendingLocalCandidates.append(candidate)
+        if localDescriptionReady, let room = activeRoom {
+            Task { await flushLocalCandidates(for: id, to: room) }
+        }
+    }
+
+    /// Sends gathered late ICE candidates using Matrix's own `m.call.candidates` event (trickle ICE).
+    /// Phones on older versions ignore this event and still connect with the candidates in the initial SDP.
+    private func flushLocalCandidates(for id: UUID, to room: Room) async {
+        guard call?.id == id, !pendingLocalCandidates.isEmpty else { return }
+        let batch = Array(pendingLocalCandidates.prefix(32))
+        pendingLocalCandidates.removeFirst(batch.count)
+        let packet = VoiceCandidatesPacket(callId: id, candidates: batch)
+        guard let json = try? packet.encodedJSON(), await room.isEncrypted() else { return }
+        _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
+    }
+
+    /// Buffers or applies incoming remote `m.call.candidates` routes.
+    func receiveCandidates(_ packet: VoiceCandidatesPacket) async {
+        guard let id = packet.callUUID, call?.id == id else { return }
+        pendingRemoteCandidates[id, default: []].append(contentsOf: packet.candidates)
+        if remoteDescriptionSetFor == id, let peer {
+            await drainRemoteCandidates(for: id, on: peer)
+        }
+    }
+
+    private func drainRemoteCandidates(for id: UUID, on peer: RTCPeerConnection) async {
+        guard let list = pendingRemoteCandidates.removeValue(forKey: id), !list.isEmpty else { return }
+        for item in list {
+            let candidate = RTCIceCandidate(sdp: item.candidate, sdpMLineIndex: item.sdpMLineIndex, sdpMid: item.sdpMid)
+            try? await peer.add(candidate)
+        }
+    }
+
     private func relayServers(_ service: MatrixMessagesService) async -> [RTCIceServer] {
+        // 1. Prefer short-lived Cloudflare TURN credentials from our edge function (D4 / GAP-04).
+        if let endpoint = turnEndpoint, let token = await turnAuthToken?() {
+            struct EdgeRelay: Decodable {
+                struct Entry: Decodable {
+                    let urls: [String]
+                    let username: String?
+                    let credential: String?
+                }
+                let iceServers: [Entry]
+            }
+            var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+            request.httpMethod = "POST"
+            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) {
+                let servers = parsed.iceServers.compactMap { entry -> RTCIceServer? in
+                    let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+                    guard !urls.isEmpty else { return nil }
+                    if let user = entry.username, let cred = entry.credential {
+                        return RTCIceServer(urlStrings: urls, username: user, credential: cred)
+                    }
+                    return RTCIceServer(urlStrings: urls)
+                }
+                if !servers.isEmpty { return servers }
+            }
+        }
+        // 2. Fallback to Matrix's own turnServer endpoint.
         struct Relay: Decodable {
             let uris: [String]
             let username: String
@@ -541,7 +645,7 @@ final class VoiceCalls {
         }
         guard let endpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer"),
               let session = try? service.client.session() else { return [] }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
         request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
@@ -551,6 +655,8 @@ final class VoiceCalls {
         return [RTCIceServer(urlStrings: urls, username: relay.username, credential: relay.password)]
     }
 
+    /// Sends the SDP once ICE completes OR after 2 seconds (`IceGatherPolicy.initialWait`),
+    /// whichever comes first, then trickles later routes via `m.call.candidates`.
     private func localDescription(_ peer: RTCPeerConnection, offer: Bool, id: UUID) async throws -> String {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let description: RTCSessionDescription
@@ -561,10 +667,19 @@ final class VoiceCalls {
         }
         try requireCurrent(id)
         try await peer.setLocalDescription(description)
-        for _ in 0..<40 {
+        let start = ContinuousClock.now
+        let step = Duration.milliseconds(IceGatherPolicy.pollStepMilliseconds)
+        while true {
             try requireCurrent(id)
-            if peer.iceGatheringState == .complete, let sdp = peer.localDescription?.sdp, validAudio(sdp) { return sdp }
-            try await Task.sleep(for: .milliseconds(250))
+            let elapsed = start.duration(to: .now)
+            let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+            let sdp = peer.localDescription?.sdp
+            if let sdp, validAudio(sdp),
+               IceGatherPolicy.shouldSendSDP(isComplete: peer.iceGatheringState == .complete, hasSDP: true, elapsed: elapsedSeconds) {
+                return sdp
+            }
+            if elapsedSeconds >= IceGatherPolicy.initialWait + 1.0 { break }
+            try await Task.sleep(for: step)
         }
         throw CallFailure.unavailable
     }
@@ -654,6 +769,13 @@ final class VoiceCalls {
         }
         declining = false
         held = false
+        isOnHold = false
+        localDescriptionReady = false
+        pendingLocalCandidates.removeAll()
+        pendingRemoteCandidates.removeAll()
+        remoteDescriptionSetFor = nil
+        activeRoom = nil
+        peerDelegate = nil
         call = nil
         if let holding {
             self.holding = nil
@@ -790,55 +912,202 @@ private final class VoiceTimelineListener: TimelineListener {
     }
 }
 
+private final class CallPeerDelegate: NSObject, RTCPeerConnectionDelegate {
+    private let onCandidate: @Sendable (VoiceCandidate) -> Void
+
+    init(onCandidate: @escaping @Sendable (VoiceCandidate) -> Void) {
+        self.onCandidate = onCandidate
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
+    func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove candidates: [RTCIceCandidate]) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didGenerate candidate: RTCIceCandidate) {
+        onCandidate(VoiceCandidate(candidate: candidate.sdp, sdpMid: candidate.sdpMid, sdpMLineIndex: candidate.sdpMLineIndex))
+    }
+}
+
 struct VoiceCallsHome: View {
     let calls: VoiceCalls
     let people: MessagesPeople
     let chats: [ChatSummary]
+    var history: [CallRecord] = []
     let ready: Bool
     let close: () -> Void
+    @Bindable private var callSettings = CallSettings.shared
+    @State private var pickingCall = false
 
     var body: some View {
         let theme = Theme.current
         VStack(spacing: 0) {
             ModuleHeader("Calls", onBack: close) {
-                AskTotalityButton(context: AIAskContext(module: .calls))
+                HeaderButton("New call", systemImage: "plus") { pickingCall = true }
+                    .disabled(!ready || chats.isEmpty)
             }
             .padding(.horizontal, Space.s4)
             .headerTop()
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s4) {
-                    if let notice = calls.notice {
-                        Label(notice, systemImage: "info.circle")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    if !ready || chats.isEmpty {
-                        EmptyCard(
-                            ready ? "No conversations yet" : "Messages isn't connected", systemImage: "phone"
-                        )
-                    } else {
-                        ForEach(chats) { chat in
-                            HStack(spacing: Space.s3) {
-                                PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
-                                Text(chat.title).font(Typeface.headline).lineLimit(2)
-                                Spacer(minLength: 0)
-                                HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
-                                    Task { await calls.dial(chat) }
-                                }
-                                .disabled(calls.call != nil)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .itemCard()
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Space.s4) {
+                        if let notice = calls.notice {
+                            Label(notice, systemImage: "info.circle")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                        if !ready {
+                            EmptyCard("Messages isn't connected", systemImage: "phone")
+                        } else if history.isEmpty && chats.isEmpty {
+                            EmptyCard("No calls yet", systemImage: "phone")
+                        } else if !history.isEmpty {
+                            historyCard
+                        } else {
+                            chatsCard
+                        }
+
+                        // Settings card matching calls-light.jpg (CALL-02, CALL-03)
+                        if callSettings.isAvailable {
+                            settingsCard
                         }
                     }
+                    .padding(Space.s4)
                 }
-                .padding(Space.s4)
+                .onChange(of: calls.highlightedCallID, initial: true) { _, target in
+                    guard let target else { return }
+                    withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
+                }
             }
             .topScrollFade()
         }
         // The page's one backdrop, as on every other module; without it the screen was flat white.
         .background(Backdrop())
         .foregroundStyle(Theme.current.textPrimary.color)
+        .sheet(isPresented: $pickingCall) {
+            NavigationStack {
+                ScrollView {
+                    LazyVStack(spacing: Space.s2) {
+                        ForEach(chats) { chat in
+                            Button {
+                                pickingCall = false
+                                Task { await calls.dial(chat) }
+                            } label: {
+                                HStack(spacing: Space.s3) {
+                                    PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
+                                    Text(chat.title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                    Spacer(minLength: 0)
+                                    Image(systemName: "phone").foregroundStyle(theme.accent.color).accessibilityHidden(true)
+                                }
+                                .padding(Space.s3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .itemCard()
+                            }
+                            .buttonStyle(SoftPress())
+                        }
+                    }
+                    .padding(Space.s4)
+                }
+                .background(Backdrop())
+                .sheetHeader("New call", close: "Cancel", onClose: { pickingCall = false })
+            }
+        }
+    }
+
+    private var historyCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(history.enumerated()), id: \.element.id) { index, record in
+                historyRow(record)
+                if index < history.count - 1 {
+                    Divider().padding(.leading, Space.s4 + Space.s7 + Space.s3)
+                }
+            }
+        }
+        .padding(.vertical, Space.s2)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    private func historyRow(_ record: CallRecord) -> some View {
+        let theme = Theme.current
+        let matchingChat = chats.first(where: { $0.id == record.room })
+        let photo = matchingChat?.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }
+        let isHighlighted = calls.highlightedCallID == record.id
+        return HStack(spacing: Space.s3) {
+            PersonFace(photo: photo, name: record.name, diameter: Space.s7)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.name)
+                    .font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(record.isMissed ? theme.danger.color : theme.textPrimary.color)
+                    .lineLimit(1)
+                Text(record.detail(now: Date(), calendar: .current))
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            HeaderPill("Call \(record.name)", systemImage: "phone", iconOnly: true) {
+                if let matchingChat {
+                    Task { await calls.dial(matchingChat) }
+                }
+            }
+            .disabled(calls.call != nil || matchingChat == nil)
+        }
+        .padding(.vertical, Space.s2)
+        .padding(.horizontal, Space.s4)
+        .selectionWash(isHighlighted, in: RoundedRectangle(cornerRadius: Radius.sm))
+        .id(record.id)
+    }
+
+    private var chatsCard: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                chatRow(chat)
+                if index < chats.count - 1 {
+                    Divider().padding(.leading, Space.s4 + Space.s7 + Space.s3)
+                }
+            }
+        }
+        .padding(.vertical, Space.s2)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    private func chatRow(_ chat: ChatSummary) -> some View {
+        let photo = chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }
+        return HStack(spacing: Space.s3) {
+            PersonFace(photo: photo, name: chat.title, diameter: Space.s7)
+            Text(chat.title).font(Typeface.tileRow.weight(.semibold)).lineLimit(2)
+            Spacer(minLength: 0)
+            HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
+                Task { await calls.dial(chat) }
+            }
+            .disabled(calls.call != nil)
+        }
+        .padding(.vertical, Space.s2)
+        .padding(.horizontal, Space.s4)
+    }
+
+    private var settingsCard: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            Toggle("Ring like a phone call", isOn: $callSettings.ringsLikePhone)
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+                .onChange(of: callSettings.ringsLikePhone) { _, _ in Haptics.play(.toggle) }
+            Divider()
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Toggle("Show in the Phone app's Recents", isOn: $callSettings.showsInRecents)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .onChange(of: callSettings.showsInRecents) { _, _ in Haptics.play(.toggle) }
+                Text("Your Totality call history syncs sealed between your devices. Turning this on also shares calls with the Phone app and iCloud.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
@@ -873,73 +1142,85 @@ private struct VoiceCallSheet: View {
     let people: MessagesPeople
 
     var body: some View {
-        let theme = Theme.current
         if let call = calls.call {
-            ScrollView {
+            ZStack {
+                LinearGradient(
+                    colors: [Color(red: 0.21, green: 0.23, blue: 0.27), Color(red: 0.09, green: 0.09, blue: 0.11)],
+                    startPoint: .top, endPoint: .bottom
+                )
+                .ignoresSafeArea()
                 VStack(spacing: Space.s5) {
-                    PersonFace(photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: call.chat.title, diameter: Space.s8 * 2)
+                    Spacer(minLength: Space.s6)
+                    PersonFace(photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: call.chat.title, diameter: Space.s8 * 2.2)
                         .accessibilityHidden(true)
                     VStack(spacing: Space.s2) {
                         Text(call.chat.title)
                             .font(Typeface.display)
+                            .foregroundStyle(.white)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
-                        Label(call.phase.rawValue, systemImage: call.phase == .connected ? "waveform" : "phone")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
+                        if let connectedAt = call.connectedAt, call.phase == .connected {
+                            TimelineView(.periodic(from: connectedAt, by: 1)) { ctx in
+                                let seconds = max(0, Int(ctx.date.timeIntervalSince(connectedAt)))
+                                Text(String(format: "Connected · %d:%02d", seconds / 60, seconds % 60))
+                                    .font(Typeface.callout.monospacedDigit())
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                        } else {
+                            Text(call.phase.rawValue)
+                                .font(Typeface.callout)
+                                .foregroundStyle(.white.opacity(0.75))
+                        }
                     }
-                    if call.phase == .connecting {
-                        ProgressView().tint(theme.accent.color).accessibilityHidden(true)
+                    if let notice = calls.notice {
+                        Text(notice).font(Typeface.callout).foregroundStyle(.white.opacity(0.85))
                     }
-                    if let notice = calls.notice { Text(notice).font(Typeface.callout) }
+                    Spacer()
+                    VStack(spacing: Space.s4) {
+                        if call.phase == .connected {
+                            HStack(spacing: Space.s5) {
+                                callControl(calls.muted ? "Unmute" : "Mute", symbol: calls.muted ? "mic.slash" : "mic",
+                                            selected: calls.muted) { calls.toggleMute() }
+                                callControl("Speaker", symbol: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
+                                            selected: calls.speaker) { calls.toggleSpeaker() }
+                                callControl(calls.isOnHold ? "Resume" : "Hold", symbol: calls.isOnHold ? "play.fill" : "pause.fill",
+                                            selected: calls.isOnHold) { calls.toggleHold() }
+                            }
+                        }
+                        HStack(spacing: Space.s6) {
+                            if call.phase == .incoming {
+                                callControl("Answer", symbol: "phone.fill", positive: true) { Task { await calls.answer() } }
+                            }
+                            callControl(call.phase == .incoming ? "Decline" : "End", symbol: "phone.down.fill", destructive: true) {
+                                Task { await calls.hangUp() }
+                            }
+                        }
+                    }
+                    .padding(.bottom, Space.s6)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(Space.s6)
+                .padding(.horizontal, Space.s6)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.s5) { controls(phase: call.phase) }
-                    VStack(spacing: Space.s2) { controls(phase: call.phase) }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(Space.s4)
-            }
-            .foregroundStyle(theme.textPrimary.color)
-            .background { Backdrop().ignoresSafeArea() }
             .interactiveDismissDisabled()
         }
     }
 
-    @ViewBuilder private func controls(phase: VoiceCalls.Phase) -> some View {
-        if phase == .connected {
-            callControl(calls.muted ? "Unmute" : "Mute", symbol: calls.muted ? "mic.slash" : "mic",
-                        selected: calls.muted) { calls.toggleMute() }
-            callControl("Speaker", symbol: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
-                        selected: calls.speaker) { calls.toggleSpeaker() }
-        }
-        if phase == .incoming {
-            callControl("Answer", symbol: "phone.fill", selected: true) { Task { await calls.answer() } }
-        }
-        callControl(phase == .incoming ? "Decline" : "End call", symbol: "phone.down.fill", destructive: true) {
-            Task { await calls.hangUp() }
-        }
-    }
-
     private func callControl(_ title: String, symbol: String, selected: Bool = false,
-                             destructive: Bool = false, action: @escaping () -> Void) -> some View {
+                             destructive: Bool = false, positive: Bool = false, action: @escaping () -> Void) -> some View {
         let theme = Theme.current
+        let fill: Color = destructive ? theme.danger.color : positive ? Color.green : (selected ? .white : .white.opacity(0.18))
+        let fg: Color = selected ? .black : .white
         return Button(role: destructive ? .destructive : nil, action: action) {
             VStack(spacing: Space.s2) {
                 Image(systemName: symbol)
                     .font(Typeface.title)
-                    .foregroundStyle(selected ? theme.accentOn.color : destructive ? theme.danger.color : theme.textPrimary.color)
+                    .foregroundStyle(fg)
                     .fixedIcon()
-                    .frame(width: Space.s8, height: Space.s8)
-                    .background(selected ? theme.accent.color : destructive ? theme.danger.color.opacity(Glass.chip) : theme.textPrimary.color.opacity(Glass.chip), in: Circle())
+                    .frame(width: Space.s8 + Space.s2, height: Space.s8 + Space.s2)
+                    .background(fill, in: Circle())
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(destructive ? theme.danger.color : theme.textPrimary.color)
+                    .font(Typeface.caption.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.9))
                     .fixedSize()
             }
         }

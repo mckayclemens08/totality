@@ -640,10 +640,27 @@ struct RootView: View {
         // People keeps each finished call and calls back through the same chat.
         .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), owner: followedAccount, canCall: voiceService != nil)) {
             guard let contacts, let owner = followedAccount, owner == SignedInAccount.shared.id else {
+                messages.callHistoryLookup = nil
+                messages.openCallHistory = nil
                 return voiceCalls.keepCalls(for: nil, save: nil)
             }
             contacts.canCall = voiceService != nil
             contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
+            contacts.onSeeAllCalls = { bringUp(.calls) }
+            messages.callHistoryLookup = { [weak contacts] callID in
+                guard let uuid = UUID(uuidString: callID), let contacts else { return false }
+                return contacts.calls.contains(where: { $0.id == uuid })
+            }
+            messages.openCallHistory = { callID in
+                guard let uuid = UUID(uuidString: callID) else { return }
+                voiceCalls.highlightedCallID = uuid
+                bringUp(.calls, fromAlert: true)
+            }
+            if let config = AccountSetup.config, let tokenProvider = AccountSetup.searchToken {
+                voiceCalls.configureRelay(endpoint: config.url.appending(path: "functions/v1/turn-credentials")) {
+                    try? await tokenProvider()
+                }
+            }
             voiceCalls.keepCalls(for: owner) { [weak contacts] call in await contacts?.record(call) ?? false }
         }
         #endif
@@ -867,6 +884,9 @@ struct RootView: View {
             if ext == "vcf" {
                 prepareContent()
                 bringUp(.contacts)
+                if let contacts {
+                    Task { _ = await contacts.importVCards(from: url) }
+                }
                 return
             }
             gpxNotice = GPXError.notGPX.detail
@@ -2153,7 +2173,7 @@ struct RootView: View {
                 .onChange(of: mail.current.phase) { _, phase in if phase == .ready { AppTiming.shared.end(module: .mail) } }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil, close: closeModule)
+            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, history: contacts?.calls ?? [], ready: voiceService != nil, close: closeModule)
                 .onAppear { AppTiming.shared.end(module: .calls) }
         #endif
         case .messages:

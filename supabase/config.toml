@@ -46,3 +46,7 @@ verify_jwt = false
 # Checks the caller's session token itself (for asymmetric JWT signing keys) and the old recovery key's signature.
 [functions.replace-key-backup]
 verify_jwt = false
+
+# Hands out short-lived Cloudflare TURN relay passes for voice calls (D4 / GAP-04). Verifies caller session itself.
+[functions.turn-credentials]
+verify_jwt = false
