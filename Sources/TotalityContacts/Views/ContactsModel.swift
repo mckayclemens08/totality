@@ -60,6 +60,72 @@ public final class ContactsModel {
     /// The app sets these: where the call history is kept, and how to call back the chat a call went through.
     @ObservationIgnored public var callLog: CallLog?
     @ObservationIgnored public var onCallBack: ((CallRecord) -> Void)?
+    @ObservationIgnored public var onSeeAllCalls: (() -> Void)?
+
+    /// Imports contacts from a `.vcf` file opened from Files/Share (IOS-07).
+    @discardableResult
+    public func importVCards(from url: URL) async -> Int {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            notice = "Couldn't read that contact card."
+            return 0
+        }
+        let parsed = VCard.parse(data)
+        guard !parsed.isEmpty else {
+            notice = "No contacts were found in that file."
+            return 0
+        }
+        var added = 0
+        for card in parsed {
+            if await save(card, over: nil) != nil { added += 1 }
+        }
+        notice = added == 0 ? "Couldn't save those contacts." : (added == 1 ? "Added \(parsed[0].shownName)." : "Added \(added) contacts.")
+        return added
+    }
+
+    /// Remembered default phone number when a contact has multiple numbers (PPL-08 / GAP-31).
+    public func preferredPhone(for card: ContactCard) -> String? {
+        let saved = defaults.string(forKey: "contacts.preferredPhone.\(card.id.uuidString)")
+        if let saved, card.phoneNumbers.contains(saved) { return saved }
+        return card.phoneNumbers.first
+    }
+
+    public func rememberPhone(_ number: String, for card: ContactCard) {
+        defaults.set(number, forKey: "contacts.preferredPhone.\(card.id.uuidString)")
+    }
+
+    /// Likely duplicate contact pairs sharing a phone number (7+ digits), email, or full name (PPL-07).
+    public var duplicatePairs: [(keep: ContactCard, other: ContactCard)] {
+        let items = live
+        guard items.count > 1 else { return [] }
+        var pairs: [(keep: ContactCard, other: ContactCard)] = []
+        var used = Set<UUID>()
+        for i in 0..<items.count {
+            let a = items[i]
+            guard !used.contains(a.id) else { continue }
+            let aPhones = Set(a.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
+            let aEmails = Set(a.emailAddresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+            let aName = a.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            for j in (i + 1)..<items.count {
+                let b = items[j]
+                guard !used.contains(b.id) else { continue }
+                let bPhones = Set(b.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
+                let bEmails = Set(b.emailAddresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+                let bName = b.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let samePhone = !aPhones.isDisjoint(with: bPhones)
+                let sameEmail = !aEmails.isDisjoint(with: bEmails)
+                let sameName = !aName.isEmpty && aName == bName
+                if samePhone || sameEmail || sameName {
+                    pairs.append((keep: a, other: b))
+                    used.insert(a.id)
+                    used.insert(b.id)
+                    break
+                }
+            }
+        }
+        return pairs
+    }
 
     @ObservationIgnored private let vault: ContactVault?
     @ObservationIgnored public let directory: ContactsDirectory

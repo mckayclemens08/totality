@@ -72,7 +72,7 @@ struct ContactCardView: View {
             AskTotalityMenuButton(context: AIAskContext(
                 id: card.id.uuidString, module: .contacts
             ))
-            Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+            Button(card.isFavourite ? "Remove from Favorites" : "Add to Favorites", systemImage: card.isFavourite ? "star.slash" : "star") {
                 Task { await model.toggleFavourite(card) }
             }
             Button("Share card", systemImage: "square.and.arrow.up") { sharing = true }
@@ -118,7 +118,7 @@ struct ContactCardView: View {
                 }
                 if !card.labels.isEmpty || card.isFavourite {
                     HStack(spacing: Space.s2) {
-                        ForEach(card.labels + (card.isFavourite ? ["Favourite"] : []), id: \.self) { label in
+                        ForEach(card.labels + (card.isFavourite ? ["Favorite"] : []), id: \.self) { label in
                             Text(label)
                                 .font(Typeface.micro)
                                 .foregroundStyle(theme.textSecondary.color)
@@ -159,15 +159,32 @@ struct ContactCardView: View {
     @ViewBuilder
     private func actions(_ card: ContactCard) -> some View {
         let mails = Self.mailAddresses(card)
-        let phone = card.phoneNumbers.first
+        let phones = card.phoneNumbers
+        let preferredPhone = model.preferredPhone(for: card)
         let handle = card.username
-        if handle != nil || !mails.isEmpty || phone != nil {
-            // One row the width of the card, however many there are. Larger words get three to a row, then one.
-            let count = (handle == nil ? 0 : 2) + (mails.isEmpty ? 0 : 1) + (phone == nil ? 0 : 2)
+        if handle != nil || !mails.isEmpty || preferredPhone != nil {
+            // Order matching person-light.jpg: Message, Call, Mail, Profile (Text stays reachable in fields).
+            let count = (handle == nil ? 0 : 2) + (mails.isEmpty ? 0 : 1) + (preferredPhone == nil ? 0 : 1)
             let columns = typeSize.isAccessibilitySize ? 1 : typeSize > .xLarge ? min(count, 3) : count
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: columns), spacing: Space.s2) {
                 if let handle {
                     ActionTile("Message", systemImage: "message", isEnabled: model.onMessage != nil) { model.onMessage?(handle) }
+                }
+                if let phone = preferredPhone {
+                    ActionTile("Call", systemImage: "phone") { open("tel", phone) }
+                        .contextMenu {
+                            if phones.count > 1 {
+                                ForEach(phones, id: \.self) { number in
+                                    Button(number == phone ? "\(number) (default)" : number, systemImage: "phone") {
+                                        model.rememberPhone(number, for: card)
+                                        open("tel", number)
+                                    }
+                                }
+                            } else {
+                                Button("Call \(phone)", systemImage: "phone") { open("tel", phone) }
+                            }
+                            Button("Text \(phone)", systemImage: "text.bubble") { open("sms", phone) }
+                        }
                 }
                 if mails.count > 1 {
                     Menu {
@@ -177,10 +194,6 @@ struct ContactCardView: View {
                     .accessibilityLabel("Mail")
                 } else if !mails.isEmpty {
                     ActionTile("Mail", systemImage: "envelope", isEnabled: model.onMail != nil) { model.onMail?(mails) }
-                }
-                if let phone {
-                    ActionTile("Call", systemImage: "phone") { open("tel", phone) }
-                    ActionTile("Text", systemImage: "text.bubble") { open("sms", phone) }
                 }
                 if let handle {
                     ActionTile("Profile", systemImage: "person.crop.circle", isEnabled: model.onProfile != nil) { model.onProfile?(handle) }

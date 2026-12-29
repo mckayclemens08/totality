@@ -97,4 +97,98 @@ public enum VCard {
         }
         return out
     }
+
+    /// Parses one or more vCard 3.0/4.0 records from `.vcf` data into draft `ContactCard` values (IOS-07).
+    public static func parse(_ data: Data) -> [ContactCard] {
+        guard let raw = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return []
+        }
+        // Unfold RFC 6350 continuation lines (CRLF or LF followed by space/tab).
+        let unfolded = raw
+            .replacingOccurrences(of: "\r\n ", with: "")
+            .replacingOccurrences(of: "\r\n\t", with: "")
+            .replacingOccurrences(of: "\n ", with: "")
+            .replacingOccurrences(of: "\n\t", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+
+        var cards: [ContactCard] = []
+        var inCard = false
+        var fn = ""
+        var given = ""
+        var family = ""
+        var nickname = ""
+        var org = ""
+        var notes = ""
+        var phones: [ContactCard.Field] = []
+        var emails: [ContactCard.Field] = []
+
+        func flush() {
+            let fullName = fn.isEmpty ? [given, family].filter { !$0.isEmpty }.joined(separator: " ") : fn
+            guard !fullName.isEmpty || !phones.isEmpty || !emails.isEmpty else { return }
+            let splitParts = fullName.split(separator: " ", maxSplits: 1).map(String.init)
+            let resolvedGiven = !given.isEmpty ? given : (splitParts.first ?? "")
+            let resolvedFamily = !family.isEmpty ? family : (splitParts.count > 1 ? splitParts[1] : "")
+            cards.append(ContactCard(
+                givenName: resolvedGiven,
+                familyName: resolvedFamily,
+                nickname: nickname,
+                company: org,
+                phones: phones,
+                emails: emails,
+                notes: notes
+            ))
+        }
+
+        func unescape(_ value: String) -> String {
+            value
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\,", with: ",")
+                .replacingOccurrences(of: "\\;", with: ";")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func labelFromParams(_ key: String) -> String {
+            let upper = key.uppercased()
+            if upper.contains("CELL") || upper.contains("IPHONE") || upper.contains("MOBILE") { return "Mobile" }
+            if upper.contains("WORK") { return "Work" }
+            if upper.contains("HOME") { return "Home" }
+            return "Other"
+        }
+
+        for line in unfolded.split(separator: "\n", omittingEmptySubsequences: true) {
+            let upper = line.uppercased()
+            if upper == "BEGIN:VCARD" {
+                inCard = true
+                fn = ""; given = ""; family = ""; nickname = ""; org = ""; notes = ""
+                phones = []; emails = []
+                continue
+            }
+            if upper == "END:VCARD" {
+                if inCard { flush() }
+                inCard = false
+                continue
+            }
+            guard inCard, let colon = line.firstIndex(of: ":") else { continue }
+            let keyPart = String(line[..<colon])
+            let value = unescape(String(line[line.index(after: colon)...]))
+            guard !value.isEmpty else { continue }
+            let baseKey = keyPart.split(separator: ";").first.map { $0.uppercased() } ?? ""
+            switch baseKey {
+            case "FN": fn = value
+            case "N":
+                let parts = value.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+                if parts.count > 0 { family = parts[0] }
+                if parts.count > 1 { given = parts[1] }
+            case "NICKNAME": nickname = value
+            case "ORG": org = value.split(separator: ";").first.map(String.init) ?? value
+            case "TEL": phones.append(ContactCard.Field(label: labelFromParams(keyPart), value: value))
+            case "EMAIL": emails.append(ContactCard.Field(label: labelFromParams(keyPart), value: value))
+            case "NOTE": notes = value
+            default: break
+            }
+        }
+        return cards
+    }
 }

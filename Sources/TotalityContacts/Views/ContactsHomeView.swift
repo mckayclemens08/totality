@@ -10,7 +10,8 @@ public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
     @State private var opened: ContactCard?
-    @State private var pendingDelete: ContactCard?
+    @State private var undoDeleted: ContactCard?
+    @State private var mergingPair: ContactEditing?
     @State private var editing: ContactEditing?
     @State private var showsSearch = false
     @State private var showsDeleted = false
@@ -39,21 +40,10 @@ public struct ContactsHomeView: View {
         .onChange(of: model.requestedCard) {
             if let card = model.takeRequest() { opened = card }
         }
-        .confirmationDialog(
-            "Delete \(pendingDelete?.shownName ?? "")?",
-            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingDelete
-        ) { card in
-            Button("Delete", role: .destructive) {
-                Task {
-                    guard let current = model.card(card.id), !current.isDeleted else { return }
-                    await model.delete(current)
-                }
+        .sheet(item: $mergingPair) { pair in
+            if let card = pair.card {
+                MergeSheet(model: model, keep: card) { mergingPair = nil }
             }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("It stays in Recently deleted for 30 days, on every device.")
         }
         .sheet(item: $opened) { card in
             ContactCardView(model: model, id: card.id) { opened = nil }
@@ -113,11 +103,8 @@ public struct ContactsHomeView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ScrollView {
-                LoadingCard("People", status: "Loading contacts")
-                    .padding(Space.s4)
-            }
-            .topScrollFade()
+            SkeletonList(rows: 6)
+                .statePage()
         case .failed:
             ContactsMessage(
                 systemImage: "lock.slash", title: "Contacts can't open",
@@ -175,7 +162,40 @@ public struct ContactsHomeView: View {
     private var listOverview: some View {
         let theme = Theme.current
         SearchBoxButton { showsSearch = true }
-        if model.label == nil { RecentCallsCard(model: model) }
+        if model.label == nil { RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls) }
+        if let undo = undoDeleted {
+            HStack(spacing: Space.s3) {
+                Text("Deleted \(undo.shownName)")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: 0)
+                HeaderPill("Undo", isProminent: true) {
+                    let restoreCard = undo
+                    undoDeleted = nil
+                    Task { await model.restore(restoreCard) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .itemCard()
+        }
+        if model.label == nil, let duplicate = model.duplicatePairs.first {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "person.2")
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                Text("\(duplicate.keep.shownName) is here twice")
+                    .font(Typeface.tileRow.weight(.medium))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                HeaderPill("Merge") {
+                    mergingPair = ContactEditing(card: duplicate.keep)
+                }
+            }
+            .padding(Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        }
         if let label = model.label {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Text(label)
@@ -230,30 +250,40 @@ public struct ContactsHomeView: View {
         }
         .buttonStyle(SoftPress())
         .contextMenu { rowMenu(card) }
-        .swipeActions(edge: .leading) {
-            Button(card.isFavourite ? "Unfavourite" : "Favourite", systemImage: card.isFavourite ? "star.slash" : "star") {
-                Task { await model.toggleFavourite(card) }
-            }
-            .tint(theme.accent.color)
-        }
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            // The row stays in place while the confirmation is open.
-            Button("Delete", systemImage: "trash") { pendingDelete = card }
-                .tint(theme.danger.color)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
             if let handle = card.username, let message = model.onMessage {
                 Button("Message", systemImage: "message") { message(handle) }
-                    .tint(theme.textSecondary.color)
+                    .tint(theme.accent.color)
             }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            Button("Delete", systemImage: "trash", role: .destructive) {
+                Haptics.play(.toggle)
+                Task {
+                    guard let current = model.card(card.id), !current.isDeleted else { return }
+                    await model.delete(current)
+                    undoDeleted = current
+                }
+            }
+            .tint(theme.danger.color)
         }
     }
 
     @ViewBuilder
     private func rowMenu(_ card: ContactCard) -> some View {
-        Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+        if let handle = card.username, let message = model.onMessage {
+            Button("Message", systemImage: "message") { message(handle) }
+        }
+        Button(card.isFavourite ? "Remove from Favorites" : "Add to Favorites", systemImage: card.isFavourite ? "star.slash" : "star") {
             Task { await model.toggleFavourite(card) }
         }
         Button("Edit", systemImage: "pencil") { editing = ContactEditing(card: card) }
-        Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.delete(card) } }
+        Button("Delete", systemImage: "trash", role: .destructive) {
+            Task {
+                await model.delete(card)
+                undoDeleted = card
+            }
+        }
     }
 
     // MARK: Empty

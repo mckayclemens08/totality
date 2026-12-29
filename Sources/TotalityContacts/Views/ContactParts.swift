@@ -32,7 +32,7 @@ struct ContactRow: View {
                 Image(systemName: "star.fill")
                     .font(Typeface.micro)
                     .foregroundStyle(theme.accent.color)
-                    .accessibilityLabel("Favourite")
+                    .accessibilityLabel("Favorite")
             }
             Image(systemName: "chevron.right")
                 .font(Typeface.caption.weight(.semibold))
