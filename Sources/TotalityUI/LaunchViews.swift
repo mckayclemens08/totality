@@ -85,7 +85,16 @@ public struct LaunchView: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s5) {
-            BrandMark(size: Metric.launchMark)
+            // Approved launch artwork (`launch-light.jpg` / `launch-dark.jpg`): white serif T in a dark rounded square.
+            Text("T")
+                .font(.custom("Geist Serif", size: 52, relativeTo: .largeTitle))
+                .foregroundStyle(.white)
+                .frame(width: 88, height: 88)
+                .background(
+                    Color(red: 17/255, green: 17/255, blue: 17/255),
+                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+                )
+                .accessibilityHidden(true)
             Capsule()
                 .fill(theme.highlightStrong.color)
                 .overlay(alignment: .leading) {

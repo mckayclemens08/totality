@@ -424,4 +424,17 @@ struct NewsSimWalkthroughTests {
                                source: "NASA", url: url, date: nil)
         #expect(real.trimmedSummary == "Four astronauts will fly around the Moon.")
     }
+
+    @Test @MainActor func weatherWarningWithoutPictureUsesStormScene() {
+        let url = URL(string: "https://api.weather.gov/alerts/wind-1")!
+        var warning = NewsArticle(
+            title: "Wind Advisory",
+            summary: "Gusts up to 50 mph.",
+            source: "National Weather Service",
+            url: url,
+            date: nil
+        )
+        warning.weatherSeverity = "Advisory"
+        #expect(NewsHomeTile.newsScene(for: warning) == "storm1")
+    }
 }

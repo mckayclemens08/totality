@@ -418,13 +418,14 @@ public struct NewsHomeTile: View {
     }
 
     func newsThumb(_ article: NewsArticle) -> NewsStoryArtwork {
-        NewsStoryArtwork(article: article, featured: false, homeScene: newsScene(for: article.id.absoluteString))
+        NewsStoryArtwork(article: article, featured: false, homeScene: Self.newsScene(for: article))
     }
 
-    private func newsScene(for id: String) -> String {
+    static func newsScene(for article: NewsArticle) -> String {
         #if DEBUG
-        if let override = DebugSampleAssets.sceneOverride(for: id) { return override }
+        if let override = DebugSampleAssets.sceneOverride(for: article.id.absoluteString) { return override }
         #endif
-        return SceneArt.scene(for: id)
+        if article.weatherSeverity != nil { return "storm1" }
+        return SceneArt.scene(for: article.id.absoluteString)
     }
 }

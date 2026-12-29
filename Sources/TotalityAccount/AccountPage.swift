@@ -714,8 +714,9 @@ struct ProfileScreen: View {
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
         }
-        .navigationDestination(isPresented: $sharing) {
-            ShareProfileView(model: model) { sharing = false }
+        .sheet(isPresented: $sharing) {
+            ShareProfileView(model: model, isSheet: true) { sharing = false }
+                .presentationDetents([.fraction(0.76), .large])
         }
     }
 }
