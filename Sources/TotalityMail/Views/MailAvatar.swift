@@ -70,7 +70,7 @@ struct MailAccountChips: View {
 
     var body: some View {
         let accounts = model.mailbox.outsideAccounts
-        if !accounts.isEmpty, case .folder = model.place {
+        if case .folder = model.place, model.place == .inbox || !accounts.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 row(accounts)
             }
@@ -79,10 +79,21 @@ struct MailAccountChips: View {
 
     func row(_ accounts: [OutsideAccountLabel]) -> some View {
         HStack(spacing: Space.s2) {
-            chip("All", .all)
-            chip("Totality", .totality)
-            ForEach(accounts, id: \.id) { account in
-                chip(Self.name(account, among: accounts), .outside(account.id))
+            PillMenu(accountName(accounts)) {
+                Button("All accounts") { model.accountFilter = .all }
+                Button(model.mailbox.address.isEmpty ? "Totality" : model.mailbox.address) {
+                    model.accountFilter = .totality
+                }
+                ForEach(accounts, id: \.id) { account in
+                    Button(account.address) { model.accountFilter = .outside(account.id) }
+                }
+            }
+            if model.place == .inbox {
+                ForEach(MailModel.InboxFilter.allCases, id: \.self) { filter in
+                    FilterPill(filter.rawValue, isSelected: model.inboxFilters.contains(filter)) {
+                        model.toggleInboxFilter(filter)
+                    }
+                }
             }
         }
         .padding(.horizontal, Space.s4)
@@ -94,10 +105,12 @@ struct MailAccountChips: View {
         accounts.filter { $0.provider == account.provider }.count > 1 ? account.address : account.provider.name
     }
 
-    private func chip(_ title: String, _ filter: MailAccountFilter) -> some View {
-        FilterPill(title, isSelected: model.shownFilter == filter) {
-            withMotion(Motion.snappy) { model.accountFilter = filter }
+    func accountName(_ accounts: [OutsideAccountLabel]) -> String {
+        switch model.shownFilter {
+        case .all: "All accounts"
+        case .totality: "Totality"
+        case .outside(let id):
+            accounts.first { $0.id == id }.map { Self.name($0, among: accounts) } ?? "All accounts"
         }
-        .lineLimit(1)
     }
 }

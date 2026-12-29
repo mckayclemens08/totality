@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -32,6 +33,7 @@ struct MailListView: View {
         let conversations = model.conversations
         let drafts = drafts
         let visibleArticles = model.place == .inbox && !model.isSelecting
+            && model.inboxFilters.isEmpty && model.shownFilter == .all
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
         let notes = MailMailboxNotes(model: model, refresher: refresher, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
@@ -47,7 +49,7 @@ struct MailListView: View {
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            if notes.failures.isEmpty && model.phase != .failed { empty }
+                            if notes.failures.isEmpty && model.gmailRepairs.isEmpty && model.phase != .failed { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
@@ -100,12 +102,6 @@ struct MailListView: View {
                         row(conversation)
                             .glassGroupRow(GlassGroupPosition(index: index, count: conversations.count))
                     }
-                    if model.place == .inbox, !isSearching, model.query.isEmpty {
-                        MailStats(model: model)
-                            .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: 0, trailing: Space.s4))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
                     if isSearching {
                         olderMail
                             .bareListRow()
@@ -126,7 +122,7 @@ struct MailListView: View {
                 if model.checkFailed || model.phase == .failed {
                     return .failed(MailMailboxNotes.serverFailure)
                 }
-                if let problem = model.outsideProblems.first { return .failed(problem) }
+                if let problem = model.otherOutsideProblems.first { return .failed(problem) }
                 return articlesOutcome
             }
         }
@@ -166,6 +162,14 @@ struct MailListView: View {
         if case .loading = model.phase {
             SkeletonList(rows: 6)
                 .padding(Space.s4)
+        } else if !model.inboxFilters.isEmpty || (model.place == .inbox && model.shownFilter != .all) {
+            MailStateView(systemImage: "line.3.horizontal.decrease.circle", title: "No mail matches",
+                          detail: "Try another account or filter.",
+                          action: MailStateAction(label: "Clear filters") {
+                              model.inboxFilters = []
+                              model.accountFilter = .all
+                          })
+            if isSearching { olderMail }
         } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let words = MailWording.empty(model.place)
             MailStateView(
@@ -291,6 +295,15 @@ struct MailRow: View {
     let isSelected: Bool
     let isOpen: Bool
 
+    static func badge(for sender: String, theme: Theme) -> (icon: String, tone: ColorToken) {
+        let words = Set(sender.lowercased().split { !$0.isLetter }.map(String.init))
+        if !words.isDisjoint(with: ["books", "library", "bookstore"]) { return ("book", theme.plum) }
+        if !words.isDisjoint(with: ["ranger", "parks", "hiking"]) { return ("figure.hiking", theme.pine) }
+        if !words.isDisjoint(with: ["dr", "clinic", "calendar"]) { return ("calendar", theme.gold) }
+        if !words.isDisjoint(with: ["news", "newsletter", "crew"]) { return ("newspaper", theme.pine) }
+        return ("person.2", theme.blue)
+    }
+
     private var problem: String? {
         switch conversation.problem {
         case .fine: nil
@@ -309,7 +322,8 @@ struct MailRow: View {
                     .foregroundStyle(isSelected ? theme.accent.color : theme.textSecondary.color)
                     .frame(height: Space.s6 + Space.s2)
             }
-            MailAvatar(name: heading, systemImage: conversation.isUnreadable ? "lock" : nil)
+            let badge = Self.badge(for: heading, theme: theme)
+            TileIconSquare(conversation.isUnreadable ? "lock" : badge.icon, color: badge.tone.color)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(heading)
@@ -341,7 +355,7 @@ struct MailRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                        Text(conversation.subject)
+                        Text([conversation.subject, conversation.latest.preview].filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(isUnread ? Typeface.caption.weight(.medium) : Typeface.caption)
                             .foregroundStyle(isUnread ? theme.textPrimary.color : theme.textSecondary.color)
                             .lineLimit(1)
@@ -375,11 +389,6 @@ struct MailRow: View {
                         Text(problem)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.danger.color)
-                    } else {
-                        Text(conversation.latest.preview)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
                     }
                 }
             }
@@ -389,7 +398,7 @@ struct MailRow: View {
                 .frame(width: Space.s2, height: Space.s2)
                 .frame(maxHeight: .infinity)
         }
-        .padding(.vertical, Space.s3)
+        .padding(.vertical, Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Rows share the list's glass card; the open or picked one gets a flat wash.
         .selectionWash(isOpen || isSelected, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous).inset(by: -Space.s2))
@@ -449,6 +458,7 @@ struct MailDraftRow: View {
 
 /// Offline, a full mailbox: anything that's true of all the mail at once.
 struct MailMailboxNotes: View {
+    @Environment(\.webAuthenticationSession) private var session
     let model: MailModel
     let refresher: Refresher
     var hasSaved = true
@@ -460,7 +470,7 @@ struct MailMailboxNotes: View {
     var failures: [String] {
         var problems: [String] = []
         if model.checkFailed { problems.append(Self.serverFailure) }
-        for problem in model.outsideProblems where !problems.contains(problem) { problems.append(problem) }
+        for problem in model.otherOutsideProblems where !problems.contains(problem) { problems.append(problem) }
         if let problem = refresher.problem, problem != Refresher.offlineLine,
            !problems.contains(problem) {
             problems.append(problem)
@@ -471,7 +481,7 @@ struct MailMailboxNotes: View {
     static let serverFailure = "Totality’s mail server isn’t answering"
 
     var isVisible: Bool {
-        showsOffline || !failures.isEmpty || model.mailbox.isFull
+        showsOffline || !model.gmailRepairs.isEmpty || !failures.isEmpty || model.mailbox.isFull
     }
 
     private var offlineDetail: String {
@@ -489,6 +499,18 @@ struct MailMailboxNotes: View {
             if showsOffline {
                 StateBanner("You're offline", detail: offlineDetail)
                     .padding(.horizontal, Space.s4)
+            }
+            ForEach(model.gmailRepairs, id: \.id) { account in
+                StateBanner("Sign in to Gmail again", systemImage: "exclamationmark.triangle",
+                            detail: model.mailbox.outsideAccounts.count > 1 ? account.address : "Nothing is lost",
+                            isProblem: true) {
+                    HeaderPill(model.reconnecting == account.id ? "Signing in…" : "Sign in") {
+                        let signIn = webSignIn(session)
+                        Task { await model.reconnectGmail(account.id, signingIn: signIn) }
+                    }
+                    .disabled(model.reconnecting != nil || model.isDownloadingOutside)
+                }
+                .padding(.horizontal, Space.s4)
             }
             ForEach(failures, id: \.self) { problem in
                 FailedRefreshCard(hasSaved: hasSaved, problem, refresher: refresher)
@@ -546,22 +568,6 @@ struct MailSampleNote: View {
                 await sample.use(new)
                 await model.reopen()
             }
-        }
-    }
-}
-
-/// Under the inbox, as on the canvas: how much is unread, and which accounts this mailbox gathers.
-struct MailStats: View {
-    let model: MailModel
-
-    var body: some View {
-        let unread = model.inboxConversations.filter(\.isUnread)
-        let outside = OutsideWording.names(model.mailbox.outsideAccounts.map(\.provider))
-        SideBySide {
-            StatTile("Unread", value: "\(unread.count)", detail: unread.isEmpty ? "All caught up" : "In your inbox")
-            StatTile(
-                "Accounts", value: model.mailbox.address, detail: outside.isEmpty ? "Just Totality" : "+ \(outside)", isNumber: false
-            )
         }
     }
 }

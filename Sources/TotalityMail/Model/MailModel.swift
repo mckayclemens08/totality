@@ -47,6 +47,7 @@ public final class MailModel {
         let place: MailPlace
         let query: String
         let filter: MailAccountFilter
+        var filters: Set<InboxFilter> = []
     }
     public private(set) var isOffline = false
     /// Which outside account is downloading, and how far it's got. Nil when none is.
@@ -88,15 +89,44 @@ public final class MailModel {
     public var lastingOutsideProblems: [String] { troubledOutside >= Self.lastingChecks ? outsideProblems : [] }
     /// What went wrong with outside accounts on the last download, one line each.
     public private(set) var outsideProblems: [String] = []
-    @ObservationIgnored private var isDownloadingOutside = false
+    private(set) var isDownloadingOutside = false
     /// The sync under way, which anything else asking for one waits on.
     @ObservationIgnored private var syncing: Task<Void, Never>?
     /// Searching outside accounts for older mail: nil until asked, then how it went for `query`.
     public private(set) var outsideSearch: OutsideSearchState?
     public private(set) var undo: MailUndo?
     public var notice: String?
+    private var expiredGmail: [UUID: String] = [:]
+    private(set) var reconnecting: UUID?
+
+    var gmailRepairs: [OutsideAccountLabel] {
+        guard outside != nil else { return [] }
+        return mailbox.outsideAccounts.filter { $0.provider == .gmail && expiredGmail[$0.id] != nil }
+    }
+
+    var otherOutsideProblems: [String] {
+        let shown = gmailRepairs.compactMap { expiredGmail[$0.id] }
+        return outsideProblems.filter { !shown.contains($0) }
+    }
+
+    func reconnectGmail(_ id: UUID, signingIn web: @escaping OutsideWebSignIn) async {
+        guard !isDownloadingOutside, reconnecting == nil, let outside, gmailRepairs.contains(where: { $0.id == id }) else { return }
+        reconnecting = id
+        defer { reconnecting = nil }
+        await outside.load()
+        guard let account = outside.accounts.first(where: { $0.id == id && $0.provider == .gmail }) else {
+            notice = "Couldn’t open this Gmail account. Try again."
+            return
+        }
+        guard await outside.allowChanges(account, signingIn: web) else {
+            if let problem = outside.notice { notice = problem }
+            return
+        }
+        await downloadOutside(afterSignIn: true)
+    }
+
     public var place = MailPlace.inbox {
-        didSet { endSelecting() }
+        didSet { inboxFilters = [] }
     }
     public var query = ""
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
@@ -181,10 +211,32 @@ public final class MailModel {
     }
 
     /// Whose mail the list shows. Only the folders split by account; other places show everyone's.
-    public var accountFilter = MailAccountFilter.all
+    public var accountFilter = MailAccountFilter.all {
+        didSet { endSelecting() }
+    }
+
+    enum InboxFilter: String, CaseIterable {
+        case unread = "Unread", starred = "Starred", file = "Has a file"
+
+        func includes(_ conversation: MailConversation) -> Bool {
+            switch self {
+            case .unread: conversation.isUnread
+            case .starred: conversation.isStarred
+            case .file: conversation.hasAttachments
+            }
+        }
+    }
+
+    var inboxFilters: Set<InboxFilter> = [] {
+        didSet { endSelecting() }
+    }
+
+    func toggleInboxFilter(_ filter: InboxFilter) {
+        if !inboxFilters.insert(filter).inserted { inboxFilters.remove(filter) }
+    }
 
     public var conversations: [MailConversation] {
-        let key = GroupedKey(place: place, query: query, filter: shownFilter)
+        let key = GroupedKey(place: place, query: query, filter: shownFilter, filters: inboxFilters)
         if let known = grouped[key] { return known }
         let fresh = conversations(in: mailbox)
         grouped[key] = fresh
@@ -198,8 +250,14 @@ public final class MailModel {
 
     private func conversations(in mailbox: Mailbox) -> [MailConversation] {
         let all = mailbox.conversations(in: place, matching: query)
-        guard case .folder = place, shownFilter != .all else { return all }
-        return all.filter { $0.messages.contains(where: shownFilter.includes) }
+        guard case .folder = place else { return all }
+        let account = shownFilter
+        let filters = place == .inbox ? inboxFilters : []
+        guard account != .all || !filters.isEmpty else { return all }
+        return all.filter { conversation in
+            (account == .all || conversation.messages.contains(where: account.includes))
+                && filters.allSatisfy { $0.includes(conversation) }
+        }
     }
 
     /// The filter, or All once the account it picked has gone.
@@ -447,8 +505,8 @@ public final class MailModel {
 
     /// New mail from outside accounts, straight from each provider. Totality mail is already showing by
     /// now, so this never holds it up.
-    private func downloadOutside() async {
-        guard !isDownloadingOutside else { return }
+    private func downloadOutside(afterSignIn: Bool = false) async {
+        guard !isDownloadingOutside, reconnecting == nil || afterSignIn else { return }
         isDownloadingOutside = true
         defer {
             isDownloadingOutside = false
@@ -460,6 +518,7 @@ public final class MailModel {
         guard let result = await store.downloadOutside(progress: { [weak self] download in
             Task { @MainActor in self?.outsideDownload = download }
         }) else {
+            expiredGmail = [:]
             outsideProblems = []
             troubledOutside = 0
             return
@@ -467,6 +526,7 @@ public final class MailModel {
         var fresh = merged(result.mailbox, here: since[fetch] ?? Since())
         fresh.isFull = mailbox.isFull
         mailbox = fresh
+        expiredGmail = result.expiredGmail
         outsideProblems = result.problems
         troubledOutside = result.problems.isEmpty ? 0 : troubledOutside + 1
     }

@@ -6,7 +6,7 @@ import TotalityUI
 /// Google's own sign-in page, in the system's sign-in sheet. It shares Safari's sign-ins, so someone
 /// already signed in to Google there just picks their account.
 @MainActor
-private func webSignIn(_ session: WebAuthenticationSession) -> OutsideWebSignIn {
+func webSignIn(_ session: WebAuthenticationSession) -> OutsideWebSignIn {
     { page, scheme in
         try await session.authenticate(using: page, callbackURLScheme: scheme, preferredBrowserSession: .shared)
     }

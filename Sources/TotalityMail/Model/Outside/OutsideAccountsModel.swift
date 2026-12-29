@@ -106,8 +106,9 @@ public final class OutsideAccountsModel {
         }
     }
 
-    /// Asks Google once more, for a Gmail account added when Totality could only read it.
-    public func allowChanges(_ account: OutsideAccount, signingIn web: @escaping OutsideWebSignIn) async {
+    /// Regrant the same address. Closing Google leaves the account untouched.
+    @discardableResult
+    public func allowChanges(_ account: OutsideAccount, signingIn web: @escaping OutsideWebSignIn) async -> Bool {
         await change(account) {
             let request = try await self.store.googleSignIn(for: account.id, sending: false)
             let callback = try await web(request.url, request.callbackScheme)
@@ -140,8 +141,9 @@ public final class OutsideAccountsModel {
         return .unavailable
     }
 
-    private func change(_ account: OutsideAccount, _ work: @escaping () async throws -> Void) async {
-        guard !busy.contains(account.id) else { return }
+    @discardableResult
+    private func change(_ account: OutsideAccount, _ work: @escaping () async throws -> Void) async -> Bool {
+        guard !busy.contains(account.id) else { return false }
         busy.insert(account.id)
         defer { busy.remove(account.id) }
         do {
@@ -149,7 +151,10 @@ public final class OutsideAccountsModel {
             notice = nil
         } catch {
             notice = Self.accountError(error).map { OutsideWording.problem($0, provider: account.provider) }
+            await load()
+            return false
         }
         await load()
+        return true
     }
 }

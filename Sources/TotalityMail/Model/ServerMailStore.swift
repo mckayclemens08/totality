@@ -473,6 +473,7 @@ public actor ServerMailStore: MailStore {
         let reader = OutsideReader(maker: outsideCheck.maker, google: google)
         let since = OutsideReading.since(now())
         var problems: [String] = []
+        var expiredGmail: [UUID: String] = [:]
         var views: [UUID: OutsideProviderView] = [:]
         for account in accounts {
             guard !Task.isCancelled else { break }
@@ -514,13 +515,17 @@ public actor ServerMailStore: MailStore {
             } catch {
                 let problem = (error as? OutsideAccountError) ?? .problem(OutsideMailProblem.from(error))
                 guard problem != .cancelled else { continue }
-                problems.append("\(account.address): \(OutsideWording.problem(problem, provider: account.provider))")
+                let line = "\(account.address): \(OutsideWording.problem(problem, provider: account.provider))"
+                problems.append(line)
+                if account.provider == .gmail, problem == .problem(.expired) {
+                    expiredGmail[account.id] = line
+                }
             }
         }
         // Changes made at each provider come in, and changes made here go out, before it's shown.
         if !Task.isCancelled { await syncOutside(views) }
         guard let mailbox = try? await stored() else { return nil }
-        return OutsideDownloadResult(mailbox: mailbox, problems: problems)
+        return OutsideDownloadResult(mailbox: mailbox, problems: problems, expiredGmail: expiredGmail)
     }
 
     // MARK: Changes

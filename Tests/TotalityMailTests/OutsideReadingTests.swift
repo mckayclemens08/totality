@@ -922,6 +922,45 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         #expect(icloud.sent.filter { $0.contains("BODY.PEEK[]") }.count == 1)
     }
 
+    @MainActor @Test func inboxRepairsOnlyTheExpiredGmailAccount() async throws {
+        let fake = FakeGoogle()
+        fake.inbox = [("18f3a2b4c5d6e7f8", mail("Kitchen drawings"), true, today)]
+        let root = try ContentRootKey.generate()
+        let vault = MailVault(store: MailMemoryStore(), rootKey: root, account: alice, secrets: MailMemoryKeys())
+        let store = try ServerMailStore(
+            account: alice, rootKey: root, vault: vault, server: OfflineMailServer(), canPublish: { true }, username: { "mckay" },
+            now: { today }, google: GoogleOAuth(clientID: clientID, http: fake, pause: .zero)
+        )
+        let account = try await addGmail(store, fake)
+        try await turnOnGmailSending(store, fake, account.id)
+        let model = MailModel(store: store)
+        await model.load()
+        let saved = try #require(model.mailbox.messages.first?.id)
+        fake.refusesRefresh = true
+        await model.load()
+        #expect(model.gmailRepairs.map(\.id) == [account.id])
+        #expect(model.otherOutsideProblems.isEmpty)
+        await model.reconnectGmail(UUID()) { _, _ in
+            Issue.record("An unrelated account opened sign-in")
+            throw CancellationError()
+        }
+        await model.reconnectGmail(account.id) { _, _ in throw CancellationError() }
+        #expect(model.gmailRepairs.map(\.id) == [account.id])
+        #expect(model.mailbox.messages.map(\.id) == [saved])
+        fake.refusesRefresh = false
+        var opened = false
+        await model.reconnectGmail(account.id) { page, scheme in
+            opened = true
+            return fake.page(page, scheme)
+        }
+        #expect(opened)
+        #expect(model.gmailRepairs.isEmpty)
+        #expect(model.outsideProblems.isEmpty)
+        #expect(model.mailbox.senders.map(\.id) == [account.id])
+        #expect(model.mailbox.outsideAccounts.map(\.id) == [account.id])
+        #expect(model.mailbox.messages.map(\.id) == [saved])
+    }
+
     @MainActor @Test func gmailSignInAgainKeepsTheMailbox() async throws {
         let fake = FakeGoogle()
         fake.inbox = [("18f3a2b4c5d6e7f8", mail("Kitchen drawings"), true, today)]
@@ -956,6 +995,7 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         #expect(result.mailbox.messages.map(\.subject) == ["Kitchen drawings"])
         fake.refusesRefresh = true
         let later = try #require(await store.downloadOutside { _ in })
+        #expect(later.expiredGmail.count == 1)
         #expect(later.problems.contains("mckay.clemens@gmail.com: Gmail's sign-in no longer works. Choose Sign in again in Outside Accounts."))
         // What was downloaded still opens.
         #expect(later.mailbox.messages.map(\.subject) == ["Kitchen drawings"])

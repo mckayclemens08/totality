@@ -47,7 +47,10 @@ public struct OutsideDownloadResult: Sendable {
     public let mailbox: Mailbox
     public let problems: [String]
 
-    public init(mailbox: Mailbox, problems: [String]) {
+    public let expiredGmail: [UUID: String]
+
+    public init(mailbox: Mailbox, problems: [String], expiredGmail: [UUID: String] = [:]) {
+        self.expiredGmail = expiredGmail
         self.mailbox = mailbox
         self.problems = problems
     }

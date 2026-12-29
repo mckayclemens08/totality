@@ -22,11 +22,6 @@ public struct MailHomeView: View {
     @State private var revealedMessage: MailMessageReference?
     @State private var showingFolders = false
     @State private var composing: MailComposer?
-    @State private var searching = false
-
-    /// The places a pill reaches in one press. Every other place is under Mailboxes.
-    private static let pillPlaces: [MailPlace] = [.inbox, .starred, .folder(.sent), .folder(.drafts)]
-
     /// Shows the account, where signing in and the recovery key live.
     private let onOpenAccount: (() -> Void)?
 
@@ -227,7 +222,7 @@ public struct MailHomeView: View {
                      unsubscribeArticle: unsubscribe)
             .task(id: model.place == .inbox) { if model.place == .inbox { await refreshArticles() } }
             .safeAreaInset(edge: .top, spacing: 0) {
-                // On a phone the search box is under the header's search button.
+                // The phone header already includes search.
                 if isWide {
                     SearchBox("Search mail", text: $model.query)
                         .padding(.horizontal, Space.s4)
@@ -263,59 +258,41 @@ public struct MailHomeView: View {
         }
     }
 
-    /// A phone's header, as on the glass canvas: back, "Mail" in the middle, and Compose, with the
-    /// mailbox's other controls under More. The pills under it say which place is showing.
     private var header: some View {
-        let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            ModuleHeader("Mail", onBack: onClose) {
-                if ready {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                Text(model.placeName)
+                    .font(Typeface.display)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if model.phase == .ready {
                     if model.isSelecting {
                         HeaderPill("Done", isProminent: true) { model.endSelecting() }
                     } else {
+                        HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                         HeaderMenu("More", systemImage: "ellipsis") {
-                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
-                            Divider()
                             Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
-                            Button(searching ? "Close search" : "Search", systemImage: "magnifyingglass") {
-                                withMotion(Motion.snappy) {
-                                    if searching { model.query = "" }
-                                    searching.toggle()
-                                }
+                            if model.place != .inbox {
+                                Button("Inbox", systemImage: "tray") { model.place = .inbox }
                             }
                             if !model.conversations.isEmpty {
                                 Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
                             }
+                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
+                            if let onClose { Button("Home", systemImage: "house", action: onClose) }
                         }
-                        HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                     }
+                } else if let onClose {
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
             }
-            if ready {
-                if searching || !model.query.isEmpty {
-                    SearchBox("Search mail", text: $model.query)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.s2) {
-                        ForEach(pills, id: \.self) { place in
-                            FilterPill(model.mailbox.name(of: place), isSelected: model.place == place) {
-                                withMotion(Motion.snappy) { model.place = place }
-                            }
-                        }
-                    }
-                    .padding(.vertical, Space.s2)
-                }
-                .scrollClipDisabled()
+            if model.phase == .ready {
+                SearchBox("Search mail", text: $model.query)
             }
         }
         .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s2)
-    }
-
-    /// The pill places, plus the place showing if it was picked from Mailboxes, so the screen always says
-    /// where it is.
-    private var pills: [MailPlace] {
-        Self.pillPlaces.contains(model.place) ? Self.pillPlaces : Self.pillPlaces + [model.place]
+        .padding(.vertical, Space.s2)
     }
 
     private func conversationPage(_ id: UUID, isPushed: Bool = false) -> some View {
