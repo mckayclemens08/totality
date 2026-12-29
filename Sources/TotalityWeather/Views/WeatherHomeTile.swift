@@ -6,6 +6,7 @@ import TotalityUI
 /// where, the temperature, the sky, high and low, and the next-hour line. Medium lists the places with
 /// their temperatures. Large has the next six hours, the next three days, and chips to switch place.
 public struct WeatherHomeTile: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let model: WeatherModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -92,44 +93,84 @@ public struct WeatherHomeTile: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s2 : 6) {
+                if typeSize.isAccessibilitySize {
                     TileHeader("Weather", systemImage: "cloud.sun", onPhoto: true)
                     Text(headline)
                         .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
                         .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                HStack(alignment: .top, spacing: Space.s2) {
+                        .fixedSize(horizontal: false, vertical: true)
                     Text(units.temp(forecast.now.temperature))
-                        .font(.custom("Geist", size: 64, relativeTo: .largeTitle).weight(.light))
-                        .tracking(-1.9)
+                        .font(.custom("Geist", size: 56, relativeTo: .largeTitle).weight(.light))
                         .monospacedDigit()
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Spacer(minLength: 0)
+                        .minimumScaleFactor(0.7)
                     Text(shown.name)
                         .font(.custom("Geist", size: 14, relativeTo: .subheadline))
                         .foregroundStyle(Color.white.opacity(0.95))
-                        .lineLimit(1)
-                        .padding(.top, 4)
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 0) {
-                    ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
-                        VStack(spacing: 5) {
-                            Text(index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone))
-                                .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
-                            Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
-                                .font(Typeface.callout.weight(.medium))
-                                .frame(height: 18)
-                            Text(units.temp(hour.temperature))
-                                .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
-                                .monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.s2)
+                    let columns = [GridItem(.flexible(), spacing: Space.s2), GridItem(.flexible(), spacing: Space.s2), GridItem(.flexible(), spacing: Space.s2)]
+                    LazyVGrid(columns: columns, spacing: Space.s3) {
+                        ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
+                            VStack(spacing: 4) {
+                                Text(index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone))
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                                Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 20)
+                                Text(units.temp(hour.temperature))
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.75)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
                         }
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        TileHeader("Weather", systemImage: "cloud.sun", onPhoto: true)
+                        Text(headline)
+                            .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    HStack(alignment: .top, spacing: Space.s2) {
+                        Text(units.temp(forecast.now.temperature))
+                            .font(.custom("Geist", size: 64, relativeTo: .largeTitle).weight(.light))
+                            .tracking(-1.9)
+                            .monospacedDigit()
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(shown.name)
+                            .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                            .foregroundStyle(Color.white.opacity(0.95))
+                            .lineLimit(1)
+                            .padding(.top, 4)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 0) {
+                        ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
+                            VStack(spacing: 5) {
+                                Text(index == 0 ? "Now" : WeatherClock.shortHour(hour.time, in: forecast.zone))
+                                    .font(.custom("Geist", size: 12, relativeTo: .caption).weight(.medium))
+                                Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
+                                    .font(Typeface.callout.weight(.medium))
+                                    .frame(height: 18)
+                                Text(units.temp(hour.temperature))
+                                    .font(.custom("Geist", size: 13, relativeTo: .footnote).weight(.semibold))
+                                    .monospacedDigit()
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                        }
                     }
                 }
             }

@@ -243,6 +243,7 @@ private struct SocialPictureCard: View {
     let copy: SocialHomeCopy?
     let onOpen: @MainActor () -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var photoImage: CGImage?
     @State private var loadedKey: String?
 
@@ -277,34 +278,65 @@ private struct SocialPictureCard: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
-            VStack(alignment: .leading, spacing: 0) {
-                TileHeader("Social", systemImage: "person.2", onPhoto: true)
-                Spacer(minLength: 0)
-                HStack(spacing: Space.s3) {
-                    if let group = post.groupName {
-                        GroupFace(group, side: 40)
-                    } else {
-                        PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? Space.s3 : 0) {
+                HStack(spacing: Space.s2) {
+                    TileHeader("Social", systemImage: "person.2", onPhoto: true)
+                    if typeSize.isAccessibilitySize {
+                        Spacer(minLength: 0)
+                        HStack(spacing: Space.s2) {
+                            Image(systemName: "heart")
+                                .font(Typeface.callout.weight(.regular))
+                            Image(systemName: "bubble.left")
+                                .font(Typeface.callout.weight(.regular))
+                        }
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
                     }
-                    VStack(alignment: .leading, spacing: 2) {
+                }
+                Spacer(minLength: typeSize.isAccessibilitySize ? Space.s4 : 0)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        if let group = post.groupName {
+                            GroupFace(group, side: 40)
+                        } else {
+                            PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
+                        }
                         Text(name)
                             .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(post.headline)
                             .font(.custom("Geist", size: 14, relativeTo: .subheadline))
                             .foregroundStyle(Color.white.opacity(0.92))
-                            .lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Spacer(minLength: Space.s2)
+                } else {
                     HStack(spacing: Space.s3) {
-                        Image(systemName: "heart")
-                            .font(Typeface.headline.weight(.regular))
-                        Image(systemName: "bubble.left")
-                            .font(Typeface.headline.weight(.regular))
+                        if let group = post.groupName {
+                            GroupFace(group, side: 40)
+                        } else {
+                            PersonFace(photo: model.photos[post.author] ?? copy?.avatar, name: name, diameter: 40, overPhoto: true)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name)
+                                .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(post.headline)
+                                .font(.custom("Geist", size: 14, relativeTo: .subheadline))
+                                .foregroundStyle(Color.white.opacity(0.92))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: Space.s2)
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: "heart")
+                                .font(Typeface.headline.weight(.regular))
+                            Image(systemName: "bubble.left")
+                                .font(Typeface.headline.weight(.regular))
+                        }
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
                     }
-                    .foregroundStyle(.white)
-                    .accessibilityHidden(true)
                 }
             }
             .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))

@@ -5,6 +5,7 @@ import TotalityUI
 /// A full screen of the way in: centered serif title beside the round Back arrow, labeled fields, and
 /// actions anchored cleanly at the bottom (approved mockup `signin` / `reset`, 2026-12-26).
 struct AuthPage<Content: View, Footer: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let title: String
     let back: (() -> Void)?
     var isBackDisabled = false
@@ -27,21 +28,39 @@ struct AuthPage<Content: View, Footer: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Centered serif heading beside the round Back arrow.
-            ZStack {
-                Text(title)
-                    .font(Typeface.screenTitle)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .padding(.horizontal, Metric.headerButton + Space.s3)
-                    .accessibilityAddTraits(.isHeader)
-                HStack {
-                    if let back {
-                        HeaderButton("Back", systemImage: "chevron.left", action: back)
-                            .disabled(isBackDisabled)
+            // Centered serif heading beside the round Back arrow (stacked full-width at AX sizes so words never break mid-letter).
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        if let back {
+                            HeaderButton("Back", systemImage: "chevron.left", action: back)
+                                .disabled(isBackDisabled)
+                        }
+                        Text(title)
+                            .font(Typeface.screenTitle)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    Spacer(minLength: 0)
+                } else {
+                    ZStack {
+                        Text(title)
+                            .font(Typeface.screenTitle)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Metric.headerButton + Space.s3)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack {
+                            if let back {
+                                HeaderButton("Back", systemImage: "chevron.left", action: back)
+                                    .disabled(isBackDisabled)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, Space.s4)
