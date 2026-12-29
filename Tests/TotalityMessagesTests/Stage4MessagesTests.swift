@@ -5,6 +5,31 @@ import TotalityCore
 
 @Suite("Stage 4 — Messages, Voice, Search & Trickle ICE")
 struct Stage4MessagesTests {
+    #if DEBUG
+    @MainActor @Test func populatedChatListKeepsDraftOutOfSnapshots() async {
+        let suite = "stage4-list-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = MessagesModel(account: { nil }, connector: nil, defaults: defaults)
+        model.applyDebugSample()
+        let rows = ChatPlacement.arrange(model.filtered(""), pinned: model.pinnedRooms(defaults), archived: [], muted: []).main
+        #expect(rows.count == 6)
+        #expect(rows.first?.id == "sample-priya")
+        model.setRoomPinned("sample-dana", true, defaults: defaults)
+        #expect(model.pinnedRooms(defaults).contains("sample-dana"))
+        #expect(ChatPlacement.pinned(defaults).isEmpty)
+        #expect(rows.contains { $0.isChannel })
+        #expect(model.messageRequests.count == 2)
+        #expect(model.draftPreviews["sample-leo"] == "see you at")
+        #expect(model.filtered("see you at").isEmpty)
+        model.markRoomRemoved("sample-leo")
+        #expect(model.draftPreviews.isEmpty)
+        model.updateDraftPreview("sample-dana", text: "Later")
+        await model.disconnect()
+        #expect(model.draftPreviews.isEmpty)
+    }
+    #endif
+
     @Test("D2 voice waveform math, formatting, speeds, and cancel/lock thresholds")
     func voiceMessageHelpers() {
         #expect(VoiceMessageMath.format(0) == "0:00")
@@ -154,6 +179,41 @@ extension Stage4MessagesTests {
         #expect(model.filtered("").isEmpty)
         ChatPlacement.restoreActive([ChatSummary(id: chat.id, title: chat.title, lastActivity: .distantFuture)], defaults: defaults)
         #expect(model.filtered("").count == 1)
+        await model.disconnect()
+    }
+
+    @MainActor @Test func laterSearchPagesReplaceRedactionsAndFilterExpiredHits() async throws {
+        let room = ChatSummary(id: "!camp", title: "Camp")
+        let service = FakeService(account: "test_account1", user: "test_account1", chats: [room])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ComposerStore(directory: directory, storeKey: Data(repeating: 7, count: 32))
+        service.composerStore = store
+        try store.scoped(room: room.id, thread: nil).write(Data("Bring layers".utf8), as: "text")
+        let model = MessagesModel(account: { "test_account1" }, connector: { _ in service })
+        await model.connect()
+        for _ in 0..<100 where model.chats.isEmpty { await Task.yield() }
+        await model.loadDraftPreview(room.id)
+        #expect(model.draftPreviews[room.id] == "Bring layers")
+        func match(_ id: String, expires: Date? = nil) -> MessageSearchResult {
+            .init(roomID: room.id, roomTitle: room.title, eventID: id, senderName: "test_account2",
+                  snippet: "Meet at camp", timestamp: Date(), expiresAt: expires)
+        }
+        let older = match("$older")
+        service.searchPages = [
+            1: MessageSearchPage(results: [match("$redacted")], hasMore: true),
+            2: MessageSearchPage(results: [older, older, match("$expired", expires: .distantPast)])
+        ]
+        let first = await model.searchPage("camp", through: 1)
+        #expect(first.hasMore)
+        #expect(first.results.map(\.eventID) == ["$redacted"])
+        let second = await model.searchPage("camp", through: 2)
+        #expect(!second.hasMore)
+        #expect(second.results == [older])
+        #expect(service.actions.contains("page 2 camp"))
+        model.markRoomRemoved(room.id)
+        #expect(await model.searchPage("camp", through: 2).results.isEmpty)
+        #expect(model.draftPreviews.isEmpty)
         await model.disconnect()
     }
 

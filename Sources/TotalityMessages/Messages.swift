@@ -443,12 +443,16 @@ public protocol MessagesService: AnyObject, Sendable {
     func stop() async
     /// Searches encrypted message history through the Matrix SDK search index (D3 / MSG-28).
     func searchMessageContent(_ query: String) async -> [MessageSearchResult]
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage
     /// Marks a conversation read on the server (MSG-34).
     func markChatRead(_ chat: String) async
 }
 
 public extension MessagesService {
     func searchMessageContent(_ query: String) async -> [MessageSearchResult] { [] }
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage {
+        MessageSearchPage(results: await searchMessageContent(query))
+    }
     func markChatRead(_ chat: String) async {}
 }
 

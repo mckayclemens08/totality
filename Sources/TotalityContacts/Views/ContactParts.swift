@@ -14,7 +14,7 @@ struct ContactRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s1)
+            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7)
             VStack(alignment: .leading, spacing: 0) {
                 Text(card.shownName)
                     .font(Typeface.body)
@@ -45,38 +45,6 @@ struct ContactRow: View {
     }
 }
 
-/// The favourites, four across, in a labelled glass tile as on the canvas.
-struct FavouritesRow: View {
-    let cards: [ContactCard]
-    let onOpen: (ContactCard) -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLetter(text: "Favorites")
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 4), spacing: Space.s4) {
-                ForEach(cards) { card in
-                    Button { onOpen(card) } label: {
-                        VStack(spacing: Space.s2) {
-                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7 + Space.s1 + Space.s1 / 2)
-                            Text(card.shortName)
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel(card.shownName)
-                }
-            }
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-    }
-}
-
 /// A tile's small capital label, such as FAVORITES or a list letter.
 struct SectionLetter: View {
     let text: String
@@ -102,7 +70,7 @@ struct SearchBoxButton: View {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                placeholder("Search")
+                placeholder("Name, number or address")
                     .font(Typeface.body)
                 Spacer(minLength: 0)
             }
@@ -127,31 +95,34 @@ struct BirthdayBanner: View {
                 .foregroundStyle(theme.accent.color)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
-                Text(Birthdays.headline(upcoming, in: calendar))
+                Text("\(upcoming.card.shortName)’s birthday")
                     .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                Text(Birthdays.detail(upcoming, in: calendar))
+                let day = Birthdays.when(upcoming, in: calendar).capitalized
+                Text(upcoming.turning.map { "\(day), turning \($0)" } ?? day)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(Typeface.caption).accessibilityHidden(true)
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.highlight.color))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
 
-/// All, then each label. The chosen one is the group that Mail all writes to.
+/// Favorites, then each label. The chosen one is the group that Mail all writes to.
 struct LabelPills: View {
     let labels: [String]
+    let hasFavorites: Bool
     @Binding var selection: String?
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
-                FilterPill("All", isSelected: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
+                FilterPill(hasFavorites ? "Favorites" : "All", isSelected: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
                 ForEach(labels, id: \.self) { label in
                     FilterPill(label, isSelected: selection == label) { withMotion(Motion.snappy) { selection = label } }
                 }

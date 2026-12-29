@@ -40,12 +40,17 @@ public final class MessagesModel {
 
     /// Use the SDK's encrypted store. Never merge stale copies of a redacted event.
     public func searchMessageWords(_ query: String) async -> [MessageSearchResult] {
+        await searchPage(query, through: 1).results
+    }
+
+    func searchPage(_ query: String, through page: Int) async -> MessageSearchPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty else { return MessageSearchPage() }
+        guard let service else { return MessageSearchPage(failed: true) }
         let mine = generation
-        let hits = await service?.searchMessageContent(trimmed) ?? []
-        guard mine == generation, !Task.isCancelled else { return [] }
-        return visibleMatches(hits)
+        let snapshot = await service.searchMessagePage(trimmed, throughPage: max(1, page))
+        guard mine == generation, !Task.isCancelled else { return MessageSearchPage() }
+        return MessageSearchPage(results: visibleMatches(snapshot.results), hasMore: snapshot.hasMore, failed: snapshot.failed)
     }
 
     func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {
@@ -125,6 +130,45 @@ public final class MessagesModel {
     public internal(set) var chats: [ChatSummary] = [] {
         didSet { if chats != oldValue { alertRevision += 1 } }
     }
+    // Only the list needs these snippets. Never put them in ChatSummary or Home snapshots.
+    var draftPreviews: [String: String] = [:]
+    #if DEBUG
+    var samplePins: Set<String> = []
+    #endif
+
+    func pinnedRooms(_ defaults: UserDefaults) -> Set<String> {
+        #if DEBUG
+        if skipsAutomaticLoad { return samplePins }
+        #endif
+        return ChatPlacement.pinned(defaults)
+    }
+
+    func setRoomPinned(_ room: String, _ pinned: Bool, defaults: UserDefaults) {
+        #if DEBUG
+        if skipsAutomaticLoad {
+            if pinned { samplePins.insert(room) } else { samplePins.remove(room) }
+            return
+        }
+        #endif
+        ChatPlacement.setPinned(room, pinned, defaults)
+    }
+
+    func loadDraftPreview(_ room: String) async {
+        guard draftPreviews[room] == nil, !removedRooms.contains(room), let store = service?.composerStore else { return }
+        let session = generation
+        let bytes = await Task.detached(priority: .utility) {
+            try? store.scoped(room: room, thread: nil).read("text")
+        }.value
+        guard !Task.isCancelled, session == generation, draftPreviews[room] == nil,
+              chats.contains(where: { $0.id == room }), let bytes else { return }
+        updateDraftPreview(room, text: String(decoding: bytes, as: UTF8.self))
+    }
+
+    func updateDraftPreview(_ room: String, text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        draftPreviews[room] = words.isEmpty ? nil : String(words.prefix(120))
+    }
+
     private var loadedChatList = false
     public private(set) var requests: [ChatSummary] = [] {
         didSet { if requests != oldValue { alertRevision += 1 } }
@@ -447,6 +491,10 @@ public final class MessagesModel {
         connectingTask = nil
         connectingAccount = nil
         generation += 1
+        draftPreviews.removeAll()
+        #if DEBUG
+        samplePins.removeAll()
+        #endif
         muteStore = nil
         if !keepSavedChats {
             mutedChats = []
@@ -840,6 +888,7 @@ public final class MessagesModel {
             return self.generation == generation
         }
         model.connectionGeneration = generation
+        updateDraftPreview(chat, text: model.draft)
         if let name = managedChats[chat] { model.manage(title: name) }
         if let hooks = sharedContent {
             model.sharedContent = SharedContentHooks(
@@ -1009,6 +1058,7 @@ public final class MessagesModel {
 
     public func markRoomRemoved(_ room: String) {
         removedRooms.insert(room)
+        draftPreviews[room] = nil
         chats.removeAll { $0.id == room }
     }
 
@@ -1164,6 +1214,8 @@ public final class MessagesModel {
         removedRooms.subtract(nextIDs)
         requests = nextRequests
         ChatPlacement.restoreActive(nextChats, defaults: placementDefaults)
+        let joined = Set(nextChats.map(\.id))
+        draftPreviews = draftPreviews.filter { joined.contains($0.key) }
         chats = nextChats
         loadedChatList = true
         joinAcceptedRequests()
@@ -1357,6 +1409,9 @@ public final class ChatModel {
     public var draft = "" {
         didSet {
             guard draft != oldValue else { return }
+            if threadRoot == nil, let outbox, connectionGeneration == outbox.generation {
+                outbox.updateDraftPreview(chatID, text: draft)
+            }
             if let sendFailure, notice == sendFailure { notice = nil }
             sendFailure = nil
             needsKeys = false

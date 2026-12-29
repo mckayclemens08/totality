@@ -109,6 +109,14 @@ final class FakeService: MessagesService, @unchecked Sendable {
     }
 
     var searchHits: [MessageSearchResult] = []
+    var searchPages: [Int: MessageSearchPage] = [:]
+    func searchMessagePage(_ query: String, throughPage: Int) async -> MessageSearchPage {
+        if let page = searchPages[throughPage] {
+            record("page \(throughPage) \(query)")
+            return page
+        }
+        return MessageSearchPage(results: await searchMessageContent(query))
+    }
     func searchMessageContent(_ query: String) async -> [MessageSearchResult] {
         record("search " + query)
         return searchHits

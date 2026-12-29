@@ -19,6 +19,11 @@ public struct MessagesHomeView: View {
     @Environment(\.chatPlacementDefaults) private var placementDefaults
     @State private var showingArchived = false
     @State private var showingRequests = false
+    @State private var searchDepth = 1
+    @State private var searchRetry = 0
+    @State private var searchingWords = false
+    @State private var searchFailed = false
+    @State private var hasMoreWords = false
     @State private var wordResults: [MessageSearchResult] = []
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
@@ -188,13 +193,20 @@ public struct MessagesHomeView: View {
             showingRequests = true
             highlightedRequestID = id
         }
-        .task(id: [query, String(model.alertRevision), String(model.pendingDeletedChats.count)]) {
+        .onChange(of: query) { searchDepth = 1 }
+        .task(id: [query, String(model.alertRevision), String(model.pendingDeletedChats.count), String(searchDepth), String(searchRetry)]) {
             wordResults = []
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
-            let found = await model.searchMessageWords(trimmed)
+            searchingWords = true
+            searchFailed = false
+            hasMoreWords = false
+            let found = await model.searchPage(trimmed, through: searchDepth)
             guard !Task.isCancelled else { return }
-            wordResults = found
+            searchingWords = false
+            searchFailed = found.failed
+            hasMoreWords = found.hasMore
+            wordResults = found.results
             while let expiry = wordResults.compactMap(\.expiresAt).min() {
                 do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
                 catch { return }
@@ -256,8 +268,8 @@ public struct MessagesHomeView: View {
                 Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
             }
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
-                ChatPlacement.setPinned(chat.id, !isPinned, placementDefaults)
-                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                model.setRoomPinned(chat.id, !isPinned, defaults: placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
             }
             if !chat.isChannel {
@@ -269,7 +281,7 @@ public struct MessagesHomeView: View {
             Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
                 ChatPlacement.setArchived(chat.id, !isArchived, placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
-                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
             }
             Divider()
             Button("Delete", systemImage: "trash", role: .destructive) {
@@ -282,8 +294,8 @@ public struct MessagesHomeView: View {
                 Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
             }
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
-                ChatPlacement.setPinned(chat.id, !isPinned, placementDefaults)
-                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                model.setRoomPinned(chat.id, !isPinned, defaults: placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
             }
             .tint(theme.accent.color)
@@ -296,7 +308,7 @@ public struct MessagesHomeView: View {
             Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
                 ChatPlacement.setArchived(chat.id, !isArchived, placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
-                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
             }
             .tint(theme.textSecondary.color)
         }
@@ -485,7 +497,16 @@ public struct MessagesHomeView: View {
                         .buttonStyle(.plain)
                         .glassGroupRow(GlassGroupPosition(index: index, count: wordResults.count))
                     }
-                    if wordResults.isEmpty && chats.isEmpty {
+                    if searchingWords {
+                        ProgressView("Searching messages")
+                            .listRowBackground(Color.clear)
+                    } else if searchFailed {
+                        HeaderPill("Try searching again", systemImage: "arrow.clockwise") { searchRetry += 1 }
+                            .listRowBackground(Color.clear)
+                    } else if hasMoreWords {
+                        HeaderPill("More results", systemImage: "chevron.down") { searchDepth += 1 }
+                            .listRowBackground(Color.clear)
+                    } else if wordResults.isEmpty && chats.isEmpty {
                         Text(MessageSearchCopy.noMatches)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
@@ -541,11 +562,11 @@ public struct MessagesHomeView: View {
             }
             .environment(\.defaultMinListRowHeight, 0)
             .onAppear {
-                pinnedChats = ChatPlacement.pinned(placementDefaults)
+                pinnedChats = model.pinnedRooms(placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
             }
             .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-                let pinned = ChatPlacement.pinned(placementDefaults)
+                let pinned = model.pinnedRooms(placementDefaults)
                 if pinnedChats != pinned { pinnedChats = pinned }
                 let archived = ChatPlacement.archived(placementDefaults)
                 if archivedChats != archived { archivedChats = archived }
@@ -638,15 +659,14 @@ private struct ChatRow: View {
             let mainContent = HStack(spacing: Space.s3) {
                 if let person = chat.otherPerson {
                     PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
+                } else if !chat.isGroup && !chat.isChannel {
+                    PersonFace(photo: nil, name: title)
                 } else if chat.isChannel {
-                    // On a round glass avatar like every other conversation.
-                    Image(systemName: "megaphone.fill")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedIcon()
-                        .frame(width: Space.s7, height: Space.s7)
-                        .neumorphic(.raised, in: Circle())
+                    TileIconSquare("megaphone", color: theme.gold.color)
                         .accessibilityLabel("Broadcast channel")
+                } else if chat.photo == nil {
+                    TileIconSquare("person.2", color: theme.plum.color)
+                        .accessibilityLabel("Group chat")
                 } else {
                     GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
                 }
@@ -670,7 +690,12 @@ private struct ChatRow: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityLabel("Muted")
                 }
-                if let time = chat.lastActivity {
+                if inCard, messages.draftPreviews[chat.id] != nil {
+                    Image(systemName: "square.and.pencil")
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Draft")
+                } else if let time = chat.lastActivity {
                     Text(MessagesTime.short(time))
                         .font(Typeface.tileDetail)
                         .foregroundStyle(theme.textSecondary.color)
@@ -715,12 +740,20 @@ private struct ChatRow: View {
         .padding(.horizontal, inCard ? 0 : Space.s3)
         .padding(.vertical, inCard ? Space.s1 + Space.s1 / 2 : Space.s3)
         .modifier(OwnCard(isOn: !inCard))
+        .task(id: messages.phase == .ready) {
+            if inCard, messages.phase == .ready { await messages.loadDraftPreview(chat.id) }
+        }
     }
 
     @ViewBuilder
     private func statusLine() -> some View {
         let theme = Theme.current
-        if let lastOnce = chat.lastOnce {
+        if inCard, let draft = messages.draftPreviews[chat.id] {
+            Text("Draft: \(draft)")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .lineLimit(1)
+        } else if let lastOnce = chat.lastOnce {
             HStack(spacing: Space.s2) {
                 OnceMarkIcon(lastOnce: lastOnce.kind)
                     .foregroundStyle(lastOnce.isNew ? theme.accent.color : theme.textSecondary.color)

@@ -311,6 +311,14 @@ struct MergeSheet: View {
     @State private var query = ""
     @State private var other: ContactCard?
     @State private var keepsMine = true
+    @State private var merging = false
+
+    init(model: ContactsModel, keep: ContactCard, suggested: ContactCard? = nil, onDone: @escaping () -> Void) {
+        self.model = model
+        self.keep = keep
+        self.onDone = onDone
+        _other = State(initialValue: suggested)
+    }
 
     var body: some View {
         let theme = Theme.current
@@ -318,13 +326,20 @@ struct MergeSheet: View {
             if let other {
                 HeaderPill("Merge", isProminent: true) {
                     Task {
-                        if keepsMine { await model.merge(keep: keep, other: other) } else { await model.merge(keep: other, other: keep) }
-                        onDone()
+                        guard !merging else { return }
+                        merging = true
+                        defer { merging = false }
+                        let saved = await model.merge(keep: keepsMine ? keep : other, other: keepsMine ? other : keep)
+                        if saved != nil { onDone() }
                     }
                 }
+                .disabled(merging)
             }
         } content: {
             if let other {
+                if let notice = model.notice {
+                    NoticeLine(text: notice) { model.notice = nil }
+                }
                 Text("Everything from both is kept. Where both have a name, pick one.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)

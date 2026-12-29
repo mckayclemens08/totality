@@ -1087,19 +1087,36 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     func searchMessageContent(_ query: String) async -> [TotalityMessages.MessageSearchResult] {
+        await searchMessagePage(query, throughPage: 1).results
+    }
+
+    func searchMessagePage(_ query: String, throughPage: Int) async -> TotalityMessages.MessageSearchPage {
         let search = client.searchService()
         let listener = MessageMatches()
         let subscription = await search.subscribeToResults(listener: listener)
         defer { subscription.cancel() }
-        do { try await search.setQuery(query: query) } catch { return [] }
-        // Result diffs are delivered on a separate SDK callback queue.
-        for _ in 0..<20 where listener.snapshot.isEmpty {
-            do { try await Task.sleep(for: .milliseconds(25)) } catch { return [] }
-        }
+        do {
+            try await search.setQuery(query: query)
+            for page in 1...max(1, throughPage) {
+                try Task.checkCancellation()
+                guard !lock.withLock({ isStopped }) else { return .init() }
+                if page > 1 {
+                    guard case .idle(false) = search.paginationState() else { break }
+                    try await search.paginate()
+                }
+                // Pagination and result diffs arrive on separate SDK queues.
+                let deadline = ContinuousClock.now + .seconds(5)
+                while search.paginationState() == .loading {
+                    guard ContinuousClock.now < deadline else { return .init(failed: true) }
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        } catch { return .init(failed: !Task.isCancelled) }
         var matches: [TotalityMessages.MessageSearchResult] = []
         let terms = SearchText.terms(in: query)
         for case let .message(id, hit) in listener.snapshot {
-            guard !Task.isCancelled, !lock.withLock({ isStopped }) else { return [] }
+            guard !Task.isCancelled, !lock.withLock({ isStopped }) else { return .init() }
             guard let room = try? room(id), room.membership() == .joined,
                   await room.isEncrypted(), await place(of: id) == .chat,
                   let states = try? await room.stateEvents(eventType: .roomRetention),
@@ -1122,7 +1139,12 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             matches.append(.init(roomID: id, roomTitle: room.displayName() ?? "Chat", eventID: hit.eventId,
                                  senderName: event.sender, snippet: body, timestamp: time, expiresAt: expiry))
         }
-        return matches
+        let remaining = Set(listener.snapshot.compactMap { row -> String? in
+            guard case let .message(room, hit) = row else { return nil }
+            return room + "::" + hit.eventId
+        })
+        return .init(results: matches.filter { remaining.contains($0.id) },
+                     hasMore: search.paginationState() == .idle(endReached: false))
     }
 
     func markChatRead(_ chat: String) async {
@@ -2939,7 +2961,6 @@ private final class SyncStateListener: SyncServiceStateObserver {
     init(_ handle: @escaping @Sendable (SyncServiceState) -> Void) { self.handle = handle }
     func onUpdate(state: SyncServiceState) { handle(state) }
 }
-#endif
 
 private final class RecoveryProgress: EnableRecoveryProgressListener {
     func onUpdate(status: EnableRecoveryProgress) {}
@@ -2971,3 +2992,4 @@ private final class MessageMatches: SearchServiceResultsListener, @unchecked Sen
         }
     }
 }
+#endif

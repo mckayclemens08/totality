@@ -2,16 +2,19 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// People: Contacts' screen, as on the glass canvas (artboards Contacts and ContactsEmpty), with Recent
-/// calls under the search box (owner, 2026-12-04: Contacts and Calls in one module, Contacts' layout).
-/// Home and New in the header, the search box, calls, favourites, the next birthday, the labels, then
-/// everyone under letters.
+/// People groups favorites first and keeps recent calls below the address book.
 public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
     @State private var opened: ContactCard?
     @State private var undoDeleted: ContactCard?
-    @State private var mergingPair: ContactEditing?
+    @State private var mergingPair: SuggestedMerge?
+
+    private struct SuggestedMerge: Identifiable {
+        let keep: ContactCard
+        let other: ContactCard
+        var id: UUID { keep.id }
+    }
     @State private var editing: ContactEditing?
     @State private var showsSearch = false
     @State private var showsDeleted = false
@@ -41,9 +44,7 @@ public struct ContactsHomeView: View {
             if let card = model.takeRequest() { opened = card }
         }
         .sheet(item: $mergingPair) { pair in
-            if let card = pair.card {
-                MergeSheet(model: model, keep: card) { mergingPair = nil }
-            }
+            MergeSheet(model: model, keep: pair.keep, suggested: pair.other) { mergingPair = nil }
         }
         .sheet(item: $opened) { card in
             ContactCardView(model: model, id: card.id) { opened = nil }
@@ -77,21 +78,27 @@ public struct ContactsHomeView: View {
         var id: Int { contacts.count }
     }
 
-    /// The canvas header: back, "People" centred, and two actions (Ask joins the More menu once
-    /// there are contacts, so the title stays centred).
+    /// Large left-aligned serif title matching `people-light.jpg`, with `+` then `...`.
     private var header: some View {
         let ask = AIAskContext(module: .contacts)
-        return ModuleHeader("People", onBack: onClose) {
-            if model.phase == .ready, !model.isEmpty {
+        return HStack(spacing: Space.s2) {
+            Text("People")
+                .font(Typeface.display)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if model.phase == .ready {
+                HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Divider()
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
                     Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
                     Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    if let onClose { Button("Home", systemImage: "house", action: onClose) }
                 }
-                HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
             } else {
+                if let onClose { HeaderButton("Home", systemImage: "house", action: onClose) }
                 AskTotalityButton(context: ask)
             }
         }
@@ -129,32 +136,37 @@ public struct ContactsHomeView: View {
     // MARK: The list
 
     private var contactList: some View {
-        let sections = model.sections
+        let groups = model.peopleGroups
         return List {
             VStack(alignment: .leading, spacing: Space.s4) { listOverview }
                 .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
-            ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
-                SectionLetter(text: section.letter)
-                    .padding(.top, sectionIndex == 0 ? 0 : Space.s2)
-                    .accessibilityLabel("Section \(section.letter)")
-                    .glassGroupRow(sectionIndex == 0 ? .first : .middle)
-
-                ForEach(Array(section.cards.enumerated()), id: \.element.id) { cardIndex, card in
-                    contactRow(card)
-                        .glassGroupRow(sectionIndex == sections.count - 1 && cardIndex == section.cards.count - 1 ? .last : .middle)
-                }
+            peopleRows(groups.favorites)
+            if model.label == nil, !groups.everyone.isEmpty {
+                Text("Everyone")
+                    .font(Typeface.caption.weight(.medium))
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityAddTraits(.isHeader)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            peopleRows(groups.everyone)
+            if model.label == nil {
+                RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
 
             PrivacyLine()
-                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s6, trailing: Space.s4))
+                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s8 * 1.5, trailing: Space.s4))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, Space.s8 * 2, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
     }
 
@@ -162,7 +174,6 @@ public struct ContactsHomeView: View {
     private var listOverview: some View {
         let theme = Theme.current
         SearchBoxButton { showsSearch = true }
-        if model.label == nil { RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls) }
         if let undo = undoDeleted {
             HStack(spacing: Space.s3) {
                 Text("Deleted \(undo.shownName)")
@@ -178,23 +189,30 @@ public struct ContactsHomeView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .itemCard()
         }
+        if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
+            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
+                .buttonStyle(SoftPress())
+        }
         if model.label == nil, let duplicate = model.duplicatePairs.first {
             HStack(spacing: Space.s3) {
                 Image(systemName: "person.2")
-                    .foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle(theme.gold.color)
                     .accessibilityHidden(true)
                 Text("\(duplicate.keep.shownName) is here twice")
                     .font(Typeface.tileRow.weight(.medium))
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 HeaderPill("Merge") {
-                    mergingPair = ContactEditing(card: duplicate.keep)
+                    mergingPair = SuggestedMerge(keep: duplicate.keep, other: duplicate.other)
                 }
             }
             .padding(Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        }
+        if !model.labels.isEmpty || !model.favourites.isEmpty || model.label != nil {
+            LabelPills(labels: model.labels, hasFavorites: !model.favourites.isEmpty, selection: $model.label)
         }
         if let label = model.label {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
@@ -220,16 +238,6 @@ public struct ContactsHomeView: View {
         if let notice = model.notice {
             NoticeLine(text: notice) { model.notice = nil }
         }
-        if model.label == nil, !model.favourites.isEmpty {
-            FavouritesRow(cards: Array(model.favourites.prefix(8))) { opened = $0 }
-        }
-        if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
-            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
-                .buttonStyle(SoftPress())
-        }
-        if !model.labels.isEmpty {
-            LabelPills(labels: model.labels, selection: $model.label)
-        }
         if let label = model.label, model.groupAddresses.count > ContactsModel.mailLimit {
             Text("\(label) has \(model.groupAddresses.count) addresses. Mail writes to the first \(ContactsModel.mailLimit) at once.")
                 .font(Typeface.caption)
@@ -243,10 +251,16 @@ public struct ContactsHomeView: View {
         }
     }
 
+    private func peopleRows(_ cards: [ContactCard]) -> some View {
+        ForEach(cards) { card in
+            contactRow(card).glassGroupRow(GlassGroupPosition(card, in: cards))
+        }
+    }
+
     private func contactRow(_ card: ContactCard) -> some View {
         let theme = Theme.current
         return Button { opened = card } label: {
-            ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
+            ContactRow(card: card, summary: (card.labels.isEmpty ? (card.handle ?? card.company) : card.labels.joined(separator: ", "), false))
         }
         .buttonStyle(SoftPress())
         .contextMenu { rowMenu(card) }

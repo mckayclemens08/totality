@@ -99,31 +99,24 @@ public final class ContactsModel {
 
     /// Likely duplicate contact pairs sharing a phone number (7+ digits), email, or full name (PPL-07).
     public var duplicatePairs: [(keep: ContactCard, other: ContactCard)] {
-        let items = live
-        guard items.count > 1 else { return [] }
+        // Index each identifier once. Comparing every pair blocks the list on a large import.
+        var pending: [String: ContactCard] = [:]
+        var paired = Set<UUID>()
         var pairs: [(keep: ContactCard, other: ContactCard)] = []
-        var used = Set<UUID>()
-        for i in 0..<items.count {
-            let a = items[i]
-            guard !used.contains(a.id) else { continue }
-            let aPhones = Set(a.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
-            let aEmails = Set(a.emailAddresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
-            let aName = a.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            for j in (i + 1)..<items.count {
-                let b = items[j]
-                guard !used.contains(b.id) else { continue }
-                let bPhones = Set(b.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
-                let bEmails = Set(b.emailAddresses.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
-                let bName = b.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let samePhone = !aPhones.isDisjoint(with: bPhones)
-                let sameEmail = !aEmails.isDisjoint(with: bEmails)
-                let sameName = !aName.isEmpty && aName == bName
-                if samePhone || sameEmail || sameName {
-                    pairs.append((keep: a, other: b))
-                    used.insert(a.id)
-                    used.insert(b.id)
-                    break
-                }
+        for card in live {
+            var keys = card.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 }.map { "tel:" + $0 }
+            for email in card.emailAddresses {
+                let value = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !value.isEmpty { keys.append("email:" + value) }
+            }
+            if !card.givenName.isEmpty || !card.familyName.isEmpty || !card.nickname.isEmpty {
+                keys.append("name:" + card.name.lowercased())
+            }
+            if let earlier = keys.compactMap({ pending[$0] }).first(where: { !paired.contains($0.id) }) {
+                pairs.append((keep: earlier, other: card))
+                paired.insert(earlier.id)
+            } else {
+                for key in keys { pending[key] = card }
             }
         }
         return pairs
@@ -192,6 +185,13 @@ public final class ContactsModel {
     public var shown: [ContactCard] {
         guard let label else { return live }
         return live.filter { $0.labels.contains { $0.caseInsensitiveCompare(label) == .orderedSame } }
+    }
+
+    /// Filtering includes favorites in the label results, exactly once.
+    var peopleGroups: (favorites: [ContactCard], everyone: [ContactCard]) {
+        let ordered = shown.sorted { $0.shownName.localizedStandardCompare($1.shownName) == .orderedAscending }
+        guard label == nil else { return ([], ordered) }
+        return (ordered.filter(\.isFavourite), ordered.filter { !$0.isFavourite })
     }
 
     public var isEmpty: Bool { live.isEmpty && unreadable == 0 }
@@ -379,7 +379,10 @@ public final class ContactsModel {
         var gone = other
         gone.deletedAt = now
         gone.isFavourite = false
-        await save(gone, over: other)
+        guard await save(gone, over: other) != nil else {
+            notice = "The details were combined, but both cards are still here. Try merging again."
+            return nil
+        }
         notice = "Merged. The other card is in Recently deleted."
         return saved
     }

@@ -99,7 +99,14 @@ public final class MailModel {
     private var expiredGmail: [UUID: String] = [:]
     private(set) var reconnecting: UUID?
 
+    #if DEBUG
+    var sampleRepair: OutsideAccountLabel?
+    #endif
+
     var gmailRepairs: [OutsideAccountLabel] {
+        #if DEBUG
+        if let sampleRepair, mailbox.outsideAccounts.contains(sampleRepair) { return [sampleRepair] }
+        #endif
         guard outside != nil else { return [] }
         return mailbox.outsideAccounts.filter { $0.provider == .gmail && expiredGmail[$0.id] != nil }
     }
@@ -110,6 +117,12 @@ public final class MailModel {
     }
 
     func reconnectGmail(_ id: UUID, signingIn web: @escaping OutsideWebSignIn) async {
+        #if DEBUG
+        if sampleRepair?.id == id {
+            sampleRepair = nil
+            return
+        }
+        #endif
         guard !isDownloadingOutside, reconnecting == nil, let outside, gmailRepairs.contains(where: { $0.id == id }) else { return }
         reconnecting = id
         defer { reconnecting = nil }

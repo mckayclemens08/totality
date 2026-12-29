@@ -31,6 +31,20 @@ public struct MessageSearchResult: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A complete snapshot through the requested SDK page. Replace previous hits so
+/// that an edit or a redaction can remove a match while paging.
+public struct MessageSearchPage: Sendable {
+    public let results: [MessageSearchResult]
+    public let hasMore: Bool
+    public let failed: Bool
+
+    public init(results: [MessageSearchResult] = [], hasMore: Bool = false, failed: Bool = false) {
+        self.results = results
+        self.hasMore = hasMore
+        self.failed = failed
+    }
+}
+
 /// Honest coverage disclosure for on-device message-word search (D3 / GAP-03).
 public enum MessageSearchCopy {
     public static let coverageLine = "Searches on this iPhone. Covers about the last 3 months — open older chats to include them."

@@ -36,7 +36,7 @@ struct MailComposeView: View {
         switch composer.draft.origin?.kind {
         case .reply: "Reply"
         case .forward: "Forward"
-        case nil: "New message"
+        case nil: "New mail"
         }
     }
 
@@ -141,10 +141,6 @@ struct MailComposeView: View {
                                 )
                             }
                         }
-                        HeaderPill("Send", isProminent: true) {
-                            Task { await composer.pressSend() }
-                        }
-                        .disabled(!composer.canSend)
                     }
                 case .finished, .discarded:
                     HeaderPill("Done", isProminent: true, action: onClose)
@@ -188,6 +184,9 @@ struct MailComposeView: View {
                     }
                 }
 
+                #if os(iOS)
+                MailBodyEditor(text: $composer.draft.body, height: Self.bodyHeight, focus: $focus)
+                #else
                 WritingBox("Message", text: $composer.draft.body, height: Self.bodyHeight, isRaised: false)
                     .focused($focus, equals: .body)
                     .overlay(alignment: .topLeading) {
@@ -202,6 +201,7 @@ struct MailComposeView: View {
                         }
                     }
                 PlainEditorBar(text: $composer.draft.body, mentions: true)
+                #endif
 
                 ForEach(composer.draft.attachments) { file in
                     attachmentRow(file)
@@ -520,6 +520,13 @@ struct MailComposeView: View {
     @ViewBuilder private var sendingBar: some View {
         let theme = Theme.current
         switch composer.phase {
+        case .writing:
+            HeaderPill("Send", systemImage: "paperplane", isProminent: true, expands: true) {
+                Task { await composer.pressSend() }
+            }
+            .disabled(!composer.canSend)
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s2)
         case .holding(let until):
             UndoBar("Sending", until: until) { composer.undoSend() }
             .padding(Space.s4)
