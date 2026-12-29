@@ -267,6 +267,17 @@ let friday = moment(2026, 11, 20, 14, 35)
 
 @MainActor
 @Suite struct ClockModelTests {
+    @Test func homeAlarmUsesCalendarDays() async throws {
+        let (clock, _) = try await model()
+        let tile = ClockHomeTile(model: clock, size: .medium)
+        let start = clock.calendar.startOfDay(for: clock.now)
+        let late = try #require(clock.calendar.date(byAdding: .minute, value: -5, to: start))
+        #expect(tile.alarmLabel(start, from: late) == "Alarm tomorrow")
+        let later = try #require(clock.calendar.date(byAdding: .day, value: 2, to: start))
+        #expect(tile.alarmLabel(later, from: late) == "Alarm in 3 days")
+        #expect(tile.alarmLabel(start.addingTimeInterval(600), from: start) == "Alarm in 10 min")
+    }
+
     @Test func homePresetRemainsAvailableWithCityAndCannotStartTwice() async throws {
         let (clock, _) = try await model()
         let preset = try #require(clock.homePreset)

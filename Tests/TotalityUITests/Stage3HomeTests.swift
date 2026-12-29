@@ -5,6 +5,15 @@ import TotalityCore
 
 @Suite("Stage 3 Home & Search")
 struct Stage3HomeTests {
+    #if DEBUG
+    @Test func namedHomeSections() {
+        let names = ["today", "friends", "outside", "anytime"]
+        #expect(names.compactMap { FixedHomeLayout.scrollSection(named: $0)?.scrollID }
+            == ["home.section.Today", "home.section.Friends", "home.section.Outside", "home.section.Anytime"])
+        #expect(FixedHomeLayout.scrollSection(named: "bottom") == nil)
+    }
+    #endif
+
     @MainActor
     @Test("Every Home menu action reaches its own module once, including after a cold open")
     func shortcutDestinations() throws {

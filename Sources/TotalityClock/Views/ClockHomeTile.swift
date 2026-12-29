@@ -82,10 +82,13 @@ public struct ClockHomeTile: View {
     }
 
     func alarmLabel(_ date: Date, from now: Date) -> String {
-        if let tomorrow = model.calendar.date(byAdding: .day, value: 1, to: now),
-           model.calendar.isDate(date, inSameDayAs: tomorrow) {
-            return "Alarm tomorrow"
-        }
+        let calendar = model.calendar
+        let days = calendar.dateComponents(
+            [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
+        ).day ?? 0
+        if days == 1 { return "Alarm tomorrow" }
+        if days > 1 { return "Alarm in \(days) days" }
+        if date.timeIntervalSince(now) > 24 * 60 * 60 - 60 { return "Alarm today" }
         return "Alarm \(ClockMath.until(date, from: now))"
     }
 

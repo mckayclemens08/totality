@@ -31,6 +31,7 @@ public enum FixedHomeLayout {
         public let title: String
         public let rows: [Row]
         public var id: String { title }
+        var scrollID: String { "home.section.\(title)" }
     }
 
     public enum Row: Equatable, Sendable, Identifiable {
@@ -78,6 +79,12 @@ public enum FixedHomeLayout {
 
     /// Every module shown on Home, in exact fixed order.
     public static let allModules: [ModuleID] = [hero] + sections.flatMap { $0.rows.flatMap(\.modules) }
+
+    #if DEBUG
+    static func scrollSection(named name: String) -> Section? {
+        sections.first { $0.title.lowercased() == name.lowercased() }
+    }
+    #endif
 }
 
 /// Renders the fixed Home sections and tiles with per-module hold menus, live content, and calm first-use states.
@@ -103,7 +110,7 @@ struct FixedHomeGrid: View {
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .padding(.top, Space.s3)
                     .accessibilityAddTraits(.isHeader)
-                    .id("home.section.\(section.title)")
+                    .id(section.scrollID)
                 ForEach(section.rows) { row in
                     switch row {
                     case .full(let id, let height):

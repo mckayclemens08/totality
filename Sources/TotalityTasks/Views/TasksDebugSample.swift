@@ -5,8 +5,8 @@ extension TasksModel {
     /// Seeds the approved mockup's four sample tasks (`1 of 4`) in memory only.
     public func applyDebugSample() {
         skipsAutomaticLoad = true
-        let now = Date()
-        let today = TaskDay(now, in: calendar)
+        let now = self.now
+        let today = self.today
         let list = TaskList(
             id: UUID(uuidString: "00000000-0000-0000-0000-000000000301")!,
             name: "Uintas trip",

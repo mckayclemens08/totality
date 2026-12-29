@@ -267,10 +267,29 @@ public final class TasksModel {
         }
     }
 
+    /// Keep the latest tick visible without letting completed work crowd out open tasks.
+    var homeTasks: [TaskItem] {
+        let day = today
+        let open = TaskRules.tasks(in: .today, from: tasks, today: day)
+        let finished = tasks.filter {
+            $0.isCompleted && TaskRules.countsToday($0, today: day, in: calendar)
+        }.sorted { ($0.completedAt ?? .distantPast) > ($1.completedAt ?? .distantPast) }
+        var rows = Array(finished.prefix(1))
+        rows.append(contentsOf: open.prefix(4 - rows.count))
+        rows.append(contentsOf: finished.dropFirst().prefix(4 - rows.count))
+        return rows
+    }
+
+    func requestHomeTask(_ id: UUID) -> Bool {
+        guard phase == .ready, tasks.contains(where: { $0.id == id }) else { return false }
+        requestedTask = id
+        return true
+    }
+
     /// What the home tile shows: today's tasks first, then what's overdue and due next.
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
-        let todays = tasks(in: .today)
+        let todays = homeTasks
         var lines = todays.prefix(4).map(\.displayTitle)
         if overdue > 0 { lines.append(overdue == 1 ? "1 overdue" : "\(overdue) overdue") }
         if let next = nextDeadline, let deadline = next.deadline {

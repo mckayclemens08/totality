@@ -10,6 +10,44 @@ import TotalityCore
         return (TasksModel(vault: vault, calendar: denver, now: { agreed }), vault)
     }
 
+    #if DEBUG
+    @Test func homeRowsMatchProgressAndOpenTheirOwnTasks() throws {
+        let (model, _) = try model()
+        model.applyDebugSample()
+        #expect(model.progress.count == "1 of 4")
+        #expect(model.homeTasks.map(\.title) == ["Print permit", "Fuel canister", "Charge lamp", "Call Leo"])
+        for row in model.homeTasks {
+            #expect(model.requestHomeTask(row.id))
+            #expect(model.takeRequestedTask()?.id == row.id)
+            #expect(model.takeRequestedTask() == nil)
+        }
+        let removed = model.tasks.removeLast()
+        #expect(!model.requestHomeTask(removed.id))
+        #expect(model.requestedTask == nil)
+    }
+    #endif
+
+    @Test func homeIncludesOverdueAndDeadlineOnlyTasksUntilFinishedToday() async throws {
+        let (model, _) = try model()
+        await model.load()
+        let yesterday = model.today.adding(days: -1, in: denver)
+        let permit = try #require(await model.addTask(title: "Print permit", scheduled: yesterday))
+        let fuel = try #require(await model.addTask(title: "Buy fuel"))
+        await model.change(fuel.id) { $0.deadline = model.today }
+        #expect(Set(model.homeTasks.map(\.id)) == Set([permit.id, fuel.id]))
+        await model.toggle(fuel.id)
+        #expect(model.homeTasks.first?.id == fuel.id)
+        await model.toggle(permit.id)
+        #expect(model.progress.count == "2 of 2")
+        #expect(model.glance?.isQuiet == false)
+        let allHomeTasksCompleted = model.homeTasks.allSatisfy { $0.isCompleted }
+        #expect(allHomeTasksCompleted)
+        let previous = agreed.addingTimeInterval(-86400)
+        model.tasks[0].completedAt = previous
+        #expect(model.progress.count == "1 of 1")
+        #expect(model.homeTasks.map(\.id) == [model.tasks[1].id])
+    }
+
     @Test func askSavesLiteralTitleAndDayTogether() async throws {
         let (model, vault) = try model()
         await model.load()

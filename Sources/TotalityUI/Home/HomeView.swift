@@ -129,7 +129,6 @@ public struct HomeView: View {
                                         .frame(width: width, height: Self.noticeSlotHeight, alignment: .top)
                                     }
                                 }
-                                Color.clear.frame(height: 0).id(Self.middleID)
                                 FixedHomeGrid(
                                     modules: modules,
                                     glances: glances,
@@ -140,6 +139,13 @@ public struct HomeView: View {
                                     onOpen: onOpen,
                                     onAddReading: onAddReading
                                 )
+                                .id(Self.middleID)
+                                #if DEBUG
+                                // Leave enough scroll range to align even the final heading at the top.
+                                if let debugScroll, FixedHomeLayout.scrollSection(named: debugScroll) != nil {
+                                    Color.clear.frame(height: proxy.size.height).accessibilityHidden(true)
+                                }
+                                #endif
                             }
                             // Keeps the last tile, or a group's last control, clear above the floating bar.
                             Color.clear
@@ -157,13 +163,14 @@ public struct HomeView: View {
                     #if DEBUG
                     .task(id: debugScroll) {
                         guard let debugScroll else { return }
-                        try? await Task.sleep(for: .milliseconds(350))
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
                         switch debugScroll {
                         case "middle": scroller.scrollTo(Self.middleID, anchor: .top)
-                        case "friends": scroller.scrollTo("home.section.Friends", anchor: .top)
-                        case "outside": scroller.scrollTo("home.section.Outside", anchor: .top)
                         case "bottom": scroller.scrollTo(Self.bottomID, anchor: .bottom)
-                        default: break
+                        default:
+                            if let section = FixedHomeLayout.scrollSection(named: debugScroll) {
+                                scroller.scrollTo(section.scrollID, anchor: .top)
+                            }
                         }
                     }
                     #endif

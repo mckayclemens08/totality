@@ -78,8 +78,7 @@ public struct TasksHomeTile: View {
     private var small: some View {
         let theme = Theme.current
         let progress = model.progress
-        let today = model.today
-        let shown = Array(model.tasks.filter { $0.when == today }.sorted { $0.order < $1.order }.prefix(4))
+        let shown = model.homeTasks
         return VStack(alignment: .leading, spacing: Space.s2) {
             HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
                 TileHeader("Tasks", systemImage: "checklist")
@@ -96,9 +95,9 @@ public struct TasksHomeTile: View {
                 Spacer(minLength: 0)
                 TileCalm("Nothing planned today")
             } else {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, task in
-                        MockupTaskRow(
+                        HomeTaskRow(
                             model: model,
                             task: task,
                             ringColor: Self.taskColor(index: index, theme: theme),
@@ -206,7 +205,7 @@ public struct TasksHomeTile: View {
 }
 
 /// One compact task row for Home's small Tasks tile with a list-colored 18pt circular tick.
-private struct MockupTaskRow: View {
+private struct HomeTaskRow: View {
     let model: TasksModel
     let task: TaskItem
     let ringColor: Color
@@ -215,35 +214,38 @@ private struct MockupTaskRow: View {
     var body: some View {
         let theme = Theme.current
         let isDone = model.isDone(task.id)
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             ZStack {
                 Circle()
                     .fill(isDone ? ringColor : .clear)
                 Circle()
-                    .strokeBorder(ringColor, lineWidth: 2)
+                    .strokeBorder(ringColor, lineWidth: Space.s1 / 2)
                 if isDone {
                     Image(systemName: "checkmark")
                         .font(Typeface.micro.weight(.bold))
-                        .foregroundStyle(theme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.09) : .white)
+                        .foregroundStyle(theme.bg.color)
                         .accessibilityHidden(true)
                 }
             }
-            .frame(width: 18, height: 18)
-            .contentShape(Rectangle().inset(by: -8))
+            .frame(width: Space.s4 + Space.s1 / 2, height: Space.s4 + Space.s1 / 2)
+            .padding(.horizontal, Space.s2 + Space.s1 / 2)
+            .frame(minHeight: Space.s5 + Space.s1 / 2)
+            .contentShape(Rectangle())
             .tileLink(isDone ? "Mark \(task.displayTitle) as not done" : "Complete \(task.displayTitle)") {
                 Task { await model.toggle(task.id) }
             }
+            .padding(.leading, -(Space.s2 + Space.s1 / 2))
             Text(task.displayTitle)
-                .font(.custom("Geist", size: 15, relativeTo: .subheadline))
+                .font(Typeface.tileRow)
                 .foregroundStyle(isDone ? theme.textSecondary.color : theme.textPrimary.color)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: Space.s5 + Space.s1 / 2)
                 .tileLink(task.displayTitle) {
-                    model.requestedTask = task.id
-                    onOpen()
+                    if model.requestHomeTask(task.id) { onOpen() }
                 }
         }
-        .frame(height: 26)
+        .frame(minHeight: Space.s5 + Space.s1 / 2)
     }
 }
 

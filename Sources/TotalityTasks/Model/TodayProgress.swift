@@ -38,14 +38,18 @@ public struct TodayProgress: Equatable, Sendable {
 }
 
 extension TaskRules {
+    static func countsToday(_ task: TaskItem, today: TaskDay, in calendar: Calendar) -> Bool {
+        if let finished = task.completedAt, TaskDay(finished, in: calendar) != today { return false }
+        var open = task
+        open.completedAt = nil
+        return bucket(of: open, today: today) == .today
+    }
+
     public static func todayProgress(from all: [TaskItem], lists: [TaskList], today: TaskDay, in calendar: Calendar) -> TodayProgress {
         let names = Dictionary(lists.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         var counts: [String: (name: String, done: Int, planned: Int)] = [:]
         for task in all {
-            if let finished = task.completedAt, TaskDay(finished, in: calendar) != today { continue }
-            var open = task
-            open.completedAt = nil
-            guard bucket(of: open, today: today) == .today else { continue }
+            guard countsToday(task, today: today, in: calendar) else { continue }
             let key: String
             let name: String
             if let id = task.listID, let listName = names[id] {
