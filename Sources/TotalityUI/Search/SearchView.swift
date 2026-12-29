@@ -18,6 +18,7 @@ public struct SearchCreate {
 /// tapped result back to the app to open where it lives.
 public struct SearchView: View {
     @State private var model: SearchModel
+    @State private var visibleResult: String?
     @FocusState private var isTyping: Bool
     private let modules: [ModuleEntry]
     private let isHitVisible: (SearchHit) -> Bool
@@ -36,6 +37,7 @@ public struct SearchView: View {
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
         _model = State(initialValue: model)
+        _visibleResult = State(initialValue: model.lastScrollID)
         self.create = create
         self.recents = recents
         self.modules = modules
@@ -80,6 +82,7 @@ public struct SearchView: View {
         .onAppear {
             if model.query.isEmpty { isTyping = true }
         }
+        .onChange(of: model.query) { visibleResult = nil }
     }
 
     private var header: some View {
@@ -186,27 +189,25 @@ public struct SearchView: View {
                 .statePage(top: 0)
             }
         } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: Space.s5) {
-                        if !results.failed.isEmpty {
-                            Text(missing(results.failed))
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                        }
-                        ForEach(results.groups) { group in
-                            groupView(group)
-                        }
+            let words = model.query
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s5) {
+                    if !results.failed.isEmpty {
+                        Text(missing(results.failed))
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.textSecondary.color)
                     }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.bottom, Space.s6)
-                }
-                .scrollDismissesKeyboard(.immediately)
-                .onAppear {
-                    if let last = model.lastScrollID {
-                        proxy.scrollTo(last, anchor: .center)
+                    ForEach(results.groups) { group in
+                        groupView(group)
                     }
                 }
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s6)
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .scrollPosition(id: $visibleResult, anchor: .top)
+            .onChange(of: visibleResult) { _, id in
+                model.rememberPosition(id, for: words)
             }
         }
     }
@@ -229,6 +230,7 @@ public struct SearchView: View {
                     .id(hit.id)
                 }
             }
+            .scrollTargetLayout()
             .padding(.vertical, Space.s2)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }

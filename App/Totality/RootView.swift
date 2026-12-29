@@ -1223,7 +1223,8 @@ struct RootView: View {
             return isSignedIn ? account.flatMap { AccountHomeNotices.shows($0, hasSomethingToLose: hasThings) ? $0 : nil } : nil
         }()
         let failed = !offline && homeRefreshFailed
-        let hasAny = failed || arriving != nil || inviting != nil || telling != nil || offline
+        let removal = groups.flatMap { GroupRemovalNotice(model: $0) }
+        let hasAny = failed || arriving != nil || removal != nil || inviting != nil || telling != nil || offline
         guard hasAny else { return nil }
         return AnyView(
             Group {
@@ -1233,6 +1234,8 @@ struct RootView: View {
                     }
                 } else if let arriving {
                     stillArrivingBanner(arriving)
+                } else if let removal {
+                    removal
                 } else if let inviting {
                     GroupInviteCards(model: inviting, dismissed: dismissedGroupInvites) { room in
                         withMotion(Motion.smooth) { dismissedGroupInvites.insert(room) }
@@ -1366,16 +1369,13 @@ struct RootView: View {
                 return isBringingOver ? "Welcome back" : nil
             }(),
             onRefresh: {
-                // HOME-14: bound the visible pull-to-refresh spinner while the refresh keeps running.
-                let work = Task { @MainActor in
+                await HomeRefresh.run {
                     if let groups, let homeGroup {
                         await groups.refreshOpenGroup(homeGroup)
                     } else {
                         await refreshAhead(force: true)
                     }
                 }
-                try? await Task.sleep(for: .milliseconds(900))
-                if !work.isCancelled { return }
             },
             onLeaveGroup: { homeGroup = nil },
             onOutbox: { showingOutbox = true },

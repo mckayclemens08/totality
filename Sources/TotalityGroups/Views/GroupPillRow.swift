@@ -2,6 +2,31 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Home presents one removal in its notice slot, below the fixed group pills.
+public struct GroupRemovalNotice: View {
+    private let model: GroupsModel
+    let removal: GroupsModel.Removal
+
+    public init?(model: GroupsModel) {
+        guard let first = model.removals.first else { return nil }
+        self.model = model
+        removal = first
+    }
+
+    func dismiss() { model.dismiss(removal) }
+
+    public var body: some View {
+        HStack(spacing: Space.s3) {
+            Text("You're no longer in \(removal.name)")
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: 0)
+            HeaderPill("Dismiss", systemImage: "xmark", iconOnly: true) { dismiss() }
+        }
+        .itemCard()
+    }
+}
+
 /// The row of pills at the top of Home: Home, each group, invites waiting, then + (mockup screen 1).
 /// `selected` is the group shown in place of Home's tiles, or nil for Home.
 public struct GroupPillRow: View {
@@ -31,23 +56,7 @@ public struct GroupPillRow: View {
 
     public var body: some View {
         @Bindable var model = model
-        VStack(spacing: Space.s3) {
-            pills
-            if selected == nil {
-                ForEach(model.removals) { removal in
-                    HStack(spacing: Space.s3) {
-                        Text("You're no longer in \(removal.name)")
-                            .font(Typeface.body)
-                            .foregroundStyle(Theme.current.textPrimary.color)
-                        Spacer(minLength: 0)
-                        HeaderPill("Dismiss", systemImage: "xmark", iconOnly: true) {
-                            model.dismiss(removal)
-                        }
-                    }
-                    .itemCard()
-                }
-            }
-        }
+        pills
         .foregroundStyle(Theme.current.textPrimary.color)
         .confirmationDialog("Show on Home", isPresented: $model.showingHidden, titleVisibility: .visible) {
             ForEach(model.groups.filter { model.hiddenRooms.contains($0.room) }) { group in

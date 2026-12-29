@@ -1,6 +1,25 @@
 import SwiftUI
 import TotalityCore
 
+/// End the pull gesture as soon as fresh data arrives. A slow sync continues
+/// after the spinner disappears, even when the person leaves Home.
+@MainActor
+public enum HomeRefresh {
+    public static func run(limit: Duration = .milliseconds(900),
+                           _ refresh: @escaping @MainActor () async -> Void) async {
+        let spinner = Task { try await Task.sleep(for: limit) }
+        Task {
+            await refresh()
+            spinner.cancel()
+        }
+        await withTaskCancellationHandler {
+            _ = await spinner.result
+        } onCancel: {
+            spinner.cancel()
+        }
+    }
+}
+
 /// The fixed home page matching the owner-approved mockup (2026-12-26).
 /// Reader hero first, then Today, Friends, Outside, and Anytime. Web and Ask live in the 5-icon bottom bar.
 /// Old `removed` / `onRemove` / `onRestore` / `onLayoutChanged` parameters are kept as no-ops so callers

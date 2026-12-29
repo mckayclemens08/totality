@@ -215,7 +215,11 @@ private actor CountingStore: MailStore {
             let mailbox: Mailbox
             var saves: [MailDraft] = []
             var sends: [MailDraft] = []
+            private var duringSave: (@MainActor @Sendable () async -> Void)?
             init(_ mailbox: Mailbox) { self.mailbox = mailbox }
+            func onFirstSave(_ action: @escaping @MainActor @Sendable () async -> Void) {
+                duringSave = action
+            }
             func open(progress: @escaping @Sendable (MailDownload) -> Void) async throws -> MailOpening {
                 MailOpening(mailbox: mailbox)
             }
@@ -225,7 +229,9 @@ private actor CountingStore: MailStore {
             func data(of attachment: UUID) async throws -> Data { Data() }
             func save(_ draft: MailDraft) async throws {
                 saves.append(draft)
-                try? await Task.sleep(for: .milliseconds(30))
+                let action = duringSave
+                duringSave = nil
+                await action?()
             }
             func discard(draft: UUID) async throws {}
             func send(_ draft: MailDraft) async throws -> MailSendResult {
@@ -238,9 +244,9 @@ private actor CountingStore: MailStore {
         let model = MailModel(store: store)
         await model.load()
         let composer = MailComposer(draft: MailDraft(to: [dana], subject: "Second tap"), model: model, hold: .milliseconds(5))
-        async let first: Void = composer.pressSend()
-        async let second: Void = composer.pressSend()
-        _ = await (first, second)
+        // Run the second tap while the first press is suspended inside save.
+        await store.onFirstSave { await composer.pressSend() }
+        await composer.pressSend()
         await composer.waitForSend()
         #expect(await store.saves.count == 1)
         #expect(await store.sends.count == 1)
@@ -250,10 +256,11 @@ private actor CountingStore: MailStore {
         let model2 = MailModel(store: store2)
         await model2.load()
         let composer2 = MailComposer(draft: MailDraft(to: [dana], subject: "With extra recipient"), model: model2, hold: .milliseconds(5))
-        let sendTask = Task { await composer2.pressSend() }
-        for _ in 0..<50 where await store2.saves.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
-        composer2.typed[.to] = sam.address
-        await sendTask.value
+        let extraAddress = sam.address
+        await store2.onFirstSave { composer2.typed[.to] = extraAddress }
+        await composer2.pressSend()
+        #expect(await store2.saves.count == 1)
+        #expect(composer2.typed[.to] == extraAddress)
         await composer2.waitForSend()
         #expect(await store2.sends.isEmpty)
         #expect(composer2.phase == .writing)

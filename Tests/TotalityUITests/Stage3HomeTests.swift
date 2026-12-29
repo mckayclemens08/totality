@@ -5,6 +5,33 @@ import TotalityCore
 
 @Suite("Stage 3 Home & Search")
 struct Stage3HomeTests {
+    @MainActor
+    @Test("An unchanged Home ends the pull immediately")
+    func refreshEndsWithWork() async {
+        var calls = 0
+        let start = ContinuousClock.now
+        await HomeRefresh.run(limit: .seconds(3)) { calls += 1 }
+        let elapsed = start.duration(to: .now)
+        #expect(calls == 1)
+        #expect(elapsed < .seconds(1))
+    }
+
+    @MainActor
+    @Test("The spinner deadline leaves an in-flight Home refresh running")
+    func slowRefreshContinues() async {
+        let gate = AsyncStream<Void>.makeStream()
+        let completion = AsyncStream<Bool>.makeStream()
+        await HomeRefresh.run(limit: .zero) {
+            for await _ in gate.stream {}
+            completion.continuation.yield(!Task.isCancelled)
+            completion.continuation.finish()
+        }
+        gate.continuation.finish()
+        var iterator = completion.stream.makeAsyncIterator()
+        let completed = await iterator.next()
+        #expect(completed == true)
+    }
+
     #if DEBUG
     @Test func namedHomeSections() {
         let names = ["today", "friends", "outside", "anytime"]

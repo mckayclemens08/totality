@@ -33,6 +33,15 @@ public final class SearchModel {
 
     public var terms: [String] { SearchText.terms(in: query) }
 
+    /// Ignore transient nil positions during sheet dismissal and rows from
+    /// the previous query while its replacement is still loading.
+    func rememberPosition(_ id: String?, for words: String) {
+        guard words == query, phase == .finished, let id,
+              results.groups.contains(where: { group in group.hits.contains { $0.id == id } })
+        else { return }
+        lastScrollID = id
+    }
+
     public func reset() {
         running?.cancel()
         running = nil

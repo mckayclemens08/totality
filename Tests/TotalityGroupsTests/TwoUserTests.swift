@@ -52,6 +52,43 @@ import TotalityCore
 
 @MainActor
 @Suite struct RemovalTwoUserTests {
+    @Test func homeDismissesOnlyTheDisplayedRemoval() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        var ids: [String] = []
+        for name in ["Studio North", "Trail Crew"] {
+            let id = try #require(await owner.create(name: name, template: .empty, showStatus: false))
+            #expect(try await owner.invite("ana", as: .member, to: #require(owner.group(id))))
+            ids.append(id)
+        }
+        rooms.me = "ana"
+        for id in ids { try await rooms.accept(id) }
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let member = GroupsModel(rooms: rooms, defaults: defaults, accountID: UUID(), cacheRoot: root)
+        await member.load()
+        #expect(GroupRemovalNotice(model: member) == nil)
+        rooms.me = "mckay"
+        for id in ids { try await rooms.remove("ana", from: id) }
+        rooms.me = "ana"
+        await member.load()
+        let first = try #require(GroupRemovalNotice(model: member))
+        await member.load()
+        #expect(GroupRemovalNotice(model: member)?.removal.id == first.removal.id)
+        first.dismiss()
+        let second = try #require(GroupRemovalNotice(model: member))
+        #expect(Set([first.removal.room, second.removal.room]) == Set(ids))
+        first.dismiss()
+        #expect(member.removals.count == 1)
+        second.dismiss()
+        #expect(GroupRemovalNotice(model: member) == nil)
+    }
+
     @Test func kickUsesCachedNameAndDismissalBelongsToOneAccount() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)

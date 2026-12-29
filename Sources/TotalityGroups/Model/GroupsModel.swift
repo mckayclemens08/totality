@@ -780,6 +780,7 @@ public final class GroupsModel {
             // Leaving a group's old rooms isn't news.
             for follow in follows.values where follow.isDone { names[follow.old] = nil }
             let dismissed = Set(dismissalKey.flatMap { defaults?.stringArray(forKey: $0) } ?? [])
+            let displayedRemoval = removals.first?.id
             removals = []
             for room in departedRooms where changes[room] == nil { names[room] = nil }
             for (room, change) in changes {
@@ -791,6 +792,13 @@ public final class GroupsModel {
                     if dismissed.contains(id) { names[room] = nil }
                     else { removals.append(Removal(id: id, room: room, name: name)) }
                 }
+            }
+            // Membership changes come from a dictionary. A sync must not swap
+            // the card under someone's finger while they're dismissing it.
+            removals.sort { $0.id < $1.id }
+            if let index = removals.firstIndex(where: { $0.id == displayedRemoval }), index != 0 {
+                let displayed = removals.remove(at: index)
+                removals.insert(displayed, at: 0)
             }
             saveNames(names)
             ownUsername = own
