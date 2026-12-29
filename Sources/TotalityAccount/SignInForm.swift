@@ -131,21 +131,36 @@ struct SignInFlow: View {
         }
     }
 
+    private func labeledField<Field: View>(_ label: String, @ViewBuilder field: () -> Field) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text(label)
+                .font(.custom("Geist", size: 14, relativeTo: .footnote))
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .padding(.leading, Space.s1)
+            field()
+        }
+    }
+
     private var create: some View {
         AuthPage(title: "Create account", back: back, isBackDisabled: model.isWorking) {
             if isOffline { offline("Create your account when you’re back.") }
-            VStack(alignment: .leading, spacing: Space.s3) {
-                UsernameField(text: $username, isBad: model.problemField == .username)
+            VStack(alignment: .leading, spacing: Space.s4) {
+                labeledField("Username") {
+                    UsernameField(text: $username, isBad: model.problemField == .username)
+                }
                 if model.problemField == .username { problem }
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                    labeledField("Password") {
+                        PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                    }
                     SmallText("At least \(AccountModel.minimumPasswordLength) characters. Made and saved by your iPhone.")
-                        .padding(.horizontal, Space.s3)
+                        .padding(.horizontal, Space.s1)
                 }
                 if model.problemField != .username { problem }
             }
             .disabled(model.isWorking)
             SmallText("Your username is also your mail address, and it can’t be changed later. Your password goes only to Totality’s account server.")
+        } footer: {
             mainButton("Create account", working: "Creating your account…")
         }
     }
@@ -153,44 +168,77 @@ struct SignInFlow: View {
     private var signIn: some View {
         AuthPage(title: "Sign in", back: back, isBackDisabled: model.isWorking) {
             if isOffline { offline("Sign in when you’re back.") }
-            VStack(alignment: .leading, spacing: Space.s3) {
-                UsernameField(text: $username, isBad: model.problemField == .username)
-                PasswordField(title: "Password", text: $password, isBad: model.problemField == .password)
+            VStack(alignment: .leading, spacing: Space.s4) {
+                labeledField("Username") {
+                    UsernameField(text: $username, isBad: model.problemField == .username)
+                }
+                labeledField("Password") {
+                    PasswordField(title: "Password", text: $password, isBad: model.problemField == .password)
+                }
                 problem
             }
             .disabled(model.isWorking)
+        } footer: {
             mainButton("Sign in", working: "Signing in…")
-            link("Forgot your password?") { show(.newPassword) }
-            // The sheet has no first screen to choose from.
-            if onClose != nil { link("Create an account") { show(.create) } }
+            HeaderPill("Forgot password", expands: true) { show(.newPassword) }
+                .disabled(model.isWorking)
+            if onClose != nil {
+                link("Create an account") { show(.create) }
+            }
         }
     }
 
     private var newPassword: some View {
         AuthPage(title: "New password", back: back, isBackDisabled: model.isWorking) {
             if isOffline { offline("Set your new password when you’re back.") }
-            VStack(alignment: .leading, spacing: Space.s3) {
-                UsernameField(text: $username, isBad: model.problemField == .username)
-                RecoveryKeyField(typed: $recoveryKey, isBad: model.problemField == .recoveryKey)
-                if recoveryKey.isEmpty, let kept = keptKey {
-                    HeaderPill("Use the key on this iPhone", systemImage: "key", expands: true) {
-                        Task {
-                            let answer = await OwnerCheck.ask("Use your recovery key to set a new password")
-                            keyProblem = answer.problem
-                            guard answer == .passed else { return }
+            VStack(alignment: .leading, spacing: Space.s4) {
+                // Approved `reset-light.jpg`: lead with the saved recovery key button, then paste alternative.
+                Button {
+                    Task {
+                        let answer = await OwnerCheck.ask("Use your recovery key to set a new password")
+                        keyProblem = answer.problem
+                        guard answer == .passed else { return }
+                        if let kept = keptKey {
                             recoveryKey = kept.encoded
                             isKeptKey = true
                             isKeptKeyDue = false
+                        } else {
+                            keyProblem = "Enter your username or paste your recovery key below."
                         }
                     }
-                    if let keyProblem { ProblemText(keyProblem).padding(.horizontal, Space.s4) }
+                } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "key")
+                            .font(Typeface.headline.weight(.regular))
+                            .foregroundStyle(Theme.current.gold.color)
+                            .accessibilityHidden(true)
+                        Text("Use the recovery key on this iPhone")
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(Space.s4)
+                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 }
-                PasswordField(title: "New password", text: $password, isNew: true, isBad: model.problemField == .password)
+                .buttonStyle(SoftPress())
+                if let keyProblem { ProblemText(keyProblem).padding(.horizontal, Space.s2) }
+
+                labeledField("Or paste it") {
+                    RecoveryKeyField(typed: $recoveryKey, isBad: model.problemField == .recoveryKey)
+                }
+                labeledField("New password") {
+                    PasswordField(title: "Password", text: $password, isNew: true, isBad: model.problemField == .password)
+                }
+                labeledField("Username") {
+                    UsernameField(text: $username, isBad: model.problemField == .username)
+                }
                 problem
             }
             .disabled(model.isWorking)
-            mainButton("Save and sign in", working: "Saving…")
-            SmallText("Your other devices are signed out. Without your recovery key, a forgotten password can’t be replaced.")
+            SmallText("The key stays on this phone. Only proof that you have it is sent.")
+        } footer: {
+            mainButton("Change password", working: "Saving…")
         }
     }
 

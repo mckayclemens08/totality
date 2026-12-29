@@ -9,6 +9,7 @@ struct AccountPage: View {
     let activity: AccountActivity?
     let onOpenActivity: ((ModuleID) -> Void)?
     var opensRecoveryKey = false
+    var showsInShell = false
     #if DEBUG
     var debugRoute: String? = nil
     #endif
@@ -19,18 +20,34 @@ struct AccountPage: View {
     @State private var showingRecoveryKey = false
     @State private var openedRecoveryKey = false
     @State private var confirmingSignOut = false
+    @State private var showingAppearance = false
     #if DEBUG
     @State private var debugDestination: String?
     #endif
 
     var body: some View {
         VStack(spacing: 0) {
-            ModuleHeader("Account", backTitle: "Close", onBack: onClose) {
-                HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
-                    .disabled(model.profile == nil)
+            if showsInShell {
+                HStack(alignment: .center, spacing: Space.s3) {
+                    Text("Account")
+                        .font(Typeface.hero)
+                        .foregroundStyle(Theme.current.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
+                        .disabled(model.profile == nil)
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                .padding(.bottom, Space.s1)
+            } else {
+                ModuleHeader("Account", backTitle: "Close", onBack: onClose) {
+                    HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
+                        .disabled(model.profile == nil)
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s2)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -77,7 +94,6 @@ struct AccountPage: View {
             switch route {
             case "units": UnitsPickerView(defaults: model.unitsDefaults)
             case "delete": DeleteAccountView(model: model, username: username)
-            case "appearance": ThemePickerView()
             case "storage":
                 if let storage = model.storage {
                     StorageScreen(model: storage, onClearCache: model.onClearCache)
@@ -88,10 +104,21 @@ struct AccountPage: View {
             case "devices": DevicesScreen(model: model)
             case "security": PasswordAndTwoFactorScreen(model: model)
             case "profile": ProfileScreen(model: model)
+            case "editprofile": EditProfileView(model: model) { debugDestination = nil }
+            case "shareprofile":
+                ShareProfileView(model: DebugPreviewAccount.model) { debugDestination = nil }
+                    .task { await DebugPreviewAccount.model.loadProfile() }
+            case "changepassword": ChangePasswordScreen(model: DebugPreviewAccount.model)
+            case "pairbrowser": PairBrowserScreen(model: DebugPreviewAccount.pairBrowser)
+            case "readingtime":
+                if let activity { AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity) }
             case "twofactor":
                 if let twoFactor = model.twoFactor { TwoFactorScreen(model: twoFactor) }
             case "recovery":
-                if let backup = model.backup { BackupView(model: backup) }
+                if let backup = model.backup {
+                    BackupView(model: backup)
+                        .task { await backup.load() }
+                }
             case "yourein":
                 YoureInView(model: model, onStart: {})
             case "setup-welcome":
@@ -109,6 +136,9 @@ struct AccountPage: View {
             }
         }
         #endif
+        .sheet(isPresented: $showingAppearance) {
+            ThemePickerSheet { showingAppearance = false }
+        }
         .sheet(isPresented: $confirmingSignOut) {
             SignOutConfirmSheet(
                 unsentCount: model.unsentOutboxCount?() ?? 0,
@@ -137,6 +167,8 @@ struct AccountPage: View {
                     model.showWelcomeAfterSignUp = true
                 } else if debugRoute == "signout" {
                     confirmingSignOut = true
+                } else if debugRoute == "appearance" {
+                    showingAppearance = true
                 } else if debugRoute == "bottom" {
                     // Handled by ScrollViewReader task above.
                 } else {
@@ -171,20 +203,23 @@ struct AccountPage: View {
                 TwoFactorPrompt(model: twoFactor) { settingUpTwoFactor = true }
             }
 
-            // ACC-10: One clean line on Account ("Everything's synced" or "N things didn't sync").
+            // ACC-10: One clean line on Account ("Everything's synced", "Ready to sync", or "N things didn't sync").
             GlassGroup {
                 NavigationLink { SyncScreen(model: model) } label: {
                     let syncAvailable = model.sync?.isAvailable == true
+                    let neverSynced = syncAvailable && model.sync?.lastSynced == nil && !syncFailed && model.sync?.status != .syncing
+                    let icon: String = !syncAvailable ? "icloud.slash" : (syncFailed ? "arrow.triangle.2.circlepath" : (neverSynced ? "icloud" : "checkmark"))
+                    let tint: Color = !syncAvailable || neverSynced ? theme.textSecondary.color : (syncFailed ? theme.clay.color : theme.pine.color)
                     HStack(spacing: Space.s3) {
-                        Image(systemName: !syncAvailable ? "icloud.slash" : (syncFailed ? "arrow.triangle.2.circlepath" : "checkmark"))
+                        Image(systemName: icon)
                             .font(Typeface.callout.weight(.semibold))
-                            .foregroundStyle(!syncAvailable ? theme.textSecondary.color : (syncFailed ? theme.clay.color : theme.pine.color))
+                            .foregroundStyle(tint)
                             .accessibilityHidden(true)
                         Text(Self.syncHeadline(model.sync, failedCount: failedSyncCount))
                             .font(Typeface.tileRow)
                             .foregroundStyle(theme.textPrimary.color)
                         Spacer(minLength: 0)
-                        if syncFailed || !syncAvailable { Chevron() }
+                        if syncFailed || !syncAvailable || neverSynced { Chevron() }
                     }
                     .frame(minHeight: Metric.headerButton)
                     .padding(.vertical, Space.s1)
@@ -215,9 +250,10 @@ struct AccountPage: View {
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil, systemImage: "bell", iconColor: theme.clay.color)
                 }
-                NavigationLink { ThemePickerView() } label: {
+                Button { showingAppearance = true } label: {
                     SettingsRow("Appearance", value: ThemeStore.shared.choice.name, systemImage: "eye", iconColor: theme.plum.color, hasChevron: false)
                 }
+                .buttonStyle(.plain)
                 OpenLinksRow()
                 NavigationLink { UnitsPickerView(defaults: model.unitsDefaults) } label: {
                     SettingsRow("Units", value: unitsSummary, systemImage: "gearshape", iconColor: theme.textSecondary.color, hasChevron: false)
@@ -286,7 +322,22 @@ struct AccountPage: View {
         if failedCount == 1 { return "1 thing didn’t sync" }
         if failedCount > 1 { return "\(failedCount) things didn’t sync" }
         if sync.status == .failed { return "Sync didn’t finish" }
+        guard sync.lastSynced != nil else { return "Not synced yet" }
         return "Everything’s synced"
+    }
+
+    static func friendlySyncError(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("postgresterror") || lower.contains("helpers.postgrest") || lower.contains("pgrst") || lower.contains("content_kind") {
+            return "Some synced items aren’t supported by the server yet. Your copies stay safe on this iPhone."
+        }
+        if lower.contains("offline") || lower.contains("network") || lower.contains("timed out") {
+            return "Couldn’t reach sync right now. Try again when you’re online."
+        }
+        if lower.contains("401") || lower.contains("403") || lower.contains("auth") {
+            return "Sign in again to resume syncing."
+        }
+        return raw
     }
 
     static func unifiedStorageLine(_ storage: StorageModel) -> String? {
@@ -832,12 +883,12 @@ private struct SyncScreen: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
 
-                ForEach(Array(sync.failureDetails.enumerated()), id: \.offset) { _, line in
+                let uniqueErrors = Array(Set(sync.failureDetails.map { AccountPage.friendlySyncError($0) })).sorted()
+                ForEach(Array(uniqueErrors.enumerated()), id: \.offset) { _, line in
                     Text(line)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
                 }
 
                 if sync.heldRemovals > 0 {
@@ -928,18 +979,31 @@ private struct DetailScreen<Content: View>: View {
 #if DEBUG
 @MainActor
 private enum DebugPreviewAccount {
-    static let model = AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
+    static let model: AccountModel = {
+        let m = AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
+        return m
+    }()
+    static let pairBrowser = PairBrowserModel(
+        service: PreviewPairingService(),
+        rootKey: { throw PairingServiceError.offline },
+        keyIsBackedUp: { false }
+    )
+
+    private actor PreviewPairingService: BrowserPairingService {
+        func slot(id: UUID) async throws -> PairingSlot { throw PairingServiceError.offline }
+        func send(_ sealed: BrowserPairing.Sealed, to id: UUID) async throws { throw PairingServiceError.offline }
+    }
 
     private actor Service: AccountService {
-        func currentUsername() async -> String? { nil }
+        func currentUsername() async -> String? { "preview_user" }
         func signUp(username: Username, password: String) async throws {}
         func signIn(username: Username, password: String) async throws {}
         func registerDevice() async throws {}
         func signOut() async throws -> SignOutResult { .complete }
-        func loadProfile() async throws -> Profile { Profile(username: "preview_user") }
+        func loadProfile() async throws -> Profile { Profile(username: "preview_user", displayName: "Preview User") }
         func saveProfile(displayName: String?, bio: String?, links: [String]) async throws {}
         func updatePhoto(_ jpeg: Data?) async throws -> URL? { nil }
-        func webPageIsPublished() async throws -> Bool { false }
+        func webPageIsPublished() async throws -> Bool { true }
         func setWebPage(published: Bool) async throws {}
         func lookUpProfile(_ username: Username) async throws -> PublicProfile? { nil }
         func setUpMessagesAccount() async throws -> String { "preview_user" }

@@ -2,38 +2,87 @@ import LocalAuthentication
 import SwiftUI
 import TotalityUI
 
-/// A full screen of the way in: an optional back button, a large title, then what the screen is for.
-struct AuthPage<Content: View>: View {
+/// A full screen of the way in: centered serif title beside the round Back arrow, labeled fields, and
+/// actions anchored cleanly at the bottom (approved mockup `signin` / `reset`, 2026-12-26).
+struct AuthPage<Content: View, Footer: View>: View {
     let title: String
     let back: (() -> Void)?
     var isBackDisabled = false
     @ViewBuilder let content: Content
+    @ViewBuilder let footer: Footer
+
+    init(
+        title: String,
+        back: (() -> Void)?,
+        isBackDisabled: Bool = false,
+        @ViewBuilder content: () -> Content,
+        @ViewBuilder footer: () -> Footer
+    ) {
+        self.title = title
+        self.back = back
+        self.isBackDisabled = isBackDisabled
+        self.content = content()
+        self.footer = footer()
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                if let back {
-                    HeaderButton("Back", systemImage: "chevron.left", action: back)
-                        .disabled(isBackDisabled)
-                }
+        VStack(spacing: 0) {
+            // Centered serif heading beside the round Back arrow.
+            ZStack {
                 Text(title)
-                    .font(Typeface.display)
+                    .font(Typeface.screenTitle)
                     .foregroundStyle(Theme.current.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .padding(.horizontal, Metric.headerButton + Space.s3)
                     .accessibilityAddTraits(.isHeader)
-                content
+                HStack {
+                    if let back {
+                        HeaderButton("Back", systemImage: "chevron.left", action: back)
+                            .disabled(isBackDisabled)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
-            .padding(Space.s4)
-            .frame(maxWidth: Metric.formWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            .padding(.bottom, Space.s3)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    content
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                .padding(.bottom, Space.s4)
+                .frame(maxWidth: Metric.formWidth, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+
+            if Footer.self != EmptyView.self {
+                VStack(spacing: Space.s2) {
+                    footer
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                .padding(.bottom, Space.s4)
+                .frame(maxWidth: Metric.formWidth)
+                .frame(maxWidth: .infinity)
+            }
         }
-        .scrollDismissesKeyboard(.interactively)
         .background(Backdrop().ignoresSafeArea())
         .tint(Theme.current.accent.color)
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .edgeSwipeBack(isBackDisabled ? nil : back)
+    }
+}
+
+extension AuthPage where Footer == EmptyView {
+    init(title: String, back: (() -> Void)?, isBackDisabled: Bool = false, @ViewBuilder content: () -> Content) {
+        self.init(title: title, back: back, isBackDisabled: isBackDisabled, content: content) { EmptyView() }
     }
 }
 

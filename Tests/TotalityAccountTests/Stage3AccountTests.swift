@@ -201,4 +201,24 @@ struct Stage3AccountTests {
         #expect(SupabaseAccountService.readableModelName("arm64") == "Mac")
         #endif
     }
+
+    @MainActor
+    @Test("ACC-10 sync headline never says synced before first sync and translates raw Postgrest errors")
+    func syncHeadlineAndFriendlyErrors() throws {
+        let suite = "stage3-sync-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let sync = SyncModel(defaults: defaults)
+        #expect(AccountPage.syncHeadline(sync, failedCount: 0) == "Sync off")
+
+        let raw = "PostgrestError(code: \"22P02\", message: \"invalid input value for enum content_kind_t\")"
+        let friendly = AccountPage.friendlySyncError(raw)
+        #expect(!friendly.contains("PostgrestError"))
+        #expect(!friendly.contains("content_kind"))
+        #expect(friendly.contains("safe on this iPhone"))
+
+        let offline = AccountPage.friendlySyncError("The request timed out while offline.")
+        #expect(offline.contains("online"))
+    }
 }

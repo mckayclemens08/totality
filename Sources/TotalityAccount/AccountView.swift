@@ -9,6 +9,7 @@ public struct AccountView: View {
     private let activity: AccountActivity?
     private let onOpenActivity: ((ModuleID) -> Void)?
     private let opensRecoveryKey: Bool
+    private let showsInShell: Bool
     #if DEBUG
     private let debugRoute: String?
     #endif
@@ -18,12 +19,14 @@ public struct AccountView: View {
     public init(
         model: AccountModel, activity: AccountActivity? = nil,
         onOpenActivity: ((ModuleID) -> Void)? = nil, opensRecoveryKey: Bool = false,
+        showsInShell: Bool = false,
         debugRoute: String? = nil, onClose: @escaping () -> Void
     ) {
         self.model = model
         self.activity = activity
         self.onOpenActivity = onOpenActivity
         self.opensRecoveryKey = opensRecoveryKey
+        self.showsInShell = showsInShell
         self.debugRoute = debugRoute
         self.onClose = onClose
     }
@@ -31,12 +34,14 @@ public struct AccountView: View {
     public init(
         model: AccountModel, activity: AccountActivity? = nil,
         onOpenActivity: ((ModuleID) -> Void)? = nil, opensRecoveryKey: Bool = false,
+        showsInShell: Bool = false,
         onClose: @escaping () -> Void
     ) {
         self.model = model
         self.activity = activity
         self.onOpenActivity = onOpenActivity
         self.opensRecoveryKey = opensRecoveryKey
+        self.showsInShell = showsInShell
         self.onClose = onClose
     }
     #endif
@@ -52,12 +57,15 @@ public struct AccountView: View {
                     AccountPage(
                         model: model, username: username, activity: activity,
                         onOpenActivity: onOpenActivity, opensRecoveryKey: opensRecoveryKey,
+                        showsInShell: showsInShell,
                         debugRoute: debugRoute, onClose: onClose
                     )
                     #else
                     AccountPage(
                         model: model, username: username, activity: activity,
-                        onOpenActivity: onOpenActivity, opensRecoveryKey: opensRecoveryKey, onClose: onClose
+                        onOpenActivity: onOpenActivity, opensRecoveryKey: opensRecoveryKey,
+                        showsInShell: showsInShell,
+                        onClose: onClose
                     )
                     #endif
                 }

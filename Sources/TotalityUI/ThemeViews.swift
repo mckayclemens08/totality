@@ -35,23 +35,61 @@ public struct ThemePickerView: View {
     }
 
     public var body: some View {
-        let order: [ThemeChoice] = [.light, .dark, .system]
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                HStack(spacing: Space.s3) {
-                    ForEach(order) { choice in
-                        ThemePreviewCard(choice: choice, isChosen: store.choice == choice) {
-                            Haptics.play(.toggle)
-                            withMotion(Motion.smooth) { store.choice = choice }
-                        }
-                    }
+        ThemePickerCards(store: store)
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Backdrop())
+            .pushedHeader("Appearance")
+    }
+}
+
+/// Compact bottom sheet presenting the 3 Appearance previews over the dimmed Account screen (ACC-12).
+public struct ThemePickerSheet: View {
+    private let store: ThemeStore
+    private let onClose: () -> Void
+
+    public init(store: ThemeStore = .shared, onClose: @escaping () -> Void) {
+        self.store = store
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        VStack(spacing: Space.s4) {
+            ZStack {
+                Text("Appearance")
+                    .font(Typeface.screenTitle)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    HeaderButton("Close", systemImage: "xmark", action: onClose)
+                    Spacer(minLength: 0)
                 }
             }
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+            ThemePickerCards(store: store)
+            Spacer(minLength: 0)
         }
-        .background(Backdrop())
-        .pushedHeader("Appearance")
+        .padding(.horizontal, Space.s4)
+        .padding(.top, Space.s4)
+        .padding(.bottom, Space.s5)
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents([.height(290), .medium])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct ThemePickerCards: View {
+    let store: ThemeStore
+
+    var body: some View {
+        let order: [ThemeChoice] = [.light, .dark, .system]
+        HStack(spacing: Space.s3) {
+            ForEach(order) { choice in
+                ThemePreviewCard(choice: choice, isChosen: store.choice == choice) {
+                    Haptics.play(.toggle)
+                    withMotion(Motion.smooth) { store.choice = choice }
+                }
+            }
+        }
     }
 }
 

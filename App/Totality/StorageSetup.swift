@@ -31,7 +31,7 @@ enum StorageSetup {
                 else { return [] }
                 let base = AccountDataMigration.folder(for: account, in: shared)
                 return await Task.detached(priority: .utility) {
-                    ["Photos", "Reader", "Mail"].map { name in
+                    ["Photos", "Reader", "Music", "Mail"].map { name in
                         let folder = base.appendingPathComponent(name, isDirectory: true)
                         return StoragePart(name: name, bytes: folderSize(folder))
                     }

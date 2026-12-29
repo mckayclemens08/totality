@@ -187,12 +187,39 @@ struct Stage3HomeTests {
 
     @Test("Saved Home snapshot glances stay distinct from quiet/empty states (HOME-17)")
     func savedGlanceIsNotQuietOrEmpty() {
-        let saved = ModuleGlance(lines: ["Kiln schedule", "PDF"], isQuiet: false, isSaved: true)
+        let ref = ContentRef(
+            module: .reader, kind: .file, id: UUID(),
+            keyRef: .crk(objectID: UUID()), preview: ContentRef.Preview(title: "Kiln schedule")
+        )
+        let saved = ModuleGlance(lines: ["Kiln schedule", "PDF"], isQuiet: false, isSaved: true, reference: ref)
         let empty = ModuleGlance(lines: ["No items"], isQuiet: true)
         #expect(saved.isSaved)
         #expect(!saved.isQuiet)
+        #expect(saved.reference == ref)
         #expect(saved.lines == ["Kiln schedule", "PDF"])
         #expect(!empty.isSaved)
         #expect(empty.isQuiet)
+    }
+
+    @MainActor
+    @Test("Storage breakdown matches approved module order and falls back cleanly")
+    func storageBreakdownOrder() async throws {
+        let suite = "stage3-storage-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = StorageModel(
+            sources: StorageModel.Sources(
+                account: { "u1" },
+                sealed: { StorageQuota(used: 1_200, limit: 2_000) },
+                mailbox: nil,
+                parts: { _ in [StoragePart(name: "Photos", bytes: 680), StoragePart(name: "Reader", bytes: 320)] }
+            ),
+            defaults: defaults
+        )
+        await model.refresh()
+        let parts = StorageSection.breakdown(for: model)
+        #expect(parts.map(\.name) == ["Photos", "Reader", "Music", "Mail"])
+        #expect(parts[0].bytes == 680)
+        #expect(parts[1].bytes == 320)
     }
 }
