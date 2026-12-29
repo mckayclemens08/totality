@@ -157,6 +157,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 .homeserverUrl(url: homeserver)
                 .threadsEnabled(enabled: true, threadSubscriptions: false)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path).key(key: storeKey))
+                .withSearchIndexStore(path: paths.data.appendingPathComponent("search-index").path, key: storeKey.base64EncodedString())
                 .slidingSyncVersionBuilder(versionBuilder: .native)
                 // Something cut off as Totality is left is tried again within seconds of coming back. The library's own wait
                 // grows to a minute.
@@ -2439,12 +2440,13 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private static let pinAnchor = "$app.totality.pin.v1"
 
     private func managesPins(_ info: RoomInfo) -> Bool {
-        (info.creators ?? []).contains(ownUserID)
+        if !isManaged { return true }
+        return (info.creators ?? []).contains(ownUserID)
             || Int(info.powerLevels?.userPowerLevels()[ownUserID] ?? 0) >= GroupRole.manageLevel
     }
 
     func setPin(_ target: String, pinned: Bool) async throws {
-        guard isManaged, room.membership() == .joined, await room.isEncrypted(),
+        guard room.membership() == .joined, await room.isEncrypted(),
               managesPins(try await room.roomInfo()), target.hasPrefix("$") else {
             throw MessagesError.failed("Couldn’t update pins.")
         }
@@ -2457,7 +2459,6 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func observePins(_ refresh: @escaping @Sendable () -> Void) {
-        guard isManaged else { return }
         // A redaction can remove an old pin or unpin, so the next load rereads everything.
         let listener = PinListener(refresh) { [weak self] in self?.lock.withLock { self?.pinScan = nil } }
         let subscriptions = [
@@ -2480,7 +2481,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     // candidates, with power changes interleaved. The whole history is read once per session;
     // after that only what arrived since.
     func loadPins() async throws -> ChannelPins {
-        guard isManaged, room.membership() == .joined, await room.isEncrypted(),
+        guard room.membership() == .joined, await room.isEncrypted(),
               let base = MatrixMessagesService.clientURL(path: "/rooms/\(id)/messages") else {
             throw MessagesError.failed("Couldn’t load pins.")
         }
@@ -2505,7 +2506,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
         let info = try await room.roomInfo()
         let pins = ChannelPins(events: events, creators: Set(info.creators ?? []),
-                               manageLevel: GroupRole.manageLevel, canManage: managesPins(info))
+                               manageLevel: isManaged ? GroupRole.manageLevel : 0, canManage: managesPins(info))
         // Resolve through the same live transcript as normal messages so edits,
         // expiry and redactions never leave a second, stale copy of the words.
         var missing = Set(pins.targets)

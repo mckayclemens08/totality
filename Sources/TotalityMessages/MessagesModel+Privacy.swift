@@ -73,6 +73,21 @@ extension MessagesModel {
         }
     }
 
+    /// Blocks the sender of a request across Messages, Social and Mail, and removes the request (MSG-25 / GAP-53).
+    public func block(_ request: MessageRequest) async {
+        guard let privacy else { return }
+        do {
+            notice = nil
+            try await privacy.answer(request.username, accept: false)
+            if let list = blockList, let account = await currentAccountForShare() {
+                try? await list.block(request.username.lowercased(), by: account)
+            }
+            messageRequests.removeAll { $0 == request }
+        } catch {
+            notice = Self.describe(error)
+        }
+    }
+
     // MARK: Inside the model
 
     func hasChat(with username: String) -> Bool {

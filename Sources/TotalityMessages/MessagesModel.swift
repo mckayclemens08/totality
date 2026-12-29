@@ -30,9 +30,52 @@ public final class MessagesModel {
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
     #endif
+    /// Per-account encrypted message-word index (D3 / GAP-03). Wiped on sign-out.
+    public let wordIndex = MessageWordIndex()
+    /// Chat IDs currently waiting out the 5-second Undo delete window (MSG-06).
+    public private(set) var pendingDeletedChats: Set<String> = []
+    @ObservationIgnored private var pendingDeleteTasks: [String: Task<Void, Never>] = [:]
+    /// The last chat delete queued for Undo, so the banner can bring it back whole.
+    public private(set) var undoDeleteChatInfo: (id: String, title: String)?
+
+    /// Searches indexed message words across chats on this phone (D3 / GAP-03).
+    public func searchMessageWords(_ query: String) async -> [MessageSearchResult] {
+        await wordIndex.search(query)
+    }
+
+    /// Hides a chat immediately and waits 5 seconds before actually leaving it (MSG-06 / C1).
+    /// Undo cancels the leave so nobody is told.
+    public func scheduleDeleteChat(_ chat: ChatSummary, defaults: UserDefaults) {
+        undoDeleteChatInfo = (id: chat.id, title: chat.title)
+        pendingDeletedChats.insert(chat.id)
+        pendingDeleteTasks[chat.id]?.cancel()
+        pendingDeleteTasks[chat.id] = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(NoticeDuration.undo)) } catch { return }
+            guard let self, self.pendingDeletedChats.contains(chat.id) else { return }
+            self.pendingDeletedChats.remove(chat.id)
+            self.pendingDeleteTasks.removeValue(forKey: chat.id)
+            if self.undoDeleteChatInfo?.id == chat.id { self.undoDeleteChatInfo = nil }
+            if await self.leave(chat.id) {
+                ChatPlacement.setPinned(chat.id, false, defaults)
+                ChatPlacement.setArchived(chat.id, false, defaults)
+                await self.wordIndex.removeRoom(chat.id)
+            }
+        }
+    }
+
+    /// Cancels a pending chat delete within the Undo window and restores the chat whole.
+    public func undoDeleteChat(_ chatID: String) {
+        pendingDeleteTasks.removeValue(forKey: chatID)?.cancel()
+        pendingDeletedChats.remove(chatID)
+        if undoDeleteChatInfo?.id == chatID { undoDeleteChatInfo = nil }
+    }
+
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
+    /// Looks up and opens an exact call-history entry in Calls/People for missed-call alerts (Stage 1/4 carry).
+    @ObservationIgnored public var callHistoryLookup: ((String) -> Bool)?
+    @ObservationIgnored public var openCallHistory: ((String) -> Void)?
     /// Cancels any active alert request on user-initiated navigation inside Messages (back, opening another chat).
     @ObservationIgnored public var onManualNavigation: (() -> Void)?
     /// The commands that would open something in this group's channel. Nothing else is offered.
@@ -375,6 +418,11 @@ public final class MessagesModel {
         if !keepSavedChats {
             mutedChats = []
             chats = []
+            pendingDeleteTasks.values.forEach { $0.cancel() }
+            pendingDeleteTasks.removeAll()
+            pendingDeletedChats.removeAll()
+            undoDeleteChatInfo = nil
+            Task { await wordIndex.wipe() }
         }
         sendingMutes = []
         keys = .checking
@@ -947,7 +995,31 @@ public final class MessagesModel {
 
     func observeTimeline(_ chat: ChatModel) {
         if chat.timelineChanged == nil && !chat.messages.isEmpty { alertRevision += 1 }
-        chat.timelineChanged = { [weak self] in self?.alertRevision += 1 }
+        chat.timelineChanged = { [weak self, weak chat] in
+            guard let self else { return }
+            self.alertRevision += 1
+            if let chat {
+                let roomID = chat.chatID
+                let roomTitle = chat.title
+                let snapshot = chat.messages.filter { $0.kind == .text && $0.decrypted && !$0.body.isEmpty }
+                if !snapshot.isEmpty {
+                    let people = self.people
+                    Task {
+                        for msg in snapshot.suffix(80) {
+                            guard let eventID = msg.matrixEventID else { continue }
+                            await self.wordIndex.index(
+                                roomID: roomID,
+                                roomTitle: roomTitle,
+                                eventID: eventID,
+                                senderName: people.name(ofMatrixID: msg.sender),
+                                text: msg.body,
+                                timestamp: msg.time
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Tracks a focused thread model so thread reply alerts resolve and retry as its timeline updates.
@@ -1181,7 +1253,7 @@ public final class ChatModel {
     private(set) var pinUpdateFailed = false
     @ObservationIgnored private var pinTask: Task<Void, Never>?
     var pins: [ChatMessage] { pinState?.visible(in: messages) ?? [] }
-    var canManagePins: Bool { isManaged && pinState?.canManage == true && !pinsFailed }
+    var canManagePins: Bool { pinState?.canManage == true && !pinsFailed }
 
     func isPinned(_ message: ChatMessage) -> Bool {
         guard let id = message.matrixEventID else { return false }
@@ -1189,7 +1261,7 @@ public final class ChatModel {
     }
 
     func reloadPins() {
-        guard channel.isManaged, !chatClosed else { return }
+        guard !chatClosed else { return }
         pinUpdateFailed = false
         pinTask?.cancel()
         pinsLoading = true

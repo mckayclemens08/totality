@@ -19,6 +19,7 @@ struct ChatInfoView: View {
     @State private var confirmingLeave = false
     @State private var reporting = false
     @State private var reported = false
+    @State private var removingMember: ChatMember?
     @State private var pendingSetting: Disappearing?
     @State private var problem: String?
 
@@ -96,6 +97,16 @@ struct ChatInfoView: View {
             Button("Cancel", role: .cancel) {}
         } message: { setting in
             Text("\(setting.explanation) Everyone in this chat sees that you turned it on.")
+        }
+        .confirmationDialog(
+            removingMember.map { "Remove \(displayName($0.id)) from this group?" } ?? "",
+            isPresented: Binding(get: { removingMember != nil }, set: { if !$0 { removingMember = nil } }),
+            titleVisibility: .visible, presenting: removingMember
+        ) { member in
+            Button("Remove", role: .destructive) { Task { await removeMember(member) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("They stop receiving new messages from this group right away.")
         }
     }
 
@@ -282,6 +293,12 @@ struct ChatInfoView: View {
                     } else {
                         Button("Make admin", systemImage: "person.badge.shield.checkmark") { Task { await setAdmin(member, to: true) } }
                     }
+                    if !isChannel {
+                        Divider()
+                        Button("Remove from group", systemImage: "person.fill.xmark", role: .destructive) {
+                            removingMember = member
+                        }
+                    }
                 } label: {
                     ToolbarGlyph(systemImage: "ellipsis")
                 }
@@ -321,6 +338,16 @@ struct ChatInfoView: View {
     }
 
     private func cancelInvite(_ member: ChatMember) async {
+        if await chat.cancelInvite(member.id) {
+            problem = nil
+            await reload()
+        } else {
+            problem = chat.notice
+            chat.notice = nil
+        }
+    }
+
+    private func removeMember(_ member: ChatMember) async {
         if await chat.cancelInvite(member.id) {
             problem = nil
             await reload()

@@ -169,6 +169,9 @@ struct ChatView: View {
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
     @State private var showingPins = false
+    @State private var reportingChat = false
+    @State private var showingVoiceRecorder = false
+    @State private var voiceRecorder = VoiceRecorder()
     @State private var threadSheet: ThreadDestination?
     @State private var pinJump: String?
     /// Whose profile is open, by Matrix ID.
@@ -416,12 +419,25 @@ struct ChatView: View {
             if model.pinUpdateFailed {
                 Banner(text: "Couldn’t update pins.").padding(.horizontal, Space.s4).padding(.top, Space.s2)
             }
-            if model.isManaged, let latest = model.pins.first {
+            if let latest = model.pins.first {
                 GlassGroup {
                     HStack(spacing: Space.s2) {
                         Image(systemName: "pin.fill")
+                            .font(Typeface.micro)
+                            .foregroundStyle(Theme.current.textSecondary.color)
                         pinButton(latest, compact: true)
-                        HeaderPill("All pins") { showingPins = true }
+                        let shownCount = min(3, model.pins.count)
+                        if shownCount > 1 {
+                            Button { showingPins = true } label: {
+                                Text("\(model.pins.count)")
+                                    .font(Typeface.caption.monospacedDigit())
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                            .buttonStyle(TextPress())
+                            .accessibilityLabel("\(model.pins.count) pinned messages")
+                        } else {
+                            HeaderPill("Pins") { showingPins = true }
+                        }
                     }
                 }
                 // Pinned over the chat, so it stops growing before it covers it.
@@ -522,6 +538,33 @@ struct ChatView: View {
                                initialRoot: destination.root, searchEvent: destination.event)
         }
         .sheet(isPresented: $showingPins) { pinsSheet }
+        .sheet(isPresented: $reportingChat) {
+            UnifiedReportSheet(
+                target: .chat(name: chatTitle),
+                onReport: { reason in
+                    await model.report(reason.sentence)
+                },
+                onClose: { reportingChat = false }
+            )
+        }
+        .sheet(isPresented: $showingVoiceRecorder) {
+            VoiceRecordSheet(
+                recorder: voiceRecorder,
+                onSend: { url, _, _ in
+                    showingVoiceRecorder = false
+                    Task {
+                        let before = Set(model.delivery.sendableItems.map(\.id))
+                        await model.attachFile(url, video: false)
+                        let added = model.delivery.sendableItems.map(\.id).filter { !before.contains($0) }
+                        if !added.isEmpty {
+                            await model.sendAttachments(added, reply: model.replyingTo?.matrixEventID)
+                        }
+                    }
+                },
+                onCancel: { showingVoiceRecorder = false }
+            )
+            .presentationDetents([.medium])
+        }
         .sheet(item: $showingPerson) { personSheet($0) }
         .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos, limit: 10, oneAtATime: true) { media in
             importing = true
@@ -1010,8 +1053,16 @@ struct ChatView: View {
                 }
             }
             if let person = model.otherPerson {
+                Button("Report \(MessagesUsername.display(person))", systemImage: "flag") {
+                    reportingChat = true
+                }
                 Button("Block \(MessagesUsername.display(person))", systemImage: "hand.raised", role: .destructive) {
                     confirmingBlock = true
+                }
+            }
+            if !model.pins.isEmpty {
+                Button("Pinned messages (\(min(3, model.pins.count)))", systemImage: "pin") {
+                    showingPins = true
                 }
             }
             if model.isGroup {
@@ -1185,7 +1236,8 @@ struct ChatView: View {
                 // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
                 if sendingPicks == nil { picked.removeAll { !model.draft.contains($0.shown) } }
                 Task { await model.draftChanged() }
-            }
+            },
+            onVoice: model.channelAccess == nil ? { showingVoiceRecorder = true } : nil
         )
         .disabled(composerBusy)
         .picksFiles(isPresented: $showingFiles, types: [.data], multiple: true) { urls in
@@ -1349,12 +1401,13 @@ struct ChatComposer: View {
     var onQuickCamera: (() -> Void)? = nil
     let onSend: () -> Void
     let onDraftChanged: () -> Void
+    var onVoice: (() -> Void)? = nil
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         let theme = Theme.current
-        ComposerBar(canSend: hasAttachments || !empty, onSend: onSend, onCamera: onQuickCamera, review: hasAttachments) {
+        ComposerBar(canSend: hasAttachments || !empty, onSend: onSend, onCamera: onQuickCamera, onVoice: onVoice, review: hasAttachments) {
             Menu {
                 if canUseCamera {
                     Button(.camera, action: onCamera)
@@ -1390,6 +1443,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
     var onCamera: (() -> Void)? = nil
+    var onVoice: (() -> Void)? = nil
     var review = false
     @ViewBuilder let attach: Attach
     @ViewBuilder let field: Field
@@ -1405,18 +1459,35 @@ struct ComposerBar<Attach: View, Field: View>: View {
                 // As tall as a one-line field, so the two are centred on each other.
                 HeaderPill("Review", isProminent: true, action: onSend)
                     .frame(minHeight: Space.s7)
-            } else if !canSend, let onCamera {
-                Button(action: onCamera) {
-                    Image(systemName: "camera.fill")
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(theme.accentOn.color)
-                        .fixedIcon()
-                        .frame(width: Space.s7, height: Space.s7)
-                        .background(Circle().fill(theme.accent.color))
-                        .contentShape(Circle())
+            } else if !canSend, onCamera != nil || onVoice != nil {
+                HStack(spacing: Space.s1) {
+                    if let onCamera {
+                        Button(action: onCamera) {
+                            Image(systemName: "camera")
+                                .font(Typeface.callout.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                                .fixedIcon()
+                                .frame(width: Space.s7, height: Space.s7)
+                                .background(Circle().fill(theme.highlight.color))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel("Take open-once photo or video")
+                    }
+                    if let onVoice {
+                        Button(action: onVoice) {
+                            Image(systemName: "mic")
+                                .font(Typeface.callout.weight(.semibold))
+                                .foregroundStyle(theme.accentOn.color)
+                                .fixedIcon()
+                                .frame(width: Space.s7, height: Space.s7)
+                                .background(Circle().fill(theme.accent.color))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel("Record voice message")
+                    }
                 }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel("Take open-once photo or video")
             } else {
                 Button(action: onSend) {
                     Image(systemName: "arrow.up")
@@ -1611,6 +1682,7 @@ struct Bubble: View {
     var resolveName: ((String) -> String)? = nil
     @Environment(\.photoCopySaver) private var photoCopySaver
     @State private var remindDraft: RemindMeDraft?
+    @State private var pickingEmoji = false
 
     var body: some View {
         let theme = Theme.current
@@ -1648,8 +1720,27 @@ struct Bubble: View {
                 content
             }
             .contextMenu { menu }
+            .gesture(
+                DragGesture(minimumDistance: 24, coordinateSpace: .local)
+                    .onEnded { value in
+                        guard model.threadRoot == nil, model.editingEvent == nil, message.canReply,
+                              message.kind != .deleted,
+                              value.startLocation.x > 24,
+                              value.translation.width > 56,
+                              abs(value.translation.height) < 40 else { return }
+                        Haptics.play(.toggle)
+                        onReply()
+                    }
+            )
             .sheet(item: $remindDraft) { draft in
                 RemindMeSheet(draft: draft) { remindDraft = nil }
+            }
+            .sheet(isPresented: $pickingEmoji) {
+                EmojiReactionPicker { emoji in
+                    pickingEmoji = false
+                    Task { await model.toggleReaction(emoji, on: message) }
+                } onClose: { pickingEmoji = false }
+                .presentationDetents([.medium])
             }
             .onTapGesture(count: 2) { heart() }
             .accessibilityAction(named: "Heart") { heart() }
@@ -1731,7 +1822,22 @@ struct Bubble: View {
                 .padding(.vertical, Space.s2)
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
         case .text where message.attachmentName != nil:
-            ReceivedFile(model: model, message: message)
+            if let name = message.attachmentName, name.lowercased().hasPrefix("voice-"), name.lowercased().hasSuffix(".m4a") {
+                VoiceMessageBubble(
+                    id: message.matrixEventID ?? message.id,
+                    title: senderName.isEmpty ? model.title : senderName,
+                    duration: 0,
+                    isOwn: message.isOwn,
+                    resolveURL: {
+                        guard let data = await model.downloadFile(message) else { return nil }
+                        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(message.id).m4a")
+                        try? data.write(to: dest, options: .atomic)
+                        return dest
+                    }
+                )
+            } else {
+                ReceivedFile(model: model, message: message)
+            }
         case .text where message.decrypted && SharedContentLink.parse(message.body) != nil:
             if let shared = SharedContentLink.parse(message.body) {
                 SharedContentBubble(shared: shared, hooks: model.sharedContent)
@@ -1765,6 +1871,10 @@ struct Bubble: View {
                 ForEach(QuickReactions.all, id: \.self) { key in
                     Button(key) { Task { await model.toggleReaction(key, on: message) } }
                 }
+                Button { pickingEmoji = true } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("More emoji")
             }
             .controlGroupStyle(.compactMenu)
         }
@@ -1788,7 +1898,7 @@ struct Bubble: View {
             Button("Remind me", systemImage: "bell") {
                 let words = MentionText.plain(message.body) { resolveName?($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
                 remindDraft = RemindMeDraft(
-                    target: NotificationTarget(module: .messages, kind: "chat", item: model.chatID),
+                    target: NotificationTarget(module: .messages, kind: "chat", item: model.chatID, event: message.matrixEventID, thread: model.threadRoot),
                     title: words.isEmpty ? (message.attachmentName ?? "Message") : String(words.prefix(80)),
                     source: "Messages · " + (message.isOwn ? model.title : (senderName.isEmpty ? model.title : senderName))
                 )
@@ -2064,5 +2174,58 @@ public struct PersonSheet: View {
 enum MessageLinks {
     static func linked(_ body: String) -> AttributedString {
         AttributedString(body).linkingAddresses()
+    }
+}
+
+/// Emoji picker sheet for reacting with any emoji beyond the four quick ones (MSG-11).
+private struct EmojiReactionPicker: View {
+    let onPick: (String) -> Void
+    let onClose: () -> Void
+    @State private var custom = ""
+
+    private static let choices: [String] = [
+        "👍", "❤️", "😂", "😮", "😢", "🙏", "🔥", "🎉",
+        "👏", "💯", "🙌", "😍", "🤔", "👀", "🫡", "✨",
+        "🥳", "🤝", "💪", "🚀", "🌿", "⛰️", "☕️", "💡",
+    ]
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            VStack(spacing: Space.s4) {
+                HStack(spacing: Space.s2) {
+                    TextField("Any emoji", text: $custom)
+                        .font(Typeface.title)
+                        .textFieldStyle(.plain)
+                        .raisedField()
+                    HeaderPill("Add", isProminent: true) {
+                        let first = custom.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1)
+                        if !first.isEmpty { onPick(String(first)) }
+                    }
+                    .disabled(custom.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, Space.s4)
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: Space.s3) {
+                    ForEach(Self.choices, id: \.self) { emoji in
+                        Button {
+                            onPick(emoji)
+                        } label: {
+                            Text(emoji)
+                                .font(.title)
+                                .frame(width: 44, height: 44)
+                                .background(theme.highlight.color, in: Circle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel(emoji)
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+                Spacer()
+            }
+            .padding(.top, Space.s3)
+            .background(Backdrop())
+            .sheetHeader("React", close: "Cancel", onClose: onClose)
+        }
     }
 }

@@ -695,10 +695,24 @@ enum OnceComposePayload: Identifiable {
     }
 }
 
+/// Six pen colors and two stroke widths matching the shared markup bar (GAP-55).
+enum OncePenPalette {
+    static let colors: [(name: String, color: Color)] = [
+        ("White", .white),
+        ("Black", .black),
+        ("Red", Color(red: 0.90, green: 0.27, blue: 0.25)),
+        ("Amber", Color(red: 0.95, green: 0.67, blue: 0.16)),
+        ("Green", Color(red: 0.24, green: 0.72, blue: 0.42)),
+        ("Blue", Color(red: 0.24, green: 0.56, blue: 0.95)),
+    ]
+    static let widths: [CGFloat] = [Space.s1, Space.s2]
+}
+
 private struct DrawingStroke: Identifiable {
     let id = UUID()
     var points: [CGPoint]
     let color: Color
+    var width: CGFloat = Space.s1
 }
 
 /// Screen 4 ("Before sending"): review photo/video, add caption or draw, choose "Opens once"
@@ -718,6 +732,8 @@ struct OnceComposeSheet: View {
     @State private var caption = ""
     @State private var editingCaption = false
     @State private var drawing = false
+    @State private var penColor: Color = .white
+    @State private var penWidth: CGFloat = OncePenPalette.widths[0]
     @State private var strokes: [DrawingStroke] = []
     @State private var activeStroke: [CGPoint] = []
     @State private var canvasSize: CGSize = .zero
@@ -752,6 +768,9 @@ struct OnceComposeSheet: View {
                 Spacer()
                 if editingCaption || !caption.isEmpty {
                     captionBar
+                }
+                if drawing && !payload.isVideo {
+                    drawingToolbar
                 }
                 if payload.isVideo && viewOnce {
                     Text("Up to \(Int(VideoPrep.onceLongest)) s")
@@ -815,10 +834,10 @@ struct OnceComposeSheet: View {
 
                     Canvas { context, _ in
                         for stroke in strokes {
-                            draw(points: stroke.points, color: stroke.color, in: &context)
+                            draw(points: stroke.points, color: stroke.color, width: stroke.width, in: &context)
                         }
                         if !activeStroke.isEmpty {
-                            draw(points: activeStroke, color: PhotoOverlay.ink.color, in: &context)
+                            draw(points: activeStroke, color: penColor, width: penWidth, in: &context)
                         }
                     }
                     .allowsHitTesting(drawing)
@@ -832,7 +851,7 @@ struct OnceComposeSheet: View {
                             }
                             .onEnded { _ in
                                 guard drawing, !activeStroke.isEmpty else { return }
-                                strokes.append(DrawingStroke(points: activeStroke, color: PhotoOverlay.ink.color))
+                                strokes.append(DrawingStroke(points: activeStroke, color: penColor, width: penWidth))
                                 activeStroke = []
                             }
                     )
@@ -848,11 +867,57 @@ struct OnceComposeSheet: View {
         }
     }
 
-    private func draw(points: [CGPoint], color: Color, in context: inout GraphicsContext) {
+    private var drawingToolbar: some View {
+        HStack(spacing: Space.s2) {
+            ForEach(OncePenPalette.colors, id: \.name) { entry in
+                Button {
+                    penColor = entry.color
+                } label: {
+                    Circle()
+                        .fill(entry.color)
+                        .frame(width: 24, height: 24)
+                        .overlay(
+                            Circle()
+                                .stroke(penColor == entry.color ? Color.white : Color.white.opacity(0.35), lineWidth: penColor == entry.color ? 2.5 : 1)
+                        )
+                }
+                .accessibilityLabel("\(entry.name) pen")
+            }
+            Divider().frame(height: 20).overlay(Color.white.opacity(0.3))
+            ForEach(Array(OncePenPalette.widths.enumerated()), id: \.offset) { idx, width in
+                Button {
+                    penWidth = width
+                } label: {
+                    Circle()
+                        .fill(penWidth == width ? Color.white : Color.white.opacity(0.45))
+                        .frame(width: idx == 0 ? 8 : 14, height: idx == 0 ? 8 : 14)
+                        .frame(width: 24, height: 24)
+                }
+                .accessibilityLabel(idx == 0 ? "Thin line" : "Thick line")
+            }
+            Spacer(minLength: 0)
+            Button {
+                if !strokes.isEmpty { strokes.removeLast() }
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(strokes.isEmpty ? Color.white.opacity(0.35) : Color.white)
+                    .frame(width: 28, height: 28)
+            }
+            .disabled(strokes.isEmpty)
+            .accessibilityLabel("Undo stroke")
+        }
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s2)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(PhotoOverlay.chip.color, in: Capsule())
+    }
+
+    private func draw(points: [CGPoint], color: Color, width: CGFloat = Space.s1, in context: inout GraphicsContext) {
         guard points.count > 1 else { return }
         var path = Path()
         path.addLines(points)
-        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: Space.s1, lineCap: .round, lineJoin: .round))
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
     }
 
     private var topBar: some View {

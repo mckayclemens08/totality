@@ -81,6 +81,7 @@ private struct ReachChoice: View {
 struct MessageRequestRow: View {
     let request: MessageRequest
     let model: MessagesModel
+    @State private var confirmingBlock = false
 
     var body: some View {
         let theme = Theme.current
@@ -99,11 +100,18 @@ struct MessageRequestRow: View {
             HStack(spacing: Space.s2) {
                 HeaderPill("Accept", isProminent: true) { Task { await model.accept(request) } }
                 HeaderPill("Delete") { Task { await model.decline(request) } }
+                HeaderPill("Block", isDestructive: true) { confirmingBlock = true }
             }
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+        .confirmationDialog("Block @\(request.username)?", isPresented: $confirmingBlock, titleVisibility: .visible) {
+            Button("Block", role: .destructive) { Task { await model.block(request) } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Their request is deleted, and nothing from them reaches you in Social, Messages or Mail. They aren't told.")
+        }
     }
 }
 
