@@ -33,6 +33,14 @@ struct SignInFlow: View {
         _screen = State(initialValue: start)
     }
 
+    #if DEBUG
+    init(weakPasswordModel model: AccountModel) {
+        self.init(model: model, start: .create)
+        _username = State(initialValue: "preview_user")
+        _password = State(initialValue: DebugPreviewAccount.weakPassword)
+    }
+    #endif
+
     var body: some View {
         Group {
             if model.signInStep != .password {

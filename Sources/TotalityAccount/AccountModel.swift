@@ -29,6 +29,9 @@ public final class AccountModel {
             guard case .signedIn(let old) = oldValue, phase != oldValue else { return }
             deviceRevision += 1
             registeredDevices = []
+            deletionRevision += 1
+            deletionStatus = nil
+            deletionCheck = .checking
             onAccountLeft?(old)
         }
     }
@@ -112,6 +115,8 @@ public final class AccountModel {
     public private(set) var registeredDevices: [AccountDevice] = []
     /// Active account deletion schedule, if one exists (GAP-05 / D5).
     public private(set) var deletionStatus: AccountDeletionStatus?
+    enum DeletionCheck { case checking, verified, failed }
+    private(set) var deletionCheck = DeletionCheck.checking
     /// True after sign-up until the user taps Start or Set up two-factor on the `You're in` screen.
     public var showWelcomeAfterSignUp = false
 
@@ -596,6 +601,7 @@ public final class AccountModel {
         syncedHomeLayout = nil
         registeredDevices = []
         deletionStatus = nil
+        deletionCheck = .checking
         showWelcomeAfterSignUp = false
         twoFactor?.forget()
     }
@@ -659,15 +665,20 @@ public final class AccountModel {
     @ObservationIgnored private var deletionRevision = 0
 
     public func loadDeletionStatus() async {
-        let revision = deletionRevision
         let requestedFor = phase
         guard case .signedIn = requestedFor else { return }
+        deletionRevision += 1
+        let revision = deletionRevision
+        deletionCheck = .checking
         do {
             let status = try await service.fetchAccountDeletionStatus()
             guard phase == requestedFor, revision == deletionRevision else { return }
             deletionStatus = status
+            deletionCheck = .verified
         } catch {
-            // Keep the last confirmed date when the server cannot be reached.
+            guard phase == requestedFor, revision == deletionRevision else { return }
+            // A known deadline remains actionable even if this refresh failed.
+            deletionCheck = .failed
         }
     }
 
@@ -675,6 +686,11 @@ public final class AccountModel {
     public func requestAccountDeletion(typedUsername: String) async -> Bool {
         guard case .signedIn(let username) = phase else { return false }
         guard !isWorking, deletionStatus == nil else { return false }
+        if deletionCheck != .verified {
+            await loadDeletionStatus()
+            guard phase == .signedIn(username: username), !isWorking,
+                  deletionCheck == .verified, deletionStatus == nil else { return false }
+        }
         guard let blockers = ownedGroups?() else {
             notice = "Couldn’t check which groups you own. Wait for Groups to finish loading and try again."
             return false
@@ -695,6 +711,7 @@ public final class AccountModel {
             guard phase == .signedIn(username: username) else { return }
             deletionRevision += 1
             deletionStatus = status
+            deletionCheck = .verified
             ok = true
         }
         return ok
@@ -712,6 +729,7 @@ public final class AccountModel {
             guard phase == requestedFor else { return }
             deletionRevision += 1
             deletionStatus = nil
+            deletionCheck = .verified
             ok = true
         }
         return ok

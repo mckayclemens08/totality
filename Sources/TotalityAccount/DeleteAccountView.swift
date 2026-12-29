@@ -18,7 +18,8 @@ struct DeleteAccountView: View {
     }
 
     private var canSubmit: Bool {
-        model.ownedGroups?()?.isEmpty == true
+        model.deletionCheck == .verified
+            && model.ownedGroups?()?.isEmpty == true
             && AccountDeletionStatus.usernameMatches(typedUsername, expected: username)
             && !model.isWorking
     }
@@ -28,9 +29,20 @@ struct DeleteAccountView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 if let status = model.deletionStatus {
-                    scheduledCard(status)
+                    TimelineView(.explicit([Date(), status.scheduledFor].sorted())) { context in
+                        scheduledCard(status, now: max(Date(), context.date))
+                    }
                     if let notice = model.notice { ProblemText(notice) }
                 } else {
+                    if model.deletionCheck == .checking {
+                        LoadingCard("Delete account", status: "Checking deletion status")
+                    } else if model.deletionCheck == .failed {
+                        StepCard("Couldn’t check deletion status", detail: "Reconnect to see whether deletion is scheduled.", systemImage: "icloud.slash") {
+                            HeaderPill("Try again", isProminent: true, expands: true) {
+                                Task { await model.loadDeletionStatus() }
+                            }
+                        }
+                    }
                     Text("After \(AccountDeletionStatus.gracePeriodDays) days, we delete your messages, files, mail, posts and address from our servers. Until then, return here and tap Cancel deletion to keep your account.")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
@@ -147,6 +159,13 @@ struct DeleteAccountView: View {
         }
         .background(Backdrop())
         .pushedHeader("Delete account")
+        .task {
+            if case .signedIn = model.phase { await model.loadDeletionStatus() }
+        }
+        .onChange(of: model.deletionStatus) {
+            typedUsername = ""
+            confirming = false
+        }
         .confirmationDialog(
             "Delete @\(username) in \(AccountDeletionStatus.gracePeriodDays) days?",
             isPresented: $confirming,
@@ -173,46 +192,31 @@ struct DeleteAccountView: View {
         .disabled(!canSubmit)
     }
 
-    private func scheduledCard(_ status: AccountDeletionStatus) -> some View {
-        let theme = Theme.current
+    private func scheduledCard(_ status: AccountDeletionStatus, now: Date) -> some View {
+        let canCancel = status.canCancel(at: now)
         return VStack(alignment: .leading, spacing: Space.s4) {
             StepCard(
-                "Scheduled for deletion",
-                detail: "Deletion starts \(status.scheduledFor.formatted(date: .long, time: .shortened)). Tap Cancel deletion before then to keep your account.",
+                canCancel ? "Scheduled for deletion" : "Deletion can no longer be cancelled",
+                detail: canCancel
+                    ? "Deletion starts \(status.scheduledFor.formatted(date: .long, time: .shortened)). Tap Cancel deletion before then to keep your account."
+                    : "The time to keep your account has passed.",
                 systemImage: "trash",
-                tint: theme.danger.color
+                tint: Theme.current.danger.color
             ) {
-                HeaderPill(
-                    model.isWorking ? "Cancelling…" : "Cancel deletion",
-                    isProminent: true,
-                    expands: true
-                ) {
-                    Task { await model.cancelAccountDeletion() }
+                if canCancel {
+                    HeaderPill(
+                        model.isWorking ? "Cancelling…" : "Cancel deletion",
+                        isProminent: true,
+                        expands: true
+                    ) {
+                        Task { await model.cancelAccountDeletion() }
+                    }
+                    .disabled(model.isWorking)
                 }
-                .disabled(model.isWorking || !status.canCancel(at: Date()))
             }
             Text(AccountDeletionStatus.backupRetentionNote)
                 .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if !status.completedSteps.isEmpty || !status.pendingSteps.isEmpty {
-                GlassGroup {
-                    SectionLabel("Steps", sentenceCase: true)
-                        .padding(.top, Space.s2)
-                    ForEach(AccountDeletionStep.allCases, id: \.self) { step in
-                        let done = status.completedSteps.contains(step)
-                        HStack {
-                            Text(step.label)
-                                .font(Typeface.callout)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Spacer(minLength: 0)
-                            Text(done ? "Done" : "Pending")
-                                .font(Typeface.caption)
-                                .foregroundStyle(done ? theme.success.color : theme.textSecondary.color)
-                        }
-                        .padding(.vertical, Space.s1)
-                    }
-                }
-            }
+                .foregroundStyle(Theme.current.textSecondary.color)
         }
     }
 }

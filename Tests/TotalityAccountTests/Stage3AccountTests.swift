@@ -10,6 +10,7 @@ actor Stage3DeletionFakeService: AccountService {
     var cancelCount = 0
     var devices: [AccountDevice] = []
     var revocations: [UUID] = []
+    func switchUser(to name: String) { username = name; scheduled = nil }
     func setDevices(_ rows: [AccountDevice]) { devices = rows }
     func listDevices() async throws -> [AccountDevice] { devices }
     func revokeDevice(id: UUID, binding: UUID, finish: Bool) async throws {
@@ -45,11 +46,91 @@ actor Stage3DeletionFakeService: AccountService {
         scheduled = nil
     }
 
-    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? { scheduled }
+    private var checkFails = false
+    func failChecks(_ fail: Bool) { checkFails = fail }
+    func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? {
+        if checkFails { throw AccountError.failed }
+        return scheduled
+    }
 }
 
 @Suite("Stage 3 Account & Setup")
 struct Stage3AccountTests {
+    @MainActor @Test func deletionScheduleStaysWithItsAccount() async throws {
+        let suite = "delete-owner-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = Stage3DeletionFakeService()
+        let model = AccountModel(service: service, marks: defaults)
+        await model.restore()
+        model.ownedGroups = { [] }
+        let scheduled = await model.requestAccountDeletion(typedUsername: "throwaway_user")
+        #expect(scheduled)
+        await service.switchUser(to: "second_hiker")
+        await model.load()
+        #expect(model.phase == .signedIn(username: "second_hiker"))
+        #expect(model.deletionStatus == nil)
+        let cancelled = await model.cancelAccountDeletion()
+        #expect(!cancelled)
+        #expect(await service.cancelCount == 0)
+    }
+
+    @MainActor @Test func deletionStatusRetryAndCancellation() async throws {
+        let suite = "delete-retry-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = Stage3DeletionFakeService()
+        let model = AccountModel(service: service, marks: defaults)
+        await model.restore()
+        await service.failChecks(true)
+        await model.loadDeletionStatus()
+        #expect(model.deletionCheck == .failed)
+        #expect(model.deletionStatus == nil)
+
+        model.ownedGroups = { [] }
+        let duplicate = await model.requestAccountDeletion(typedUsername: "throwaway_user")
+        #expect(!duplicate)
+        #expect(await service.requestedUsernames.isEmpty)
+
+        let name = try #require(Username("throwaway_user"))
+        let schedule = try await service.requestAccountDeletion(username: name)
+        await service.failChecks(false)
+        await model.loadDeletionStatus()
+        #expect(model.deletionCheck == .verified)
+        #expect(model.deletionStatus == schedule)
+
+        await service.failChecks(true)
+        await model.loadDeletionStatus()
+        #expect(model.deletionCheck == .failed)
+        #expect(model.deletionStatus == schedule)
+        let cancelled = await model.cancelAccountDeletion()
+        #expect(cancelled)
+        #expect(model.deletionCheck == .verified)
+        #expect(model.deletionStatus == nil)
+        #expect(await service.cancelCount == 1)
+    }
+
+    #if DEBUG
+    @MainActor @Test func isolatedDeletionCapture() async {
+        let preview = DebugPreviewAccount.deletionModel()
+        await preview.restore()
+        await preview.loadDeletionStatus()
+        #expect(preview.deletionStatus?.canCancel(at: Date()) == true)
+        await preview.cancelAccountDeletion()
+        await preview.loadDeletionStatus()
+        #expect(preview.deletionStatus == nil)
+        #expect(preview.ownedGroups?()?.isEmpty == true)
+    }
+
+    @MainActor @Test func weakPasswordCaptureUsesSignupValidation() async {
+        let preview = DebugPreviewAccount.makeModel()
+        await DebugPreviewAccount.submitWeakPassword(to: preview)
+        #expect(preview.problemField == .password)
+        #expect(preview.notice == CommonPasswords.message)
+        #expect(!preview.showWelcomeAfterSignUp)
+    }
+    #endif
+
     @Test("CommonPasswords rejects guessed passwords locally")
     func commonPasswordsBlocked() {
         #expect(CommonPasswords.isCommon("password1234"))

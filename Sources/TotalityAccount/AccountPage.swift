@@ -100,6 +100,10 @@ struct AccountPage: View {
             switch route {
             case "units": UnitsPickerView(defaults: model.unitsDefaults)
             case "delete": DeleteAccountView(model: model, username: username)
+            case "delete-scheduled", "delete-cancelled":
+                DebugDeletionScreen(cancel: route == "delete-cancelled")
+            case "setup-weak":
+                DebugWeakPasswordScreen()
             case "storage":
                 if let storage = model.storage {
                     StorageScreen(model: storage, onClearCache: model.onClearCache)
@@ -195,8 +199,8 @@ struct AccountPage: View {
             await model.twoFactor?.load()
             await model.loadDevices()
             _ = await model.browsers?.load()
-            await model.loadDeletionStatus()
         }
+        .task(id: username) { await model.loadDeletionStatus() }
     }
 
     private var settings: some View {
@@ -1080,12 +1084,59 @@ private struct DetailScreen<Content: View>: View {
 }
 
 #if DEBUG
+private struct DebugWeakPasswordScreen: View {
+    @State private var preview = DebugPreviewAccount.makeModel()
+
+    var body: some View {
+        SignInFlow(weakPasswordModel: preview)
+            .task { await DebugPreviewAccount.submitWeakPassword(to: preview) }
+    }
+}
+
+private struct DebugDeletionScreen: View {
+    let cancel: Bool
+    @State private var preview = DebugPreviewAccount.deletionModel()
+
+    @State private var prepared = false
+
+    var body: some View {
+        Group {
+            if prepared {
+                DeleteAccountView(model: preview, username: "preview_user")
+            } else {
+                LoadingCard("Delete account", status: "Checking deletion status")
+            }
+        }
+        .task {
+            guard !prepared else { return }
+            await preview.restore()
+            if cancel {
+                await preview.loadDeletionStatus()
+                await preview.cancelAccountDeletion()
+            }
+            prepared = true
+        }
+    }
+}
+
 @MainActor
-private enum DebugPreviewAccount {
-    static let model: AccountModel = {
-        let m = AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
-        return m
-    }()
+enum DebugPreviewAccount {
+    static func makeModel() -> AccountModel {
+        AccountModel(service: Service(), marks: UserDefaults(suiteName: "totality.debug.preview") ?? .standard)
+    }
+
+    static let weakPassword = "password1234"
+    static func submitWeakPassword(to preview: AccountModel) async {
+        await preview.signUp(username: "preview_user", password: weakPassword)
+    }
+
+    static func deletionModel() -> AccountModel {
+        let preview = makeModel()
+        preview.ownedGroups = { [] }
+        return preview
+    }
+
+    static let model = makeModel()
     static let pairBrowser = PairBrowserModel(
         service: PreviewPairingService(),
         rootKey: { throw PairingServiceError.offline },
@@ -1098,6 +1149,16 @@ private enum DebugPreviewAccount {
     }
 
     private actor Service: AccountService {
+        private var schedule: AccountDeletionStatus? = AccountDeletionStatus(
+            scheduledFor: Date().addingTimeInterval(7 * 86_400)
+        )
+        func fetchAccountDeletionStatus() async throws -> AccountDeletionStatus? { schedule }
+        func cancelAccountDeletion() async throws { schedule = nil }
+        func requestAccountDeletion(username: Username) async throws -> AccountDeletionStatus {
+            let next = AccountDeletionStatus(scheduledFor: Date().addingTimeInterval(7 * 86_400))
+            schedule = next
+            return next
+        }
         func currentUsername() async -> String? { "preview_user" }
         func signUp(username: Username, password: String) async throws {}
         func signIn(username: Username, password: String) async throws {}
