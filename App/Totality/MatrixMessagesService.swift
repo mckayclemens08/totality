@@ -2622,7 +2622,8 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
 
         let info = try await room.roomInfo()
         let pins = ChannelPins(events: events, creators: Set(info.creators ?? []),
-                               manageLevel: isManaged ? GroupRole.manageLevel : 0, canManage: managesPins(info))
+                               manageLevel: isManaged ? GroupRole.manageLevel : 0, canManage: managesPins(info),
+                               ordinaryChat: !isManaged)
         // Resolve through the same live transcript as normal messages so edits,
         // expiry and redactions never leave a second, stale copy of the words.
         var missing = Set(pins.targets)

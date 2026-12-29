@@ -94,6 +94,9 @@ public struct ChatFileManifest: Codable, Sendable {
     private let size: Int
     private let key: Data
     private var locations: [String]
+    // Stored only in the encrypted checkpoint and manifest. Older manifests
+    // remain readable, but an unbound checkpoint must restart from byte zero.
+    private let digest: Data?
 
     private static func validLocation(_ value: String) -> Bool {
         guard value.utf8.count <= 512, value.hasPrefix("mxc://"),
@@ -109,16 +112,22 @@ public struct ChatFileManifest: Codable, Sendable {
                         progress: @escaping @Sendable (Double) -> Void) async throws -> Data {
         let checkpoint = id.uuidString + suffix
         let chunk = ResumableUploadPlan.defaultChunkSize
+        guard !bytes.isEmpty, bytes.count <= ResumableUploadPlan.maxFileBytes else {
+            throw MessagesError.failed("Choose a nonempty file up to 100 MB.")
+        }
+        try Task.checkCancellation()
+        let digest = Data(SHA256.hash(data: bytes))
         var manifest: Self
-        if let saved = try store.read(checkpoint) {
-            manifest = try JSONDecoder().decode(Self.self, from: saved)
-            guard manifest.id == id, manifest.size == bytes.count,
-                  manifest.locations.count <= (bytes.count + chunk - 1) / chunk else {
-                throw MessagesError.failed("The saved upload no longer matches this file.")
-            }
+        if let saved = try store.read(checkpoint),
+           let prior = try? JSONDecoder().decode(Self.self, from: saved),
+           prior.id == id, prior.size == bytes.count, prior.digest == digest,
+           prior.locations.count <= (bytes.count + chunk - 1) / chunk,
+           prior.locations.allSatisfy(validLocation) {
+            manifest = prior
         } else {
             let secret = SymmetricKey(size: .bits256)
-            manifest = Self(id: id, size: bytes.count, key: secret.withUnsafeBytes { Data($0) }, locations: [])
+            manifest = Self(id: id, size: bytes.count, key: secret.withUnsafeBytes { Data($0) },
+                            locations: [], digest: digest)
         }
         var plan = ResumableUploadPlan(uploadID: id, totalBytes: bytes.count,
                                        acknowledgedOffset: manifest.locations.count * chunk)
@@ -153,6 +162,7 @@ public struct ChatFileManifest: Codable, Sendable {
             guard part.count == min(chunk, file.size - result.count) else { throw invalid }
             result.append(part)
         }
+        if let digest = file.digest, Data(SHA256.hash(data: result)) != digest { throw invalid }
         return result
     }
 }

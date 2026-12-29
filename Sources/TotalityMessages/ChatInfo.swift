@@ -159,10 +159,11 @@ public enum ChatPlacement {
     }
 
     /// Marks a chat deleted locally for this account only (MSG-06). Never leaves the room or notifies others.
-    public static func setDeleted(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
+    public static func setDeleted(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard,
+                                  at cutoff: Date = Date()) {
         update(deletedKey, chat, on, defaults)
         let key = deletedKey + "." + chat
-        if on { defaults.set(Date(), forKey: key) } else { defaults.removeObject(forKey: key) }
+        if on { defaults.set(cutoff, forKey: key) } else { defaults.removeObject(forKey: key) }
         if on {
             update(pinnedKey, chat, false, defaults)
             update(archivedKey, chat, false, defaults)

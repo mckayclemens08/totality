@@ -155,7 +155,11 @@ public final class MessagesPeople {
 
     private func save() {
         guard let file, let data = try? JSONEncoder().encode(entries) else { return }
+        #if os(iOS)
         try? data.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try? data.write(to: file, options: .atomic)
+        #endif
     }
 }
 

@@ -88,7 +88,7 @@ public final class VoicePlaybackController: NSObject {
 
     public private(set) var activeID: String?
     public private(set) var activeTitle: String?
-    public private(set) var activeURL: URL?
+    @ObservationIgnored private var pendingPlayback: UUID?
     public private(set) var isPlaying = false
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
@@ -98,27 +98,37 @@ public final class VoicePlaybackController: NSObject {
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var ticker: Task<Void, Never>?
 
-    public func toggle(id: String, title: String, url: URL, waveform: [Double] = []) {
-        if activeID == id, let player {
-            if isPlaying {
-                player.pause()
-                isPlaying = false
-                stopTicker()
-            } else {
-                player.rate = speed.rawValue
-                player.play()
-                isPlaying = true
-                startTicker()
-            }
-            return
+    func beginPlayback() -> UUID {
+        let request = UUID()
+        pendingPlayback = request
+        return request
+    }
+
+    func accepts(_ request: UUID) -> Bool { pendingPlayback == request }
+
+    func toggleCurrent() {
+        pendingPlayback = nil
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+            stopTicker()
+        } else {
+            player.rate = speed.rawValue
+            isPlaying = player.play()
+            if isPlaying { startTicker() }
         }
+    }
+
+    func play(_ data: Data, request: UUID, id: String, title: String, waveform: [Double]) {
+        guard accepts(request), !Task.isCancelled else { return }
         stop()
         do {
             #if os(iOS)
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
             try AVAudioSession.sharedInstance().setActive(true)
             #endif
-            let audio = try AVAudioPlayer(contentsOf: url)
+            let audio = try AVAudioPlayer(data: data)
             audio.enableRate = true
             audio.rate = speed.rawValue
             audio.delegate = self
@@ -126,11 +136,10 @@ public final class VoicePlaybackController: NSObject {
             player = audio
             activeID = id
             activeTitle = title
-            activeURL = url
             duration = audio.duration
             currentTime = 0
             self.waveform = VoiceMessageMath.resample(waveform)
-            audio.play()
+            guard audio.play() else { stop(); return }
             isPlaying = true
             startTicker()
         } catch {
@@ -156,11 +165,7 @@ public final class VoicePlaybackController: NSObject {
         player = nil
         activeID = nil
         activeTitle = nil
-        if let activeURL, activeURL.lastPathComponent.hasPrefix("play-"),
-           activeURL.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL {
-            try? FileManager.default.removeItem(at: activeURL)
-        }
-        activeURL = nil
+        pendingPlayback = nil
         isPlaying = false
         currentTime = 0
         duration = 0
@@ -184,7 +189,10 @@ public final class VoicePlaybackController: NSObject {
 
 extension VoicePlaybackController: AVAudioPlayerDelegate {
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let finished = ObjectIdentifier(player)
         Task { @MainActor in
+            guard let current = self.player, ObjectIdentifier(current) == finished else { return }
+            current.currentTime = 0
             self.currentTime = 0
             self.isPlaying = false
             self.stopTicker()
@@ -267,7 +275,7 @@ public final class VoiceRecorder {
     init(permission: @escaping @MainActor () async -> Bool) { self.permission = permission }
 
     public func start() async {
-        guard !isRecording else { return }
+        guard !isRecording, !Task.isCancelled else { return }
         startGeneration += 1
         let mine = startGeneration
         permissionDenied = false
@@ -309,6 +317,27 @@ public final class VoiceRecorder {
             try? FileManager.default.removeItem(at: url)
             failed = "Couldn't start recording."
         }
+    }
+
+    enum Release {
+        case dismiss
+        case keepOpen
+        case send(URL, TimeInterval, [Double])
+    }
+
+    /// Only an explicit lock can outlive a lift. finish() checks the actual
+    /// recording duration, which can be ahead of the last metering tick.
+    func release(horizontalTranslation: CGFloat) -> Release {
+        if VoiceMessageMath.shouldCancel(horizontalTranslation: horizontalTranslation) {
+            cancel()
+            return .dismiss
+        }
+        if isLocked || permissionDenied || failed != nil { return .keepOpen }
+        if let result = finish() {
+            return .send(result.url, result.duration, result.waveform)
+        }
+        cancel()
+        return .dismiss
     }
 
     public func lock() {
@@ -359,6 +388,10 @@ public final class VoiceRecorder {
         meterTask = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self, let recorder = self.recorder, self.isRecording {
                 recorder.updateMeters()
+                guard recorder.isRecording else {
+                    self.elapsed = max(self.elapsed, recorder.currentTime)
+                    break
+                }
                 self.elapsed = recorder.currentTime
                 let level = VoiceMessageMath.normalizeDecibels(recorder.averagePower(forChannel: 0))
                 self.samples.append(level)
@@ -496,12 +529,10 @@ public struct VoiceMiniPlayerBar: View {
 
     public var body: some View {
         let theme = Theme.current
-        if let id = playback.activeID, let title = playback.activeTitle {
+        if playback.activeID != nil, let title = playback.activeTitle {
             HStack(spacing: Space.s2) {
                 Button {
-                    if let url = playback.activeURL {
-                        playback.toggle(id: id, title: title, url: url, waveform: playback.waveform)
-                    }
+                    playback.toggleCurrent()
                 } label: {
                     Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
                         .font(Typeface.callout)
@@ -608,7 +639,7 @@ public struct VoiceMessageBubble: View {
     let duration: TimeInterval
     let waveform: [Double]
     let isOwn: Bool
-    let resolveURL: () async -> URL?
+    let resolveAudio: @MainActor () async -> Data?
 
     @Bindable private var playback = VoicePlaybackController.shared
     @State private var loading = false
@@ -626,14 +657,14 @@ public struct VoiceMessageBubble: View {
         duration: TimeInterval,
         waveform: [Double] = [],
         isOwn: Bool,
-        resolveURL: @escaping () async -> URL?
+        resolveAudio: @escaping @MainActor () async -> Data?
     ) {
         self.id = id
         self.title = title
         self.duration = duration
         self.waveform = waveform
         self.isOwn = isOwn
-        self.resolveURL = resolveURL
+        self.resolveAudio = resolveAudio
     }
 
     public var body: some View {
@@ -643,24 +674,14 @@ public struct VoiceMessageBubble: View {
         HStack(spacing: Space.s2) {
             Button {
                 if isActive {
-                    if let url = playback.activeURL {
-                        playback.toggle(id: id, title: title, url: url, waveform: waveform)
-                    } else {
-                        loading = true
-                        Task {
-                            if let url = await resolveURL() {
-                                playback.toggle(id: id, title: title, url: url, waveform: waveform)
-                            }
-                            loading = false
-                        }
-                    }
+                    playback.toggleCurrent()
                 } else {
+                    let request = playback.beginPlayback()
                     loading = true
-                    Task {
-                        if let url = await resolveURL() {
-                            playback.toggle(id: id, title: title, url: url, waveform: waveform)
-                        }
-                        loading = false
+                    Task { @MainActor in
+                        defer { loading = false }
+                        guard playback.accepts(request), let bytes = await resolveAudio() else { return }
+                        playback.play(bytes, request: request, id: id, title: title, waveform: waveform)
                     }
                 }
             } label: {
@@ -671,6 +692,7 @@ public struct VoiceMessageBubble: View {
                     .contentShape(Circle())
             }
             .buttonStyle(TextPress())
+            .disabled(loading)
             .accessibilityLabel(isPlaying ? "Pause voice message" : "Play voice message")
 
             VoiceWaveformView(

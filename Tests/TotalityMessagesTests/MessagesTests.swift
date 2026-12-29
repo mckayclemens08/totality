@@ -200,9 +200,10 @@ final class FakeChannel: ChatChannel, ChatChunkTransport, @unchecked Sendable {
         lock.withLock { pinObserver = refresh }
     }
     func loadPins() async throws -> ChannelPins {
-        lock.withLock { ChannelPins(events: pinEvents, creators: [], manageLevel: 0, canManage: true) }
+        lock.withLock { ChannelPins(events: pinEvents, creators: [], manageLevel: 0, canManage: true, ordinaryChat: !isManaged) }
     }
     func setPin(_ target: String, pinned: Bool) async throws {
+        if pinned && failSending { throw MessagesError.offline }
         let body = try ChannelPins.body(target: target, pinned: pinned)
         let notify = lock.withLock {
             pinEvents.append(.change(sender: "test_account2", body: body))

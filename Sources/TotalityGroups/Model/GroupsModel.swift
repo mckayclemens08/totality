@@ -583,7 +583,11 @@ public final class GroupsModel {
             do {
                 try FileManager.default.createDirectory(at: namesFile.deletingLastPathComponent(),
                                                         withIntermediateDirectories: true)
+                #if os(iOS)
                 try JSONEncoder().encode(names).write(to: namesFile, options: [.atomic, .completeFileProtection])
+                #else
+                try JSONEncoder().encode(names).write(to: namesFile, options: .atomic)
+                #endif
             } catch {
                 // Never use forgotten names as evidence while a replacement is pending.
                 pendingNames = names

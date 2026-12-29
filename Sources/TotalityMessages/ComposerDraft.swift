@@ -262,7 +262,10 @@ final class ComposerDelivery {
                 temporary.append(video.file)
                 upload = .video(video)
             case .file(let mime):
-                let data = try store.payload(id)
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try store.payload(id)
+                }.value
+                try Task.checkCancellation()
                 if data.count > ResumableUploadPlan.defaultChunkSize,
                    !(mime == "audio/mp4" && VoiceAttachmentMeta.parse(item.name) != nil),
                    let transport = channel as? any ChatChunkTransport {

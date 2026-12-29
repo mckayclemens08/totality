@@ -104,13 +104,13 @@ public final class MusicAudioPlayer {
             pitchNode.rate = Float(speed)
             pitchNode.bypass = (speed == 1.0)
 
-            if !engine.isRunning {
-                try engine.start()
-            }
-
             transport.claimFocus(for: .player, summary: summary(for: track, playing: true))
             scheduleLocalSegment(fromFrame: 0, token: token)
-            playerNode.play()
+            guard startLocalPlayback() else {
+                generationToken = UUID()
+                playerNode.stop()
+                throw CocoaError(.fileReadUnknown)
+            }
             isPlaying = true
             listeningSample = ListeningSample(position: 0)
             startProgressTicker()
@@ -182,13 +182,12 @@ public final class MusicAudioPlayer {
                 isPlaying = true
             } else if audioFile != nil {
                 // Playing into an engine that isn't running stops the app.
-                guard startEngine() else {
+                guard startLocalPlayback() else {
                     errorMessage = currentTrack.map(Self.couldNotPlay)
                     transport.releaseFocus(for: .player)
                     return
                 }
                 errorMessage = nil
-                playerNode.play()
                 isPlaying = true
             }
             checkpointListening()
@@ -236,9 +235,7 @@ public final class MusicAudioPlayer {
             seekFrameOffset = targetFrame
             scheduleLocalSegment(fromFrame: targetFrame, token: token)
             if wasPlaying {
-                if startEngine() {
-                    playerNode.play()
-                } else {
+                if !startLocalPlayback() {
                     isPlaying = false
                     errorMessage = currentTrack.map(Self.couldNotPlay)
                     transport.releaseFocus(for: .player)
@@ -302,9 +299,22 @@ public final class MusicAudioPlayer {
 
     private static func couldNotPlay(_ track: MusicTrack) -> String { "Couldn't play \(track.title)." }
 
-    private func startEngine() -> Bool {
-        if !engine.isRunning { try? engine.start() }
-        return engine.isRunning
+    // Focus changes can interrupt the engine. Check it immediately before starting the node.
+    private func startLocalPlayback() -> Bool {
+        do {
+            if !engine.isRunning { try engine.start() }
+            guard engine.isRunning else { return false }
+            #if compiler(>=6.4)
+            if #available(iOS 27, macOS 27, *) {
+                try playerNode.playAudio()
+                return true
+            }
+            #endif
+            playerNode.play()
+            return true
+        } catch {
+            return false
+        }
     }
 
     private func ensureEngineSetup() {

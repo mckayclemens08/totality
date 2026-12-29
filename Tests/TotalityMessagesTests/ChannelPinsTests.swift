@@ -35,6 +35,15 @@ import Testing
         #expect(replay(events + [unpin, unpin]).targets == ["$stock"])
     }
 
+    @Test func concurrentChatPinsEvictOnceInServerOrder() throws {
+        let changes = try [change(owner, "$a"), change(owner, "$b"), change(owner, "$c"),
+                           change(admin, "$d"), change(owner, "$e"), change(admin, "$d", pinned: false)]
+        let chat = ChannelPins(events: changes, creators: [], manageLevel: 0,
+                               canManage: true, ordinaryChat: true)
+        #expect(chat.targets == ["$e", "$c"])
+        #expect(replay([.levels([admin: 75])] + changes).targets == ["$e", "$c", "$b", "$a"])
+    }
+
     @Test func malformedChangesNeverTakeEffect() {
         let bodies = [#"{"v":2,"pin":"$stock"}"#, #"{"v":1,"pin":"$stock","unpin":"$pickup"}"#,
                       #"{"v":1,"pin":"local"}"#, #"{"pin":"$stock"}"#]

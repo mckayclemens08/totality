@@ -253,3 +253,58 @@ extension ComposerTests {
         } catch { /* A different chunk index must fail authentication. */ }
     }
 }
+
+private actor HalfwayInterruption: ChatChunkTransport {
+    private(set) var attempts = 0
+    func uploadSealedChunk(_ bytes: Data) async throws -> String {
+        attempts += 1
+        if attempts == 51 { throw MessagesError.offline }
+        return "mxc://usetotality.com/part\(attempts)"
+    }
+}
+
+extension ComposerTests {
+    @Test func maximumFileResumesAfterFiftyAcknowledgedParts() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try #require(storedChannel().composerStore)
+        let transport = HalfwayInterruption()
+        let id = UUID()
+        let bytes = Data(repeating: 31, count: 100 * 1_048_576)
+        do {
+            _ = try await ChatFileManifest.prepare(bytes, id: id, store: store, transport: transport) { _ in }
+            Issue.record("Expected signal loss after 50 MB")
+        } catch MessagesError.offline {}
+        let manifest = try await ChatFileManifest.prepare(bytes, id: id, store: store, transport: transport) { _ in }
+        #expect(await transport.attempts == 101)
+        let fields = try #require(try JSONSerialization.jsonObject(with: manifest) as? [String: Any])
+        let parts = try #require(fields["locations"] as? [String])
+        try #require(parts.count == 100)
+        #expect(parts.first == "mxc://usetotality.com/part1")
+        #expect(parts[50] == "mxc://usetotality.com/part52")
+    }
+
+    @Test func changedFileOfSameLengthCannotReuseOldChunks() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let store = try #require(channel.composerStore)
+        let media = InterruptedMediaStore()
+        channel.chunkAction = { try await media.put($0) }
+        let id = UUID()
+        let count = ResumableUploadPlan.defaultChunkSize + 1
+        do {
+            _ = try await ChatFileManifest.prepare(Data(repeating: 1, count: count), id: id,
+                                                   store: store, transport: channel) { _ in }
+            Issue.record("Expected interruption")
+        } catch MessagesError.offline {}
+        let replacement = Data(repeating: 2, count: count)
+        let manifest = try await ChatFileManifest.prepare(replacement, id: id, store: store,
+                                                          transport: channel) { _ in }
+        let chunks = await media.chunks
+        let received = try await ChatFileManifest.download(manifest) { location in
+            guard let part = chunks[location] else { throw MessagesError.offline }
+            return part
+        }
+        #expect(received == replacement)
+        #expect(await media.attempts == 4)
+    }
+}

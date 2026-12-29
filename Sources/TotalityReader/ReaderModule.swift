@@ -144,7 +144,11 @@ extension ReaderModule: ReaderAttachmentSource {
                 let whole = try await contents(of: file)
                 try await Task.detached { try whole.write(to: place) }.value
             } else if item.makesPDF {
+                #if os(iOS)
                 try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place, options: .completeFileProtectionUnlessOpen)
+                #else
+                try await mailAttachment(item, maxBytes: ReaderAttachment.largest).write(to: place)
+                #endif
             } else {
                 let file = try await vault.attachmentFile(item)
                 try await Task.detached { try file.write(to: place) }.value

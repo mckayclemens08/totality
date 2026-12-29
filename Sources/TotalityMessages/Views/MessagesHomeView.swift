@@ -471,8 +471,12 @@ public struct MessagesHomeView: View {
                         .listRowSeparator(.hidden)
                     ForEach(Array(wordResults.enumerated()), id: \.element.id) { index, hit in
                         Button {
-                            model.searchTarget = (room: hit.roomID, event: hit.eventID, thread: nil)
-                            opened = hit.roomID
+                            if let room = model.openSearchHit(hit) {
+                                opened = room
+                            } else {
+                                wordResults.removeAll { $0.id == hit.id }
+                                searchRetry += 1
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {

@@ -217,6 +217,62 @@ extension Stage4MessagesTests {
         await model.disconnect()
     }
 
+    @MainActor @Test func newActivityDuringUndoKeepsChatVisible() async throws {
+        let suite = "delete-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = MessagesModel(account: { "test_account1" }, connector: nil, defaults: defaults)
+        let chat = ChatSummary(id: "!walk", title: "Morning walk", lastActivity: .distantPast)
+        model.chats = [chat]
+        model.scheduleDeleteChat(chat, defaults: defaults, delay: .zero)
+        model.chats = [ChatSummary(id: chat.id, title: chat.title, lastActivity: .distantFuture)]
+        for _ in 0..<100 where !model.pendingDeletedChats.isEmpty { await Task.yield() }
+        #expect(model.undoDeleteChatInfo == nil)
+        #expect(model.filtered("").first?.id == chat.id)
+        #expect(!ChatPlacement.deleted(defaults).contains(chat.id))
+    }
+
+    @MainActor @Test func searchTapChecksAccessAndExpiryAgain() async throws {
+        let room = ChatSummary(id: "!walk", title: "Morning walk")
+        let service = FakeService(account: "test_account1", user: "test_account1", chats: [room])
+        let model = MessagesModel(account: { "test_account1" }, connector: { _ in service })
+        await model.connect()
+        for _ in 0..<100 where model.chats.isEmpty { await Task.yield() }
+        let now = Date()
+        let hit = MessageSearchResult(roomID: room.id, roomTitle: room.title, eventID: "$gate",
+                                      senderName: "test_account2", snippet: "Meet at the gate",
+                                      timestamp: now, expiresAt: now.addingTimeInterval(1))
+        #expect(model.openSearchHit(hit, now: now.addingTimeInterval(1)) == nil)
+        #expect(model.searchTarget == nil)
+        #expect(model.openSearchHit(hit, now: now) == room.id)
+        #expect(model.searchTarget?.event == hit.eventID)
+        model.searchTarget = nil
+        model.markRoomRemoved(room.id)
+        #expect(model.openSearchHit(hit, now: now) == nil)
+        #expect(model.searchTarget == nil)
+        await model.disconnect()
+    }
+
+    @MainActor @Test func failedFourthPinKeepsAllThree() async throws {
+        let channel = FakeChannel()
+        let rows = (1...4).map { number in
+            ChatMessage(id: "row\(number)", sender: "test_account2", body: "Gate \(number)",
+                        isOwn: false, time: Date(), matrixEventID: "$gate\(number)")
+        }
+        channel.startingMessages = rows
+        for number in 1...3 { try await channel.setPin("$gate\(number)", pinned: true) }
+        let model = ChatModel(channel: channel)
+        defer { model.close() }
+        await model.start()
+        for _ in 0..<100 where model.pins.count != 3 { await Task.yield() }
+        try #require(model.pins.count == 3)
+        channel.failSending = true
+        await model.setPin(rows[3], pinned: true)
+        #expect(model.pinUpdateFailed)
+        let saved = try await channel.loadPins()
+        #expect(saved.targets == ["$gate3", "$gate2", "$gate1"])
+    }
+
     @MainActor @Test func ordinaryChatObservesPinsAndReplacesOldest() async throws {
         let channel = FakeChannel()
         let rows = (1...4).map { n in
@@ -347,5 +403,50 @@ extension Stage4MessagesTests {
         #expect(refreshed.results.isEmpty)
         #expect(await refreshed.waitForChange() == false)
         await model.disconnect()
+    }
+}
+
+extension Stage4MessagesTests {
+    @MainActor @Test func liftingBeforePermissionReturnsInvalidatesStart() async {
+        var response: CheckedContinuation<Bool, Never>?
+        let recorder = VoiceRecorder {
+            await withCheckedContinuation { response = $0 }
+        }
+        let start = Task { await recorder.start() }
+        while response == nil { await Task.yield() }
+        if case .dismiss = recorder.release(horizontalTranslation: 0) {} else {
+            Issue.record("A quick lift must dismiss the pending recording")
+        }
+        response?.resume(returning: false)
+        await start.value
+        #expect(!recorder.permissionDenied)
+        #expect(!recorder.isRecording)
+        #expect(!recorder.isLocked)
+    }
+
+    @MainActor @Test func lockedLiftKeepsControlsAndSlideCancels() {
+        let recorder = VoiceRecorder(permission: { false })
+        recorder.lock()
+        if case .keepOpen = recorder.release(horizontalTranslation: 0) {} else {
+            Issue.record("Hands-free needs explicit Send or Cancel")
+        }
+        #expect(recorder.isLocked)
+        if case .dismiss = recorder.release(horizontalTranslation: VoiceMessageMath.cancelDragThreshold) {} else {
+            Issue.record("Sliding left must cancel even when locked")
+        }
+        #expect(!recorder.isLocked)
+    }
+}
+
+extension Stage4MessagesTests {
+    @MainActor @Test func stoppingOrChoosingAnotherVoiceInvalidatesPendingPlayback() {
+        let player = VoicePlaybackController()
+        let first = player.beginPlayback()
+        let next = player.beginPlayback()
+        #expect(!player.accepts(first))
+        #expect(player.accepts(next))
+        player.stop()
+        #expect(!player.accepts(next))
+        #expect(player.activeID == nil)
     }
 }

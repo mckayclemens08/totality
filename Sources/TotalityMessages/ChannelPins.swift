@@ -28,7 +28,8 @@ public struct ChannelPins: Sendable {
     public let canManage: Bool
 
     /// Server order, oldest first. Never project today's grants onto older events.
-    public init(events: [Event], creators: Set<String>, manageLevel: Int, canManage: Bool) {
+    public init(events: [Event], creators: Set<String>, manageLevel: Int, canManage: Bool,
+                ordinaryChat: Bool = false) {
         self.canManage = canManage
         var levels = [String: Int]()
         var positions = [String: Int]()
@@ -42,6 +43,12 @@ public struct ChannelPins: Sendable {
                       change.v == 1, (change.pin == nil) != (change.unpin == nil),
                       let target = change.pin ?? change.unpin, target.hasPrefix("$"), target.count > 1 else { continue }
                 positions[target] = change.pin == nil ? nil : index
+                // Replay the limit in server order, including concurrent changes
+                // from different phones. Removing a newer pin cannot revive an eviction.
+                if ordinaryChat, positions.count > Self.maxChatPins,
+                   let oldest = positions.min(by: { $0.value < $1.value })?.key {
+                    positions.removeValue(forKey: oldest)
+                }
             }
         }
         targets = positions.sorted { $0.value > $1.value }.map(\.key)

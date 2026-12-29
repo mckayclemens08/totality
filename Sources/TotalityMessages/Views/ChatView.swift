@@ -429,8 +429,7 @@ struct ChatView: View {
                             .font(Typeface.micro)
                             .foregroundStyle(Theme.current.textSecondary.color)
                         pinButton(latest, compact: true)
-                        let shownCount = min(3, model.pins.count)
-                        if shownCount > 1 {
+                        if model.pins.count > 1 {
                             Button { showingPins = true } label: {
                                 Text("\(model.pins.count)")
                                     .font(Typeface.caption.monospacedDigit())
@@ -667,14 +666,22 @@ struct ChatView: View {
             showingPins = false
             pinJump = message.matrixEventID
         } label: {
-            VStack(alignment: .leading, spacing: Space.s1) {
-                SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text(messages.people.name(ofMatrixID: message.sender)).lineLimit(1)
-                    if !compact { Text(message.time, style: .date) }
+            HStack(spacing: Space.s2) {
+                if !compact {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: message.sender)?.photo,
+                               name: messages.people.name(ofMatrixID: message.sender))
                 }
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                Text(message.body).font(Typeface.tileRow).lineLimit(compact ? 1 : nil)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(message.body).font(Typeface.tileRow).lineLimit(compact ? 1 : nil)
+                    if !compact {
+                        SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
+                            Text(messages.people.name(ofMatrixID: message.sender)).lineLimit(1)
+                            Text(message.time, style: .date)
+                        }
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -684,7 +691,7 @@ struct ChatView: View {
 
     private var pinsSheet: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Pins", backTitle: "Close", onBack: { showingPins = false })
+            ModuleHeader("Pinned", backTitle: "Close", onBack: { showingPins = false })
             if model.pinsLoading || !model.loaded {
                 ProgressView("Loading pins…")
             } else if model.pinsFailed {
@@ -696,9 +703,10 @@ struct ChatView: View {
                 if model.pinUpdateFailed { Banner(text: "Couldn’t update pins.") }
                 if model.updatingPin { ProgressView() }
                 PageScroll {
-                    LazyVStack(spacing: Space.s3) {
-                        ForEach(model.pins) { message in
-                            GlassGroup {
+                    GlassGroup {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(model.pins.enumerated()), id: \.element.id) { index, message in
+                                if index > 0 { Divider() }
                                 HStack(spacing: Space.s2) {
                                     pinButton(message, compact: false)
                                     if model.canManagePins {
@@ -708,6 +716,7 @@ struct ChatView: View {
                                         .disabled(model.updatingPin)
                                     }
                                 }
+                                .padding(.vertical, Space.s2)
                             }
                         }
                     }
@@ -1055,7 +1064,7 @@ struct ChatView: View {
                 }
             }
             if !model.pins.isEmpty {
-                Button("Pinned messages (\(min(3, model.pins.count)))", systemImage: "pin") {
+                Button("Pinned messages (\(model.pins.count))", systemImage: "pin") {
                     showingPins = true
                 }
             }
@@ -1242,16 +1251,25 @@ struct ChatView: View {
         guard ended else { return }
         voiceHeld = false
         voiceOffset = 0
-        if VoiceMessageMath.shouldCancel(horizontalTranslation: offset.width) { cancelVoice() }
-        else if !voiceRecorder.isLocked, voiceRecorder.elapsed >= 0.4 {
-            if let result = voiceRecorder.finish() { sendVoice(result.url, result.duration, result.waveform) }
-            else { cancelVoice() }
+        switch voiceRecorder.release(horizontalTranslation: offset.width) {
+        case .dismiss: cancelVoice()
+        case .keepOpen: break
+        case .send(let url, let duration, let waveform): sendVoice(url, duration, waveform)
         }
     }
 
-    private var voiceHandler: ((CGSize, Bool) -> Void)? {
+    private var voiceHandler: ((VoiceInput) -> Void)? {
         guard model.channelAccess?.canPost != false else { return nil }
-        return { offset, ended in voiceGesture(offset, ended: ended) }
+        return { input in
+            switch input {
+            case .drag(let offset): voiceGesture(offset, ended: false)
+            case .lift(let offset): voiceGesture(offset, ended: true)
+            case .handsFree:
+                voiceGesture(.zero, ended: false)
+                voiceRecorder.lock()
+                voiceGesture(.zero, ended: true)
+            }
+        }
     }
 
     private var composerInput: ChatComposer {
@@ -1441,7 +1459,7 @@ struct ChatComposer: View {
     var onQuickCamera: (() -> Void)? = nil
     let onSend: () -> Void
     let onDraftChanged: () -> Void
-    var onVoice: ((CGSize, Bool) -> Void)? = nil
+    var onVoice: ((VoiceInput) -> Void)? = nil
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -1478,12 +1496,18 @@ struct ChatComposer: View {
     }
 }
 
+enum VoiceInput {
+    case drag(CGSize)
+    case lift(CGSize)
+    case handsFree
+}
+
 /// The composer's three surfaces, with slots for the system attachment menu and text field.
 struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
     var onCamera: (() -> Void)? = nil
-    var onVoice: ((CGSize, Bool) -> Void)? = nil
+    var onVoice: ((VoiceInput) -> Void)? = nil
     var review = false
     @ViewBuilder let attach: Attach
     @ViewBuilder let field: Field
@@ -1525,10 +1549,10 @@ struct ComposerBar<Attach: View, Field: View>: View {
                                 .contentShape(Circle())
                         }
                         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                            .onChanged { onVoice($0.translation, false) }
-                            .onEnded { onVoice($0.translation, true) })
+                            .onChanged { onVoice(.drag($0.translation)) }
+                            .onEnded { onVoice(.lift($0.translation)) })
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { onVoice(.zero, false); onVoice(.zero, true) }
+                        .accessibilityAction { onVoice(.handsFree) }
                         .accessibilityLabel("Record voice message")
                     }
                 }
@@ -1881,12 +1905,7 @@ struct Bubble: View {
                     duration: meta.duration,
                     waveform: meta.waveform,
                     isOwn: message.isOwn,
-                    resolveURL: {
-                        guard let data = await model.downloadFile(message) else { return nil }
-                        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(UUID().uuidString).m4a")
-                        do { try data.write(to: dest, options: .atomic) } catch { return nil }
-                        return dest
-                    }
+                    resolveAudio: { await model.downloadVoice(message) }
                 )
             } else {
                 ReceivedFile(model: model, message: message)

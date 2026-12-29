@@ -54,6 +54,14 @@ public final class MessagesModel {
                                  failed: snapshot.failed, watch: snapshot.watch)
     }
 
+    /// The displayed snapshot can outlive access to a chat or a disappearing message.
+    func openSearchHit(_ hit: MessageSearchResult, now: Date = Date()) -> String? {
+        guard phase == .ready, hit.eventID.hasPrefix("$"),
+              !visibleMatches([hit], now: now).isEmpty else { return nil }
+        searchTarget = (room: hit.roomID, event: hit.eventID, thread: nil)
+        return hit.roomID
+    }
+
     func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {
         let allowed = Set(filtered("").map(\.id)).subtracting(removedRooms)
         var seen = Set<String>()
@@ -66,6 +74,8 @@ public final class MessagesModel {
     /// Never calls `leave` and never tells other members. Membership changes are reserved for confirmed Leave.
     func scheduleDeleteChat(_ chat: ChatSummary, defaults: UserDefaults, delay: Duration = .seconds(NoticeDuration.undo)) {
         undoDeleteChatInfo = (id: chat.id, title: chat.title)
+        // The Undo interval delays the write, not the boundary for new messages.
+        let cutoff = max(Date(), chat.lastActivity ?? .distantPast)
         pendingDeletedChats.insert(chat.id)
         pendingDeleteTasks[chat.id]?.cancel()
         pendingDeleteTasks[chat.id] = Task { @MainActor [weak self] in
@@ -74,7 +84,9 @@ public final class MessagesModel {
             self.pendingDeletedChats.remove(chat.id)
             self.pendingDeleteTasks.removeValue(forKey: chat.id)
             if self.undoDeleteChatInfo?.id == chat.id { self.undoDeleteChatInfo = nil }
-            ChatPlacement.setDeleted(chat.id, true, defaults)
+            if let latest = self.chats.first(where: { $0.id == chat.id })?.lastActivity,
+               latest > cutoff { return }
+            ChatPlacement.setDeleted(chat.id, true, defaults, at: cutoff)
             await self.wordIndex.removeRoom(chat.id)
             self.alertRevision += 1
         }
@@ -1360,12 +1372,7 @@ public final class ChatModel {
         updatingPin = true
         defer { updatingPin = false }
         do {
-            // Ordinary chats keep at most three pins: unpin oldest when adding a fourth (MSG-14).
-            if pinned, !isManaged, let current = pinState?.targets, current.count >= ChannelPins.maxChatPins, !current.contains(id) {
-                for oldest in current.dropFirst(ChannelPins.maxChatPins - 1) {
-                    try await channel.setPin(oldest, pinned: false)
-                }
-            }
+            // A single encrypted control replaces the oldest pin only on success.
             try await channel.setPin(id, pinned: pinned)
             reloadPins()
         } catch {
@@ -1848,6 +1855,16 @@ public final class ChatModel {
         guard !message.viewOnce || message.isSavedOnce else { return nil }
         guard let data = try? await channel.video(message.id) else { return nil }
         return try? VideoFiles.playable(data)
+    }
+
+    func downloadVoice(_ message: ChatMessage) async -> Data? {
+        guard !chatClosed, let bytes = await downloadFile(message),
+              !chatClosed, !Task.isCancelled,
+              messages.contains(where: {
+                  $0.id == message.id && $0.matrixEventID == message.matrixEventID &&
+                  $0.attachmentName == message.attachmentName && $0.decrypted && $0.kind != .deleted
+              }) else { return nil }
+        return bytes
     }
 
     func downloadFile(_ message: ChatMessage) async -> Data? {
