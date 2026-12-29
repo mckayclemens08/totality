@@ -3710,6 +3710,12 @@ struct RootView: View {
     }
 
     private func warmMailForHome(waitForCheck: Bool = true) async {
+        #if DEBUG
+        if debugLaunch?.state == .sample {
+            mail.current.applyDebugSample()
+            return
+        }
+        #endif
         guard reader != nil else { return }
         let mail = mail.current
         await mail.showStored()

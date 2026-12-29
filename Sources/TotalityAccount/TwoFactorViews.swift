@@ -396,10 +396,11 @@ private struct CodeEntry: View {
     }
 
     private var field: some View {
-        TextField("6-digit code", text: Binding(get: { code }, set: type))
+        TextField("", text: Binding(get: { code }, set: type), prompt: Text(""))
             .textFieldStyle(.plain)
             .foregroundStyle(.clear)
             .tint(.clear)
+            .accessibilityLabel("6-digit code")
             .focused($isFocused)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
