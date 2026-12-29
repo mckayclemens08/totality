@@ -22,6 +22,8 @@ struct AccountPage: View {
     @State private var confirmingSignOut = false
     @State private var showingAppearance = false
     #if DEBUG
+    @State private var showingChangePasswordDebug = false
+    @State private var showingShareProfileDebug = false
     @State private var debugDestination: String?
     #endif
 
@@ -53,7 +55,8 @@ struct AccountPage: View {
                 ScrollView {
                     settings
                         .padding(.horizontal, Space.s4)
-                        .padding(.vertical, Space.s4)
+                        .padding(.top, Space.s4)
+                        .padding(.bottom, showsInShell ? MainNavBar.height + Space.s6 : Space.s4)
                     #if DEBUG
                     Color.clear.frame(height: 0).id(Self.bottomID)
                     #endif
@@ -105,10 +108,6 @@ struct AccountPage: View {
             case "security": PasswordAndTwoFactorScreen(model: model)
             case "profile": ProfileScreen(model: model)
             case "editprofile": EditProfileView(model: model) { debugDestination = nil }
-            case "shareprofile":
-                ShareProfileView(model: DebugPreviewAccount.model) { debugDestination = nil }
-                    .task { await DebugPreviewAccount.model.loadProfile() }
-            case "changepassword": ChangePasswordScreen(model: DebugPreviewAccount.model)
             case "pairbrowser": PairBrowserScreen(model: DebugPreviewAccount.pairBrowser)
             case "readingtime":
                 if let activity { AccountActivityDetailHost(activity: activity, onOpenActivity: onOpenActivity) }
@@ -117,7 +116,6 @@ struct AccountPage: View {
             case "recovery":
                 if let backup = model.backup {
                     BackupView(model: backup)
-                        .task { await backup.load() }
                 }
             case "yourein":
                 YoureInView(model: model, onStart: {})
@@ -139,6 +137,17 @@ struct AccountPage: View {
         .sheet(isPresented: $showingAppearance) {
             ThemePickerSheet { showingAppearance = false }
         }
+        #if DEBUG
+        .sheet(isPresented: $showingChangePasswordDebug) {
+            ChangePasswordSheet(model: DebugPreviewAccount.model) { showingChangePasswordDebug = false }
+                .presentationDetents([.fraction(0.68), .large])
+        }
+        .sheet(isPresented: $showingShareProfileDebug) {
+            ShareProfileView(model: DebugPreviewAccount.model, isSheet: true) { showingShareProfileDebug = false }
+                .task { await DebugPreviewAccount.model.loadProfile() }
+                .presentationDetents([.fraction(0.76), .large])
+        }
+        #endif
         .sheet(isPresented: $confirmingSignOut) {
             SignOutConfirmSheet(
                 unsentCount: model.unsentOutboxCount?() ?? 0,
@@ -169,6 +178,10 @@ struct AccountPage: View {
                     confirmingSignOut = true
                 } else if debugRoute == "appearance" {
                     showingAppearance = true
+                } else if debugRoute == "changepassword" {
+                    showingChangePasswordDebug = true
+                } else if debugRoute == "shareprofile" {
+                    showingShareProfileDebug = true
                 } else if debugRoute == "bottom" {
                     // Handled by ScrollViewReader task above.
                 } else {
@@ -406,15 +419,16 @@ private struct SignOutConfirmSheet: View {
 /// Combined Password and two-factor screen matching the approved mockup.
 private struct PasswordAndTwoFactorScreen: View {
     let model: AccountModel
+    @State private var changingPassword = false
 
     var body: some View {
         DetailScreen(title: "Password and two-factor") {
             GlassGroup {
-                NavigationLink { ChangePasswordScreen(model: model) } label: {
+                Button { changingPassword = true } label: {
                     SettingsRow("Change password", value: nil)
                 }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             if let twoFactor = model.twoFactor {
                 GlassGroup {
                     NavigationLink { TwoFactorScreen(model: twoFactor) } label: {
@@ -428,6 +442,10 @@ private struct PasswordAndTwoFactorScreen: View {
                 }
                 .buttonStyle(.plain)
             }
+        }
+        .sheet(isPresented: $changingPassword) {
+            ChangePasswordSheet(model: model) { changingPassword = false }
+                .presentationDetents([.fraction(0.68), .large])
         }
     }
 }
@@ -508,20 +526,70 @@ private struct AccountPrivacyPreviewScreen: View {
     }
 }
 
+/// Combined weekly Reading and listening summary matching `readtime-light.jpg` (ACC-13).
 private struct AccountActivityDetailHost: View {
     let activity: AccountActivity
     let onOpenActivity: ((ModuleID) -> Void)?
 
     var body: some View {
+        let theme = Theme.current
+        let dailyTotals = Self.dailyTotals(for: activity)
+        let peak = dailyTotals.max() ?? 0
+        let total = dailyTotals.reduce(0, +)
         ScrollView {
-            VStack(spacing: Metric.tileGap) {
-                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
-                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
+            VStack(spacing: Space.s4) {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text(Self.formattedTotal(total))
+                        .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .monospacedDigit()
+                    Text("this week")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                    HStack(alignment: .bottom, spacing: Space.s2) {
+                        ForEach(Array(dailyTotals.enumerated()), id: \.offset) { index, seconds in
+                            let ratio = peak > 0 ? max(0.16, seconds / peak) : 0.16
+                            let isPeak = peak > 0 && seconds == peak && index == dailyTotals.lastIndex(of: peak)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isPeak ? theme.gold.color : theme.chip.color)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 112 * ratio)
+                        }
+                    }
+                    .frame(height: 112, alignment: .bottom)
+                    .padding(.top, Space.s2)
+                    .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .itemCard()
+
+                Text("Only you can see this.")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .multilineTextAlignment(.center)
             }
             .padding(Space.s4)
         }
         .background(Backdrop())
         .pushedHeader("Reading and listening")
+    }
+
+    private static func dailyTotals(for activity: AccountActivity) -> [Double] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: .now)
+        return (0..<7).reversed().map { offset in
+            guard let date = calendar.date(byAdding: .day, value: -offset, to: today) else { return 0 }
+            let day = activity.days[AccountActivity.dayKey(date, calendar: calendar)]
+            return (day?.reading ?? 0) + (day?.listening ?? 0)
+        }
+    }
+
+    private static func formattedTotal(_ seconds: Double) -> String {
+        let totalMinutes = Int((seconds / 60).rounded())
+        if totalMinutes < 60 { return "\(totalMinutes) min" }
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        return minutes == 0 ? "\(hours) hr" : "\(hours) hr \(minutes) min"
     }
 }
 
@@ -751,46 +819,69 @@ private struct DevicesScreen: View {
     }
 }
 
-private struct ChangePasswordScreen: View {
+/// Compact Change password bottom sheet matching `chpass-light.jpg` (ACC-08).
+private struct ChangePasswordSheet: View {
     let model: AccountModel
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @State private var current = ""
     @State private var next = ""
-    @State private var confirm = ""
     @State private var signOutOthers = true
     @State private var done = false
 
     var body: some View {
-        DetailScreen(title: "Change password") {
-            if done {
-                StateBanner("Password updated", systemImage: "checkmark.circle")
-                HeaderPill("Done", isProminent: true, expands: true) { dismiss() }
-            } else {
-                PasswordField(title: "Current password", text: $current)
-                PasswordField(title: "New password", text: $next, isNew: true)
-                SmallText("At least \(AccountModel.minimumPasswordLength) characters.")
-                    .padding(.horizontal, Space.s3)
-                PasswordField(title: "Confirm new password", text: $confirm, isNew: true)
-                Toggle("Sign out my other devices", isOn: $signOutOthers)
-                    .font(Typeface.body)
-                    .itemCard()
-                AccountDetail(text: "Your messages and files stay open. A password only signs you in.")
-                if let notice = model.notice {
-                    StateBanner(notice, systemImage: "exclamationmark.circle")
-                }
-                HeaderPill(model.isWorking ? "Updating…" : "Change password", isProminent: true, expands: true) {
-                    let cur = current, updated = next, check = confirm, out = signOutOthers
-                    Task {
-                        if await model.changePassword(current: cur, new: updated, confirmation: check, signOutOthers: out) {
-                            current = ""; next = ""; confirm = ""
-                            done = true
+        let theme = Theme.current
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) {
+                        if done {
+                            StateBanner("Password updated", systemImage: "checkmark.circle")
+                            HeaderPill("Done", isProminent: true, expands: true, action: onClose)
+                        } else {
+                            VStack(alignment: .leading, spacing: Space.s2) {
+                                Text("Now")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .padding(.leading, Space.s1)
+                                PasswordField(title: "Password", text: $current)
+                            }
+                            VStack(alignment: .leading, spacing: Space.s2) {
+                                Text("New")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .padding(.leading, Space.s1)
+                                PasswordField(title: "Password", text: $next, isNew: true)
+                            }
+                            Toggle("Sign out my other devices", isOn: $signOutOthers)
+                                .font(Typeface.tileRow.weight(.semibold))
+                                .itemCard()
+                            AccountDetail(text: "Your messages and files stay open. A password only signs you in.")
+                            if let notice = model.notice {
+                                StateBanner(notice, systemImage: "exclamationmark.circle")
+                            }
                         }
                     }
+                    .padding(Space.s4)
                 }
-                .disabled(model.isWorking || current.isEmpty || next.isEmpty || confirm.isEmpty)
+                if !done {
+                    AccountButton(title: model.isWorking ? "Changing…" : "Change", isWorking: model.isWorking) {
+                        let cur = current, updated = next, out = signOutOthers
+                        Task {
+                            if await model.changePassword(current: cur, new: updated, confirmation: updated, signOutOthers: out) {
+                                current = ""; next = ""
+                                done = true
+                            }
+                        }
+                    }
+                    .disabled(model.isWorking || current.isEmpty || next.count < AccountModel.minimumPasswordLength)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s4)
+                }
             }
+            .background(Backdrop())
+            .sheetHeader("Change password", onClose: onClose)
         }
-        .onDisappear { current = ""; next = ""; confirm = "" }
+        .onDisappear { current = ""; next = "" }
     }
 }
 

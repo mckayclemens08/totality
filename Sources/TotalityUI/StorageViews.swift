@@ -9,6 +9,7 @@ public struct StorageSection: View {
     @State private var cacheBytes = URLCache.shared.currentDiskUsage
     @State private var confirmingClear = false
     @State private var clearedNotice: ToastNotice?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(model: StorageModel, onClearCache: (() async -> Void)? = nil) {
         self.model = model
@@ -18,23 +19,37 @@ public struct StorageSection: View {
     public var body: some View {
         let theme = Theme.current
         let total = model.combinedQuota
-        let colors = [theme.gold.color, theme.pine.color, theme.plum.color, theme.blue.color]
+        let colors = [theme.pine.color, theme.blue.color]
         let cloudBreakdown = Self.breakdown(for: model)
         let localTotal = model.parts.reduce(0) { $0 + $1.bytes }
 
         VStack(alignment: .leading, spacing: Metric.tileGap) {
             // Approved `storage-light.jpg`: one total, one segmented meter, module breakdown, and one on-device total.
             VStack(alignment: .leading, spacing: Space.s3) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text(total.map { StorageQuota.bytes($0.used) } ?? "–")
-                        .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    if let total {
-                        Text("of \(StorageQuota.bytes(total.limit))")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(total.map { StorageQuota.bytes($0.used) } ?? "–")
+                            .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .monospacedDigit()
+                        if let total {
+                            Text("of \(StorageQuota.bytes(total.limit))")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        Text(total.map { StorageQuota.bytes($0.used) } ?? "–")
+                            .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        if let total {
+                            Text("of \(StorageQuota.bytes(total.limit))")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                     }
                 }
                 SegmentedStorageTrack(
@@ -47,17 +62,32 @@ public struct StorageSection: View {
 
             StorageBreakdownCard(parts: cloudBreakdown, colors: colors)
 
-            HStack {
-                Text("Kept on this iPhone")
-                    .font(Typeface.tileRow.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
-                Text(StorageQuota.bytes(localTotal))
-                    .font(Typeface.body)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
+            GlassGroup {
+                HStack {
+                    Text("Kept on this iPhone")
+                        .font(Typeface.tileRow.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                    Spacer(minLength: Space.s2)
+                    Text(StorageQuota.bytes(localTotal))
+                        .font(Typeface.body)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .padding(.vertical, Space.s2)
+                ForEach(model.parts.filter { $0.bytes > 0 }) { part in
+                    HStack {
+                        Text(part.name)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                        Spacer(minLength: Space.s2)
+                        Text(StorageQuota.bytes(part.bytes))
+                            .font(Typeface.callout)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .padding(.vertical, Space.s1)
+                }
             }
-            .itemCard()
 
             if onClearCache != nil && cacheBytes > 0 {
                 GlassGroup {
@@ -103,43 +133,64 @@ public struct StorageSection: View {
         }
     }
 
+    /// Cloud usage segments strictly from server quotas so the breakdown always matches the hero total (ACC-11).
+    /// Sealed store totals cannot be split by module on the server because content is encrypted before upload.
     static func breakdown(for model: StorageModel) -> [StoragePart] {
-        func localBytes(_ name: String) -> Int {
-            model.parts.first { $0.name.localizedCaseInsensitiveContains(name) }?.bytes ?? 0
+        var parts: [StoragePart] = []
+        if let sealed = model.sealed.quota {
+            parts.append(StoragePart(name: "Photos, Reader & Music", bytes: sealed.used))
         }
-        let mailBytes = model.mailbox?.quota?.used ?? localBytes("Mail")
-        return [
-            StoragePart(name: "Photos", bytes: localBytes("Photos")),
-            StoragePart(name: "Reader", bytes: localBytes("Reader")),
-            StoragePart(name: "Music", bytes: localBytes("Music")),
-            StoragePart(name: "Mail", bytes: mailBytes),
-        ]
+        if let mail = model.mailbox?.quota {
+            parts.append(StoragePart(name: "Mail", bytes: mail.used))
+        }
+        return parts
     }
 }
 
 private struct StorageBreakdownCard: View {
     let parts: [StoragePart]
     let colors: [Color]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
         GlassGroup {
             ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
-                HStack(spacing: Space.s3) {
-                    Circle()
-                        .fill(colors[index % colors.count])
-                        .frame(width: 10, height: 10)
-                        .accessibilityHidden(true)
-                    Text(part.name)
-                        .font(Typeface.tileRow.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                    Spacer(minLength: Space.s2)
-                    Text(StorageQuota.bytes(part.bytes))
-                        .font(Typeface.body)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        HStack(spacing: Space.s2) {
+                            Circle()
+                                .fill(colors[index % colors.count])
+                                .frame(width: 10, height: 10)
+                                .accessibilityHidden(true)
+                            Text(part.name)
+                                .font(Typeface.tileRow.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                        }
+                        Text(StorageQuota.bytes(part.bytes))
+                            .font(Typeface.body)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, Space.s2)
+                } else {
+                    HStack(spacing: Space.s3) {
+                        Circle()
+                            .fill(colors[index % colors.count])
+                            .frame(width: 10, height: 10)
+                            .accessibilityHidden(true)
+                        Text(part.name)
+                            .font(Typeface.tileRow.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: Space.s2)
+                        Text(StorageQuota.bytes(part.bytes))
+                            .font(Typeface.body)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .padding(.vertical, Space.s2)
                 }
-                .padding(.vertical, Space.s2)
             }
         }
     }

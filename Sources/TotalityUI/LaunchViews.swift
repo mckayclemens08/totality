@@ -85,9 +85,7 @@ public struct LaunchView: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s5) {
-            Text("Totality")
-                .font(Typeface.hero)
-                .foregroundStyle(theme.textPrimary.color)
+            BrandMark(size: Metric.launchMark)
             Capsule()
                 .fill(theme.highlightStrong.color)
                 .overlay(alignment: .leading) {
@@ -99,6 +97,9 @@ public struct LaunchView: View {
                 }
                 .frame(width: Space.s8 * 2 + Space.s3, height: Space.s1)
                 .accessibilityHidden(true)
+            Text("Bringing your things over")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop().ignoresSafeArea())
