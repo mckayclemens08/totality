@@ -2,6 +2,125 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Hiking's Home trail card (HOME-17).
+public struct HikingHomeCopy: Codable, Equatable, Sendable {
+    public let header: String
+    public let title: String
+    public let subtitle: String
+    public let targetID: String?
+    public let isRecording: Bool
+
+    public init(header: String, title: String, subtitle: String, targetID: String?, isRecording: Bool) {
+        self.header = header
+        self.title = title
+        self.subtitle = subtitle
+        self.targetID = targetID
+        self.isRecording = isRecording
+    }
+}
+
+/// Shared illustrated trail card used by both live `HikingHomeTile` and saved `SavedHikingHomeTile`.
+struct HikingTrailCard: View {
+    let copy: HikingHomeCopy
+    let onTap: (() -> Void)?
+
+    var body: some View {
+        let card = ZStack {
+            SceneArt(SceneArt.trailName)
+            LinearGradient(
+                stops: [
+                    .init(color: Color.black.opacity(copy.isRecording ? 0.35 : 0.32), location: 0),
+                    .init(color: Color.black.opacity(copy.isRecording ? 0.05 : 0.02), location: copy.isRecording ? 0.4 : 0.45),
+                    .init(color: Color.black.opacity(copy.isRecording ? 0.65 : 0.62), location: 1),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            VStack(alignment: .leading, spacing: 2) {
+                TileHeader(copy.header, systemImage: copy.isRecording ? "record.circle" : "figure.hiking", onPhoto: true)
+                Spacer(minLength: 0)
+                if copy.isRecording {
+                    Text(copy.subtitle)
+                        .font(.custom("Geist", size: 28, relativeTo: .title).weight(.light))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                    Text(copy.title)
+                        .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .lineLimit(1)
+                } else {
+                    Text(copy.title)
+                        .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(copy.subtitle)
+                        .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .lineLimit(1)
+                }
+            }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        if let onTap {
+            card.tileLink(copy.title, action: onTap)
+                .accessibilityElement(children: .combine)
+        } else {
+            card.accessibilityElement(children: .combine)
+        }
+    }
+}
+
+/// Saved Hiking Home tile rendering the exact live trail card while live Hiking loads.
+public struct SavedHikingHomeTile: View {
+    private let copy: HikingHomeCopy
+    private let onOpenTarget: @MainActor (String?) -> Void
+
+    public init(copy: HikingHomeCopy, onOpenTarget: @escaping @MainActor (String?) -> Void = { _ in }) {
+        self.copy = copy
+        self.onOpenTarget = onOpenTarget
+    }
+
+    public var body: some View {
+        HikingTrailCard(copy: copy, onTap: copy.targetID.map { id in { onOpenTarget(id) } })
+    }
+}
+
+extension HikingModel {
+    public var homeCopy: HikingHomeCopy? {
+        guard phase == .ready else { return nil }
+        if let recording {
+            return HikingHomeCopy(
+                header: recording.track.isPaused ? "Paused" : "Recording",
+                title: recording.title,
+                subtitle: units.distance(recording.track.metres),
+                targetID: nil,
+                isRecording: true
+            )
+        }
+        if let last = hikes.first {
+            return HikingHomeCopy(
+                header: "Hiking",
+                title: last.title,
+                subtitle: units.homeDistance(last.metres),
+                targetID: last.id.uuidString,
+                isRecording: false
+            )
+        }
+        if let nearby = nearby.first {
+            return HikingHomeCopy(
+                header: "Hiking",
+                title: nearby.name,
+                subtitle: units.homeDistance(nearby.metres),
+                targetID: nearby.id,
+                isRecording: false
+            )
+        }
+        return nil
+    }
+}
+
 /// Hiking's home tile (issue 240). Small is the last hike, medium is the month so far, and large lists the
 /// trails nearby. A hike being recorded takes over every size.
 public struct HikingHomeTile: View {
@@ -34,34 +153,16 @@ public struct HikingHomeTile: View {
     }
 
     private func recordingFace(_ recording: HikingModel.Recording) -> some View {
-        ZStack {
-            SceneArt(SceneArt.trailName)
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black.opacity(0.35), location: 0),
-                    .init(color: Color.black.opacity(0.05), location: 0.4),
-                    .init(color: Color.black.opacity(0.65), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                TileHeader(recording.track.isPaused ? "Paused" : "Recording", systemImage: "record.circle", onPhoto: true)
-                Spacer(minLength: 0)
-                Text(model.units.distance(recording.track.metres))
-                    .font(.custom("Geist", size: 28, relativeTo: .title).weight(.light))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                Text(recording.title)
-                    .font(.custom("Geist", size: 13, relativeTo: .footnote))
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .lineLimit(1)
-            }
-            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .accessibilityElement(children: .combine)
+        HikingTrailCard(
+            copy: HikingHomeCopy(
+                header: recording.track.isPaused ? "Paused" : "Recording",
+                title: recording.title,
+                subtitle: model.units.distance(recording.track.metres),
+                targetID: nil,
+                isRecording: true
+            ),
+            onTap: nil
+        )
     }
 
     @ViewBuilder
@@ -78,38 +179,13 @@ public struct HikingHomeTile: View {
     }
 
     private func trailCard(title: String, subtitle: String, targetID: String) -> some View {
-        ZStack {
-            SceneArt(SceneArt.trailName)
-            LinearGradient(
-                stops: [
-                    .init(color: Color.black.opacity(0.32), location: 0),
-                    .init(color: Color.black.opacity(0.02), location: 0.45),
-                    .init(color: Color.black.opacity(0.62), location: 1),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            VStack(alignment: .leading, spacing: 2) {
-                TileHeader("Hiking", systemImage: "figure.hiking", onPhoto: true)
-                Spacer(minLength: 0)
-                Text(title)
-                    .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.custom("Geist", size: 13, relativeTo: .footnote))
-                    .foregroundStyle(Color.white.opacity(0.92))
-                    .lineLimit(1)
+        HikingTrailCard(
+            copy: HikingHomeCopy(header: "Hiking", title: title, subtitle: subtitle, targetID: targetID, isRecording: false),
+            onTap: {
+                model.requestedItem = targetID
+                onOpen()
             }
-            .padding(EdgeInsets(top: 14, leading: 16, bottom: 16, trailing: 16))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .tileLink(title) {
-            model.requestedItem = targetID
-            onOpen()
-        }
-        .accessibilityElement(children: .combine)
+        )
     }
 
     @ViewBuilder

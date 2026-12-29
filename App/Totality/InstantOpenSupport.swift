@@ -2,12 +2,18 @@ import Foundation
 import Network
 import SwiftUI
 import TotalityCalendar
+import TotalityClock
 import TotalityCore
+import TotalityHealth
+import TotalityHiking
 import TotalityMail
 import TotalityMessages
+import TotalityMusic
+import TotalityNews
 import TotalityReader
 import TotalitySocial
 import TotalityTasks
+import TotalityWeather
 
 /// Encrypted on-device snapshot payload for Home tile glances (Ruling A1).
 struct HomeSnapshot: Codable, Sendable, Equatable {
@@ -18,6 +24,14 @@ struct HomeSnapshot: Codable, Sendable, Equatable {
     var mailCard: MailHomeCopy? = nil
     var messagesCard: MessagesHomeCopy? = nil
     var socialCard: SocialHomeCopy? = nil
+    var calendarCard: CalendarHomeCopy? = nil
+    var tasksCard: TasksHomeCopy? = nil
+    var weatherCard: WeatherHomeCopy? = nil
+    var hikingCard: HikingHomeCopy? = nil
+    var healthCard: HealthHomeCopy? = nil
+    var musicCard: MusicHomeCopy? = nil
+    var newsCard: NewsHomeCopy? = nil
+    var clockCard: ClockHomeCopy? = nil
     var heroesByModule: [String: GlanceHero]? = nil
     var savedAt: Date
 

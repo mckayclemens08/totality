@@ -59,6 +59,15 @@ enum ContentSetup {
         SignedInAccount.shared.id.map { "app.totality.account.\($0)" } ?? "app.totality.signed-out"
     }
 
+    /// Reads an already-saved HomeSnapshot for `account` without creating keys or running migration.
+    /// Used alongside `followAccount` so disk reads overlap account setup (HOME-17 / Closing 35).
+    static func existingHomeSnapshot(for account: String) async -> HomeSnapshot? {
+        let keyStore = AccountKeyStore(KeychainKeyStore(), account: account)
+        guard let rootKey = try? ContentRootKey.loadExisting(in: keyStore) else { return nil }
+        let store = SavedSnapshotStore.encrypted(rootKey: rootKey, account: account)
+        return await store.load(HomeSnapshot.self, key: HomeSnapshot.key)
+    }
+
     /// Moves an install from before content was per account to its owner, then opens `account`'s space.
     /// Runs before anything reads content, so an account's key is never made beside data still waiting
     /// to move. The owner is whoever the device's key was claimed for, never simply whoever is here.

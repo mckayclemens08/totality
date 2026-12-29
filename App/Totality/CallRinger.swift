@@ -30,6 +30,7 @@ final class CallRinger: NSObject {
     private var answering: [UUID: CXAnswerCallAction] = [:]
     /// The switches changed during a call, and wait for it to end.
     private var changesWaiting = false
+    private var didConfigureManualAudio = false
     private var isSignedOut = false
     /// Started before the phone's first unlock, when whether calls ring here can't be read.
     private var startedLocked = false
@@ -108,12 +109,23 @@ final class CallRinger: NSObject {
             let provider = CXProvider(configuration: Self.configuration())
             provider.setDelegate(self, queue: nil)
             self.provider = provider
-            // WebRTC leaves the audio alone until CallKit says it's this call's turn.
-            RTCAudioSession.sharedInstance().useManualAudio = true
-            RTCAudioSession.sharedInstance().isAudioEnabled = false
             calls.useCallKit(true)
         }
         registry?.desiredPushTypes = [.voIP]
+    }
+
+    /// Defers WebRTC audio-session initialization until Home has appeared or a CallKit call activates (HOME-17).
+    func prepareAudioAfterHome() {
+        guard provider != nil else { return }
+        configureManualAudio()
+    }
+
+    private func configureManualAudio() {
+        guard !didConfigureManualAudio else { return }
+        didConfigureManualAudio = true
+        // WebRTC leaves the audio alone until CallKit says it's this call's turn.
+        RTCAudioSession.sharedInstance().useManualAudio = true
+        RTCAudioSession.sharedInstance().isAudioEnabled = false
     }
 
     /// iOS turns the token off whatever the network is like, and Apple then tells the push service it's gone.
@@ -432,6 +444,7 @@ extension CallRinger: @preconcurrency CXProviderDelegate {
 
     /// Set before iOS turns the audio on, as CallKit asks.
     private func prepareAudio() {
+        configureManualAudio()
         try? AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
     }
 
@@ -470,6 +483,7 @@ extension CallRinger: @preconcurrency CXProviderDelegate {
 
     func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
         guard provider === self.provider else { return }
+        configureManualAudio()
         RTCAudioSession.sharedInstance().audioSessionDidActivate(audioSession)
         RTCAudioSession.sharedInstance().isAudioEnabled = true
     }

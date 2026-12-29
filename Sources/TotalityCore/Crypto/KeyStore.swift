@@ -62,6 +62,12 @@ extension AccountKeyStore: ListableKeyStore {
 extension ContentRootKey {
     static let keyStoreName = "content-root-key"
 
+    /// Reads an already-saved root key without creating one. Used for early snapshot reads alongside `followAccount`.
+    public static func loadExisting(in store: any KeyStore) throws -> ContentRootKey? {
+        guard let stored = try store.load(keyStoreName) else { return nil }
+        return try ContentRootKey(bytes: stored)
+    }
+
     /// Only creates a key on a true first run. A read error, or sealed data with no key to open it,
     /// stops here: a new root would sit beside the old data and split the person's content in two.
     /// Every module's storage has to be counted. A key is only safe to create when nothing anywhere

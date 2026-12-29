@@ -933,19 +933,40 @@ struct RootView: View {
             endLaunch()
             return
         }
+        // Start reading the saved HomeSnapshot as soon as the account ID is known, beside followAccount (Closing 35).
+        let earlyAccountID = await AccountSetup.accountID?()
+        let earlySnapshotTask: Task<HomeSnapshot?, Never>? = earlyAccountID.map { id in
+            Task { await ContentSetup.existingHomeSnapshot(for: id) }
+        }
         await followAccount(loadPhotos: false, loadContent: false, deferNonHomeWork: true)
         Self.launchMark("account followed")
-        guard turn == launchTurn, isSignedIn else { return }
+        guard turn == launchTurn else {
+            earlySnapshotTask?.cancel()
+            return
+        }
+        guard isSignedIn else {
+            earlySnapshotTask?.cancel()
+            endLaunch()
+            return
+        }
         let session = contentSession
         let accountID = followedAccount
         await FirstContent.open(
             afterSignIn: afterSignIn,
             readSnapshot: {
+                if let earlyAccountID, earlyAccountID == accountID, SignedInAccount.shared.id == earlyAccountID,
+                   let early = await earlySnapshotTask?.value,
+                   turn == launchTurn, session == contentSession, isSignedIn {
+                    self.homeSnapshot = early
+                    Self.launchMark("snapshot read")
+                    return true
+                }
                 await homeSnapshotRead?.value
                 Self.launchMark("snapshot read")
                 return homeSnapshot != nil
             },
             isCurrent: { turn == launchTurn && session == contentSession && isSignedIn },
+            isTurnCurrent: { turn == launchTurn },
             onImporting: { bringingThingsOver = true },
             revealHome: { endLaunch() },
             makeTileJobs: { startBackgroundHomeJobs(accountID: accountID, session: session, turn: turn) },
@@ -1744,6 +1765,9 @@ struct RootView: View {
                 if !loggedHomeAppeared {
                     loggedHomeAppeared = true
                     Self.launchMark("Home view appeared")
+                    #if os(iOS)
+                    CallRinger.shared.prepareAudioAfterHome()
+                    #endif
                 }
             }
         ) { module in
@@ -2816,6 +2840,14 @@ struct RootView: View {
             mailCard: savedGlances[.mail]?.isSaved == true ? homeSnapshot?.mailCard : currentMailCard,
             messagesCard: savedGlances[.messages]?.isSaved == true ? homeSnapshot?.messagesCard : currentMessagesCard,
             socialCard: social?.homeCopy,
+            calendarCard: savedGlances[.calendar]?.isSaved == true ? homeSnapshot?.calendarCard : calendar?.homeCopy?.owned(by: session.owner),
+            tasksCard: savedGlances[.tasks]?.isSaved == true ? homeSnapshot?.tasksCard : tasks?.homeCopy?.owned(by: session.owner),
+            weatherCard: savedGlances[.weather]?.isSaved == true ? homeSnapshot?.weatherCard : weather?.homeCopy,
+            hikingCard: savedGlances[.hiking]?.isSaved == true ? homeSnapshot?.hikingCard : hiking?.homeCopy,
+            healthCard: savedGlances[.health]?.isSaved == true ? homeSnapshot?.healthCard : health?.storedHomeCopy,
+            musicCard: savedGlances[.player]?.isSaved == true ? homeSnapshot?.musicCard : music?.homeCopy,
+            newsCard: savedGlances[.news]?.isSaved == true ? homeSnapshot?.newsCard : news?.homeCopy,
+            clockCard: savedGlances[.clock]?.isSaved == true ? homeSnapshot?.clockCard : clock?.homeCopy,
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
@@ -2901,8 +2933,13 @@ struct RootView: View {
             return AnyView(ReaderHomeTile(model: reader, size: size) { bringUp(.reader) })
         case .calendar:
             if calendar == nil || calendar?.phase == .loading,
-               let glance = glances[.calendar], glance.isSaved, !glance.lines.isEmpty {
-                return AnyView(SavedCalendarHomeTile(lines: glance.lines))
+               let session = contentSession,
+               let copy = homeSnapshot?.calendarCard {
+                return AnyView(SavedCalendarHomeTile(copy: copy, owner: session.owner) { target in
+                    guard contentSession == session else { return }
+                    prepareContent()
+                    _ = AlertRouter.shared.request(target)
+                })
             }
             guard let calendar, calendar.glance != nil else { return nil }
             return AnyView(CalendarHomeTile(model: calendar, size: size) { bringUp(.calendar) })
@@ -2911,36 +2948,78 @@ struct RootView: View {
             return AnyView(WebHomeTile(model: web, size: size) { bringUp(.web) })
         case .tasks:
             if tasks == nil || tasks?.phase == .loading,
-               let glance = glances[.tasks], glance.isSaved, !glance.lines.isEmpty {
-                return AnyView(SavedTasksHomeTile(lines: glance.lines))
+               let session = contentSession,
+               let copy = homeSnapshot?.tasksCard {
+                return AnyView(SavedTasksHomeTile(copy: copy, owner: session.owner) { target in
+                    guard contentSession == session else { return }
+                    prepareContent()
+                    _ = AlertRouter.shared.request(target)
+                })
             }
             guard let tasks, tasks.phase == .ready else { return nil }
             return AnyView(TasksHomeTile(model: tasks, size: size, onOpen: { bringUp(.tasks) }, onQuickAdd: { quickAddingTask = true }))
         case .clock:
+            if clock == nil || clock?.phase == .loading,
+               let copy = homeSnapshot?.clockCard {
+                return AnyView(SavedClockHomeTile(copy: copy) {
+                    if let tab = copy.targetTab, let row = copy.targetRow, let id = UUID(uuidString: row), tab == "alarms" {
+                        clock?.request(tab: .alarms, row: id)
+                    }
+                    bringUp(.clock)
+                })
+            }
             guard let clock, clock.phase == .ready else { return nil }
             return AnyView(ClockHomeTile(model: clock, size: size) { bringUp(.clock) })
         case .weather:
+            if weather == nil || weather?.phase == .loading,
+               let copy = homeSnapshot?.weatherCard {
+                return AnyView(SavedWeatherHomeTile(copy: copy))
+            }
             guard let weather, weather.phase == .ready else { return nil }
             return AnyView(WeatherHomeTile(model: weather, size: size) { bringUp(.weather) })
         case .contacts:
             guard let contacts, contacts.phase == .ready else { return nil }
             return AnyView(ContactsHomeTile(model: contacts, size: size) { bringUp(.contacts) })
         case .news:
+            if (news == nil || (news?.isLoading == true && news?.todayStories.isEmpty == true)),
+               let copy = homeSnapshot?.newsCard {
+                return AnyView(SavedNewsHomeTile(copy: copy) { ref in
+                    show(ref)
+                })
+            }
             guard let news else { return nil }
             return AnyView(NewsHomeTile(model: news, size: size) { ref in
                 guard self.news === news else { return }
                 show(ref)
             })
         case .hiking:
+            if hiking == nil || hiking?.phase == .loading,
+               let copy = homeSnapshot?.hikingCard {
+                return AnyView(SavedHikingHomeTile(copy: copy) { id in
+                    if let id { hiking?.requestedItem = id }
+                    bringUp(.hiking)
+                })
+            }
             guard let hiking, hiking.phase == .ready else { return nil }
             return AnyView(HikingHomeTile(model: hiking, size: size) { bringUp(.hiking) })
         case .health:
+            if health == nil || health?.phase == .loading,
+               let copy = homeSnapshot?.healthCard {
+                return AnyView(SavedHealthHomeTile(copy: copy))
+            }
             guard let health, health.phase == .ready else { return nil }
             return AnyView(HealthHomeTile(model: health, size: size))
         case .ai:
             guard let ai, ai.phase == .ready || ai.phase == .thinking else { return nil }
             return AnyView(AIHomeTile(model: ai, size: size) { bringUp(.ai) })
         case .player:
+            if (music == nil || music?.phase == .idle || music?.phase == .loading),
+               let copy = homeSnapshot?.musicCard {
+                return AnyView(SavedMusicHomeTile(copy: copy) {
+                    if let trackID = copy.trackID { music?.requestOpenPlayer(trackID: trackID) }
+                    bringUp(.player)
+                })
+            }
             guard let music, music.phase == .ready else { return nil }
             return AnyView(MusicHomeTile(model: music, size: size) { bringUp(.player) })
         case .mail:

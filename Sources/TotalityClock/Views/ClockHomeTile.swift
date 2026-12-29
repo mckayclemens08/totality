@@ -1,6 +1,132 @@
 import SwiftUI
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Clock's medium Home card (HOME-17).
+public struct ClockHomeCopy: Codable, Equatable, Sendable {
+    public let value: String
+    public let primaryLabel: String?
+    public let secondaryLabel: String?
+    public let targetTab: String?
+    public let targetRow: String?
+
+    public init(
+        value: String,
+        primaryLabel: String?,
+        secondaryLabel: String?,
+        targetTab: String? = nil,
+        targetRow: String? = nil
+    ) {
+        self.value = value
+        self.primaryLabel = primaryLabel
+        self.secondaryLabel = secondaryLabel
+        self.targetTab = targetTab
+        self.targetRow = targetRow
+    }
+}
+
+/// Shared medium Clock card used by both live `ClockHomeTile` (when idle) and saved `SavedClockHomeTile`.
+struct ClockMediumCard: View {
+    let value: String
+    let primaryLabel: String?
+    let secondaryLabel: String?
+    let valueLabel: String
+    let onTapValue: (() -> Void)?
+    let onTapPrimary: (() -> Void)?
+    let onTapSecondary: (() -> Void)?
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: 6) {
+            TileHeader("Clock", systemImage: "alarm")
+            HStack(alignment: .center, spacing: Space.s2) {
+                let valueView = Text(value)
+                    .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
+                    .tracking(-1.5)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                if let onTapValue {
+                    valueView.tileLink(valueLabel, action: onTapValue)
+                } else {
+                    valueView
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    if let primaryLabel {
+                        let primary = Text(primaryLabel)
+                            .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(1)
+                        if let onTapPrimary {
+                            primary.tileLink(primaryLabel, action: onTapPrimary)
+                        } else {
+                            primary
+                        }
+                    }
+                    if let secondaryLabel {
+                        let secondary = Text(secondaryLabel)
+                            .font(.custom("Geist", size: 14, relativeTo: .footnote))
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                        if let onTapSecondary {
+                            secondary.tileLink(secondaryLabel, action: onTapSecondary)
+                        } else {
+                            secondary
+                        }
+                    }
+                }
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// Saved Clock Home tile rendering the exact live medium card while Clock loads.
+public struct SavedClockHomeTile: View {
+    private let copy: ClockHomeCopy
+    private let onOpen: @MainActor () -> Void
+
+    public init(copy: ClockHomeCopy, onOpen: @escaping @MainActor () -> Void = {}) {
+        self.copy = copy
+        self.onOpen = onOpen
+    }
+
+    public var body: some View {
+        ClockMediumCard(
+            value: copy.value,
+            primaryLabel: copy.primaryLabel,
+            secondaryLabel: copy.secondaryLabel,
+            valueLabel: copy.primaryLabel ?? "Alarms",
+            onTapValue: onOpen,
+            onTapPrimary: onOpen,
+            onTapSecondary: onOpen
+        )
+        .tilePadding()
+    }
+}
+
+extension ClockModel {
+    public var homeCopy: ClockHomeCopy? {
+        guard phase == .ready else { return nil }
+        let date = now
+        let next = nextAlarm
+        let value = next.map { HomeTime.compact($0.date, in: calendar) } ?? HomeTime.compact(date, in: calendar)
+        let primaryLabel = next.map { ClockHomeTile.alarmLabel($0.date, from: date, calendar: calendar) }
+        let secondaryLabel = items.shownCities.first.map { city in
+            let parts = cityTime(city, at: date, calendar: calendar)
+            return "\(city.name) \(parts.time) \(parts.suffix)"
+        }
+        return ClockHomeCopy(
+            value: value,
+            primaryLabel: primaryLabel,
+            secondaryLabel: secondaryLabel,
+            targetTab: next == nil ? nil : "alarms",
+            targetRow: next?.alarm.id.uuidString
+        )
+    }
+}
+
 /// The Clock's home tile (issue 204, section 6). Small is a glance: the next alarm, or a running timer.
 /// Medium shows the next alarm and one timer action. Large is a workspace: running timers and the stopwatch
 /// with Pause and Lap, and presets that start a timer from Home.
@@ -86,8 +212,7 @@ public struct ClockHomeTile: View {
         }
     }
 
-    func alarmLabel(_ date: Date, from now: Date) -> String {
-        let calendar = model.calendar
+    static func alarmLabel(_ date: Date, from now: Date, calendar: Calendar) -> String {
         let days = calendar.dateComponents(
             [.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)
         ).day ?? 0
@@ -97,12 +222,17 @@ public struct ClockHomeTile: View {
         return "Alarm \(ClockMath.until(date, from: now))"
     }
 
+    func alarmLabel(_ date: Date, from now: Date) -> String {
+        Self.alarmLabel(date, from: now, calendar: model.calendar)
+    }
+
+    @ViewBuilder
     private func home(_ now: Date) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: 6) {
-            TileHeader("Clock", systemImage: "alarm")
-            HStack(alignment: .center, spacing: Space.s2) {
-                if let timer = model.homeTimer {
+        if let timer = model.homeTimer {
+            VStack(alignment: .leading, spacing: 6) {
+                TileHeader("Clock", systemImage: "alarm")
+                HStack(alignment: .center, spacing: Space.s2) {
                     Text(ClockMath.duration(timer.remaining(at: now)))
                         .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
                         .tracking(-1.5)
@@ -118,8 +248,27 @@ public struct ClockHomeTile: View {
                     }
                     .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                     .tileControl()
-                } else {
-                    let next = model.nextAlarm
+                }
+                .foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: 0)
+            }
+        } else if let city = model.items.shownCities.first {
+            let next = model.nextAlarm
+            let parts = cityTime(city, at: now, calendar: model.calendar)
+            ClockMediumCard(
+                value: next.map { HomeTime.compact($0.date, in: model.calendar) } ?? HomeTime.compact(now, in: model.calendar),
+                primaryLabel: next.map { alarmLabel($0.date, from: now) },
+                secondaryLabel: "\(city.name) \(parts.time) \(parts.suffix)",
+                valueLabel: next.map { "Next alarm \($0.alarm.label)" } ?? "Alarms",
+                onTapValue: { open(.alarms, row: next?.alarm.id) },
+                onTapPrimary: { open(.alarms, row: next?.alarm.id) },
+                onTapSecondary: { open(.world, row: city.id) }
+            )
+        } else {
+            let next = model.nextAlarm
+            VStack(alignment: .leading, spacing: 6) {
+                TileHeader("Clock", systemImage: "alarm")
+                HStack(alignment: .center, spacing: Space.s2) {
                     Text(next.map { HomeTime.compact($0.date, in: model.calendar) } ?? HomeTime.compact(now, in: model.calendar))
                         .font(.custom("Geist", size: 52, relativeTo: .largeTitle).weight(.light))
                         .tracking(-1.5)
@@ -141,16 +290,7 @@ public struct ClockHomeTile: View {
                                     open(.alarms, row: next.alarm.id)
                                 }
                         }
-                        if let city = model.items.shownCities.first {
-                            let parts = cityTime(city, at: now, calendar: model.calendar)
-                            Text("\(city.name) \(parts.time) \(parts.suffix)")
-                                .font(.custom("Geist", size: 14, relativeTo: .footnote))
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(1)
-                                .tileLink(city.name) {
-                                    open(.world, row: city.id)
-                                }
-                        } else if let preset = model.homePreset {
+                        if let preset = model.homePreset {
                             TileButton("Start \(ClockMath.length(preset.seconds))", systemImage: "play.fill") {
                                 Task { await model.startHomePreset(preset) }
                             }
@@ -159,9 +299,9 @@ public struct ClockHomeTile: View {
                         }
                     }
                 }
+                .foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: 0)
             }
-            .foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: 0)
         }
     }
 

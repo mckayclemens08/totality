@@ -147,4 +147,40 @@ import Testing
         await setupTask?.value
         #expect(syncConnected)
     }
+
+    @Test("Session change or sign-out on the same launch turn still ends the launch overlay")
+    func sameTurnSessionChangeStillEndsLaunch() async {
+        var revealed = 0
+        var setupRan = false
+        await FirstContent.open(
+            afterSignIn: false,
+            readSnapshot: { true },
+            isCurrent: { false },
+            isTurnCurrent: { true },
+            onImporting: {},
+            revealHome: { revealed += 1 },
+            makeTileJobs: { [] },
+            runAccountSetup: { _ in setupRan = true },
+            cap: .seconds(5)
+        )
+        #expect(revealed == 1)
+        #expect(!setupRan)
+    }
+
+    @Test("A superseded launch turn never closes the newer launch overlay")
+    func supersededTurnDoesNotEndNewLaunch() async {
+        var revealed = 0
+        await FirstContent.open(
+            afterSignIn: false,
+            readSnapshot: { true },
+            isCurrent: { false },
+            isTurnCurrent: { false },
+            onImporting: {},
+            revealHome: { revealed += 1 },
+            makeTileJobs: { [] },
+            runAccountSetup: { _ in },
+            cap: .seconds(5)
+        )
+        #expect(revealed == 0)
+    }
 }

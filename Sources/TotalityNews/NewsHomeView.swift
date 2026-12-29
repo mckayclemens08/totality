@@ -355,6 +355,66 @@ public struct NewsHomeView: View {
 
 }
 
+/// Encrypted on-device snapshot copy of News' medium Home card (HOME-17).
+public struct NewsHomeCopy: Codable, Equatable, Sendable {
+    public let title: String
+    public let sceneName: String
+    public let reference: ContentRef
+
+    public init(title: String, sceneName: String, reference: ContentRef) {
+        self.title = title
+        self.sceneName = sceneName
+        self.reference = reference
+    }
+}
+
+/// Saved News Home tile rendering the exact live medium card while News loads.
+public struct SavedNewsHomeTile: View {
+    private let copy: NewsHomeCopy
+    private let onOpen: (@MainActor (ContentRef) -> Void)?
+
+    public init(copy: NewsHomeCopy, onOpen: (@MainActor (ContentRef) -> Void)? = nil) {
+        self.copy = copy
+        self.onOpen = onOpen
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        HStack(alignment: .center, spacing: Metric.tileGap) {
+            VStack(alignment: .leading, spacing: 6) {
+                TileHeader("News", systemImage: "newspaper")
+                Text(copy.title)
+                    .font(.custom("Geist", size: 16, relativeTo: .callout).weight(.semibold))
+                    .lineSpacing(1)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            SceneArt(copy.sceneName)
+                .frame(width: Metric.homeNewsThumb.width, height: Metric.homeNewsThumb.height)
+                .clipped()
+                .clipShape(.rect(cornerRadius: Radius.sm))
+                .accessibilityHidden(true)
+        }
+        .tileLink(copy.title, action: onOpen.map { open in { open(copy.reference) } })
+        .foregroundStyle(theme.textPrimary.color)
+        .tilePadding()
+    }
+}
+
+extension NewsModel {
+    public var homeCopy: NewsHomeCopy? {
+        guard let article = todayStories.first else { return nil }
+        return NewsHomeCopy(
+            title: article.title,
+            sceneName: NewsHomeTile.newsScene(for: article),
+            reference: reference(article)
+        )
+    }
+}
+
 public struct NewsHomeTile: View {
     let model: NewsModel
     let size: TileSize

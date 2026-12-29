@@ -2,6 +2,89 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Health's small ring Home card (HOME-17).
+/// Preserves `storedHomeGlance`'s privacy rule: only user-entered energy intake is stored, never HealthKit steps.
+public struct HealthHomeCopy: Codable, Equatable, Sendable {
+    public let outerProgress: Double
+    public let innerProgress: Double
+    public let centerValue: String
+    public let centerLabel: String
+    public let stepsLine: String?
+
+    public init(
+        outerProgress: Double,
+        innerProgress: Double,
+        centerValue: String,
+        centerLabel: String,
+        stepsLine: String? = nil
+    ) {
+        self.outerProgress = outerProgress
+        self.innerProgress = innerProgress
+        self.centerValue = centerValue
+        self.centerLabel = centerLabel
+        self.stepsLine = stepsLine
+    }
+}
+
+/// Shared small Health ring card used by both live `HealthHomeTile` and saved `SavedHealthHomeTile`.
+struct HealthSmallCard: View {
+    let copy: HealthHomeCopy
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(spacing: 8) {
+            TileHeader("Health", systemImage: "heart")
+            DualProgressRing(
+                outerProgress: copy.outerProgress,
+                innerProgress: copy.innerProgress,
+                centerValue: copy.centerValue,
+                centerLabel: copy.centerLabel,
+                size: 90
+            )
+            if let stepsLine = copy.stepsLine {
+                Text(stepsLine)
+                    .font(.custom("Geist", size: 13, relativeTo: .footnote))
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Saved Health Home tile rendering the exact live ring card while live Health loads.
+public struct SavedHealthHomeTile: View {
+    private let copy: HealthHomeCopy
+
+    public init(copy: HealthHomeCopy) {
+        self.copy = copy
+    }
+
+    public var body: some View {
+        HealthSmallCard(copy: copy)
+            .tilePadding()
+    }
+}
+
+extension HealthModel {
+    /// Only persists user-entered nutrition energy (never HealthKit steps/sleep/heart rate).
+    public var storedHomeCopy: HealthHomeCopy? {
+        guard phase == .ready, intake.kilocalories > 0 else { return nil }
+        let kcalGoal = max(goals.kilocalories, 1)
+        let kcalProgress = min(max(intake.kilocalories / kcalGoal, 0), 1)
+        return HealthHomeCopy(
+            outerProgress: kcalProgress,
+            innerProgress: 0,
+            centerValue: units.energyValue(max(kilocaloriesLeft, 0)).formatted(),
+            centerLabel: "left",
+            stepsLine: nil
+        )
+    }
+}
+
 /// Health's Home tile (mockup screen 1). Small is energy left today, medium adds steps, sleep and heart rate,
 /// and large adds protein and carbs and today's workout. Tiles hold no fields: a tap opens Health.
 public struct HealthHomeTile: View {
@@ -49,37 +132,22 @@ public struct HealthHomeTile: View {
     }
 
     private var small: some View {
-        let theme = Theme.current
-        let units = model.units
         let kcalGoal = max(model.goals.kilocalories, 1)
         let kcalProgress = min(max(model.intake.kilocalories / kcalGoal, 0), 1)
         let stepGoal = 10_000.0
         let stepsCount = model.day?.steps
         let stepProgress = stepsCount.map { min(max(Double($0) / stepGoal, 0), 1) } ?? 0
         let stepsLine = stepsCount.map { "\($0.formatted()) steps" }
-        let centerValue = units.energyValue(left).formatted()
-        let outer = kcalProgress
-        let inner = stepProgress
-        return VStack(spacing: 8) {
-            TileHeader("Health", systemImage: "heart")
-            DualProgressRing(
-                outerProgress: outer,
-                innerProgress: inner,
+        let centerValue = model.units.energyValue(left).formatted()
+        return HealthSmallCard(
+            copy: HealthHomeCopy(
+                outerProgress: kcalProgress,
+                innerProgress: stepProgress,
                 centerValue: centerValue,
                 centerLabel: "left",
-                size: 90
+                stepsLine: stepsLine
             )
-            if let stepsLine {
-                Text(stepsLine)
-                    .font(.custom("Geist", size: 13, relativeTo: .footnote))
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityElement(children: .combine)
+        )
     }
 
     private var medium: some View {

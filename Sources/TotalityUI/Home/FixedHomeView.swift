@@ -333,7 +333,7 @@ struct FixedHomeGrid: View {
         let glance = glances[id]
         let isSaved = glance?.isSaved == true && !(glance?.lines.isEmpty ?? true)
         let isQuiet = glance == nil || (glance?.isQuiet == true && !isSaved)
-        let hasSavedCard = isSaved && (id == .messages || id == .mail || id == .calendar || id == .tasks)
+        let hasSavedCard = isSaved && FixedHomeLayout.acceptsSavedSnapshot(id)
         let content = (isSaved && !hasSavedCard) || (isQuiet && id != .clock) ? nil : bigTile(id, size)
         return tileContainer(entry: entry, height: height, width: width) {
             if let content {
@@ -536,126 +536,6 @@ private struct ReaderSavedHeroCard: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
-    }
-}
-
-/// Saved Calendar tile matching the live card layout while Calendar loads (HOME-17).
-public struct SavedCalendarHomeTile: View {
-    private let lines: [String]
-
-    public init(lines: [String]) {
-        self.lines = lines
-    }
-
-    /// Parses `CalendarModel.glanceLine(for:at:)` ("Dentist, 10:41 AM") or legacy "Title · Time".
-    static func parseFirstLine(_ line: String) -> (title: String, time: String) {
-        if let range = line.range(of: "·") {
-            return (
-                line[..<range.lowerBound].trimmingCharacters(in: .whitespaces),
-                line[range.upperBound...].trimmingCharacters(in: .whitespaces)
-            )
-        }
-        if let range = line.range(of: ", ", options: .backwards) {
-            return (
-                line[..<range.lowerBound].trimmingCharacters(in: .whitespaces),
-                line[range.upperBound...].trimmingCharacters(in: .whitespaces)
-            )
-        }
-        return (line, "")
-    }
-
-    public var body: some View {
-        let theme = Theme.current
-        let parsed = Self.parseFirstLine(lines.first ?? "")
-        let eventTitle = parsed.title
-        let eventTime = parsed.time
-        let subtitle = lines.dropFirst().first ?? ""
-        VStack(alignment: .leading, spacing: 0) {
-            TileHeader("Calendar", systemImage: "calendar")
-            if !eventTime.isEmpty {
-                Text(eventTime)
-                    .font(.custom("Geist", size: 38, relativeTo: .largeTitle).weight(.light))
-                    .tracking(-1.0)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.65)
-                    .padding(.top, Space.s2)
-            }
-            Spacer(minLength: Space.s2)
-            HStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(theme.eventBar.color)
-                    .frame(width: 4)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(eventTitle)
-                        .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    if !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.custom("Geist", size: 13, relativeTo: .footnote))
-                            .foregroundStyle(theme.eventDetail.color)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, 10)
-            .padding(.trailing, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(theme.eventFill.color, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .tilePadding()
-    }
-}
-
-/// Saved Tasks tile matching the live card layout while Tasks loads (HOME-17).
-public struct SavedTasksHomeTile: View {
-    private let lines: [String]
-
-    public init(lines: [String]) {
-        self.lines = lines
-    }
-
-    public var body: some View {
-        let theme = Theme.current
-        let countLine = lines.first.flatMap { $0.contains(" of ") || $0.contains(" left") ? $0 : nil }
-        let items = Array((countLine == nil ? lines : Array(lines.dropFirst())).prefix(4))
-        let colors = [theme.teal.color, theme.gold.color, theme.clay.color, theme.plum.color]
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                TileHeader("Tasks", systemImage: "checklist")
-                if let countLine {
-                    Text(countLine)
-                        .font(Typeface.tileName)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.offset) { index, title in
-                    HStack(spacing: Space.s2) {
-                        Circle()
-                            .strokeBorder(colors[index % colors.count], lineWidth: 1.8)
-                            .frame(width: Space.s4 + Space.s1 / 2, height: Space.s4 + Space.s1 / 2)
-                        Text(title)
-                            .font(Typeface.tileRow)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .frame(minHeight: Space.s5 + Space.s1 / 2)
-                    }
-                    .frame(minHeight: Space.s5 + Space.s1 / 2)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .tilePadding()
     }
 }
 

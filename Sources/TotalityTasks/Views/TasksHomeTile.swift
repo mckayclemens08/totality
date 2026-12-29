@@ -2,6 +2,189 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Tasks' small Home card (HOME-17, HOME-06).
+public struct TasksHomeCopy: Codable, Equatable, Sendable {
+    public struct Row: Codable, Equatable, Sendable, Identifiable {
+        public let id: UUID
+        public let title: String
+        public let isDone: Bool
+        public let target: NotificationTarget?
+
+        public init(id: UUID, title: String, isDone: Bool, target: NotificationTarget?) {
+            self.id = id
+            self.title = title
+            self.isDone = isDone
+            self.target = target
+        }
+
+        public func owned(by owner: String?) -> Row {
+            Row(id: id, title: title, isDone: isDone, target: target?.owned(by: owner))
+        }
+    }
+
+    public let done: Int
+    public let planned: Int
+    public let rows: [Row]
+
+    public init(done: Int, planned: Int, rows: [Row]) {
+        self.done = done
+        self.planned = planned
+        self.rows = rows
+    }
+
+    public func owned(by owner: String?) -> TasksHomeCopy {
+        TasksHomeCopy(done: done, planned: planned, rows: rows.map { $0.owned(by: owner) })
+    }
+}
+
+/// Shared small Tasks card used by both live `TasksHomeTile` and saved `SavedTasksHomeTile`.
+struct TasksSmallCard: View {
+    let done: Int
+    let planned: Int
+    let rows: [TasksHomeCopy.Row]
+    let onToggle: ((UUID) -> Void)?
+    let onOpenRow: ((TasksHomeCopy.Row) -> Void)?
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+                TileHeader("Tasks", systemImage: "checklist")
+                if planned > 0 {
+                    Text("\(done) of \(planned)")
+                        .font(Typeface.tileName)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            if rows.isEmpty {
+                Spacer(minLength: 0)
+                TileCalm("Nothing planned today")
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        TasksCardRow(
+                            row: row,
+                            ringColor: Self.taskColor(index: index, theme: theme),
+                            onToggle: onToggle.map { toggle in { toggle(row.id) } },
+                            onOpen: onOpenRow.map { open in { open(row) } }
+                        )
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    static func taskColor(index: Int, theme: Theme) -> Color {
+        switch index % 4 {
+        case 0: theme.teal.color
+        case 1: theme.gold.color
+        case 2: theme.clay.color
+        default: theme.plum.color
+        }
+    }
+}
+
+private struct TasksCardRow: View {
+    let row: TasksHomeCopy.Row
+    let ringColor: Color
+    let onToggle: (() -> Void)?
+    let onOpen: (() -> Void)?
+
+    var body: some View {
+        let theme = Theme.current
+        let check = ZStack {
+            Circle()
+                .fill(row.isDone ? ringColor : .clear)
+            Circle()
+                .strokeBorder(ringColor, lineWidth: Space.s1 / 2)
+            if row.isDone {
+                Image(systemName: "checkmark")
+                    .font(Typeface.micro.weight(.bold))
+                    .foregroundStyle(theme.bg.color)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: Space.s4 + Space.s1 / 2, height: Space.s4 + Space.s1 / 2)
+        HStack(spacing: 0) {
+            if let onToggle {
+                check
+                    .padding(.horizontal, Space.s2 + Space.s1 / 2)
+                    .frame(minHeight: Space.s5 + Space.s1 / 2)
+                    .contentShape(Rectangle())
+                    .tileLink(row.isDone ? "Mark \(row.title) as not done" : "Complete \(row.title)", action: onToggle)
+                    .padding(.leading, -(Space.s2 + Space.s1 / 2))
+            } else {
+                check
+                    .padding(.trailing, Space.s2 + Space.s1 / 2)
+            }
+            let label = Text(row.title)
+                .font(Typeface.tileRow)
+                .foregroundStyle(row.isDone ? theme.textSecondary.color : theme.textPrimary.color)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: Space.s5 + Space.s1 / 2)
+            if let onOpen {
+                label.tileLink(row.title, action: onOpen)
+            } else {
+                label
+            }
+        }
+        .frame(minHeight: Space.s5 + Space.s1 / 2)
+    }
+}
+
+/// Saved Tasks Home tile rendering the exact live card layout with completion state and direct row navigation.
+public struct SavedTasksHomeTile: View {
+    private let copy: TasksHomeCopy
+    private let owner: String
+    private let onOpenTarget: @MainActor (NotificationTarget) -> Void
+
+    public init(
+        copy: TasksHomeCopy,
+        owner: String,
+        onOpenTarget: @escaping @MainActor (NotificationTarget) -> Void
+    ) {
+        self.copy = copy
+        self.owner = owner
+        self.onOpenTarget = onOpenTarget
+    }
+
+    public var body: some View {
+        TasksSmallCard(
+            done: copy.done,
+            planned: copy.planned,
+            rows: copy.rows,
+            onToggle: nil,
+            onOpenRow: { row in
+                guard let target = row.target?.owned(by: owner) else { return }
+                onOpenTarget(target)
+            }
+        )
+        .tilePadding()
+    }
+}
+
+extension TasksModel {
+    public var homeCopy: TasksHomeCopy? {
+        guard phase == .ready else { return nil }
+        let shown = homeTasks
+        let rows = shown.map { task in
+            TasksHomeCopy.Row(
+                id: task.id,
+                title: task.displayTitle,
+                isDone: isDone(task.id),
+                target: NotificationTarget(module: .tasks, kind: "task", item: task.id.uuidString)
+            )
+        }
+        return TasksHomeCopy(done: progress.done, planned: progress.planned, rows: rows)
+    }
+}
+
 /// Tasks' home tile at each size (redesign, 2026-11-17). Small is today's ring, centred, and the next
 /// task. Medium puts the ring beside today's first few tasks. Large has a smaller ring with how many are
 /// left, as many tasks as fit, and an Add a task button that opens quick add over the home page. The
@@ -76,48 +259,22 @@ public struct TasksHomeTile: View {
     // MARK: Small (approved mockup, 2026-12-26: "Tasks" + "1 of 4", four list-colored circular ticks)
 
     private var small: some View {
-        let theme = Theme.current
         let progress = model.progress
-        let shown = model.homeTasks
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                TileHeader("Tasks", systemImage: "checklist")
-                if !progress.isEmpty {
-                    Text("\(progress.done) of \(progress.planned)")
-                        .font(Typeface.tileName)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-            }
-            if shown.isEmpty {
-                Spacer(minLength: 0)
-                TileCalm("Nothing planned today")
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, task in
-                        HomeTaskRow(
-                            model: model,
-                            task: task,
-                            ringColor: Self.taskColor(index: index, theme: theme),
-                            onOpen: onOpen
-                        )
-                    }
-                }
-                Spacer(minLength: 0)
-            }
+        let rows = model.homeTasks.map { task in
+            TasksHomeCopy.Row(
+                id: task.id,
+                title: task.displayTitle,
+                isDone: model.isDone(task.id),
+                target: NotificationTarget(module: .tasks, kind: "task", item: task.id.uuidString)
+            )
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private static func taskColor(index: Int, theme: Theme) -> Color {
-        switch index % 4 {
-        case 0: theme.teal.color
-        case 1: theme.gold.color
-        case 2: theme.clay.color
-        default: theme.plum.color
-        }
+        return TasksSmallCard(
+            done: progress.done,
+            planned: progress.planned,
+            rows: rows,
+            onToggle: { id in Task { await model.toggle(id) } },
+            onOpenRow: { row in if model.requestHomeTask(row.id) { onOpen() } }
+        )
     }
 
     // MARK: Medium

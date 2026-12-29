@@ -26,6 +26,7 @@ public enum FirstContent {
         afterSignIn: Bool,
         readSnapshot: @MainActor () async -> Bool,
         isCurrent: @escaping @MainActor () -> Bool,
+        isTurnCurrent: @escaping @MainActor () -> Bool = { true },
         onImporting: @MainActor () -> Void,
         revealHome: @MainActor () -> Void,
         makeTileJobs: @MainActor () -> [@MainActor () async -> Void],
@@ -34,12 +35,16 @@ public enum FirstContent {
         cap: Duration
     ) async {
         let hasSnapshot = await readSnapshot()
-        guard isCurrent() else { return }
+        guard isCurrent() else {
+            // A same-turn sign-out or session swap still ends launch so the overlay never sticks (Closing 32).
+            if isTurnCurrent() { revealHome() }
+            return
+        }
         if shouldImport(afterSignIn: afterSignIn, hasCopies: hasSnapshot) {
             onImporting()
             let jobs = makeTileJobs()
             await wait(for: jobs, cap: cap)
-            if isCurrent() { revealHome() }
+            if isCurrent() || isTurnCurrent() { revealHome() }
             guard isCurrent() else { return }
             await runAccountSetup(false)
         } else {

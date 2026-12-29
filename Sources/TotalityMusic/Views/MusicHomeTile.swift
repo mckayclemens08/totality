@@ -2,6 +2,88 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Encrypted on-device snapshot copy of Music's medium Home card (HOME-17).
+public struct MusicHomeCopy: Codable, Equatable, Sendable {
+    public let title: String
+    public let byline: String
+    public let artKey: String
+    public let sceneName: String
+    public let isPlaying: Bool
+    public let trackID: UUID?
+
+    public init(title: String, byline: String, artKey: String, sceneName: String, isPlaying: Bool, trackID: UUID?) {
+        self.title = title
+        self.byline = byline
+        self.artKey = artKey
+        self.sceneName = sceneName
+        self.isPlaying = isPlaying
+        self.trackID = trackID
+    }
+}
+
+/// Saved Music Home tile rendering the exact live medium card while Music loads.
+public struct SavedMusicHomeTile: View {
+    private let copy: MusicHomeCopy
+    private let onOpen: @MainActor () -> Void
+
+    public init(copy: MusicHomeCopy, onOpen: @escaping @MainActor () -> Void = {}) {
+        self.copy = copy
+        self.onOpen = onOpen
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Metric.tileGap) {
+            HStack(spacing: Metric.tileGap) {
+                SceneArt(copy.sceneName)
+                    .frame(width: 78, height: 78)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    TileHeader("Music", systemImage: "music.note", isTinted: copy.isPlaying)
+                    Text(copy.title)
+                        .font(Typeface.callout.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                        .padding(.top, Space.s1 / 2)
+                    Text(copy.byline)
+                        .font(Typeface.homeMusicArtist)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .contentShape(Rectangle())
+            .tileLink(copy.title, action: onOpen)
+            Image(systemName: copy.isPlaying ? "pause.fill" : "play.fill")
+                .font(Typeface.headline.weight(.semibold))
+                .foregroundStyle(theme.accentOn.color)
+                .fixedIcon()
+                .frame(width: 48, height: 48)
+                .background(theme.accent.color, in: Circle())
+                .shadow(color: theme.shadowDark.color, radius: 8, x: 0, y: 4)
+                .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .tilePadding()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension MusicModel {
+    public var homeCopy: MusicHomeCopy? {
+        guard phase == .ready, let item = homeMusicItem else { return nil }
+        return MusicHomeCopy(
+            title: item.title,
+            byline: item.byline,
+            artKey: item.artKey,
+            sceneName: SceneArt.scene(for: item.artKey),
+            isPlaying: item.playing?.isPlaying == true,
+            trackID: item.track?.id
+        )
+    }
+}
+
 /// Keep the artwork, label and tap tied to the same Home row across queue changes.
 struct HomeMusicItem {
     let track: MusicTrack?
