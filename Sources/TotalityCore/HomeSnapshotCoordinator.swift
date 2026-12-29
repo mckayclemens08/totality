@@ -59,3 +59,15 @@ public final class HomeSnapshotCoordinator<Snapshot: Equatable & Sendable> {
         task = nil
     }
 }
+
+/// Shared Home glance rules so live display and saved snapshots never disagree (HOME-17).
+public enum HomeGlanceNormalization {
+    /// A populated Mail or Messages inbox with zero unread items is NOT quiet/first-use.
+    public static func conversation(_ glance: ModuleGlance?, isReady: Bool, hasRows: Bool) -> ModuleGlance? {
+        guard let glance else { return nil }
+        if isReady && glance.isQuiet && hasRows {
+            return ModuleGlance(lines: glance.lines, lineTargets: glance.lineTargets)
+        }
+        return glance
+    }
+}

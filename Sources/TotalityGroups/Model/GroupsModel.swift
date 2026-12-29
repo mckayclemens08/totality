@@ -88,6 +88,8 @@ public final class GroupsModel {
     var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
+    /// Rooms whose membership was confirmed as joined, but whose history failed to load this refresh.
+    public private(set) var unresolvedRooms: Set<String> = []
     var makingGroup = false
     public func openNewGroupSheet() { makingGroup = true }
     var showingHidden = false
@@ -856,6 +858,7 @@ public final class GroupsModel {
             unread = counts
             phase = .ready
             isIncomplete = trouble
+            unresolvedRooms = behind
             // Only the winning refresh can consume the request, once the binding is verified.
             if let request = pendingOpen, !behind.contains(request.group),
                let updated = group(request.group),

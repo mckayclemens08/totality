@@ -45,6 +45,28 @@ extension GroupsModel {
     public var homePillsCopy: [GroupPillCopy] {
         visibleGroups.map { GroupPillCopy(room: $0.room, name: $0.name, unread: unreadCount($0)) }
     }
+
+    /// Merges live pills with saved pills so rooms whose history failed to load never vanish from
+    /// the saved snapshot, while deliberate leaves and hides take effect immediately (HOME-17 / Closing 48).
+    nonisolated public static func mergedHomePills(
+        live: [GroupPillCopy],
+        saved: [GroupPillCopy],
+        unresolvedRooms: Set<String>,
+        hiddenRooms: Set<String>
+    ) -> [GroupPillCopy] {
+        let liveIDs = Set(live.map(\.room))
+        let kept = saved.filter { !liveIDs.contains($0.room) && unresolvedRooms.contains($0.room) && !hiddenRooms.contains($0.room) }
+        return live + kept
+    }
+
+    public func mergedHomePills(saved: [GroupPillCopy]) -> [GroupPillCopy] {
+        Self.mergedHomePills(
+            live: homePillsCopy,
+            saved: saved,
+            unresolvedRooms: unresolvedRooms,
+            hiddenRooms: hiddenRooms
+        )
+    }
 }
 
 /// Shown on Home's very first frame before `GroupsModel` is constructed (HOME-17 / Closing 37 & 41).

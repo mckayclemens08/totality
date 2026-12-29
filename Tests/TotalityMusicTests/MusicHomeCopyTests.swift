@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+import TotalityCore
 import UniformTypeIdentifiers
 @testable import TotalityMusic
 
@@ -54,5 +55,17 @@ struct MusicHomeCopyTests {
         let thumb = try #require(MusicModel.downsampleCover(largeData, maxPixel: 200))
         #expect(!thumb.isEmpty)
         #expect(thumb.count < 64_000)
+    }
+
+    @MainActor
+    @Test("requestPlayWhenReady uses a single playback owner without also setting requestedPlayerTrackID")
+    func singlePlaybackOwnerWhenLoading() async {
+        let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try! ContentRootKey.generate()))
+        let trackID = UUID()
+        model.requestPlayWhenReady(trackID)
+        #expect(model.pendingPlayTrackID == trackID)
+        #expect(model.requestedPlayerTrackID == nil)
+        #expect(model.requestedNowPlaying == false)
+        await model.close()
     }
 }

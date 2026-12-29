@@ -83,4 +83,24 @@ struct HomeSnapshotCoordinatorTests {
         await coordinator.flush()
         #expect(saved == [copy])
     }
+
+    @Test("Populated Mail and Messages with zero unread stay visible in saved Home glances while empty inboxes stay quiet")
+    func normalizesReadConversationsForSavedHome() {
+        let target = NotificationTarget(module: .mail, kind: "thread", item: "t1")
+        let readInbox = ModuleGlance(lines: ["Uinta Ranger District"], isQuiet: true, lineTargets: [target])
+        let normalized = HomeGlanceNormalization.conversation(readInbox, isReady: true, hasRows: true)
+        #expect(normalized?.isQuiet == false)
+        #expect(normalized?.lines == ["Uinta Ranger District"])
+        #expect(normalized?.lineTargets == [target])
+
+        let emptyInbox = HomeGlanceNormalization.conversation(
+            ModuleGlance(lines: ["Your address is ready"], isQuiet: true),
+            isReady: true,
+            hasRows: false
+        )
+        #expect(emptyInbox?.isQuiet == true)
+
+        let loadingInbox = HomeGlanceNormalization.conversation(readInbox, isReady: false, hasRows: true)
+        #expect(loadingInbox?.isQuiet == true)
+    }
 }

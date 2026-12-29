@@ -38,11 +38,15 @@ public final class MusicModel {
     public private(set) var pendingPlayTrackID: UUID?
 
     public func requestPlayWhenReady(_ trackID: UUID) {
-        requestOpenPlayer(trackID: trackID)
+        // Single playback owner: do NOT also set `requestedPlayerTrackID`, or MusicHomeView starts the stream twice.
         if phase == .ready {
             guard let track = catalog.tracks.first(where: { $0.id == trackID }) else { return }
-            Task { await play(track) }
+            requestedPlayerTrackID = nil
+            requestedNowPlaying = true
+            Task { await play(track, in: catalog.tracks) }
         } else {
+            requestedPlayerTrackID = nil
+            requestedNowPlaying = false
             pendingPlayTrackID = trackID
         }
     }
@@ -318,7 +322,8 @@ public final class MusicModel {
         guard let trackID = pendingPlayTrackID else { return }
         pendingPlayTrackID = nil
         if let track = catalog.tracks.first(where: { $0.id == trackID }) {
-            await play(track)
+            await play(track, in: catalog.tracks)
+            requestedNowPlaying = true
         }
     }
 

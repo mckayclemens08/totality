@@ -2763,18 +2763,9 @@ struct RootView: View {
         glances[.ai] = ai?.glance
         glances[.player] = music?.glance
         glances[.social] = social?.glance
-        glances[.mail] = mail.current.glance
+        glances[.mail] = normalizedMailGlance
         glances[.groups] = groups?.homeGlance ?? ModuleGlance(lines: ["Groups unavailable"], isQuiet: true)
-        glances[.messages] = messages.glance
-        // A read conversation still has a row. Quiet only means first use when there are no rows.
-        if mail.current.phase == .ready, let mailGlance = glances[.mail], mailGlance.isQuiet,
-           !mail.current.homeConversations(1).isEmpty {
-            glances[.mail] = ModuleGlance(lines: mailGlance.lines, lineTargets: mailGlance.lineTargets)
-        }
-        if messages.phase == .ready, let chatGlance = glances[.messages], chatGlance.isQuiet,
-           currentMessagesCard?.hasRows == true {
-            glances[.messages] = ModuleGlance(lines: chatGlance.lines, lineTargets: chatGlance.lineTargets)
-        }
+        glances[.messages] = normalizedMessagesGlance
         glances[.photos] = photos.glance
         // Fall back to encrypted saved snapshot lines ONLY while a module is still loading (never after failure or access loss).
         if contentSession != nil, let saved = homeSnapshot?.linesByModule {
@@ -2820,6 +2811,22 @@ struct RootView: View {
         return glances
     }
 
+    private var normalizedMailGlance: ModuleGlance? {
+        HomeGlanceNormalization.conversation(
+            mail.current.glance,
+            isReady: mail.current.phase == .ready,
+            hasRows: !mail.current.homeConversations(1).isEmpty
+        )
+    }
+
+    private var normalizedMessagesGlance: ModuleGlance? {
+        HomeGlanceNormalization.conversation(
+            messages.glance,
+            isReady: messages.phase == .ready,
+            hasRows: currentMessagesCard?.hasRows == true
+        )
+    }
+
     /// Builds the normalized HomeSnapshot from all live models without ever overwriting a tile whose
     /// live model hasn't finished loading yet (HOME-17 / Closing 48).
     private var currentHomeSnapshotContent: HomeSnapshot? {
@@ -2858,8 +2865,8 @@ struct RootView: View {
 
         let readyPairs: [(ModuleID, ModuleGlance?)] = [
             (.reader, readerReady ? reader?.glance : nil),
-            (.mail, mailReady ? mail.current.glance : nil),
-            (.messages, messagesReady ? messages.glance : nil),
+            (.mail, mailReady ? normalizedMailGlance : nil),
+            (.messages, messagesReady ? normalizedMessagesGlance : nil),
             (.calendar, calendarReady ? calendar?.glance : nil),
             (.tasks, tasksReady ? tasks?.glance : nil),
             (.weather, weatherReady ? weather?.glance : nil),
@@ -2919,7 +2926,10 @@ struct RootView: View {
             musicCard: musicReady ? music?.homeCopy : homeSnapshot?.musicCard,
             newsCard: newsReady ? news?.homeCopy : homeSnapshot?.newsCard,
             clockCard: clockReady ? clock?.homeCopy : homeSnapshot?.clockCard,
-            groupPills: groupsReady ? groups?.homePillsCopy : homeSnapshot?.groupPills,
+            groupPills: {
+                guard groupsReady, let groups else { return homeSnapshot?.groupPills }
+                return groups.mergedHomePills(saved: homeSnapshot?.groupPills ?? [])
+            }(),
             heroesByModule: heroes.isEmpty ? nil : heroes,
             savedAt: Date()
         )
