@@ -38,28 +38,39 @@ public final class MessagesModel {
     /// The last chat delete queued for Undo, so the banner can bring it back whole.
     public private(set) var undoDeleteChatInfo: (id: String, title: String)?
 
-    /// Searches indexed message words across chats on this phone (D3 / GAP-03).
+    /// Use the SDK's encrypted store. Never merge stale copies of a redacted event.
     public func searchMessageWords(_ query: String) async -> [MessageSearchResult] {
-        await wordIndex.search(query)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let mine = generation
+        let hits = await service?.searchMessageContent(trimmed) ?? []
+        guard mine == generation, !Task.isCancelled else { return [] }
+        return visibleMatches(hits)
     }
 
-    /// Hides a chat immediately and waits 5 seconds before actually leaving it (MSG-06 / C1).
-    /// Undo cancels the leave so nobody is told.
-    public func scheduleDeleteChat(_ chat: ChatSummary, defaults: UserDefaults) {
+    func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {
+        let allowed = Set(filtered("").map(\.id)).subtracting(removedRooms)
+        var seen = Set<String>()
+        return hits.filter { hit in
+            allowed.contains(hit.roomID) && (hit.expiresAt ?? .distantFuture) > now && seen.insert(hit.id).inserted
+        }.sorted { $0.timestamp > $1.timestamp }
+    }
+
+    /// Marks a chat deleted **locally only** after the 5-second Undo window (MSG-06 / C1).
+    /// Never calls `leave` and never tells other members. Membership changes are reserved for confirmed Leave.
+    func scheduleDeleteChat(_ chat: ChatSummary, defaults: UserDefaults, delay: Duration = .seconds(NoticeDuration.undo)) {
         undoDeleteChatInfo = (id: chat.id, title: chat.title)
         pendingDeletedChats.insert(chat.id)
         pendingDeleteTasks[chat.id]?.cancel()
         pendingDeleteTasks[chat.id] = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(NoticeDuration.undo)) } catch { return }
+            do { try await Task.sleep(for: delay) } catch { return }
             guard let self, self.pendingDeletedChats.contains(chat.id) else { return }
             self.pendingDeletedChats.remove(chat.id)
             self.pendingDeleteTasks.removeValue(forKey: chat.id)
             if self.undoDeleteChatInfo?.id == chat.id { self.undoDeleteChatInfo = nil }
-            if await self.leave(chat.id) {
-                ChatPlacement.setPinned(chat.id, false, defaults)
-                ChatPlacement.setArchived(chat.id, false, defaults)
-                await self.wordIndex.removeRoom(chat.id)
-            }
+            ChatPlacement.setDeleted(chat.id, true, defaults)
+            await self.wordIndex.removeRoom(chat.id)
+            self.alertRevision += 1
         }
     }
 
@@ -68,6 +79,28 @@ public final class MessagesModel {
         pendingDeleteTasks.removeValue(forKey: chatID)?.cancel()
         pendingDeletedChats.remove(chatID)
         if undoDeleteChatInfo?.id == chatID { undoDeleteChatInfo = nil }
+    }
+
+    func clearUnreadMark(_ id: String) {
+        guard ChatPlacement.manuallyUnread(placementDefaults).contains(id) else { return }
+        ChatPlacement.setManuallyUnread(id, false, placementDefaults)
+        alertRevision += 1
+    }
+
+    /// Marks a chat read or unread (MSG-34 / C2).
+    public func setRead(_ chat: ChatSummary, read: Bool, defaults: UserDefaults) async {
+        if read {
+            ChatPlacement.setManuallyUnread(chat.id, false, defaults)
+            alertRevision += 1
+            if let idx = chats.firstIndex(where: { $0.id == chat.id }) {
+                chats[idx].unread = 0
+                chats[idx].mentions = 0
+            }
+            await service?.markChatRead(chat.id)
+        } else {
+            ChatPlacement.setManuallyUnread(chat.id, true, defaults)
+            alertRevision += 1
+        }
     }
 
     /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
@@ -422,7 +455,8 @@ public final class MessagesModel {
             pendingDeleteTasks.removeAll()
             pendingDeletedChats.removeAll()
             undoDeleteChatInfo = nil
-            Task { await wordIndex.wipe() }
+            VoicePlaybackController.shared.stop()
+            await wordIndex.wipe()
         }
         sendingMutes = []
         keys = .checking
@@ -874,7 +908,7 @@ public final class MessagesModel {
 
     /// Visible chats after applying the same archive/mute rule used on Messages' list and saved copy.
     private var visibleChatsForGlance: [ChatSummary] {
-        ChatPlacement.arrange(chats, pinned: [], archived: ChatPlacement.archived(placementDefaults), muted: mutedChats).main
+        ChatPlacement.arrange(filtered(""), pinned: [], archived: ChatPlacement.archived(placementDefaults), muted: mutedChats).main
     }
 
     /// The home tile: requests and unread chats first, then who they're from. Never message text,
@@ -945,10 +979,12 @@ public final class MessagesModel {
             }
             defer { channel.close() }
             guard turn == generation, !Task.isCancelled else { return false }
-            guard chats.contains(chat), !ChatPlacement.archived(placementDefaults).contains(chat.id) else {
+            guard filtered("").contains(chat), !ChatPlacement.archived(placementDefaults).contains(chat.id) else {
                 complete = false
                 continue
             }
+            ChatPlacement.setManuallyUnread(chat.id, false, placementDefaults)
+            alertRevision += 1
             await channel.markRead(share: MessagesPreferences.shareReadAndTyping(defaults, user: service.userID))
         }
         return complete && turn == generation
@@ -956,7 +992,7 @@ public final class MessagesModel {
 
     /// Re-applies archive filtering on live rows when placement changes.
     public func visibleChats(archived: Set<String>) -> [ChatSummary] {
-        chats.filter { !archived.contains($0.id) }
+        filtered("").filter { !archived.contains($0.id) }
     }
 
     public func markRefreshFailed() {
@@ -995,31 +1031,7 @@ public final class MessagesModel {
 
     func observeTimeline(_ chat: ChatModel) {
         if chat.timelineChanged == nil && !chat.messages.isEmpty { alertRevision += 1 }
-        chat.timelineChanged = { [weak self, weak chat] in
-            guard let self else { return }
-            self.alertRevision += 1
-            if let chat {
-                let roomID = chat.chatID
-                let roomTitle = chat.title
-                let snapshot = chat.messages.filter { $0.kind == .text && $0.decrypted && !$0.body.isEmpty }
-                if !snapshot.isEmpty {
-                    let people = self.people
-                    Task {
-                        for msg in snapshot.suffix(80) {
-                            guard let eventID = msg.matrixEventID else { continue }
-                            await self.wordIndex.index(
-                                roomID: roomID,
-                                roomTitle: roomTitle,
-                                eventID: eventID,
-                                senderName: people.name(ofMatrixID: msg.sender),
-                                text: msg.body,
-                                timestamp: msg.time
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        chat.timelineChanged = { [weak self] in self?.alertRevision += 1 }
     }
 
     /// Tracks a focused thread model so thread reply alerts resolve and retry as its timeline updates.
@@ -1125,6 +1137,14 @@ public final class MessagesModel {
 
     public func filtered(_ query: String) -> [ChatSummary] {
         let query = query.trimmingCharacters(in: .whitespaces)
+        _ = alertRevision
+        let hidden = ChatPlacement.deleted(placementDefaults).union(pendingDeletedChats)
+        let marked = ChatPlacement.manuallyUnread(placementDefaults)
+        let chats = self.chats.filter { !hidden.contains($0.id) }.map { row in
+            var copy = row
+            if marked.contains(row.id) { copy.unread = max(1, row.unread) }
+            return copy
+        }
         guard !query.isEmpty else { return chats }
         return chats.filter {
             $0.title.localizedCaseInsensitiveContains(query)
@@ -1143,6 +1163,7 @@ public final class MessagesModel {
         }
         removedRooms.subtract(nextIDs)
         requests = nextRequests
+        ChatPlacement.restoreActive(nextChats, defaults: placementDefaults)
         chats = nextChats
         loadedChatList = true
         joinAcceptedRequests()
@@ -1252,16 +1273,16 @@ public final class ChatModel {
     private(set) var updatingPin = false
     private(set) var pinUpdateFailed = false
     @ObservationIgnored private var pinTask: Task<Void, Never>?
-    var pins: [ChatMessage] { pinState?.visible(in: messages) ?? [] }
+    var pins: [ChatMessage] { pinState?.visible(in: messages, limit: isManaged ? nil : ChannelPins.maxChatPins) ?? [] }
     var canManagePins: Bool { pinState?.canManage == true && !pinsFailed }
 
     func isPinned(_ message: ChatMessage) -> Bool {
         guard let id = message.matrixEventID else { return false }
-        return pinState?.targets.contains(id) == true
+        return pins.contains { $0.matrixEventID == id }
     }
 
     func reloadPins() {
-        guard !chatClosed else { return }
+        guard threadRoot == nil, !chatClosed else { return }
         pinUpdateFailed = false
         pinTask?.cancel()
         pinsLoading = true
@@ -1286,6 +1307,12 @@ public final class ChatModel {
         updatingPin = true
         defer { updatingPin = false }
         do {
+            // Ordinary chats keep at most three pins: unpin oldest when adding a fourth (MSG-14).
+            if pinned, !isManaged, let current = pinState?.targets, current.count >= ChannelPins.maxChatPins, !current.contains(id) {
+                for oldest in current.dropFirst(ChannelPins.maxChatPins - 1) {
+                    try await channel.setPin(oldest, pinned: false)
+                }
+            }
             try await channel.setPin(id, pinned: pinned)
             reloadPins()
         } catch {
@@ -1341,6 +1368,18 @@ public final class ChatModel {
     fileprivate var settleBeforeRetry: @MainActor () async -> Bool = { true }
     /// Set by the Outbox: keeps what's unsent listed after the chat closes.
     @ObservationIgnored var onClosing: (@MainActor () -> Void)?
+
+    func sendRecording(_ url: URL, duration: TimeInterval, waveform: [Double], reply: String?) async {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard !chatClosed, channel.channelAccess?.canPost != false else { return }
+        let name = VoiceAttachmentMeta.makeFilename(duration: duration, waveform: waveform)
+        guard let data = try? Data(contentsOf: url), !data.isEmpty,
+              let id = delivery.add(name: name, data: data, kind: .file("audio/mp4")) else {
+            notice = "Couldn’t save the voice message."
+            return
+        }
+        await sendAttachments([id], reply: reply)
+    }
 
     func sendAttachments(_ ids: [UUID], reply: String?) async {
         let batch = delivery.cancellation
@@ -1525,14 +1564,17 @@ public final class ChatModel {
         guard !chatClosed, !Task.isCancelled else { return }
         await channel.loadEarlier()
         guard !chatClosed, !Task.isCancelled else { return }
-        if channel.isManaged, threadRoot == nil {
+        if threadRoot == nil {
             channel.observePins { [weak self] in
                 Task { @MainActor in self?.reloadPins() }
             }
             reloadPins()
         }
         loaded = true
-        if marksRead { await channel.markRead(share: share) }
+        if marksRead {
+            outbox?.clearUnreadMark(chatID)
+            await channel.markRead(share: share)
+        }
     }
 
     @ObservationIgnored private var reloadingHistory = false

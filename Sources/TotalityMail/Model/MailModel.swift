@@ -102,6 +102,7 @@ public final class MailModel {
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
     public var requestedMessage: MailMessageReference?
+    var requestedDraftID: UUID?
     public var requestedMailboxID: UUID?
     /// A reply the home page asked for. Mail opens compose with it started and clears this; it still
     /// sends only on the person's press.
@@ -790,24 +791,34 @@ public final class MailModel {
     // MARK: Writing
 
     /// Written under new messages from here on. Messages already written keep what they have.
-    public func setSignature(_ signature: String) async {
+    public func setSignature(_ signature: String, for sender: OutsideAccountLabel? = nil) async {
         let signature = signature.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard signature != mailbox.settings.signature else { return }
-        mailbox.settings.signature = signature
+        guard signature != mailbox.settings.signature(for: sender) else { return }
+        if let sender {
+            mailbox.settings.outsideSignatures[sender.address.lowercased()] = signature.isEmpty ? nil : signature
+        } else {
+            mailbox.settings.signature = signature
+        }
         settingsChanged()
         await keep(mailbox.settings)
     }
 
     /// Emptying an existing draft is an edit. Only Discard removes it.
     public func save(_ draft: MailDraft) async {
-        guard mailboxIsCurrent, !draft.isEmpty || mailbox.drafts.contains(where: { $0.id == draft.id }) else { return }
+        _ = await saveForReminder(draft)
+    }
+
+    func saveForReminder(_ draft: MailDraft) async -> Bool {
+        guard mailboxIsCurrent, !draft.isEmpty || mailbox.drafts.contains(where: { $0.id == draft.id }) else { return false }
         mailbox.drafts.removeAll { $0.id == draft.id }
         mailbox.drafts.insert(draft, at: 0)
         draftsChanged()
         do {
             try await store.save(draft)
+            return mailboxIsCurrent && mailbox.drafts.contains(where: { $0.id == draft.id })
         } catch {
             notice = "Your draft didn't save. Copy anything you need before leaving it."
+            return false
         }
     }
 

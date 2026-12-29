@@ -25,22 +25,47 @@ final class MemoryKeys: KeyStore, @unchecked Sendable {
 }
 
 final class FakeDevices: DeviceCalendarSource, @unchecked Sendable {
-    var state = DeviceCalendarAccess.notAsked
-    var grants = true
-    var available: [DeviceCalendar] = []
-    var stored: [DeviceEvent] = []
-    private(set) var askedFor: [Set<String>] = []
-    private(set) var askedBetween: (start: Date, end: Date)?
+    // Background refreshes can overlap each other and test setup or assertions.
+    private let lock = NSLock()
+    private var permission = DeviceCalendarAccess.notAsked
+    private var grantsAccess = true
+    private var deviceCalendars: [DeviceCalendar] = []
+    private var deviceEvents: [DeviceEvent] = []
+    private var requests: [Set<String>] = []
+    private var lastRange: (start: Date, end: Date)?
+
+    var state: DeviceCalendarAccess {
+        get { lock.withLock { permission } }
+        set { lock.withLock { permission = newValue } }
+    }
+    var grants: Bool {
+        get { lock.withLock { grantsAccess } }
+        set { lock.withLock { grantsAccess = newValue } }
+    }
+    var available: [DeviceCalendar] {
+        get { lock.withLock { deviceCalendars } }
+        set { lock.withLock { deviceCalendars = newValue } }
+    }
+    var stored: [DeviceEvent] {
+        get { lock.withLock { deviceEvents } }
+        set { lock.withLock { deviceEvents = newValue } }
+    }
+    var askedFor: [Set<String>] { lock.withLock { requests } }
+    var askedBetween: (start: Date, end: Date)? { lock.withLock { lastRange } }
 
     func access() -> DeviceCalendarAccess { state }
     func requestAccess() async -> Bool {
-        state = grants ? .allowed : .denied
-        return grants
+        lock.withLock {
+            permission = grantsAccess ? .allowed : .denied
+            return grantsAccess
+        }
     }
     func calendars() -> [DeviceCalendar] { state == .allowed ? available : [] }
     func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent] {
-        askedFor.append(calendarIDs)
-        askedBetween = (start, end)
+        lock.withLock {
+            requests.append(calendarIDs)
+            lastRange = (start, end)
+        }
         return state == .allowed && !calendarIDs.isEmpty ? stored.filter { $0.start < end && $0.end >= start } : []
     }
 

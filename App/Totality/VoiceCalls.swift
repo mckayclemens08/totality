@@ -40,6 +40,7 @@ final class VoiceCalls {
     @ObservationIgnored private var turnEndpoint: URL?
     @ObservationIgnored private var turnAuthToken: (@Sendable () async -> String?)?
     @ObservationIgnored private var peerDelegate: CallPeerDelegate?
+    @ObservationIgnored private var setupStarted = ContinuousClock.now
     @ObservationIgnored private var localDescriptionReady = false
     @ObservationIgnored private var pendingLocalCandidates: [VoiceCandidate] = []
     @ObservationIgnored private var pendingRemoteCandidates: [UUID: [VoiceCandidate]] = [:]
@@ -335,7 +336,7 @@ final class VoiceCalls {
             self.call?.invited = true
             try await send(.init(id: id, kind: .invite, sdp: offer), to: room, whileCurrent: whileCurrent)
             localDescriptionReady = true
-            await flushLocalCandidates(for: id, to: room)
+            Task { await flushLocalCandidates(for: id, to: room) }
             Task {
                 // Their phones ring even with Totality closed. The chat already has the invitation.
                 guard await !service.ring(room: chat.id, call: id), call?.id == id, call?.phase == .dialing else { return }
@@ -377,7 +378,7 @@ final class VoiceCalls {
             let answer = try await localDescription(peer, offer: false, id: call.id)
             try await send(.init(id: call.id, kind: .answer, sdp: answer), to: room)
             localDescriptionReady = true
-            await flushLocalCandidates(for: call.id, to: room)
+            Task { await flushLocalCandidates(for: call.id, to: room) }
             monitorPeer(call.id)
         } catch { failed(call.id) }
     }
@@ -513,6 +514,9 @@ final class VoiceCalls {
             }
             notice = signal.kind == .decline ? "Call declined." : "Call ended."
             end(signal.id, .remoteEnded)
+        case .candidates:
+            guard call?.chat.id == chat.id, let list = signal.candidates, !list.isEmpty else { return }
+            await receiveCandidates(VoiceCandidatesPacket(callId: signal.id, candidates: list))
         }
     }
 
@@ -546,6 +550,8 @@ final class VoiceCalls {
             if call?.id == id { notice = Self.needsMicrophone }
             throw CallFailure.unavailable
         }
+        try requireCurrent(id)
+        setupStarted = .now
         let servers = await relayServers(service)
         try requireCurrent(id)
         let audio = AVAudioSession.sharedInstance()
@@ -581,15 +587,19 @@ final class VoiceCalls {
         }
     }
 
-    /// Sends gathered late ICE candidates using Matrix's own `m.call.candidates` event (trickle ICE).
-    /// Phones on older versions ignore this event and still connect with the candidates in the initial SDP.
+    /// Sends gathered late ICE candidates via Matrix's own `m.call.candidates` event AND the
+    /// encrypted `QuietNote` channel so `VoiceTimelineListener` delivers authenticated trickle routes live.
+    /// Phones on older versions ignore unknown candidate packets and connect using the initial SDP.
     private func flushLocalCandidates(for id: UUID, to room: Room) async {
         guard call?.id == id, !pendingLocalCandidates.isEmpty else { return }
         let batch = Array(pendingLocalCandidates.prefix(32))
         pendingLocalCandidates.removeFirst(batch.count)
+        guard await room.isEncrypted() else { return }
         let packet = VoiceCandidatesPacket(callId: id, candidates: batch)
-        guard let json = try? packet.encodedJSON(), await room.isEncrypted() else { return }
-        _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
+        if let json = try? packet.encodedJSON() {
+            _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
+        }
+        try? await send(.init(id: id, kind: .candidates, sdp: nil, candidates: batch), to: room)
     }
 
     /// Buffers or applies incoming remote `m.call.candidates` routes.
@@ -609,50 +619,89 @@ final class VoiceCalls {
         }
     }
 
+    /// Races our Cloudflare TURN edge endpoint and Matrix's turnServer concurrently within 1.2s total
+    /// so setup never blocks ringing behind sequential 4-second timeouts (D4 / CALL-01).
     private func relayServers(_ service: MatrixMessagesService) async -> [RTCIceServer] {
-        // 1. Prefer short-lived Cloudflare TURN credentials from our edge function (D4 / GAP-04).
-        if let endpoint = turnEndpoint, let token = await turnAuthToken?() {
-            struct EdgeRelay: Decodable {
-                struct Entry: Decodable {
-                    let urls: [String]
-                    let username: String?
-                    let credential: String?
-                }
-                let iceServers: [Entry]
-            }
-            var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-            request.httpMethod = "POST"
-            request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            if let (data, response) = try? await URLSession.shared.data(for: request),
-               (response as? HTTPURLResponse)?.statusCode == 200,
-               let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) {
-                let servers = parsed.iceServers.compactMap { entry -> RTCIceServer? in
-                    let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-                    guard !urls.isEmpty else { return nil }
-                    if let user = entry.username, let cred = entry.credential {
-                        return RTCIceServer(urlStrings: urls, username: user, credential: cred)
+        let edgeEndpoint = turnEndpoint
+        let edgeTokenProvider = turnAuthToken
+        let matrixEndpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer")
+        let matrixToken = (try? service.client.session())?.accessToken
+
+        // A cancelled task group still waits for a slow token provider. Bound the
+        // caller independently and discard late replies.
+        struct RelayConfig: Sendable {
+            let urls: [String]
+            let username: String?
+            let credential: String?
+        }
+        let (stream, sink) = AsyncStream<[RelayConfig]>.makeStream()
+        let timeout = Task {
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            sink.finish()
+        }
+        let lookup = Task {
+            await withTaskGroup(of: [RelayConfig].self) { group in
+                if let endpoint = edgeEndpoint, let provider = edgeTokenProvider {
+                    group.addTask {
+                        guard let token = await provider(), !Task.isCancelled else { return [] }
+                        struct EdgeRelay: Decodable {
+                            struct Entry: Decodable {
+                                let urls: [String]
+                                let username: String?
+                                let credential: String?
+                            }
+                            let iceServers: [Entry]
+                        }
+                        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.2)
+                        request.httpMethod = "POST"
+                        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                        guard let (data, response) = try? await URLSession.shared.data(for: request),
+                              (response as? HTTPURLResponse)?.statusCode == 200,
+                              let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) else { return [] }
+                        return parsed.iceServers.compactMap { entry -> RelayConfig? in
+                            let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+                            guard !urls.isEmpty else { return nil }
+                            return RelayConfig(urls: urls, username: entry.username, credential: entry.credential)
+                        }
                     }
-                    return RTCIceServer(urlStrings: urls)
                 }
-                if !servers.isEmpty { return servers }
+                if let endpoint = matrixEndpoint, let token = matrixToken {
+                    group.addTask {
+                        struct Relay: Decodable {
+                            let uris: [String]
+                            let username: String
+                            let password: String
+                        }
+                        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.2)
+                        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                        guard let (data, response) = try? await URLSession.shared.data(for: request),
+                              (response as? HTTPURLResponse)?.statusCode == 200,
+                              let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return [] }
+                        let urls = relay.uris.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+                        guard !urls.isEmpty else { return [] }
+                        return [RelayConfig(urls: urls, username: relay.username, credential: relay.password)]
+                    }
+                }
+                for await candidate in group {
+                    if !candidate.isEmpty {
+                        sink.yield(candidate)
+                        group.cancelAll()
+                        break
+                    }
+                }
+            }
+            sink.finish()
+        }
+        defer { timeout.cancel(); lookup.cancel(); sink.finish() }
+        for await result in stream {
+            return result.map { config in
+                if let username = config.username, let credential = config.credential {
+                    return RTCIceServer(urlStrings: config.urls, username: username, credential: credential)
+                }
+                return RTCIceServer(urlStrings: config.urls)
             }
         }
-        // 2. Fallback to Matrix's own turnServer endpoint.
-        struct Relay: Decodable {
-            let uris: [String]
-            let username: String
-            let password: String
-        }
-        guard let endpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer"),
-              let session = try? service.client.session() else { return [] }
-        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
-        request.setValue("Bearer " + session.accessToken, forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return [] }
-        let urls = relay.uris.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-        guard !urls.isEmpty else { return [] }
-        return [RTCIceServer(urlStrings: urls, username: relay.username, credential: relay.password)]
+        return []
     }
 
     /// Sends the SDP once ICE completes OR after 2 seconds (`IceGatherPolicy.initialWait`),
@@ -667,7 +716,7 @@ final class VoiceCalls {
         }
         try requireCurrent(id)
         try await peer.setLocalDescription(description)
-        let start = ContinuousClock.now
+        let start = setupStarted
         let step = Duration.milliseconds(IceGatherPolicy.pollStepMilliseconds)
         while true {
             try requireCurrent(id)
@@ -960,11 +1009,19 @@ struct VoiceCallsHome: View {
                                 .foregroundStyle(theme.textSecondary.color)
                         }
                         if !ready {
-                            EmptyCard("Messages isn't connected", systemImage: "phone")
-                        } else if history.isEmpty && chats.isEmpty {
-                            EmptyCard("No calls yet", systemImage: "phone")
-                        } else if !history.isEmpty {
+                            HStack(spacing: Space.s2) {
+                                Image(systemName: "wifi.slash").accessibilityHidden(true)
+                                Text("Messages isn't connected — connect to call back.")
+                            }
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        }
+                        if !history.isEmpty {
                             historyCard
+                        } else if !ready {
+                            EmptyCard("Messages isn't connected", systemImage: "phone")
+                        } else if chats.isEmpty {
+                            EmptyCard("No calls yet", systemImage: "phone")
                         } else {
                             chatsCard
                         }
@@ -1052,7 +1109,7 @@ struct VoiceCallsHome: View {
                     Task { await calls.dial(matchingChat) }
                 }
             }
-            .disabled(calls.call != nil || matchingChat == nil)
+            .disabled(!ready || calls.call != nil || matchingChat == nil)
         }
         .padding(.vertical, Space.s2)
         .padding(.horizontal, Space.s4)

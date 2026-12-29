@@ -72,7 +72,7 @@ public enum IceGatherPolicy {
 public struct VoiceSignal: Codable, Sendable, Equatable {
     public static let messageType = "app.totality.voice.v1"
     public enum Kind: String, Codable, Sendable {
-        case invite, answer, end, decline
+        case invite, answer, end, decline, candidates
 
         /// What the chat list and an alert say for it.
         public var words: String {
@@ -81,23 +81,31 @@ public struct VoiceSignal: Codable, Sendable, Equatable {
             case .answer: "Voice call answered"
             case .end: "Voice call ended"
             case .decline: "Voice call declined"
+            case .candidates: "Voice call routes"
             }
         }
     }
     public let id: UUID
     public let kind: Kind
     public let sdp: String?
+    public let candidates: [VoiceCandidate]?
 
-    public init(id: UUID, kind: Kind, sdp: String?) {
+    public init(id: UUID, kind: Kind, sdp: String?, candidates: [VoiceCandidate]? = nil) {
         self.id = id
         self.kind = kind
         self.sdp = sdp
+        self.candidates = candidates
     }
 
     /// The signal in a hidden note, or nil when the note is something else.
     public init?(type: String, payload: String) {
         guard type == Self.messageType, payload.utf8.count < 24_000,
               let signal = try? JSONDecoder().decode(VoiceSignal.self, from: Data(payload.utf8)) else { return nil }
+        if signal.kind == .candidates {
+            guard signal.sdp == nil, let routes = signal.candidates, (1...32).contains(routes.count),
+                  routes.allSatisfy({ $0.sdpMLineIndex >= 0 && $0.candidate.hasPrefix("candidate:") &&
+                      $0.candidate.utf8.count <= 2048 && !$0.candidate.contains(where: { $0.isNewline }) }) else { return nil }
+        }
         self = signal
     }
 }

@@ -35,6 +35,8 @@ public final class ContactsModel {
     /// A card asked for from search, a ref or the Calendar, opened next time the screen shows.
     public var requestedCard: UUID?
     /// Edits here also change iPhone Contacts, for cards copied from it.
+    var offersManualCheck: Bool { !twoWaySync }
+
     public var twoWaySync: Bool {
         didSet {
             defaults.set(twoWaySync, forKey: Self.twoWayKey)

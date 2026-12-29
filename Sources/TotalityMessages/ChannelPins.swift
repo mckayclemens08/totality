@@ -4,6 +4,8 @@ import Foundation
 /// control messages even when the body is malformed or from a non-manager.
 public struct ChannelPins: Sendable {
     public static let messageType = "app.totality.pin.v1"
+    /// Ordinary chats show at most three pins in one line (MSG-14).
+    public static let maxChatPins = 3
     public static func isControl(_ type: String) -> Bool { type == messageType }
 
     private struct Change: Codable {
@@ -45,12 +47,14 @@ public struct ChannelPins: Sendable {
         targets = positions.sorted { $0.value > $1.value }.map(\.key)
     }
 
-    func visible(in messages: [ChatMessage]) -> [ChatMessage] {
+    func visible(in messages: [ChatMessage], limit: Int? = nil) -> [ChatMessage] {
         var byID = [String: ChatMessage]()
         for message in messages where message.canPin {
             if let id = message.matrixEventID { byID[id] = message }
         }
-        return targets.compactMap { byID[$0] }
+        let resolved = targets.compactMap { byID[$0] }
+        if let limit { return Array(resolved.prefix(limit)) }
+        return resolved
     }
 }
 

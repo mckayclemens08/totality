@@ -108,6 +108,13 @@ final class FakeService: MessagesService, @unchecked Sendable {
         lock.withLock { blockedList.removeAll { $0 == person } }
     }
 
+    var searchHits: [MessageSearchResult] = []
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult] {
+        record("search " + query)
+        return searchHits
+    }
+    func markChatRead(_ chat: String) async { record("read " + chat) }
+
     func leave(_ chat: String) async throws {
         record("leave \(chat)")
         update { $0.removeAll { $0.id == chat } }
@@ -174,6 +181,22 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     var failPhotoCopyFetch = false
     private(set) var photoCopyFetches: [String] = []
     var startingSetting = DisappearingState.off
+    private var pinEvents: [ChannelPins.Event] = []
+    private var pinObserver: (@Sendable () -> Void)?
+    func observePins(_ refresh: @escaping @Sendable () -> Void) {
+        lock.withLock { pinObserver = refresh }
+    }
+    func loadPins() async throws -> ChannelPins {
+        lock.withLock { ChannelPins(events: pinEvents, creators: [], manageLevel: 0, canManage: true) }
+    }
+    func setPin(_ target: String, pinned: Bool) async throws {
+        let body = try ChannelPins.body(target: target, pinned: pinned)
+        let notify = lock.withLock {
+            pinEvents.append(.change(sender: "test_account2", body: body))
+            return pinObserver
+        }
+        notify?()
+    }
     var startingMessages: [ChatMessage] = []
     var appointmentResults: [String: AppointmentMessageLookup] = [:]
     private(set) var requestedAppointments: [String] = []

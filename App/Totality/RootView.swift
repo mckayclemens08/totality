@@ -3010,7 +3010,7 @@ struct RootView: View {
         case .messages:
             // Apply live archive visibility rules so archived chats never appear in saved copies (#2).
             let visible = ChatPlacement.arrange(
-                messages.chats,
+                messages.filtered(""),
                 pinned: ChatPlacement.pinned(accountDefaults),
                 archived: ChatPlacement.archived(accountDefaults),
                 muted: messages.mutedChats
@@ -3168,7 +3168,7 @@ struct RootView: View {
                let glance = glances[.messages], glance.isSaved {
                 let archived = ChatPlacement.archived(accountDefaults)
                 let stored = homeSnapshot?.messagesCard ?? MessagesHomeCopy(legacy: glance, archived: archived)
-                let copy = stored.excluding(archived, muted: messages.mutedChats, removed: messages.removedRooms)
+                let copy = stored.excluding(archived, muted: messages.mutedChats, removed: messages.removedRooms.union(ChatPlacement.deleted(accountDefaults)).union(messages.pendingDeletedChats))
                 return AnyView(MessagesHomeTile(model: messages, saved: copy, owner: session.owner) { target in
                     guard contentSession == session else { return }
                     prepareContent()

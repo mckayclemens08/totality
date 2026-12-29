@@ -4,6 +4,13 @@ import TotalityCore
 extension MailModel: AlertOpening {
     nonisolated public var module: ModuleID { .mail }
 
+    func takeRequestedDraft() -> MailComposer? {
+        guard let id = requestedDraftID else { return nil }
+        requestedDraftID = nil
+        guard let draft = mailbox.drafts.first(where: { $0.id == id }) else { return nil }
+        return MailComposer.resume(draft, in: self)
+    }
+
     /// Single alert opener for Mail (HOME-18, AlertRouter).
     /// Enforces exact mailbox identity on both cached and refreshed paths.
     /// Never publishes `requestedMessage` / `requestedMailboxID` on `.notHere`.
@@ -49,6 +56,7 @@ extension MailModel: AlertOpening {
             guard mailbox.drafts.contains(where: { $0.id == id }) else {
                 return .gone("That draft was sent or discarded.")
             }
+            requestedDraftID = id
             place = .folder(.drafts)
             return .opened
         }

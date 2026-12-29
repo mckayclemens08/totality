@@ -88,3 +88,22 @@ Deno.test("filters to allowed STUN/TURN URLs from stand-in response", async () =
   assert(data.iceServers[0].urls.length === 2, "expected https URL filtered out");
   assert(data.ttl === 3600, "expected 1-hour ttl");
 });
+
+Deno.test("missing or capped measurements never issue a relay pass", async () => {
+  for (const verdict of ["unavailable", "capped"] as const) {
+    let issued = false;
+    const handler = createTurnCredentialsHandler({
+      keyId: "stand-in",
+      apiToken: "stand-in",
+      authUser: async () => ({ id: "test_account1" }),
+      reserveMonthlyUsage: async () => verdict,
+      fetchFn: async () => {
+        issued = true;
+        return new Response();
+      },
+    });
+    const response = await handler(makeReq());
+    assert(response.status === (verdict === "capped" ? 429 : 503), "wrong cutoff status");
+    assert(!issued, "credential provider must not be called");
+  }
+});

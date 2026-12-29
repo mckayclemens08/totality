@@ -14,9 +14,9 @@ public struct ChatSummary: Identifiable, Codable, Sendable, Equatable {
     public let from: String?
     public let lastMessage: String?
     public let lastActivity: Date?
-    public let unread: Int
+    public internal(set) var unread: Int
     /// How many of the unread messages @mention you, counted on this phone.
-    public let mentions: Int
+    public internal(set) var mentions: Int
     /// A small group rather than a chat with one person.
     public let isGroup: Bool
     /// Where a group's photo is kept on the server. Group photos aren't end-to-end encrypted.
@@ -441,6 +441,15 @@ public protocol MessagesService: AnyObject, Sendable {
     /// Mutes or unmutes the chat's room on the homeserver, so it stops (or starts) sending pushes.
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws
     func stop() async
+    /// Searches encrypted message history through the Matrix SDK search index (D3 / MSG-28).
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult]
+    /// Marks a conversation read on the server (MSG-34).
+    func markChatRead(_ chat: String) async
+}
+
+public extension MessagesService {
+    func searchMessageContent(_ query: String) async -> [MessageSearchResult] { [] }
+    func markChatRead(_ chat: String) async {}
 }
 
 /// Where a room a push or link names is shown.

@@ -116,6 +116,8 @@ public struct MailHomeView: View {
             openRequested()
             writeRequested()
         }
+        .onChange(of: model.requestedDraftID, initial: true) { writeRequested() }
+        .onChange(of: composing?.id) { if composing == nil { writeRequested() } }
         .onChange(of: model.requestedRecipients, initial: true) { writeRequested() }
         .onChange(of: model.requestedContactCopy, initial: true) { writeRequested() }
     }
@@ -124,6 +126,11 @@ public struct MailHomeView: View {
     /// it goes when the person presses Send.
     private func writeRequested() {
         guard model.phase == .ready else { return }
+        if model.requestedDraftID != nil {
+            guard composing == nil else { return }
+            composing = model.takeRequestedDraft()
+            return
+        }
         if let copy = model.requestedContactCopy {
             model.requestedContactCopy = nil
             composing = MailComposer.contactCopy(copy, in: model)

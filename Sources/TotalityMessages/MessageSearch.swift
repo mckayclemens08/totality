@@ -10,6 +10,7 @@ public struct MessageSearchResult: Identifiable, Equatable, Sendable {
     public let senderName: String
     public let snippet: String
     public let timestamp: Date
+    public let expiresAt: Date?
 
     public init(
         roomID: String,
@@ -17,7 +18,7 @@ public struct MessageSearchResult: Identifiable, Equatable, Sendable {
         eventID: String,
         senderName: String,
         snippet: String,
-        timestamp: Date
+        timestamp: Date, expiresAt: Date? = nil
     ) {
         self.id = "\(roomID)::\(eventID)"
         self.roomID = roomID
@@ -26,6 +27,7 @@ public struct MessageSearchResult: Identifiable, Equatable, Sendable {
         self.senderName = senderName
         self.snippet = snippet
         self.timestamp = timestamp
+        self.expiresAt = expiresAt
     }
 }
 
@@ -102,6 +104,7 @@ public actor MessageWordIndex {
     public func removeRoom(_ roomID: String) {
         loadIfNeeded()
         entries = entries.filter { $0.value.roomID != roomID }
+        save()
     }
 
     public func search(_ query: String, limit: Int = 40) -> [MessageSearchResult] {

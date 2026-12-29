@@ -146,12 +146,44 @@ struct MutedChats {
 public enum ChatPlacement {
     static let pinnedKey = "messages.pinnedChats"
     static let archivedKey = "messages.archivedChats"
+    static let deletedKey = "messages.deletedChats"
+    static let unreadKey = "messages.manuallyUnreadChats"
 
     public static func pinned(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: pinnedKey) ?? []) }
     public static func archived(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: archivedKey) ?? []) }
+    public static func deleted(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: deletedKey) ?? []) }
+    public static func manuallyUnread(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: unreadKey) ?? []) }
 
     public static func setPinned(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
         update(pinnedKey, chat, on, defaults)
+    }
+
+    /// Marks a chat deleted locally for this account only (MSG-06). Never leaves the room or notifies others.
+    public static func setDeleted(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
+        update(deletedKey, chat, on, defaults)
+        let key = deletedKey + "." + chat
+        if on { defaults.set(Date(), forKey: key) } else { defaults.removeObject(forKey: key) }
+        if on {
+            update(pinnedKey, chat, false, defaults)
+            update(archivedKey, chat, false, defaults)
+            update(unreadKey, chat, false, defaults)
+        }
+        NotificationCenter.default.post(name: changedNotification, object: nil)
+    }
+
+    static func restoreActive(_ chats: [ChatSummary], defaults: UserDefaults) {
+        let hidden = deleted(defaults)
+        for chat in chats where hidden.contains(chat.id) {
+            guard let deletedAt = defaults.object(forKey: deletedKey + "." + chat.id) as? Date,
+                  let activity = chat.lastActivity, activity > deletedAt else { continue }
+            setDeleted(chat.id, false, defaults)
+        }
+    }
+
+    /// Local Unread override for swipe/menu Read/Unread toggle (MSG-34).
+    public static func setManuallyUnread(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
+        update(unreadKey, chat, on, defaults)
+        NotificationCenter.default.post(name: changedNotification, object: nil)
     }
 
     /// Archiving unpins, since a pinned chat is one the person wants in front of them.
@@ -164,12 +196,14 @@ public enum ChatPlacement {
     }
 
     /// The main list (pinned first, otherwise in the order given) and the archived ones.
+    /// A stored unread count may predate deletion. Only a later event restores the row.
     public static func arrange(
-        _ chats: [ChatSummary], pinned: Set<String>, archived: Set<String>, muted: Set<String>
+        _ chats: [ChatSummary], pinned: Set<String>, archived: Set<String>, muted: Set<String>, deleted: Set<String> = []
     ) -> (main: [ChatSummary], archived: [ChatSummary]) {
+        let visible = chats.filter { !deleted.contains($0.id) }
         let isArchived = { (chat: ChatSummary) in archived.contains(chat.id) && !(chat.unread > 0 && !muted.contains(chat.id)) }
-        let main = chats.filter { !isArchived($0) }
-        return (main.filter { pinned.contains($0.id) } + main.filter { !pinned.contains($0.id) }, chats.filter(isArchived))
+        let main = visible.filter { !isArchived($0) }
+        return (main.filter { pinned.contains($0.id) } + main.filter { !pinned.contains($0.id) }, visible.filter(isArchived))
     }
 
     private static func update(_ key: String, _ chat: String, _ on: Bool, _ defaults: UserDefaults) {

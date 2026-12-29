@@ -3,7 +3,7 @@
 // Enforces a 900 GB/month cap (free tier is 1,000 GB/month) and per-user rate limiting.
 // Never logs user IDs, IPs, credentials, or relay tokens.
 
-export const MONTHLY_CAP_BYTES = 900 * 1024 * 1024 * 1024;
+export const MONTHLY_CAP_BYTES = 900_000_000_000;
 export const DEFAULT_TTL_SECONDS = 3600;
 export const RATE_LIMIT_MAX = 20;
 export const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
@@ -19,6 +19,8 @@ export interface TurnDeps {
   apiToken?: string;
   authUser: (authHeader: string) => Promise<{ id: string } | null>;
   monthlyBytesUsed?: () => Promise<number>;
+  /** Durable atomic monthly quota check + reservation. Fails closed on `"unavailable"`. */
+  reserveMonthlyUsage?: () => Promise<"allowed" | "capped" | "unavailable">;
   fetchFn?: typeof fetch;
   now?: () => number;
 }
@@ -64,7 +66,15 @@ export function createTurnCredentialsHandler(deps: TurnDeps) {
     recent.push(now);
     hits.set(user.id, recent);
 
-    if (deps.monthlyBytesUsed) {
+    if (deps.reserveMonthlyUsage) {
+      const verdict = await deps.reserveMonthlyUsage();
+      if (verdict === "unavailable") {
+        return jsonReply(503, { error: "usage_store_unavailable" });
+      }
+      if (verdict === "capped") {
+        return jsonReply(429, { error: "monthly_cap_reached" });
+      }
+    } else if (deps.monthlyBytesUsed) {
       const used = await deps.monthlyBytesUsed();
       if (used >= MONTHLY_CAP_BYTES) {
         return jsonReply(429, { error: "monthly_cap_reached" });

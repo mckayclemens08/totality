@@ -126,12 +126,20 @@ struct MailComposeView: View {
                 case .writing:
                     HStack(spacing: Space.s2) {
                         HeaderButton("Remind me to send", systemImage: "clock") {
-                            let subject = composer.draft.subject.trimmingCharacters(in: .whitespacesAndNewlines)
-                            remindDraft = RemindMeDraft(
-                                target: NotificationTarget(module: .mail, kind: "draft", item: composer.draft.id.uuidString),
-                                title: subject.isEmpty ? "Send draft" : "Send: \(subject)",
-                                source: "Mail · Draft"
-                            )
+                            Task {
+                                let draft = composer.prospectiveDraft
+                                guard !draft.isEmpty, await composer.model.saveForReminder(draft),
+                                      composer.phase == .writing else {
+                                    composer.problem = "Save a draft before setting a reminder."
+                                    return
+                                }
+                                let subject = draft.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+                                remindDraft = RemindMeDraft(
+                                    target: NotificationTarget(module: .mail, kind: "draft", item: draft.id.uuidString),
+                                    title: subject.isEmpty ? "Send draft" : "Send: \(subject)",
+                                    source: "Mail · Draft"
+                                )
+                            }
                         }
                         HeaderPill("Send", isProminent: true) {
                             Task { await composer.pressSend() }

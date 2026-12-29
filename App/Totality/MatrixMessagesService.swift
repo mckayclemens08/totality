@@ -157,6 +157,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 .homeserverUrl(url: homeserver)
                 .threadsEnabled(enabled: true, threadSubscriptions: false)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path).key(key: storeKey))
+                .enableAutomaticBackPagination(enableAutomaticBackPagination: true)
                 .withSearchIndexStore(path: paths.data.appendingPathComponent("search-index").path, key: storeKey.base64EncodedString())
                 .slidingSyncVersionBuilder(versionBuilder: .native)
                 // Something cut off as Totality is left is tried again within seconds of coming back. The library's own wait
@@ -188,6 +189,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let service = try MatrixMessagesService(account: account, client: client, sync: sync, edits: edits, composerStore: drafts, searchStore: search)
             service.watchEdits(in: client.rooms().filter { $0.membership() == .joined })
             await sync.start()
+            let backfill = client.runSearchBackfill(strategy: .foreground)
+            service.lock.withLock { service.handles.append(backfill) }
             Task { await service.retryRedactions() }
             // A connection that outlived a sign-out or account switch never names its account to the extension.
             let current = await AccountSetup.accountID?()
@@ -1002,7 +1005,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             case .other: return nil
             case .image: return "Photo"
             case .video: return "Video"
-            case .audio: return "Audio"
+            case .audio(let audio):
+                guard audio.voice != nil else { return "Audio" }
+                return "Voice message, " + VoiceMessageMath.format(audio.audio?.duration ?? audio.info?.duration ?? 0)
             case .file: return "File"
             case .location: return "Location"
             default: return PrivatePost.words(message.body)
@@ -1068,6 +1073,62 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     func leave(_ chat: String) async throws {
         do { try await room(chat).leave() } catch { throw Self.translate(error) }
+    }
+
+    private func indexedEvent(in room: Room, id: String) async throws -> EventTimelineItem {
+        if let live = try? await room.timeline(),
+           let event = try? await live.getEventTimelineItemByEventId(eventId: id) { return event }
+        try Task.checkCancellation()
+        let focused = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+            focus: .event(eventId: id, numContextEvents: 0, threadMode: .automatic(hideThreadedEvents: false)),
+            filter: .all, internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
+        ))
+        return try await focused.getEventTimelineItemByEventId(eventId: id)
+    }
+
+    func searchMessageContent(_ query: String) async -> [TotalityMessages.MessageSearchResult] {
+        let search = client.searchService()
+        let listener = MessageMatches()
+        let subscription = await search.subscribeToResults(listener: listener)
+        defer { subscription.cancel() }
+        do { try await search.setQuery(query: query) } catch { return [] }
+        // Result diffs are delivered on a separate SDK callback queue.
+        for _ in 0..<20 where listener.snapshot.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(25)) } catch { return [] }
+        }
+        var matches: [TotalityMessages.MessageSearchResult] = []
+        let terms = SearchText.terms(in: query)
+        for case let .message(id, hit) in listener.snapshot {
+            guard !Task.isCancelled, !lock.withLock({ isStopped }) else { return [] }
+            guard let room = try? room(id), room.membership() == .joined,
+                  await room.isEncrypted(), await place(of: id) == .chat,
+                  let states = try? await room.stateEvents(eventType: .roomRetention),
+                  let event = try? await indexedEvent(in: room, id: hit.eventId),
+                  case .msgLike(let like) = event.content, case .message(let content) = like.kind,
+                  Self.isText(content.msgType),
+                  let body = MatrixChat.validatedEdit(event, room: id, edits: edits)?.text,
+                  !terms.isEmpty, terms.allSatisfy({ SearchText.find($0, in: body) != nil }) else { continue }
+            let time = Self.date(event.timestamp)
+            var expiry: Date?
+            if let retention = states.first(where: { $0.stateKey.isEmpty }),
+               retention.timestamp.map({ Date(timeIntervalSince1970: Double($0) / 1000) <= time }) ?? true {
+                let setting = Disappearing(stateJSON: retention.contentJson)
+                if setting != .off {
+                    guard let lifetime = setting.lifetime else { continue }
+                    expiry = time.addingTimeInterval(lifetime)
+                }
+            }
+            guard room.membership() == .joined, (expiry ?? .distantFuture) > Date() else { continue }
+            matches.append(.init(roomID: id, roomTitle: room.displayName() ?? "Chat", eventID: hit.eventId,
+                                 senderName: event.sender, snippet: body, timestamp: time, expiresAt: expiry))
+        }
+        return matches
+    }
+
+    func markChatRead(_ chat: String) async {
+        guard let target = try? room(chat),
+              let timeline = try? await target.timeline() else { return }
+        try? await timeline.markAsRead(receiptType: .readPrivate)
     }
 
     private func room(_ id: String) throws -> Room {
@@ -1919,6 +1980,11 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             } else if case .text = content.msgType {
                 plainText = true
                 body = PrivatePost.words(content.body)
+            } else if case .audio(let audio) = content.msgType, audio.voice != nil {
+                fileSources[id] = audio.source
+                let duration = audio.audio?.duration ?? audio.info?.duration ?? 0
+                let bars = audio.audio?.waveform.map { Double($0) / 1024 } ?? []
+                body = VoiceAttachmentMeta.makeFilename(duration: duration, waveform: bars, id: UUID(uuidString: String(audio.filename.prefix(36))) ?? UUID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)))
             } else if case .file(let file) = content.msgType {
                 fileSources[id] = file.source
                 body = file.caption ?? file.filename
@@ -2253,6 +2319,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         switch message.msgType {
         case .image(let image): filename = image.filename
         case .video(let video): filename = video.filename
+        case .audio(let audio): filename = audio.filename
         case .file(let file): filename = file.filename
         default: return
         }
@@ -2280,6 +2347,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         case .file(let data, let name, let mime):
             // Only an opaque identifier goes to the upload endpoint. The original
             // name travels as the caption inside the encrypted room event.
+            if mime == "audio/mp4", let meta = VoiceAttachmentMeta.parse(name), meta.duration > 0 {
+                filename = token + ".m4a"
+                bytes = data
+                caption = nil
+                let info = AudioInfo(duration: meta.duration, size: UInt64(data.count), mimetype: mime)
+                kind = .voice(audioInfo: info, waveform: meta.waveform.map { Float($0) })
+                break
+            }
             filename = token + ".bin"
             bytes = data
             caption = name
@@ -2868,4 +2943,31 @@ private final class SyncStateListener: SyncServiceStateObserver {
 
 private final class RecoveryProgress: EnableRecoveryProgressListener {
     func onUpdate(status: EnableRecoveryProgress) {}
+}
+
+private final class MessageMatches: SearchServiceResultsListener, @unchecked Sendable {
+    private let lock = NSLock()
+    private var rows: [SearchServiceResult] = []
+    var snapshot: [SearchServiceResult] { lock.withLock { rows } }
+
+    func onUpdate(updates: [SearchServiceResultsUpdate]) {
+        lock.withLock {
+            for update in updates {
+                switch update {
+                case .reset(let values): rows = values
+                case .append(let values): rows.append(contentsOf: values)
+                case .clear: rows.removeAll()
+                case .pushFront(let value): rows.insert(value, at: 0)
+                case .pushBack(let value): rows.append(value)
+                case .popFront: if !rows.isEmpty { rows.removeFirst() }
+                case .popBack: _ = rows.popLast()
+                case .insert(let i, let value): if Int(i) <= rows.count { rows.insert(value, at: Int(i)) }
+                case .set(let i, let value): if rows.indices.contains(Int(i)) { rows[Int(i)] = value }
+                case .remove(let i): if rows.indices.contains(Int(i)) { rows.remove(at: Int(i)) }
+                case .truncate(let n): rows = Array(rows.prefix(Int(n)))
+                @unknown default: rows.removeAll()
+                }
+            }
+        }
+    }
 }

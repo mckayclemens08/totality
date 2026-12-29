@@ -922,6 +922,27 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         #expect(icloud.sent.filter { $0.contains("BODY.PEEK[]") }.count == 1)
     }
 
+    @MainActor @Test func gmailSignInAgainKeepsTheMailbox() async throws {
+        let fake = FakeGoogle()
+        fake.inbox = [("18f3a2b4c5d6e7f8", mail("Kitchen drawings"), true, today)]
+        let (store, _) = try store(google: fake)
+        let account = try await addGmail(store, fake)
+        let saved = try #require(await store.downloadOutside { _ in }?.mailbox.messages.first?.id)
+        fake.refusesRefresh = true
+        let failed = try #require(await store.downloadOutside { _ in })
+        #expect(failed.problems.first?.contains("Sign in again") == true)
+        let model = OutsideAccountsModel(store: store)
+        await model.load()
+        fake.refusesRefresh = false
+        await model.allowChanges(account) { fake.page($0, $1) }
+        #expect(model.notice == nil)
+        #expect(model.accounts.map(\.id) == [account.id])
+        #expect(model.accounts.first?.canSend == account.canSend)
+        let restored = try #require(await store.downloadOutside { _ in })
+        #expect(restored.problems.isEmpty)
+        #expect(restored.mailbox.messages.map(\.id) == [saved])
+    }
+
     @Test func oneAccountsProblemSaysWhichAndTheOthersStillDownload() async throws {
         let fake = FakeGoogle(), icloud = ICloudInbox()
         fake.inbox = [("18f3a2b4c5d6e7f8", mail("Kitchen drawings"), true, today)]
@@ -935,7 +956,7 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         #expect(result.mailbox.messages.map(\.subject) == ["Kitchen drawings"])
         fake.refusesRefresh = true
         let later = try #require(await store.downloadOutside { _ in })
-        #expect(later.problems.contains("mckay.clemens@gmail.com: Gmail's sign-in no longer works. Remove the account and add it again."))
+        #expect(later.problems.contains("mckay.clemens@gmail.com: Gmail's sign-in no longer works. Choose Sign in again in Outside Accounts."))
         // What was downloaded still opens.
         #expect(later.mailbox.messages.map(\.subject) == ["Kitchen drawings"])
     }

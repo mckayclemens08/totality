@@ -22,7 +22,7 @@ public struct MessagesHomeCopy: Codable, Sendable, Equatable {
     public var hasRows: Bool { !rows.isEmpty }
 
     @MainActor public init(model: MessagesModel, archived: Set<String>, previous: MessagesHomeCopy? = nil) {
-        let visible = ChatPlacement.arrange(model.chats, pinned: ChatPlacement.pinned(model.placementDefaults),
+        let visible = ChatPlacement.arrange(model.filtered(""), pinned: ChatPlacement.pinned(model.placementDefaults),
                                             archived: archived, muted: model.mutedChats).main
         rows = visible.filter { !$0.isRequest && !model.removedRooms.contains($0.id) }.prefix(2).map {
             Self.row($0, in: model, previous: previous)

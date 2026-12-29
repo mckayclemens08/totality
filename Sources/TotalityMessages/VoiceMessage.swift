@@ -39,7 +39,7 @@ public enum VoiceMessageMath {
 
     /// Formats a duration in seconds as `M:SS` (e.g. `0:07`, `1:42`).
     public static func format(_ seconds: TimeInterval) -> String {
-        let clamped = max(0, Int(seconds.rounded(.down)))
+        let clamped = Int(max(0, min(seconds.isFinite ? seconds : 0, 86_400)))
         return String(format: "%d:%02d", clamped / 60, clamped % 60)
     }
 
@@ -156,6 +156,10 @@ public final class VoicePlaybackController: NSObject {
         player = nil
         activeID = nil
         activeTitle = nil
+        if let activeURL, activeURL.lastPathComponent.hasPrefix("play-"),
+           activeURL.deletingLastPathComponent().standardizedFileURL == FileManager.default.temporaryDirectory.standardizedFileURL {
+            try? FileManager.default.removeItem(at: activeURL)
+        }
         activeURL = nil
         isPlaying = false
         currentTime = 0
@@ -188,6 +192,50 @@ extension VoicePlaybackController: AVAudioPlayerDelegate {
     }
 }
 
+/// Encodes/decodes voice duration and compact waveform inside the encrypted caption/filename so
+/// bubbles display exact duration and waveform bars across devices without relying on unencrypted headers (D2).
+public enum VoiceAttachmentMeta {
+    private static let prefix = "voice-"
+    private static let suffix = ".m4a"
+    private static let maxStoredBars = 24
+
+    public static func makeFilename(duration: TimeInterval, waveform: [Double], id: UUID = UUID()) -> String {
+        let secs = Int(min(max(duration.isFinite ? duration.rounded() : 1, 1), VoiceMessageMath.maxDurationSeconds))
+        let bars = VoiceMessageMath.resample(waveform, count: maxStoredBars)
+        let quantized = bars.map { value -> Character in
+            let n = max(0, min(9, Int((value * 9).rounded())))
+            return Character(String(n))
+        }
+        let shortID = id.uuidString.prefix(8).lowercased()
+        return "\(prefix)\(secs)s-\(String(quantized))-\(shortID)\(suffix)"
+    }
+
+    public static func parse(_ filename: String) -> (duration: TimeInterval, waveform: [Double])? {
+        let lower = filename.lowercased()
+        guard lower.hasPrefix(prefix), lower.hasSuffix(suffix) else { return nil }
+        let stem = lower.dropFirst(prefix.count).dropLast(suffix.count)
+        let parts = stem.split(separator: "-")
+        guard let first = parts.first, first.hasSuffix("s"),
+              let secs = Int(first.dropLast()), (1...300).contains(secs) else {
+            return (0, VoiceMessageMath.resample([]))
+        }
+        let bars: [Double]
+        if parts.count >= 2, parts[1].count <= maxStoredBars, parts[1].allSatisfy({ $0.isNumber }), !parts[1].isEmpty {
+            bars = parts[1].compactMap { ch in
+                Double(String(ch)).map { max(0.12, $0 / 9.0) }
+            }
+        } else {
+            bars = VoiceMessageMath.resample([])
+        }
+        return (TimeInterval(max(0, secs)), bars)
+    }
+
+    public static func isVoiceFilename(_ filename: String?) -> Bool {
+        guard let lower = filename?.lowercased() else { return false }
+        return lower.hasPrefix(prefix) && lower.hasSuffix(suffix)
+    }
+}
+
 /// On-device AAC recorder for voice messages (`voice-light.jpg`, D2 / GAP-02).
 @MainActor
 @Observable
@@ -202,20 +250,34 @@ public final class VoiceRecorder {
     @ObservationIgnored private var recorder: AVAudioRecorder?
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var startGeneration = 0
 
-    public init() {}
+    @ObservationIgnored private let permission: @MainActor () async -> Bool
+
+    public init() {
+        permission = {
+            #if os(iOS)
+            await AVAudioApplication.requestRecordPermission()
+            #else
+            true
+            #endif
+        }
+    }
+
+    init(permission: @escaping @MainActor () async -> Bool) { self.permission = permission }
 
     public func start() async {
         guard !isRecording else { return }
+        startGeneration += 1
+        let mine = startGeneration
         permissionDenied = false
         failed = nil
-        #if os(iOS)
-        let allowed = await AVAudioApplication.requestRecordPermission()
+        let allowed = await permission()
+        guard mine == startGeneration, !Task.isCancelled else { return }
         guard allowed else {
             permissionDenied = true
             return
         }
-        #endif
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("voice-\(UUID().uuidString).m4a")
         let settings: [String: Any] = [
@@ -229,20 +291,22 @@ public final class VoiceRecorder {
             try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             try AVAudioSession.sharedInstance().setActive(true)
             #endif
+            guard mine == startGeneration, !Task.isCancelled else { return }
             let audio = try AVAudioRecorder(url: url, settings: settings)
             audio.isMeteringEnabled = true
-            guard audio.record() else {
+            guard audio.record(forDuration: VoiceMessageMath.maxDurationSeconds) else {
+                try? FileManager.default.removeItem(at: url)
                 failed = "Couldn't start recording."
                 return
             }
             recorder = audio
             outputURL = url
             isRecording = true
-            isLocked = false
             elapsed = 0
             samples = []
             startMetering()
         } catch {
+            try? FileManager.default.removeItem(at: url)
             failed = "Couldn't start recording."
         }
     }
@@ -252,6 +316,7 @@ public final class VoiceRecorder {
     }
 
     public func cancel() {
+        startGeneration += 1
         stopMetering()
         recorder?.stop()
         recorder = nil
@@ -264,6 +329,7 @@ public final class VoiceRecorder {
     }
 
     public func finish() -> (url: URL, duration: TimeInterval, waveform: [Double])? {
+        startGeneration += 1
         stopMetering()
         guard let recorder, let url = outputURL else { return nil }
         let duration = max(elapsed, recorder.currentTime)
@@ -277,7 +343,15 @@ public final class VoiceRecorder {
             return nil
         }
         let wave = VoiceMessageMath.resample(samples)
-        return (url, duration, wave)
+        let namedURL = url.deletingLastPathComponent()
+            .appendingPathComponent(VoiceAttachmentMeta.makeFilename(duration: duration, waveform: wave))
+        let finalURL: URL
+        if (try? FileManager.default.moveItem(at: url, to: namedURL)) != nil {
+            finalURL = namedURL
+        } else {
+            finalURL = url
+        }
+        return (finalURL, duration, wave)
     }
 
     private func startMetering() {
@@ -288,7 +362,6 @@ public final class VoiceRecorder {
                 self.elapsed = recorder.currentTime
                 let level = VoiceMessageMath.normalizeDecibels(recorder.averagePower(forChannel: 0))
                 self.samples.append(level)
-                if self.samples.count > 120 { self.samples.removeFirst() }
                 if self.elapsed >= VoiceMessageMath.maxDurationSeconds {
                     break
                 }
@@ -304,18 +377,25 @@ public final class VoiceRecorder {
 }
 
 /// Recording sheet matching `voice-light.jpg` (timer, waveform, slide-to-cancel hint, Cancel & Send).
+/// Always cancels and deletes unfinished recordings on dismissal or backgrounding (D2).
 public struct VoiceRecordSheet: View {
     @Bindable var recorder: VoiceRecorder
     let onSend: (URL, TimeInterval, [Double]) -> Void
     let onCancel: () -> Void
-    @State private var dragX: CGFloat = 0
+    var dragX: CGFloat = 0
+    var startsAutomatically = true
+    @State private var didSend = false
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(
         recorder: VoiceRecorder,
+        startsAutomatically: Bool = true, dragX: CGFloat = 0,
         onSend: @escaping (URL, TimeInterval, [Double]) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.recorder = recorder
+        self.startsAutomatically = startsAutomatically
+        self.dragX = dragX
         self.onSend = onSend
         self.onCancel = onCancel
     }
@@ -380,6 +460,7 @@ public struct VoiceRecordSheet: View {
                 }
                 HeaderPill("Send", isProminent: true, expands: true) {
                     if let result = recorder.finish() {
+                        didSend = true
                         Haptics.play(.send)
                         onSend(result.url, result.duration, result.waveform)
                     } else {
@@ -392,24 +473,82 @@ public struct VoiceRecordSheet: View {
             .padding(.bottom, Space.s5)
         }
         .background(Backdrop())
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onChanged { value in
-                    dragX = value.translation.width
-                    if VoiceMessageMath.shouldLock(verticalTranslation: value.translation.height) {
-                        recorder.lock()
-                    }
-                }
-                .onEnded { value in
-                    if VoiceMessageMath.shouldCancel(horizontalTranslation: value.translation.width) {
-                        recorder.cancel()
-                        onCancel()
-                    }
-                    dragX = 0
-                }
-        )
         .task {
-            await recorder.start()
+            if startsAutomatically { await recorder.start() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background, !didSend {
+                recorder.cancel()
+                onCancel()
+            }
+        }
+        .onDisappear {
+            if !didSend { recorder.cancel() }
+        }
+    }
+}
+
+/// Compact mini-player shown above the bottom bar while a voice message plays outside its chat (D2).
+public struct VoiceMiniPlayerBar: View {
+    @Bindable private var playback = VoicePlaybackController.shared
+
+    public init() {}
+
+    public var body: some View {
+        let theme = Theme.current
+        if let id = playback.activeID, let title = playback.activeTitle {
+            HStack(spacing: Space.s2) {
+                Button {
+                    if let url = playback.activeURL {
+                        playback.toggle(id: id, title: title, url: url, waveform: playback.waveform)
+                    }
+                } label: {
+                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                }
+                .buttonStyle(TextPress())
+                .accessibilityLabel(playback.isPlaying ? "Pause voice message" : "Play voice message")
+
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(title)
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    ProgressView(value: playback.duration > 0 ? playback.currentTime / playback.duration : 0)
+                        .tint(theme.accent.color)
+                }
+
+                Button {
+                    playback.cycleSpeed()
+                    Haptics.play(.toggle)
+                } label: {
+                    Text(playback.speed.label)
+                        .font(Typeface.micro.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .padding(.horizontal, Space.s2)
+                        .padding(.vertical, Space.s1)
+                        .background(theme.highlight.color, in: Capsule())
+                }
+                .buttonStyle(TextPress())
+
+                Button {
+                    playback.stop()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                }
+                .buttonStyle(TextPress())
+                .accessibilityLabel("Stop voice message")
+            }
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s2)
         }
     }
 }
@@ -528,7 +667,7 @@ public struct VoiceMessageBubble: View {
                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(Typeface.callout)
                     .foregroundStyle(fg)
-                    .frame(width: 28, height: 28)
+                    .frame(width: Space.s7, height: Space.s7)
                     .contentShape(Circle())
             }
             .buttonStyle(TextPress())

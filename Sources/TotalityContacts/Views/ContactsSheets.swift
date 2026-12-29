@@ -149,7 +149,7 @@ struct ContactsSettingsSheet: View {
     var body: some View {
         let theme = Theme.current
         ContactsSheet(title: "Contacts settings", cancel: "Done", onCancel: onDone) {
-            if let updates, !updates.isEmpty {
+            if model.offersManualCheck, let updates, !updates.isEmpty {
                 HeaderPill("Save \(chosen.count)", isProminent: true) {
                     Task {
                         await model.apply(updates.filter { chosen.contains($0.id) })
@@ -168,7 +168,7 @@ struct ContactsSettingsSheet: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                 if model.deviceAccess == .denied { OpenSettingsButton() }
-            } else if let updates {
+            } else if model.offersManualCheck, let updates {
                 if updates.isEmpty {
                     Text("Nothing changed in iPhone Contacts since you copied your cards.")
                         .font(Typeface.caption)
@@ -205,14 +205,15 @@ struct ContactsSettingsSheet: View {
                         }
                     }
                 }
-            } else {
+            } else if model.offersManualCheck {
                 TileButton(isChecking ? "Checking…" : "Check iPhone Contacts", systemImage: "arrow.triangle.2.circlepath", isProminent: true) {
                     Task {
                         isChecking = true
                         let found = await model.pendingUpdates()
+                        defer { isChecking = false }
+                        guard model.offersManualCheck else { return }
                         chosen = Set(found.map(\.id))
                         updates = found
-                        isChecking = false
                     }
                 }
                 .disabled(isChecking)
@@ -229,6 +230,7 @@ struct ContactsSettingsSheet: View {
             }
             .tint(theme.accent.color)
             .itemCard()
+            .onChange(of: model.twoWaySync) { _, _ in updates = nil; chosen = [] }
             .disabled(model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked)
             Text("Your Totality notes, labels and @username links are never written to the iPhone. Contacts you didn't share with Totality stay unseen.")
                 .font(Typeface.micro)

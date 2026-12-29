@@ -172,6 +172,9 @@ struct ChatView: View {
     @State private var reportingChat = false
     @State private var showingVoiceRecorder = false
     @State private var voiceRecorder = VoiceRecorder()
+    @State private var voiceStart: Task<Void, Never>?
+    @State private var voiceOffset: CGFloat = 0
+    @State private var voiceHeld = false
     @State private var threadSheet: ThreadDestination?
     @State private var pinJump: String?
     /// Whose profile is open, by Matrix ID.
@@ -547,24 +550,15 @@ struct ChatView: View {
                 onClose: { reportingChat = false }
             )
         }
-        .sheet(isPresented: $showingVoiceRecorder) {
-            VoiceRecordSheet(
-                recorder: voiceRecorder,
-                onSend: { url, _, _ in
-                    showingVoiceRecorder = false
-                    Task {
-                        let before = Set(model.delivery.sendableItems.map(\.id))
-                        await model.attachFile(url, video: false)
-                        let added = model.delivery.sendableItems.map(\.id).filter { !before.contains($0) }
-                        if !added.isEmpty {
-                            await model.sendAttachments(added, reply: model.replyingTo?.matrixEventID)
-                        }
-                    }
-                },
-                onCancel: { showingVoiceRecorder = false }
-            )
-            .presentationDetents([.medium])
+        .overlay(alignment: .bottom) {
+            if showingVoiceRecorder {
+                VoiceRecordSheet(recorder: voiceRecorder, startsAutomatically: false, dragX: voiceOffset,
+                                 onSend: sendVoice, onCancel: cancelVoice)
+                    .frame(maxHeight: Space.s8 * 6)
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.card))
+            }
         }
+        .onDisappear { cancelVoice() }
         .sheet(item: $showingPerson) { personSheet($0) }
         .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos, limit: 10, oneAtATime: true) { media in
             importing = true
@@ -1220,7 +1214,47 @@ struct ChatView: View {
         }
     }
 
-    private var composer: some View {
+    private func cancelVoice() {
+        voiceStart?.cancel()
+        voiceStart = nil
+        voiceHeld = false
+        voiceOffset = 0
+        showingVoiceRecorder = false
+        voiceRecorder.cancel()
+    }
+
+    private func sendVoice(_ url: URL, _ duration: TimeInterval, _ waveform: [Double]) {
+        cancelVoice()
+        let reply = model.replyingTo?.matrixEventID
+        Task { await model.sendRecording(url, duration: duration, waveform: waveform, reply: reply) }
+    }
+
+    private func voiceGesture(_ offset: CGSize, ended: Bool) {
+        if !showingVoiceRecorder {
+            guard !ended else { return }
+            voiceHeld = true
+            showingVoiceRecorder = true
+            voiceStart = Task { await voiceRecorder.start() }
+        }
+        guard voiceHeld else { return }
+        voiceOffset = offset.width
+        if VoiceMessageMath.shouldLock(verticalTranslation: offset.height) { voiceRecorder.lock() }
+        guard ended else { return }
+        voiceHeld = false
+        voiceOffset = 0
+        if VoiceMessageMath.shouldCancel(horizontalTranslation: offset.width) { cancelVoice() }
+        else if !voiceRecorder.isLocked, voiceRecorder.elapsed >= 0.4 {
+            if let result = voiceRecorder.finish() { sendVoice(result.url, result.duration, result.waveform) }
+            else { cancelVoice() }
+        }
+    }
+
+    private var voiceHandler: ((CGSize, Bool) -> Void)? {
+        guard model.channelAccess?.canPost != false else { return nil }
+        return { offset, ended in voiceGesture(offset, ended: ended) }
+    }
+
+    private var composerInput: ChatComposer {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo, canUseCamera: camera,
@@ -1237,8 +1271,12 @@ struct ChatView: View {
                 if sendingPicks == nil { picked.removeAll { !model.draft.contains($0.shown) } }
                 Task { await model.draftChanged() }
             },
-            onVoice: model.channelAccess == nil ? { showingVoiceRecorder = true } : nil
+            onVoice: voiceHandler
         )
+    }
+
+    private var composer: some View {
+        composerInput
         .disabled(composerBusy)
         .picksFiles(isPresented: $showingFiles, types: [.data], multiple: true) { urls in
             importing = true
@@ -1264,20 +1302,22 @@ struct ChatView: View {
         }) {
             ComposerReview(title: chatTitle, text: model.draft, items: model.delivery.sendableItems, store: model.delivery.store) { approved = true }
         }
-        .sheet(isPresented: accessQuestion) {
-            MentionAccessSheet(
-                who: askingPeople.map { "@\($0)" }.formatted(.list(type: .and)),
-                // The names as in the message, so two notes with one title read "Notes" and "Notes · 2".
-                titles: askingAccess.map { String($0.shown.dropFirst(2).dropLast()) }
-            ) { choice in
-                switch choice {
-                case .share(let role): sendDraft(sharing: role)
-                case .mentionOnly: sendDraft(sharing: nil)
-                case .cancel:
-                    askingAccess = []
-                    askingDraft = nil
-                    askingPicks = []
-                }
+        .sheet(isPresented: accessQuestion) { mentionAccessSheet }
+    }
+
+    private var mentionAccessSheet: MentionAccessSheet {
+        MentionAccessSheet(
+            who: askingPeople.map { "@\($0)" }.formatted(.list(type: .and)),
+            // The names as in the message, so two notes with one title read "Notes" and "Notes · 2".
+            titles: askingAccess.map { String($0.shown.dropFirst(2).dropLast()) }
+        ) { choice in
+            switch choice {
+            case .share(let role): sendDraft(sharing: role)
+            case .mentionOnly: sendDraft(sharing: nil)
+            case .cancel:
+                askingAccess = []
+                askingDraft = nil
+                askingPicks = []
             }
         }
     }
@@ -1401,7 +1441,7 @@ struct ChatComposer: View {
     var onQuickCamera: (() -> Void)? = nil
     let onSend: () -> Void
     let onDraftChanged: () -> Void
-    var onVoice: (() -> Void)? = nil
+    var onVoice: ((CGSize, Bool) -> Void)? = nil
 
     private var empty: Bool { draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -1443,7 +1483,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
     var onCamera: (() -> Void)? = nil
-    var onVoice: (() -> Void)? = nil
+    var onVoice: ((CGSize, Bool) -> Void)? = nil
     var review = false
     @ViewBuilder let attach: Attach
     @ViewBuilder let field: Field
@@ -1475,7 +1515,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
                         .accessibilityLabel("Take open-once photo or video")
                     }
                     if let onVoice {
-                        Button(action: onVoice) {
+                        Group {
                             Image(systemName: "mic")
                                 .font(Typeface.callout.weight(.semibold))
                                 .foregroundStyle(theme.accentOn.color)
@@ -1484,7 +1524,11 @@ struct ComposerBar<Attach: View, Field: View>: View {
                                 .background(Circle().fill(theme.accent.color))
                                 .contentShape(Circle())
                         }
-                        .buttonStyle(SoftPress())
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { onVoice($0.translation, false) }
+                            .onEnded { onVoice($0.translation, true) })
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { onVoice(.zero, false); onVoice(.zero, true) }
                         .accessibilityLabel("Record voice message")
                     }
                 }
@@ -1683,6 +1727,7 @@ struct Bubble: View {
     @Environment(\.photoCopySaver) private var photoCopySaver
     @State private var remindDraft: RemindMeDraft?
     @State private var pickingEmoji = false
+    @State private var selectingText = false
 
     var body: some View {
         let theme = Theme.current
@@ -1741,6 +1786,12 @@ struct Bubble: View {
                     Task { await model.toggleReaction(emoji, on: message) }
                 } onClose: { pickingEmoji = false }
                 .presentationDetents([.medium])
+            }
+            .sheet(isPresented: $selectingText) {
+                if let selectable = message.copyableText {
+                    SelectableMessageSheet(text: selectable) { selectingText = false }
+                        .presentationDetents([.medium, .large])
+                }
             }
             .onTapGesture(count: 2) { heart() }
             .accessibilityAction(named: "Heart") { heart() }
@@ -1822,16 +1873,18 @@ struct Bubble: View {
                 .padding(.vertical, Space.s2)
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
         case .text where message.attachmentName != nil:
-            if let name = message.attachmentName, name.lowercased().hasPrefix("voice-"), name.lowercased().hasSuffix(".m4a") {
+            if VoiceAttachmentMeta.isVoiceFilename(message.attachmentName),
+               let meta = message.attachmentName.flatMap(VoiceAttachmentMeta.parse) {
                 VoiceMessageBubble(
                     id: message.matrixEventID ?? message.id,
                     title: senderName.isEmpty ? model.title : senderName,
-                    duration: 0,
+                    duration: meta.duration,
+                    waveform: meta.waveform,
                     isOwn: message.isOwn,
                     resolveURL: {
                         guard let data = await model.downloadFile(message) else { return nil }
-                        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(message.id).m4a")
-                        try? data.write(to: dest, options: .atomic)
+                        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("play-\(UUID().uuidString).m4a")
+                        do { try data.write(to: dest, options: .atomic) } catch { return nil }
                         return dest
                     }
                 )
@@ -1912,6 +1965,7 @@ struct Bubble: View {
         }
         if let text = message.copyableText {
             Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
+            Button("Select text", systemImage: "selection.pin.in.out") { selectingText = true }
         }
         if let photoCopySaver, model.canSavePhotoCopy(message) {
             let state = model.photoCopyStates[message.id]
@@ -2229,3 +2283,60 @@ private struct EmojiReactionPicker: View {
         }
     }
 }
+
+/// Selectable text sheet so part of a long message can be copied (MSG-17).
+private struct SelectableMessageSheet: View {
+    let text: String
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                #if os(iOS)
+                MessageSelectionView(text: text)
+                    .padding(Space.s4)
+                #else
+                Text(text)
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.s4)
+                #endif
+            }
+            .background(Backdrop())
+            .sheetHeader("Select text", close: "Done", onClose: onClose) {
+                HeaderPill("Copy all") {
+                    Clipboard.copy(text)
+                    onClose()
+                }
+            }
+        }
+    }
+}
+
+#if os(iOS)
+import UIKit
+
+private struct MessageSelectionView: UIViewRepresentable {
+    let text: String
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.isScrollEnabled = false
+        view.backgroundColor = .clear
+        view.font = .preferredFont(forTextStyle: .body)
+        view.adjustsFontForContentSizeCategory = true
+        return view
+    }
+    func updateUIView(_ view: UITextView, context: Context) {
+        if view.text != text { view.text = text }
+        view.textColor = UIColor(Theme.current.textPrimary.color)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard let width = proposal.width else { return nil }
+        return uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+}
+#endif

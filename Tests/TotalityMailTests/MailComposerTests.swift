@@ -448,6 +448,40 @@ private actor CountingStore: MailStore {
 
     // MARK: Drafts and signature
 
+    @Test func reminderResumesTheNamedDraftOnlyOnce() async throws {
+        let model = await ready(CountingStore(mailbox()))
+        let wanted = MailDraft(subject: "Cabin dates", body: "Friday works.")
+        let saved = await model.saveForReminder(wanted)
+        #expect(saved)
+        await model.save(MailDraft(subject: "Other plans"))
+        let target = NotificationTarget(module: .mail, kind: "draft", item: wanted.id.uuidString)
+        let result = await model.open(target, request: UUID())
+        guard case .opened = result else { Issue.record("Draft alert did not open"); return }
+        #expect(model.takeRequestedDraft()?.draft == wanted)
+        #expect(model.takeRequestedDraft() == nil)
+    }
+
+    @Test func switchingFromReplacesOnlyGeneratedSignatures() async throws {
+        var box = mailbox()
+        let sender = OutsideAccountLabel(id: UUID(), provider: .gmail, address: "test_account2@example.com")
+        box.senders = [sender]
+        let model = await ready(CountingStore(box))
+        await model.setSignature("Dana")
+        await model.setSignature("Dana at work", for: sender)
+        let composer = MailComposer.new(in: model)
+        composer.draft.body = "See you Friday" + composer.draft.body
+        composer.send(from: sender)
+        #expect(composer.fromAddress == sender.address)
+        #expect(composer.draft.body == "See you Friday\n\n-- \nDana at work")
+        let saved = try JSONDecoder().decode(MailDraft.self, from: JSONEncoder().encode(composer.draft))
+        let reopened = MailComposer.resume(saved, in: model)
+        reopened.send(from: nil)
+        #expect(reopened.draft.body == "See you Friday\n\n-- \nDana")
+        reopened.draft.body += " Whitfield"
+        reopened.send(from: sender)
+        #expect(reopened.draft.body == "See you Friday\n\n-- \nDana Whitfield")
+    }
+
     @Test("A new message's signature alone isn't saved, and a change is, once")
     func autosaveOnlyChanges() async throws {
         let store = CountingStore(mailbox())

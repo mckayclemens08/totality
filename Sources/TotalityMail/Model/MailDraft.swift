@@ -55,6 +55,9 @@ public struct MailDraft: Identifiable, Hashable, Codable, Sendable {
     public var origin: MailDraftOrigin?
     /// The outside account it goes from, through that provider. Nil is the Totality address.
     public var from: UUID?
+    /// Only replace a signature we inserted, never an identical line in quoted mail.
+    var generatedSignature: String?
+    var signatureTailCount: Int?
 
     public init(
         id: UUID = UUID(), to: [MailAddress] = [], cc: [MailAddress] = [], bcc: [MailAddress] = [], subject: String = "",

@@ -20,7 +20,6 @@ public struct MessagesHomeView: View {
     @State private var showingArchived = false
     @State private var showingRequests = false
     @State private var wordResults: [MessageSearchResult] = []
-    @State private var deleting: ChatSummary?
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
     @State private var pendingCameraRecipients: [String] = []
@@ -71,6 +70,7 @@ public struct MessagesHomeView: View {
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
                 }
         }
+        .safeAreaInset(edge: .bottom) { VoiceMiniPlayerBar() }
         .tint(theme.accent.color)
         .onHomeShortcut(.newMessage, ready: model.phase == .ready) { composing = true }
         .onHomeShortcut(.searchMessages, ready: model.phase == .ready) { searchFocused = true }
@@ -188,14 +188,18 @@ public struct MessagesHomeView: View {
             showingRequests = true
             highlightedRequestID = id
         }
-        .task(id: query) {
+        .task(id: [query, String(model.alertRevision), String(model.pendingDeletedChats.count)]) {
+            wordResults = []
             let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                wordResults = []
-                return
-            }
+            guard !trimmed.isEmpty else { return }
             let found = await model.searchMessageWords(trimmed)
-            if !Task.isCancelled { wordResults = found }
+            guard !Task.isCancelled else { return }
+            wordResults = found
+            while let expiry = wordResults.compactMap(\.expiresAt).min() {
+                do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                catch { return }
+                wordResults = model.visibleMatches(wordResults)
+            }
         }
         .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
@@ -244,15 +248,20 @@ public struct MessagesHomeView: View {
             onOpen: {
                 model.onManualNavigation?()
                 opened = chat.id
-            },
-            onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
+            }
         )
         .glassGroupRow(position)
         .contextMenu {
+            Button(chat.unread > 0 ? "Read" : "Unread", systemImage: chat.unread > 0 ? "envelope.open" : "envelope.badge") {
+                Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
+            }
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
                 ChatPlacement.setPinned(chat.id, !isPinned, placementDefaults)
                 pinnedChats = ChatPlacement.pinned(placementDefaults)
                 archivedChats = ChatPlacement.archived(placementDefaults)
+            }
+            if !chat.isChannel {
+                Button("Send open-once photo or video", systemImage: "camera") { startCapture(to: [chat.id]) }
             }
             Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
                 Task { await model.setMuted(chat.id, !isMuted) }
@@ -269,6 +278,9 @@ public struct MessagesHomeView: View {
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(chat.unread > 0 ? "Read" : "Unread", systemImage: chat.unread > 0 ? "envelope.open" : "envelope.badge") {
+                Task { await model.setRead(chat, read: chat.unread > 0, defaults: placementDefaults) }
+            }
             Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
                 ChatPlacement.setPinned(chat.id, !isPinned, placementDefaults)
                 pinnedChats = ChatPlacement.pinned(placementDefaults)
@@ -292,7 +304,7 @@ public struct MessagesHomeView: View {
 
     private var list: some View {
         let theme = Theme.current
-        let visibleChats = model.filtered(query).filter { !model.pendingDeletedChats.contains($0.id) }
+        let visibleChats = model.filtered(query)
         let arranged = ChatPlacement.arrange(visibleChats, pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
         let chats = arranged.main
         let requestCount = model.requests.count + model.messageRequests.count
@@ -347,7 +359,7 @@ public struct MessagesHomeView: View {
                     if !composing {
                         RequestOffer(model: model)
                     }
-                    SearchBox("Search messages", text: $query)
+                    SearchBox("Search", text: $query)
                         .focused($searchFocused)
                 }
                 .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
@@ -413,9 +425,8 @@ public struct MessagesHomeView: View {
                     }
                 }
 
-                if (model.chats.isEmpty && !model.refreshFailed) || (!model.chats.isEmpty && chats.isEmpty) {
+                if chats.isEmpty && query.isEmpty && arranged.archived.isEmpty && !model.refreshFailed {
                     Group {
-                        if model.chats.isEmpty {
                             MessagesStateView(
                                 systemImage: "bubble.left.and.bubble.right",
                                 title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
@@ -425,12 +436,6 @@ public struct MessagesHomeView: View {
                                 action: .init(label: "New message") { composing = true }
                             )
                             .frame(minHeight: Space.s8 * 5)
-                        } else {
-                            Text("Nothing matches “\(query)”.")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .padding(.top, Space.s4)
-                        }
                     }
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
                     .listRowBackground(Color.clear)
@@ -520,19 +525,6 @@ public struct MessagesHomeView: View {
                     }
                 }
 
-                // Group names and photos aren't encrypted, so this says messages, not everything.
-                Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
-                    .labelStyle(.snug)
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .padding(.horizontal, Space.s3)
-                    .padding(.vertical, Space.s1)
-                    .frame(minHeight: Space.s5)
-                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                    .frame(maxWidth: .infinity)
-                    .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -546,24 +538,6 @@ public struct MessagesHomeView: View {
                     proxy.scrollTo("req-\(rowID)", anchor: .center)
                 }
                 model.requestedRequestID = nil
-            }
-            .confirmationDialog(
-                deleting.map { "Delete \($0.title)?" } ?? "",
-                isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
-                titleVisibility: .visible,
-                presenting: deleting
-            ) { chat in
-                Button("Delete", role: .destructive) {
-                    Task {
-                        if await model.leave(chat.id) {
-                            ChatPlacement.setPinned(chat.id, false, placementDefaults)
-                            ChatPlacement.setArchived(chat.id, false, placementDefaults)
-                        }
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { chat in
-                Text("You'll leave this chat and it goes from your list.")
             }
             .environment(\.defaultMinListRowHeight, 0)
             .onAppear {
@@ -582,17 +556,19 @@ public struct MessagesHomeView: View {
         }
     }
 
-    /// As on the glass canvas: back, "Messages" in the middle, then More (settings, camera, Ask) and New.
+    /// The list keeps New and More beside the left-aligned title.
     private var header: some View {
         let ready = model.phase == .ready
-        return ModuleHeader("Messages", onBack: onClose) {
+        return HStack(spacing: Space.s2) {
+            Text("Messages").font(Typeface.display).accessibilityAddTraits(.isHeader)
+            Spacer()
             if ready {
-                settingsMenu
-                HeaderMenu("New", systemImage: "square.and.pencil") {
+                HeaderMenu("New", systemImage: "plus") {
                     Button("New message", systemImage: "square.and.pencil") { composing = true }
                     Button("New group", systemImage: "person.3") { makingGroup = true }
                     Button("New broadcast channel", systemImage: "megaphone") { makingChannel = true }
                 }
+                settingsMenu
             }
         }
         .padding(.horizontal, Space.s4)

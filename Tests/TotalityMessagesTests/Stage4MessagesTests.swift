@@ -120,3 +120,148 @@ struct Stage4MessagesTests {
         #expect(model.requestedChat == nil)
     }
 }
+
+extension Stage4MessagesTests {
+    @MainActor @Test func placementAndSearchFollowTheChatList() async throws {
+        let suite = "placement-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let chat = ChatSummary(id: "!trail", title: "Trail Crew", unread: 2)
+        let service = FakeService(account: "test_account1", user: "test_account1", chats: [chat])
+        let model = MessagesModel(account: { "test_account1" }, connector: { _ in service }, defaults: defaults)
+        await model.connect()
+        for _ in 0..<100 where model.chats.isEmpty { await Task.yield() }
+        await model.setRead(chat, read: true, defaults: defaults)
+        #expect(service.actions.contains("read !trail"))
+        #expect(model.filtered("").first?.unread == 0)
+        await model.setRead(chat, read: false, defaults: defaults)
+        #expect(model.filtered("").first?.unread == 1)
+        func hit(_ room: String, _ id: String, expiry: Date? = nil) -> MessageSearchResult {
+            .init(roomID: room, roomTitle: chat.title, eventID: id, senderName: "test_account2",
+                  snippet: "Meet at the trailhead", timestamp: Date(), expiresAt: expiry)
+        }
+        service.searchHits = [hit(chat.id, "$live"), hit(chat.id, "$expired", expiry: .distantPast), hit("!other", "$hidden")]
+        let results = await model.searchMessageWords("trailhead")
+        #expect(results.map(\.eventID) == ["$live"])
+        #expect(service.actions.contains("search trailhead"))
+        model.scheduleDeleteChat(chat, defaults: defaults, delay: .zero)
+        for _ in 0..<100 where !model.pendingDeletedChats.isEmpty { await Task.yield() }
+        #expect(ChatPlacement.deleted(defaults).contains(chat.id))
+        #expect(model.filtered("").isEmpty)
+        #expect(await model.searchMessageWords("trailhead").isEmpty)
+        #expect(!service.actions.contains("leave !trail"))
+        ChatPlacement.restoreActive([chat], defaults: defaults)
+        #expect(model.filtered("").isEmpty)
+        ChatPlacement.restoreActive([ChatSummary(id: chat.id, title: chat.title, lastActivity: .distantFuture)], defaults: defaults)
+        #expect(model.filtered("").count == 1)
+        await model.disconnect()
+    }
+
+    @MainActor @Test func ordinaryChatObservesPinsAndReplacesOldest() async throws {
+        let channel = FakeChannel()
+        let rows = (1...4).map { n in
+            ChatMessage(id: "row\(n)", sender: "test_account2", body: "Meet at gate \(n)",
+                        isOwn: false, time: Date(), matrixEventID: "$gate\(n)")
+        }
+        channel.startingMessages = rows
+        let model = ChatModel(channel: channel)
+        defer { model.close() }
+        await model.start()
+        for _ in 0..<100 where !model.canManagePins || model.messages.isEmpty { await Task.yield() }
+        try #require(model.canManagePins)
+        try await channel.setPin("$gate1", pinned: true)
+        for _ in 0..<100 where model.pins.isEmpty { await Task.yield() }
+        #expect(model.isPinned(rows[0]))
+        for row in rows.dropFirst() {
+            await model.setPin(row, pinned: true)
+            for _ in 0..<100 where !model.isPinned(row) { await Task.yield() }
+        }
+        #expect(model.pins.compactMap(\.matrixEventID) == ["$gate4", "$gate3", "$gate2"])
+        #expect(!model.isPinned(rows[0]))
+    }
+
+    @MainActor @Test func cancellationInvalidatesOnlyTheOutstandingPermissionRequest() async {
+        var resume: CheckedContinuation<Bool, Never>?
+        var attempts = 0
+        let recorder = VoiceRecorder {
+            attempts += 1
+            if attempts > 1 { return false }
+            return await withCheckedContinuation { resume = $0 }
+        }
+        let first = Task { await recorder.start() }
+        while resume == nil { await Task.yield() }
+        recorder.cancel()
+        resume?.resume(returning: true)
+        await first.value
+        #expect(!recorder.isRecording)
+        #expect(!recorder.permissionDenied)
+        await recorder.start()
+        #expect(recorder.permissionDenied)
+    }
+
+    @MainActor @Test func voiceSendStagesOnlyTheRecordingAndCleansUp() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let channel = FakeChannel()
+        channel.composerStore = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        let model = ChatModel(channel: channel)
+        defer { model.close() }
+        let url = directory.appendingPathComponent("recording.m4a")
+        try Data([1, 2, 3]).write(to: url)
+        await model.sendRecording(url, duration: 42, waveform: [0.2, 0.9], reply: nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        let name = try #require(channel.uploaded.first)
+        let metadata = try #require(VoiceAttachmentMeta.parse(name))
+        #expect(metadata.duration == 42)
+        #expect(metadata.waveform.first != metadata.waveform.last)
+    }
+
+    @Test func authenticatedNoteCandidatePayload() throws {
+        let route = VoiceCandidate(candidate: "candidate:1 1 UDP 1 192.0.2.1 5000 typ host", sdpMid: "0", sdpMLineIndex: 0)
+        func decode(_ count: Int) throws -> VoiceSignal? {
+            let signal = VoiceSignal(id: UUID(), kind: .candidates, sdp: nil, candidates: Array(repeating: route, count: count))
+            return VoiceSignal(type: VoiceSignal.messageType, payload: String(decoding: try JSONEncoder().encode(signal), as: UTF8.self))
+        }
+        #expect(try decode(1)?.candidates == [route])
+        #expect(try decode(33) == nil)
+        #expect(try decode(0) == nil)
+    }
+}
+
+extension Stage4MessagesTests {
+    @Test func interruptedChunksContinueAtLastAcknowledgement() async throws {
+        let bytes = Data("Meet at the north trailhead".utf8)
+        let key = try ObjectKey(bytes: Data((0..<32).map { UInt8($0) }))
+        var plan = ResumableUploadPlan(totalBytes: bytes.count, chunkSize: 8)
+        let uploadID = plan.uploadID
+        var received = Data()
+        do {
+            try await ResumableUploader.upload(data: bytes, plan: &plan, key: key) { index, offset, sealed in
+                if offset == 8 { throw URLError(.networkConnectionLost) }
+                let id = ResumableUploader.chunkObjectID(uploadID: uploadID, index: index)
+                received.append(try ContentCipher.open(sealed, key: key, objectID: id))
+            }
+            Issue.record("Expected an interrupted upload")
+        } catch let error as URLError {
+            #expect(error.code == .networkConnectionLost)
+        }
+        #expect(plan.acknowledgedOffset == 8)
+        try await ResumableUploader.upload(data: bytes, plan: &plan, key: key) { index, offset, sealed in
+            #expect(offset == received.count)
+            let id = ResumableUploader.chunkObjectID(uploadID: uploadID, index: index)
+            received.append(try ContentCipher.open(sealed, key: key, objectID: id))
+        }
+        #expect(plan.isComplete)
+        #expect(received == bytes)
+    }
+
+    @Test func selectionOnlyOffersReadableWords() {
+        let message = ChatMessage(id: "row", sender: "test_account2", body: "Gate code 4417",
+                                  isOwn: false, time: Date())
+        #expect(message.copyableText == "Gate code 4417")
+        let deleted = ChatMessage(id: "row", sender: message.sender, body: message.body,
+                                  isOwn: false, time: message.time, kind: .deleted)
+        #expect(deleted.copyableText == nil)
+    }
+}

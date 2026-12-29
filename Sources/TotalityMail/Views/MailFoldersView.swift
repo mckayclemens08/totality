@@ -222,26 +222,49 @@ struct MailSignatureView: View {
     let model: MailModel
     let onDone: () -> Void
 
-    @State private var text = ""
+    @State private var signatures: [String: String] = [:]
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                WritingBox("Signature", text: $text)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    signatureField(nil)
+                    ForEach(model.mailbox.senders, id: \.id) { sender in
+                        signatureField(sender)
+                    }
+                }
                 Spacer(minLength: 0)
             }
             .padding(Space.s4)
             .background(Backdrop())
             .sheetHeader("Signature", close: "Cancel", onClose: onDone) {
                 HeaderPill("Save", isProminent: true) {
-                    let signature = text
-                    Task { await model.setSignature(signature) }
+                    let values = signatures
+                    let senders = model.mailbox.senders
+                    Task {
+                        if let value = values[""] { await model.setSignature(value) }
+                        for sender in senders {
+                            if let value = values[sender.address.lowercased()] {
+                                await model.setSignature(value, for: sender)
+                            }
+                        }
+                    }
                     onDone()
                 }
             }
         }
         .tint(theme.accent.color)
-        .onAppear { text = model.mailbox.settings.signature }
+    }
+
+    private func signatureField(_ sender: OutsideAccountLabel?) -> some View {
+        let key = sender?.address.lowercased() ?? ""
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(sender?.address ?? model.mailbox.address).font(Typeface.callout)
+            WritingBox("Signature", text: Binding(
+                get: { signatures[key] ?? model.mailbox.settings.signature(for: sender) },
+                set: { signatures[key] = $0 }
+            ))
+        }
     }
 }

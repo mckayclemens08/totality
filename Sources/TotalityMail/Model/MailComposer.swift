@@ -130,7 +130,8 @@ public final class MailComposer: Identifiable {
             draft.cc.removeAll { MailDraft.isMe($0, totality) }
             draft.from = model.mailbox.senders.first { $0.id == outside.id }?.id
         }
-        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature), model: model)
+        let sender = model.mailbox.senders.first { $0.id == draft.from }
+        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature(for: sender)), model: model)
     }
 
     /// Reads the original's files from the store first. One that won't read is left off, and the model
@@ -143,7 +144,8 @@ public final class MailComposer: Identifiable {
             }
         }
         let draft = MailDraft.forward(message, attachments: files)
-        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature), model: model)
+        let sender = model.mailbox.senders.first { $0.id == draft.from }
+        return MailComposer(draft: signed(draft, with: model.mailbox.settings.signature(for: sender)), model: model)
     }
 
     /// A draft from the Drafts folder, as it was left.
@@ -159,8 +161,10 @@ public final class MailComposer: Identifiable {
     /// The signature goes above anything quoted or forwarded, after a blank line to write in.
     static func signed(_ draft: MailDraft, with signature: String) -> MailDraft {
         let signature = signature.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !signature.isEmpty else { return draft }
         var signed = draft
+        signed.generatedSignature = signature
+        signed.signatureTailCount = draft.body.count
+        guard !signature.isEmpty else { return signed }
         let rest = draft.body.hasPrefix("\n\n") ? String(draft.body.dropFirst(2)) : draft.body
         signed.body = "\n\n-- \n" + signature + (rest.isEmpty ? "" : "\n\n" + rest)
         return signed
@@ -341,7 +345,16 @@ public final class MailComposer: Identifiable {
 
     public func send(from account: OutsideAccountLabel?) {
         guard phase == .writing else { return }
+        guard draft.from != account?.id else { return }
         draft.from = account?.id
+        guard let old = draft.generatedSignature, let count = draft.signatureTailCount,
+              count >= 0, count <= draft.body.count else { return }
+        let original = MailDraft(body: String(draft.body.suffix(count)))
+        let suffix = Self.signed(original, with: old).body
+        guard draft.body.hasSuffix(suffix) else { return }
+        let next = model.mailbox.settings.signature(for: account)
+        draft.body = String(draft.body.dropLast(suffix.count)) + Self.signed(original, with: next).body
+        draft.generatedSignature = next
     }
 
     public var canSend: Bool {

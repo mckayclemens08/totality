@@ -61,3 +61,17 @@ struct Stage4ContactsTests {
         #expect(parsed[0].emails.first?.value == "sam@example.com")
     }
 }
+
+extension Stage4ContactsTests {
+    @MainActor @Test func manualCheckTracksTwoWaySync() throws {
+        let suite = "sync-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = ContactsModel(vault: nil, device: nil, defaults: defaults)
+        #expect(model.offersManualCheck)
+        model.twoWaySync = true
+        #expect(!model.offersManualCheck)
+        model.twoWaySync = false
+        #expect(model.offersManualCheck)
+    }
+}

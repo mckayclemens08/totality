@@ -130,6 +130,13 @@ struct OutsideAccountsView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
+            if account.provider == .gmail {
+                HeaderPill("Sign in again") {
+                    let signIn = webSignIn(webAuthenticationSession)
+                    Task { await model.allowChanges(account, signingIn: signIn) }
+                }
+                .disabled(isBusy)
+            }
             if account.provider == .gmail, GmailPushSettings.shared.isOn, GmailWatchBook.shared.needsAllow(account.id) {
                 Text(OutsideWording.instantNeedsAllow)
                     .font(Typeface.caption)
