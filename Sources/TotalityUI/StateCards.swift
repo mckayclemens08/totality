@@ -226,6 +226,7 @@ public struct NewItemsPill: View {
 /// Shared failed-refresh banner above saved content matching the approved mockup (Ruling C7).
 /// When `hasSaved` is false, omits "Showing what’s saved" so empty states never imply data loss.
 public struct FailedRefreshCard: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     private let title: String
     private let detail: String?
     private let onRetry: () -> Void
@@ -252,23 +253,49 @@ public struct FailedRefreshCard: View {
 
     public var body: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.clay.color)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                Text(title)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                if let detail {
-                    Text(detail)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    HStack(alignment: .top, spacing: Space.s3) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.clay.color)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                            Text(title)
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let detail {
+                                Text(detail)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    HeaderPill("Try again", expands: true, action: onRetry)
+                }
+            } else {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.clay.color)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                        Text(title)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textPrimary.color)
+                        if let detail {
+                            Text(detail)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    HeaderPill("Try again", action: onRetry)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HeaderPill("Try again", action: onRetry)
         }
         .itemCard()
         .accessibilityElement(children: .contain)
