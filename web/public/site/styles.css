@@ -162,7 +162,7 @@ body[data-skin="dark"] {
 .land { overflow:hidden; background:linear-gradient(#174d80,#306895 36%,#6997b7 48%,#edc79e 66%); }
 .hero .land { bottom:var(--fade); }
 .hero .land::after { content:""; position:absolute; inset:0; background:linear-gradient(transparent 54%,#152a40 80%); }
-.sun { position:absolute; width:min(20vw,28svh); aspect-ratio:1; top:41%; left:90%; translate:-50% -50%; border-radius:50%; background:#ffe3b0; }
+.sun { position:absolute; width:min(20vw,28svh); aspect-ratio:1; top:51%; left:90%; translate:-50% -50%; border-radius:50%; background:#ffe3b0; }
 .ridge { background:center/100% 100% no-repeat; }
 .r0 { background-image:url(/art/ridge-0.svg); }
 .r1 { background-image:url(/art/ridge-1.svg); }
