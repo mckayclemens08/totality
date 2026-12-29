@@ -1087,6 +1087,7 @@ actor FakeContentKeys: ContentKeyAccess {
         let (model, service, content) = try setUp(keychain)
         let own = await content.key
         await model.load()
+        let oldBackup = try #require(await service.stored)
 
         await service.setFinishThrowsAfterCommit(true)
         await service.fail(fetch: .offline)
@@ -1100,13 +1101,18 @@ actor FakeContentKeys: ContentKeyAccess {
         // Both old and new recovery keys MUST remain in Keychain until verified.
         #expect(try keychain.names().count == 2)
 
-        // Once the server is reachable again, load() picks the committed backup's key and cleans up the old one.
+        // Once the server is reachable again, load() picks the committed backup's key, cleans up the old one,
+        // and rotates Matrix off the old backup key using the persisted replacement marker.
         await service.fail(fetch: nil)
         await model.load()
         let liveBackup = try #require(await service.stored)
         let liveKey = try #require(await model.savedKey())
         #expect(try liveBackup.open(with: liveKey) == own)
         #expect(try keychain.names().count == 1)
+        #expect(model.phase == ready)
+        #expect(await service.matrixReplacements.count == 1)
+        #expect(await service.matrixReplacements.first?.replacing == oldBackup.keyID)
+        #expect(await service.matrixReplacements.first?.backup.keyID == liveBackup.keyID)
     }
 
     @Test("A server reporting replaced without matching readback retains BOTH keys")
@@ -1114,6 +1120,7 @@ actor FakeContentKeys: ContentKeyAccess {
         let keychain = MemoryKeychain()
         let (model, service, _) = try setUp(keychain)
         await model.load()
+        let oldKey = try #require(await model.savedKey())
         await service.setFinishReplaceOutcome(.replaced)
         let result = await model.replaceKey()
         if case .failed(let message) = result {
@@ -1122,6 +1129,13 @@ actor FakeContentKeys: ContentKeyAccess {
             Issue.record("Expected failed verification, got \(result)")
         }
         #expect(try keychain.names().count == 2)
+
+        // When readback on reload still shows the old backup, it stays on the old key and clears the stale replacement marker.
+        await model.load()
+        #expect(await model.savedKey() == oldKey)
+        #expect(try keychain.names().count == 1)
+        #expect(await service.matrixReplacements.isEmpty)
+        #expect(model.phase == ready)
     }
 
     @Test("A failed begin keeps the old key, backup, and reset credential untouched")

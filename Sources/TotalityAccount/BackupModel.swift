@@ -167,6 +167,13 @@ public final class BackupModel {
             marks.removeObject(forKey: Self.matrixDueKey)
         }
     }
+    private func restoreMatrixDue(_ previous: String?) {
+        if let previous {
+            marks.set(previous, forKey: Self.matrixDueKey)
+        } else {
+            marks.removeObject(forKey: Self.matrixDueKey)
+        }
+    }
 
     /// The key this device used before, if it's still kept here.
     private func used(_ account: String) -> RecoveryKey? {
@@ -542,6 +549,7 @@ public final class BackupModel {
 
         var candidate: RecoveryKey?
         var submitted = false
+        let previousMatrixDue = marks.string(forKey: Self.matrixDueKey)
         do {
             try await requireOwnership(turn)
             let rootKey = try await content.rootKey()
@@ -567,6 +575,9 @@ public final class BackupModel {
                 newTwoFactorResetKey: twoFactorKey
             )
 
+            // Persist the pending Matrix replacement BEFORE submitting so even a lost response + failed
+            // readback + app restart still rotates Matrix off the old key on the next load (ACC-05).
+            setMatrixDue(true, newBackup, account, replacing: old.backup.keyID)
             submitted = true
             let outcome: ReplaceBackupOutcome
             do {
@@ -594,21 +605,25 @@ public final class BackupModel {
 
             switch outcome {
             case .unavailable:
+                restoreMatrixDue(previousMatrixDue)
                 saved.remove(newRecovery, account: account)
                 candidate = nil
                 phase = previousPhase
                 return .failed(AccountError.recoveryReplacementUnavailable.message)
             case .freshCodeNeeded:
+                restoreMatrixDue(previousMatrixDue)
                 saved.remove(newRecovery, account: account)
                 candidate = nil
                 phase = previousPhase
                 return .needsCode
             case .conflict:
+                restoreMatrixDue(previousMatrixDue)
                 saved.remove(newRecovery, account: account)
                 candidate = nil
                 await read(copying: true, mayMake: false)
                 return .failed("Your recovery key was already changed on another device.")
             case .refused:
+                restoreMatrixDue(previousMatrixDue)
                 saved.remove(newRecovery, account: account)
                 candidate = nil
                 phase = previousPhase
@@ -626,17 +641,26 @@ public final class BackupModel {
             }
         } catch where error is Ended || turn.number != turns {
             // Only remove the candidate if we never submitted finish; otherwise retain both keys for next reconciliation.
-            if !submitted, let candidate { saved.remove(candidate, account: account) }
+            if !submitted {
+                restoreMatrixDue(previousMatrixDue)
+                if let candidate { saved.remove(candidate, account: account) }
+            }
             return .failed(AccountError.signInEnded.message)
         } catch is SavedRecoveryKeys.NotKept {
             phase = previousPhase
             return .failed("Your new recovery key couldn’t be saved on this device, so nothing changed.")
         } catch let error as AccountError {
-            if !submitted, let candidate { saved.remove(candidate, account: account) }
+            if !submitted {
+                restoreMatrixDue(previousMatrixDue)
+                if let candidate { saved.remove(candidate, account: account) }
+            }
             phase = previousPhase
             return .failed(error.message)
         } catch {
-            if !submitted, let candidate { saved.remove(candidate, account: account) }
+            if !submitted {
+                restoreMatrixDue(previousMatrixDue)
+                if let candidate { saved.remove(candidate, account: account) }
+            }
             phase = previousPhase
             return .failed("Your recovery key couldn’t be replaced. Nothing changed.")
         }
@@ -842,7 +866,10 @@ public final class BackupModel {
             try await content.markJoined(fetched.backup.fingerprint)
             try await check(turn)
             hasJustJoined = true
-            if !copying { setMatrixDue(true, fetched.backup, turn.account) }
+            // Preserve a persisted pending Matrix replacement marker for this backup so reload rotates instead of overwriting.
+            if !copying, pendingMatrixReplacement(for: turn.account)?.fingerprint != fetched.backup.fingerprint {
+                setMatrixDue(true, fetched.backup, turn.account)
+            }
             try await keep(recovery, turn)
             try await finish(fetched, turn, copying: copying)
             if report.unreadable > 0 {
