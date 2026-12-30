@@ -131,6 +131,8 @@ struct GroupDocAccessLedger {
     /// Docs where this account's latest request was turned down.
     var ownDeclined: [String: GroupDocAccessDecline] = [:]
     var ownAsked: [String: Date] = [:]
+    /// The answer to this account's latest request for each doc.
+    var ownAnswers: [(room: String, approved: Bool, by: String, date: Date)] = []
 
     /// Only the latest 500 posts are decoded, so a flood can't slow every phone in the group. An answer
     /// counts only if it names the request's doc and person, comes from Admin or above, and, where `managers`
@@ -184,6 +186,7 @@ struct GroupDocAccessLedger {
             ledger.ownApproved = Set(mine.filter { answers[$0]?.approved == true }.map(\.room))
             for request in mine {
                 if let answer = answers[request] {
+                    ledger.ownAnswers.append((request.room, answer.approved, answer.by, answer.date))
                     if !answer.approved { ledger.ownDeclined[request.room] = GroupDocAccessDecline(by: answer.by, date: answer.date) }
                 } else {
                     ledger.ownAsked[request.room] = request.date
@@ -272,6 +275,17 @@ extension GroupsModel {
             guard no != nil || pending.contains(doc.room) else { return nil }
             return GroupDocOwnRequest(room: doc.room, asked: ledger.ownAsked[doc.room], declined: no)
         }
+    }
+
+    /// The answers this account has had, a no only while it still stands.
+    func ownDocAnswers(in shown: Group) async -> [(room: String, approved: Bool, by: String, date: Date)] {
+        guard ownRole(in: shown) != nil,
+              let history = try? await rooms.historyForAccessCheck(of: shown.room),
+              let live = readGroup(history, room: shown.room) else { return [] }
+        let own = await rooms.ownUsername
+        let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        let ledger = await accessLedger(history, group: live, own: own, members: members)
+        return ledger.ownAnswers.filter { answer in live.docs.contains { $0.room == answer.room && !$0.pool } }
     }
 
     public func docLinkState(_ link: GroupDocLink) async -> GroupDocLinkState {

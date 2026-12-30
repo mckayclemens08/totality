@@ -142,7 +142,6 @@ public struct GroupPillRow: View {
     var onNewMessage: (() -> Void)? = nil
     var onActivity: (() -> Void)? = nil
     var dismissedInvites: Binding<Set<String>>? = nil
-    @State private var joiningWithLink = false
     /// Where they were when they pressed Join.
     @State private var joinedFrom: String?
     @State private var explaining: String?
@@ -166,6 +165,7 @@ public struct GroupPillRow: View {
     public var body: some View {
         @Bindable var model = model
         pills
+        .onAppear { model.onNewMessage = onNewMessage }
         .foregroundStyle(Theme.current.textPrimary.color)
         .confirmationDialog("Show on Home", isPresented: $model.showingHidden, titleVisibility: .visible) {
             ForEach(model.groups.filter { model.hiddenRooms.contains($0.room) }) { group in
@@ -178,8 +178,8 @@ public struct GroupPillRow: View {
                 if let room { choose(room) }
             }
         }
-        .sheet(isPresented: $joiningWithLink) {
-            JoinGroupLinkSheet(model: model) { joiningWithLink = false }
+        .sheet(isPresented: $model.joiningWithLink) {
+            JoinGroupLinkSheet(model: model) { model.joiningWithLink = false }
         }
         .onChange(of: model.incomingInviteURL, initial: true) { _, url in
             guard let url else { return }
@@ -267,10 +267,14 @@ public struct GroupPillRow: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // In a group the + is that group's Add; its menu keeps everything below.
+            if let room = selected, let group = model.group(room), !model.addChoices(in: group).isEmpty {
+                HeaderButton("Add to \(group.name)", systemImage: "plus") { model.addingTo = room }
+            } else {
             Menu {
                 Button("New group", systemImage: "person.3") { model.makingGroup = true }
                 Button("Join with a link", systemImage: "link") {
-                    joiningWithLink = true
+                    model.joiningWithLink = true
                 }
                 if let onNewMessage {
                     Button("New message", systemImage: "bubble.left", action: onNewMessage)
@@ -302,6 +306,7 @@ public struct GroupPillRow: View {
                     .contentShape(Circle())
             }
             .accessibilityLabel("Add")
+            }
 
             if let onActivity {
                 ActivityButton(action: onActivity)

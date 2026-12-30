@@ -8,8 +8,29 @@ import UniformTypeIdentifiers
 struct GroupDocsView: View {
     @Bindable var model: GroupsModel
     let group: Group
+    /// The folder that's open, outermost first. The group's page hides its own header while one is.
+    @Binding var path: [String]
+    /// The rows chosen, while choosing. Nil otherwise.
+    @Binding var chosen: Set<String>?
 
-    @State private var showingNew = false
+    enum Filter: String, CaseIterable {
+        case all = "All", wiki = "Wiki", files = "Files", lists = "Lists"
+
+        func holds(_ kind: GroupDocKind) -> Bool {
+            switch self {
+            case .all: true
+            case .wiki: false
+            case .files: kind != .list && kind != .database
+            case .lists: kind == .list || kind == .database
+            }
+        }
+    }
+
+    @State private var filter = Filter.all
+    /// The Wiki's page that's open: its front page, or nil inside for the list of its pages.
+    @State private var wikiPage: WikiPagePlace?
+    /// Whose access is being looked at.
+    @State private var access: AccessTarget?
     @State private var pendingKind: PendingKind?
     private struct PendingKind: Identifiable {
         let kind: GroupDocKind
@@ -17,18 +38,12 @@ struct GroupDocsView: View {
     }
     @State private var draftTitle = ""
     @State private var creatingDoc = false
-    @State private var pendingFilePick = false
-    @State private var pickingFile = false
-    @State private var pendingFolderPick = false
-    @State private var pickingFolder = false
+    @State private var pickingFiles = false
     /// A folder that's been read and is waiting for a yes.
     @State private var chosenFolder: GroupFolder?
     /// The same while the sheet it came from is still closing.
     @State private var folderToAsk: GroupFolder?
     @State private var readingFolder = false
-    /// The folder that's open, outermost first.
-    @State private var path: [String] = []
-    @State private var pendingReaderPick = false
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
@@ -36,14 +51,10 @@ struct GroupDocsView: View {
     @State private var requests: [GroupDocAccessRequest] = []
     /// What this account asked to see and hasn't been let into.
     @State private var ownRequests: [GroupDocOwnRequest] = []
-    /// The rows chosen to be removed, while choosing. Nil otherwise.
-    @State private var chosen: Set<String>?
     /// What's being asked about before it's removed.
     @State private var toRemove: Removal?
     /// The same while the doc it came from is still closing.
     @State private var removeAfterClosing: [GroupDocRowItem] = []
-    /// A folder whose access is being looked at.
-    @State private var folderAccess: GroupDoc?
     /// Who took what's open out of the group.
     @State private var removedBy: String?
 
@@ -54,6 +65,14 @@ struct GroupDocsView: View {
         let title: String
         let detail: String
         let button: String
+    }
+
+    private struct AccessTarget: Identifiable {
+        let doc: GroupDoc
+        let isFolder: Bool
+        /// The folder the file is in, which its rule comes from.
+        var folderName: String?
+        var id: String { doc.room }
     }
 
     private struct OpenedGroupDoc: Identifiable {
@@ -81,6 +100,13 @@ struct GroupDocsView: View {
         let theme = Theme.current
         // Part of the group's own page, which does the scrolling, as every other tab is.
         VStack(alignment: .leading, spacing: Space.s4) {
+            if chosen != nil {
+                choosingHeader(GroupDocFolder.contents(of: path, in: listedRows))
+            } else if !path.isEmpty {
+                folderHeader
+            } else {
+                FilterPills(Filter.allCases, selection: $filter) { $0.rawValue }
+            }
             ForEach(requests) { request in
                 requestCard(request)
             }
@@ -95,56 +121,72 @@ struct GroupDocsView: View {
                     .foregroundStyle(theme.danger.color)
             }
 
-            switch listState {
-            case .loading:
-                if let rows = model.docsArriving[group.room], !rows.isEmpty { rowList(rows) }
-                HStack(spacing: Space.s2) {
-                    Spacer(minLength: 0)
-                    ProgressView("Loading documents…")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, Space.s6)
-
-            case .error(let message):
-                ProblemCard("Couldn’t load documents", systemImage: "exclamationmark.triangle", detail: message) {
-                    HeaderPill("Try again", isProminent: true) {
-                        Task { await model.loadDocs(in: group) }
+            if filter == .wiki, path.isEmpty, chosen == nil {
+                WikiView(model: model, group: group)
+            } else {
+                switch listState {
+                case .loading:
+                    if let rows = model.docsArriving[group.room], !rows.isEmpty { rowList(rows) }
+                    HStack(spacing: Space.s2) {
+                        Spacer(minLength: 0)
+                        ProgressView("Loading documents…")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                        Spacer(minLength: 0)
                     }
-                }
+                    .padding(.vertical, Space.s6)
 
-            case .empty where !ownRequests.isEmpty:
-                EmptyView()
-
-            case .empty:
-                EmptyCard("No documents yet", systemImage: "doc.text") {
-                    if canCreate {
-                        HeaderPill("New document", isProminent: true) { showingNew = true }
+                case .error(let message):
+                    if showsWikiRow { rowList([]) }
+                    ProblemCard("Couldn’t load documents", systemImage: "exclamationmark.triangle", detail: message) {
+                        HeaderPill("Try again", isProminent: true) {
+                            Task { await model.loadDocs(in: group) }
+                        }
                     }
-                }
 
-            case .ready(let rows):
-                rowList(model.shownRows(rows, in: group))
+                case .empty:
+                    if showsWikiRow { rowList([]) }
+                    if ownRequests.isEmpty {
+                        EmptyCard("No documents yet", systemImage: "doc.text") {
+                            if canCreate {
+                                HeaderPill("New document", isProminent: true) { model.addingTo = group.room }
+                            }
+                        }
+                    }
+
+                case .ready(let rows):
+                    rowList(model.shownRows(rows, in: group))
+                }
+                if path.isEmpty, chosen == nil, !ownRequests.isEmpty {
+                    VStack(spacing: 0) { ForEach(ownRequests) { ownRequestRow($0) } }
+                        .docsCard()
+                }
             }
-            if path.isEmpty, chosen == nil { ForEach(ownRequests) { ownRequestRow($0) } }
         }
-        .offersAdd("New document", isShown: canCreate && listState != .empty && chosen == nil && undoable == nil) { showingNew = true }
         .offersBar(barID) { bar }
         .confirmsPermanentDelete($toRemove, title: \.title, detail: { $0.detail }, button: toRemove?.button ?? "Remove") { removal in
             chosen = nil
             openError = model.removeDocs(removal.rows, titled: removal.name, canUndo: false, in: group)
         }
-        .sheet(item: $folderAccess) { doc in
+        .sheet(item: $access) { target in
             NavigationStack {
-                DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: doc, isFolder: true)
+                DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: target.doc,
+                                   isFolder: target.isFolder, folderName: target.folderName, isSheet: true)
             }
+            .halfSheet()
+        }
+        .sheet(item: $wikiPage) { place in
+            WikiScreen(model: model, group: group, start: place)
         }
         .onChange(of: path) { chosen = nil }
+        .onChange(of: model.addRequest, initial: true) { take(model.addRequest) }
         .task(id: "\(group.room) \(model.isSaved(group))") {
             model.ensureDocPoolTopUp(in: group)
             await model.loadDocs(in: group)
             await openLinkedDoc()
+            #if DEBUG
+            showDebugPage()
+            #endif
         }
         .task(id: listedDocChanges) {
             // Several posts at once, as when a long doc arrives, make one read.
@@ -176,22 +218,6 @@ struct GroupDocsView: View {
                 model.docsLoadState[group.room] = nil
             }
         }
-        .sheet(isPresented: $showingNew, onDismiss: {
-            if pendingFilePick {
-                pendingFilePick = false
-                pickingFile = true
-            }
-            if pendingFolderPick {
-                pendingFolderPick = false
-                pickingFolder = true
-            }
-            if pendingReaderPick {
-                pendingReaderPick = false
-                pickingFromReader = true
-            }
-        }) {
-            newSheet
-        }
         .sheet(item: $pendingKind) { pending in
             titlePromptSheet(for: pending.kind)
         }
@@ -221,8 +247,12 @@ struct GroupDocsView: View {
                 }
             }
         }
-        .picksFiles(isPresented: $pickingFolder, types: [.folder]) { urls in
+        .picksFiles(isPresented: $pickingFiles, types: [.item, .folder]) { urls in
             guard let url = urls.first else { return }
+            guard url.hasDirectoryPath else {
+                model.startFileUpload(url, in: group)
+                return
+            }
             Task {
                 readingFolder = true
                 defer { readingFolder = false }
@@ -239,45 +269,90 @@ struct GroupDocsView: View {
             Text((folder.known == 0 ? "" : folder.known == 1 ? "Leaves out 1 with a name that’s already here. " : "Leaves out \(folder.known) with names that are already here. ")
                  + "People get the access this group gives to new docs. Keep Totality open until it’s done.")
         }
-        .picksFiles(isPresented: $pickingFile) { urls in
-            if let url = urls.first { model.startFileUpload(url, in: group) }
+    }
+
+    /// What the group's + asked Docs to do.
+    private func take(_ request: GroupAddChoice?) {
+        guard let request, canCreate else { return }
+        model.addRequest = nil
+        switch request {
+        case .doc, .list, .database:
+            draftTitle = ""
+            pendingKind = PendingKind(kind: request == .doc ? .reader : request == .list ? .list : .database)
+        case .files: pickingFiles = true
+        case .reader: pickingFromReader = true
+        case .channel, .event: break
         }
     }
 
+    /// The Wiki's channels this person can open. No others are counted or named.
+    private var wikiChannels: [GroupChannel] {
+        model.shownChannels(of: group).filter { ($0.kind == .wiki || $0.kind == .adminWiki) && model.opens($0, in: group) }
+    }
+
+    private var showsWikiRow: Bool {
+        path.isEmpty && chosen == nil && filter == .all && !wikiChannels.isEmpty
+    }
+
+    @ViewBuilder
+    private var wikiRow: some View {
+        let pages = wikiChannels.compactMap { model.shownWiki($0, in: group) }
+        let count = pages.reduce(0) { $0 + $1.pages.count }
+        let front = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
+        Button { wikiPage = front } label: {
+            GroupDocCardRow(front.title, subtitle: count == 0 ? "Wiki" : count == 1 ? "Wiki · 1 page" : "Wiki · \(count) pages",
+                            systemImage: "book", color: GroupDocLook.Tone.wiki.color)
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
     private func rowList(_ rows: [GroupDocRowItem]) -> some View {
-        let theme = Theme.current
-        let shown = GroupDocFolder.contents(of: path, in: rows)
-        return LazyVStack(alignment: .leading, spacing: Space.s3) {
-            if chosen != nil {
-                choosingHeader(shown)
-            } else if let name = path.last {
-                HStack(spacing: Space.s3) {
-                    HeaderButton("Back to \(path.dropLast().last ?? "all documents")", systemImage: "chevron.left") { path.removeLast() }
-                    Text(name)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
+        let all = GroupDocFolder.contents(of: path, in: rows)
+        let folders = filter == .lists && path.isEmpty ? [] : all.folders
+        let docs = path.isEmpty ? all.docs.filter { filter.holds($0.kind) } : all.docs
+        if showsWikiRow || !folders.isEmpty || !docs.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if showsWikiRow {
+                    wikiRow
+                    if !folders.isEmpty || !docs.isEmpty { RowLine() }
                 }
-            }
-            ForEach(shown.folders) { folder in
-                let inside = rows.filter { $0.preview.folder.starts(with: folder.path) }
-                let note = folder.count == 1 ? "1 file" : "\(folder.count) files"
-                if chosen != nil {
-                    choice(folder.name, systemImage: "folder", note: note, of: inside)
-                } else {
-                    Button { path = folder.path } label: { GroupPageRow(folder.name, systemImage: "folder", note: note) }
+                ForEach(folders) { folder in
+                    let inside = rows.filter { $0.preview.folder.starts(with: folder.path) }
+                    let look = GroupDocLook.folder(folder)
+                    if chosen != nil {
+                        choice(look.title, of: inside)
+                    } else {
+                        Button { path = folder.path } label: {
+                            GroupDocCardRow(look.title, subtitle: look.subtitle, systemImage: look.systemImage, color: look.tone.color)
+                        }
                         .buttonStyle(SoftPress())
                         .accessibilityElement(children: .combine)
                         .contextMenu { folderMenu(folder, inside) }
+                    }
+                    if folder.id != folders.last?.id || !docs.isEmpty { RowLine() }
+                }
+                ForEach(docs) { row in
+                    docRow(row)
+                    if row.id != docs.last?.id { RowLine() }
                 }
             }
-            ForEach(shown.docs) { row in
-                docRow(row)
+            .docsCard()
+            .onChange(of: all.folders.isEmpty && all.docs.isEmpty) { _, isEmpty in
+                // The last of it was taken away.
+                if isEmpty { path = [] }
             }
         }
-        .onChange(of: shown.folders.isEmpty && shown.docs.isEmpty) { _, isEmpty in
-            // The last of it was taken away.
-            if isEmpty { path = [] }
+    }
+
+    private var folderHeader: some View {
+        let inside = listedRows.filter { $0.preview.folder.starts(with: path) }
+        let folder = GroupDocFolder(path: path, count: inside.count)
+        return GroupDocsHeader(folder.name, subtitle: GroupDocLook.files(inside.count),
+                               backTitle: "Back to \(path.dropLast().last ?? "all documents")", back: { path.removeLast() }) {
+            if canCreate { HeaderButton("Add", systemImage: "plus") { model.addingTo = group.room } }
+            HeaderMenu("More for \(folder.name)", systemImage: "ellipsis") { folderMenu(folder, inside, isOpen: true) }
         }
     }
 
@@ -306,71 +381,70 @@ struct GroupDocsView: View {
     private func docRow(_ row: GroupDocRowItem) -> some View {
         let theme = Theme.current
         if row.canRetryIncomplete {
-            HStack(spacing: Space.s3) {
-                Image(systemName: row.kind.systemImage)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .fixedIcon()
-                    .frame(width: Space.s6)
-                    .accessibilityHidden(true)
-
-                Text("Couldn’t finish this doc")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-
-                Spacer(minLength: 0)
-
+            GroupDocCardRow("Couldn’t finish this doc", systemImage: "exclamationmark.triangle", color: theme.danger.color) {
                 HeaderPill("Try again", isProminent: true) {
                     Task { await retryIncomplete(row.doc) }
                 }
                 .disabled(model.isWorking)
             }
-            .itemCard()
         } else if let problem = row.problem {
-            HStack(spacing: Space.s3) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.danger.color)
-                    .fixedIcon()
-                    .frame(width: Space.s6)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(row.title)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Text(problem)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.danger.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 0)
+            GroupDocCardRow(row.title, subtitle: problem, systemImage: "exclamationmark.triangle", color: theme.danger.color) {
+                EmptyView()
             }
-            .itemCard()
         } else if chosen != nil {
-            choice(row.title, systemImage: row.kind.systemImage, note: row.restricted ? "Restricted" : nil, of: [row])
+            choice(GroupDocLook.row(row).title, of: [row])
         } else {
+            let look = GroupDocLook.row(row)
             Button {
                 Task { await open(row) }
             } label: {
-                GroupPageRow(row.title, systemImage: row.kind.systemImage,
-                             note: row.asked.map { "Getting this doc, asked \(GroupDocDay.text($0))" } ?? (row.restricted ? "Restricted" : nil))
+                GroupDocCardRow(look.title, subtitle: look.subtitle, systemImage: look.systemImage, color: look.tone.color)
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .combine)
             .contextMenu {
-                Button("Open", systemImage: row.kind.systemImage) { Task { await open(row) } }
-                if let link = model.link(to: row.doc, file: row.file, in: group) {
-                    Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
+                Button("Open", systemImage: "doc.text") { Task { await open(row) } }
+                docActions(row, fromOpen: false)
+            }
+        }
+    }
+
+    /// The one menu a doc has, held down on its row or under More while it's open.
+    @ViewBuilder
+    private func docActions(_ row: GroupDocRowItem, fromOpen: Bool) -> some View {
+        let live = model.group(group.room) ?? group
+        if model.canManageAccess(of: row.doc, in: live, accessLevel: row.accessLevel) {
+            Button("Who can open it", systemImage: "eye") {
+                if fromOpen { showingAccess = true } else { access = target(for: [row]) }
+            }
+        }
+        if let link = model.link(to: row.doc, file: row.file, in: group) {
+            Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
+        }
+        if GroupsModel.canRemove(row) {
+            if isListed {
+                Button("Select several", systemImage: "checkmark") {
+                    chosen = [row.id]
+                    openedDoc = nil
                 }
-                if GroupsModel.canRemove(row) {
-                    if isListed { Button("Select", systemImage: "checkmark.circle") { chosen = [row.id] } }
-                    Button("Remove from group", systemImage: "minus.circle", role: .destructive) { remove([row]) }
+            }
+            Button("Remove from group", systemImage: "trash", role: .destructive) {
+                if fromOpen {
+                    // Undo is on the list, so this closes first.
+                    removeAfterClosing = [row]
+                    openedDoc = nil
+                } else {
+                    remove([row])
                 }
             }
         }
+    }
+
+    /// Whose access these rows share: one doc, or the files of one folder. Nil when it's more than that.
+    private func target(for rows: [GroupDocRowItem]) -> AccessTarget? {
+        guard let row = rows.first, rows.allSatisfy({ $0.doc.room == row.doc.room }),
+              model.canManageAccess(of: row.doc, in: model.group(group.room) ?? group, accessLevel: row.accessLevel) else { return nil }
+        return AccessTarget(doc: row.doc, isFolder: row.file != nil, folderName: row.preview.folder.last)
     }
 
     /// A doc that can't be read has no name here; its link sheet says where the request stands.
@@ -378,9 +452,10 @@ struct GroupDocsView: View {
         Button {
             model.linkedDoc = GroupDocLink(group: group.room, doc: request.room)
         } label: {
-            GroupPageRow("Restricted doc", systemImage: "lock", note: request.declined.map {
+            GroupDocCardRow("Restricted doc", subtitle: request.declined.map {
                 "@\($0.by) declined, \(GroupDocDay.text($0.date))"
-            } ?? request.asked.map { "Asked \(GroupDocDay.text($0))" } ?? "Request sent")
+            } ?? request.asked.map { "Asked \(GroupDocDay.text($0))" } ?? "Request sent",
+                            systemImage: "lock", color: GroupDocLook.Tone.locked.color)
         }
         .buttonStyle(SoftPress())
         .accessibilityElement(children: .combine)
@@ -389,20 +464,20 @@ struct GroupDocsView: View {
     // MARK: - Removing
 
     @ViewBuilder
-    private func folderMenu(_ folder: GroupDocFolder, _ inside: [GroupDocRowItem]) -> some View {
-        Button("Open", systemImage: "folder") { path = folder.path }
+    private func folderMenu(_ folder: GroupDocFolder, _ inside: [GroupDocRowItem], isOpen: Bool = false) -> some View {
+        if !isOpen { Button("Open", systemImage: "folder") { path = folder.path } }
         // A folder that is one doc has a link and access of its own.
         if folder.path.count == 1, let row = inside.first, row.file != nil, inside.allSatisfy({ $0.doc.room == row.doc.room }) {
+            if model.canManageAccess(of: row.doc, in: model.group(group.room) ?? group, accessLevel: row.accessLevel) {
+                Button("Who can open it", systemImage: "eye") { access = AccessTarget(doc: row.doc, isFolder: true) }
+            }
             if let link = model.link(to: row.doc, in: group) {
                 Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
             }
-            if model.canManageAccess(of: row.doc, in: model.group(group.room) ?? group, accessLevel: row.accessLevel) {
-                Button("Folder access", systemImage: "person.2") { folderAccess = row.doc }
-            }
         }
         if !inside.isEmpty, inside.allSatisfy(GroupsModel.canRemove) {
-            if isListed { Button("Select", systemImage: "checkmark.circle") { chosen = Set(inside.map(\.id)) } }
-            Button("Remove from group", systemImage: "minus.circle", role: .destructive) { ask(inside, folder: folder.name) }
+            if isListed { Button("Select several", systemImage: "checkmark") { chosen = Set(inside.map(\.id)) } }
+            Button("Remove from group", systemImage: "trash", role: .destructive) { ask(inside, folder: folder.name) }
         }
     }
 
@@ -442,14 +517,9 @@ struct GroupDocsView: View {
             let inside = listedRows.filter { $0.preview.folder.starts(with: folder.path) }
             return inside.allSatisfy(GroupsModel.canRemove) ? inside : []
         }
-        return HStack(spacing: Space.s3) {
-            HeaderPill("Cancel") { chosen = nil }
-            Text("\(chosen?.count ?? 0) selected")
-                .font(Typeface.headline)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .frame(maxWidth: .infinity)
-                .accessibilityAddTraits(.isHeader)
-            HeaderPill("All") { chosen = Set(rows.map(\.id)) }
+        let all = Set(rows.map(\.id))
+        return GroupDocsHeader("\(chosen?.count ?? 0) selected", backTitle: "Cancel", back: { chosen = nil }) {
+            HeaderButton("Select all", systemImage: "checkmark") { chosen = chosen == all ? [] : all }
         }
     }
 
@@ -461,12 +531,25 @@ struct GroupDocsView: View {
     }
 
     /// A row while choosing. A folder stands for everything in it.
-    private func choice(_ title: String, systemImage: String, note: String?, of rows: [GroupDocRowItem]) -> some View {
+    private func choice(_ title: String, of rows: [GroupDocRowItem]) -> some View {
         let ids = Set(rows.map(\.id)), isOn = !ids.isEmpty && ids.isSubset(of: chosen ?? []), isAllowed = rows.allSatisfy(GroupsModel.canRemove)
         return Button {
             if isOn { chosen?.subtract(ids) } else { chosen?.formUnion(ids) }
         } label: {
-            GroupPageRow(title, systemImage: systemImage, note: note, isChosen: isOn)
+            HStack(spacing: Space.s3) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.title)
+                    .foregroundStyle(isOn ? Theme.current.accent.color : Theme.current.textSecondary.color)
+                    .fixedIcon()
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Typeface.headline)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, Space.s4)
+            .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .disabled(!isAllowed)
@@ -486,15 +569,20 @@ struct GroupDocsView: View {
     private var bar: some View {
         if let chosen {
             let rows = listedRows.filter { chosen.contains($0.id) }
-            HeaderPill("Remove \(Self.count(rows))", expands: true, isDestructive: true) {
-                if rows.count == 1 {
-                    self.chosen = nil
-                    remove(rows)
-                } else {
-                    ask(rows)
+            HStack(spacing: Space.s2) {
+                HeaderPill("Access", expands: true) { access = target(for: rows) }
+                    .disabled(target(for: rows) == nil)
+                    .background(.regularMaterial, in: Capsule())
+                HeaderPill("Remove", expands: true, isDestructive: true) {
+                    if rows.count == 1 {
+                        self.chosen = nil
+                        remove(rows)
+                    } else {
+                        ask(rows)
+                    }
                 }
+                .background(.regularMaterial, in: Capsule())
             }
-            .background(.regularMaterial, in: Capsule())
         } else if let removal = undoable {
             UndoBar("\(removal.title) removed", until: removal.until) { model.undoRemoval(removal.id, in: group) }
         }
@@ -532,132 +620,6 @@ struct GroupDocsView: View {
         let who = await model.remover(of: opened.doc, file: opened.file, in: model.group(group.room) ?? group)
         guard !Task.isCancelled, openedDoc?.id == opened.id else { return }
         if let who, who.lowercased() != model.ownUsername?.lowercased() { removedBy = who } else { openedDoc = nil }
-    }
-
-    // MARK: - New in <group name> Sheet
-
-    private var newSheet: some View {
-        let theme = Theme.current
-        let hasPool = model.hasAvailablePoolRoom(in: group)
-        return NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if !hasPool {
-                        Text(GroupsModel.poolEmptyMessage)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .itemCard()
-                    }
-
-                    newOptionRow(
-                        title: "Document",
-                        subtitle: "Start a Reader doc",
-                        systemImage: "doc.text",
-                        disabled: !hasPool
-                    ) {
-                        showingNew = false
-                        draftTitle = ""
-                        pendingKind = PendingKind(kind: .reader)
-                    }
-
-                    newOptionRow(
-                        title: "List",
-                        subtitle: "Track tasks",
-                        systemImage: "checklist",
-                        disabled: !hasPool
-                    ) {
-                        showingNew = false
-                        draftTitle = ""
-                        pendingKind = PendingKind(kind: .list)
-                    }
-
-                    newOptionRow(
-                        title: "Database",
-                        subtitle: "Rows and views",
-                        systemImage: "tablecells",
-                        disabled: !hasPool
-                    ) {
-                        showingNew = false
-                        draftTitle = ""
-                        pendingKind = PendingKind(kind: .database)
-                    }
-
-                    newOptionRow(
-                        title: "Upload",
-                        subtitle: "Choose a file",
-                        systemImage: "arrow.up.doc",
-                        disabled: !hasPool
-                    ) {
-                        pendingFilePick = true
-                        showingNew = false
-                    }
-
-                    newOptionRow(
-                        title: "Upload folder",
-                        subtitle: "Choose a folder",
-                        systemImage: "folder",
-                        disabled: !hasPool
-                    ) {
-                        pendingFolderPick = true
-                        showingNew = false
-                    }
-
-                    if model.readerAttachments != nil {
-                        newOptionRow(
-                            title: "From Reader",
-                            subtitle: "A book, file or folder",
-                            systemImage: "book",
-                            disabled: !hasPool
-                        ) {
-                            pendingReaderPick = true
-                            showingNew = false
-                        }
-                    }
-                }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .sheetHeader("New in \(group.name)", close: "Cancel", onClose: { showingNew = false })
-        }
-        // Six choices don't fit in half a screen.
-        .halfSheet(false, selection: .constant(.large))
-    }
-
-    private func newOptionRow(
-        title: String,
-        subtitle: String,
-        systemImage: String,
-        disabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            HStack(spacing: Space.s3) {
-                Image(systemName: systemImage)
-                    .font(Typeface.title)
-                    .foregroundStyle(disabled ? theme.textTertiary.color : theme.accent.color)
-                    .fixedIcon()
-                    .frame(width: Space.s6)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(title)
-                        .font(Typeface.headline)
-                        .foregroundStyle(disabled ? theme.textTertiary.color : theme.textPrimary.color)
-                    Text(subtitle)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textTertiary.color)
-                    .accessibilityHidden(true)
-            }
-            .itemCard()
-        }
-        .buttonStyle(SoftPress())
-        .disabled(disabled)
     }
 
     private func titlePromptSheet(for kind: GroupDocKind) -> some View {
@@ -740,31 +702,21 @@ struct GroupDocsView: View {
 
     private func host(_ doc: GroupDoc) -> (any GroupDocHosting)? { doc.docKind.flatMap { model.docHosts[$0] } }
 
-    /// A folder's files share one access, so it says that's what is being changed.
-    private func accessName(_ opened: OpenedGroupDoc) -> String { "Who can open it" }
-
     private func isFolder(_ opened: OpenedGroupDoc) -> Bool {
         host(opened.doc)?.files(room: opened.doc.room, replay: opened.replay) != nil
     }
 
     @ViewBuilder
     private func openedMenu(_ opened: OpenedGroupDoc) -> some View {
-        if let link = model.link(to: opened.doc, file: opened.file, in: group) {
-            Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
-        }
-        if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
-            Button(accessName(opened), systemImage: "person.2") { showingAccess = true }
-        }
-        if let row = listedRows.first(where: { $0.id == opened.id }), GroupsModel.canRemove(row) {
-            removeButton(row)
-        }
-    }
-
-    private func removeButton(_ row: GroupDocRowItem) -> some View {
-        Button("Remove from group", systemImage: "minus.circle", role: .destructive) {
-            // Undo is on the list, so this closes first.
-            removeAfterClosing = [row]
-            openedDoc = nil
+        if let row = listedRows.first(where: { $0.id == opened.id }) {
+            docActions(row, fromOpen: true)
+        } else {
+            if let link = model.link(to: opened.doc, file: opened.file, in: group) {
+                Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
+            }
+            if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                Button("Who can open it", systemImage: "eye") { showingAccess = true }
+            }
         }
     }
 
@@ -785,16 +737,14 @@ struct GroupDocsView: View {
                     page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
                 } else {
                     page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
-                        if let link = model.link(to: opened.doc, in: group) {
-                            HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
-                        }
-                        if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
-                            HeaderButton(accessName(opened), systemImage: "person.2") { showingAccess = true }
-                        }
-                        if let row = listedRows.first(where: { $0.id == opened.id }), GroupsModel.canRemove(row) {
-                            HeaderMenu("More", systemImage: "ellipsis") { removeButton(row) }
-                        }
+                        HeaderMenu("More", systemImage: "ellipsis") { openedMenu(opened) }
                     }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                    GroupDocAccessLine(model: model, group: model.group(group.room) ?? group, doc: opened.doc,
+                                       isShowingAccess: showingAccess) { showingAccess = true }
                 }
             }
             .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
@@ -836,6 +786,22 @@ struct GroupDocsView: View {
             .padding(Space.s4)
         }
     }
+
+    #if DEBUG
+    /// Opens the page a screenshot asked for, once the made-up list is up.
+    private func showDebugPage() {
+        guard let page = model.debugDocsPage else { return }
+        model.debugDocsPage = nil
+        switch page {
+        case "gfolder", "m-gdoc": path = ["Uintas trip"]
+        case "gselect": chosen = Set(listedRows.prefix(3).map(\.id))
+        case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
+        case "wiki", "m-wiki": wikiPage = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
+        case "gadd": model.addingTo = group.room
+        default: break
+        }
+    }
+    #endif
 
     private func open(_ row: GroupDocRowItem) async {
         let needsInternet = "This document needs the internet."
@@ -905,6 +871,8 @@ struct GroupDocsView: View {
                 return
             }
             openedDoc = OpenedGroupDoc(doc: doc, replay: opened.state.replay, accessLevel: opened.accessLevel)
+            showingAccess = model.openingDocAccess == room
+            model.openingDocAccess = nil
         } catch {
             openError = GroupsModel.describe(error)
         }
@@ -973,20 +941,33 @@ struct GroupUploadCard: View {
         let theme = Theme.current
         let added = "\(folder.done) of \(folder.total) files added"
         VStack(alignment: .leading, spacing: Space.s3) {
-            if folder.isRunning {
-                Text("Adding \(folder.name)")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                ProgressView(value: folder.progress)
-                    .tint(theme.accent.color)
-                HStack(spacing: Space.s2) {
-                    Text(folder.isWaiting ? "\(added). Waiting for a connection." : added)
-                        .font(Typeface.caption)
+            if folder.isRunning || folder.isPaused {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+                    Text(folder.name)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Spacer(minLength: 0)
+                    Text("\(folder.done) of \(folder.total)")
+                        .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
-                    Spacer(minLength: 0)
-                    HeaderPill("Stop") { model.stopFolder(in: group) }
+                        .accessibilityLabel(added)
+                }
+                ProgressView(value: folder.progress)
+                    .tint(theme.accent.color)
+                if folder.isWaiting, !folder.isPaused {
+                    Text("Waiting for a connection")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                SideBySide {
+                    if folder.isRunning {
+                        HeaderPill(folder.isPaused ? "Pausing…" : "Pause", expands: true) { model.pauseFolder(in: group) }
+                            .disabled(folder.isPaused)
+                    } else {
+                        HeaderPill("Resume", isProminent: true, expands: true) { model.retryFolder(in: group) }
+                    }
+                    HeaderPill("Cancel", expands: true) { model.stopFolder(in: group) }
                 }
             } else {
                 Text("\(folder.name): \(added)")
@@ -1054,6 +1035,47 @@ struct GroupUploadCard: View {
                 }
             }
             .itemCard()
+        }
+    }
+}
+
+/// Who can open the doc that's open, in one line that opens the whole list. Only its managers see it.
+struct GroupDocAccessLine: View {
+    let model: GroupsModel
+    let group: Group
+    let doc: GroupDoc
+    let isShowingAccess: Bool
+    let open: () -> Void
+    @State private var line: String?
+
+    static func words(members: GroupDocAccess, guests: GroupDocAccess) -> String {
+        func can(_ access: GroupDocAccess) -> String {
+            switch access {
+            case .edit: "can edit"
+            case .comment: "can comment"
+            case .view: "can view"
+            case .noAccess: "can’t open it"
+            }
+        }
+        return "Members \(can(members)), guests \(can(guests))"
+    }
+
+    var body: some View {
+        SwiftUI.Group {
+            if let line {
+                HeaderPill(line, systemImage: "eye", expands: true, action: open)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+                    .accessibilityHint("Who can open it")
+            }
+        }
+        // Read again after the sheet that changes it closes.
+        .task(id: isShowingAccess) {
+            guard !isShowingAccess else { return }
+            line = (try? await model.docAccessSnapshot(doc, in: group)).map {
+                Self.words(members: $0.access(for: .member), guests: $0.access(for: .guest))
+            }
         }
     }
 }

@@ -141,6 +141,19 @@ struct GroupFolderTests {
         #expect(try await rows(owner, room).map(\.title).sorted() == ["Gear list.pdf", "Highline.pdf", "Kings Peak.pdf", "Meals.pdf", "Permit.pdf"])
     }
 
+    @Test func pausedItStartsNothingNewAndResumeFinishes() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        owner.addFolder(try await GroupFolder.reading(trip, from: shelf()), to: try #require(owner.group(room)))
+        owner.pauseFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room]?.isPaused == true)
+        #expect(owner.folderUploads[room]?.done == 0)
+        owner.retryFolder(in: try #require(owner.group(room)))
+        for _ in 0..<2_000 where owner.folderUploads[room] != nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try await rows(owner, room).count == 5)
+    }
+
     /// The first of 596 files stopped the rest on 2026-12-24.
     @Test func aFileTheServerRefusesDoesntHoldUpTheRest() async throws {
         let rooms = FakeRooms(me: "mckay")

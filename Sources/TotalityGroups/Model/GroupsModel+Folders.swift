@@ -142,6 +142,8 @@ struct GroupFolderUpload: Identifiable, Sendable {
     var problem: String?
     /// Explicit active flag kept true until `addFolderFiles` exits its task group and finishes cleanup.
     var isActive = true
+    /// Asked to stop for now. What's on its way finishes, and nothing else starts.
+    var isPaused = false
 
     var done: Int { total - left.count - unread.count - refused.count }
     var isRunning: Bool { problem == nil && isActive }
@@ -229,6 +231,12 @@ extension GroupsModel {
         folderTasks[group.room] = Task { await addFolderFiles(id, to: group) }
     }
 
+    /// Lets the files on their way finish, then waits for Resume.
+    func pauseFolder(in group: Group) {
+        guard folderUploads[group.room]?.isRunning == true else { return }
+        folderUploads[group.room]?.isPaused = true
+    }
+
     func retryFolder(in group: Group) {
         guard let now = folderUploads[group.room], now.problem != nil else { return }
         guard docUploadState[group.room] == nil else {
@@ -236,6 +244,7 @@ extension GroupsModel {
             return
         }
         folderUploads[group.room]?.problem = nil
+        folderUploads[group.room]?.isPaused = false
         folderUploads[group.room]?.isActive = true
         startFolder(now.id, in: group)
     }
@@ -326,7 +335,7 @@ extension GroupsModel {
         await withTaskGroup(of: FolderStep.self) { steps in
             while true {
                 if isAdding(id, to: group), problem == nil {
-                    while running < Self.filesAtOnce, let file = queue.popFirst() {
+                    while folderUploads[group.room]?.isPaused != true, running < Self.filesAtOnce, let file = queue.popFirst() {
                         running += 1
                         steps.addTask { await self.send(file, for: id, to: group) }
                     }
@@ -374,6 +383,9 @@ extension GroupsModel {
             now.refused = []
             now.problem = problem
         }
+        // Nothing left means it finished before the pause took.
+        if now.isPaused, now.problem == nil, !now.left.isEmpty { now.problem = "Paused" }
+        if now.problem == nil { now.isPaused = false }
         now.isActive = false
         folderUploads[group.room] = now.problem == nil && now.unread.isEmpty ? nil : now
     }

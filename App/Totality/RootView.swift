@@ -1990,7 +1990,10 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if !routeDebugContentTarget(target) {
+                            if target.module == .groups, let page = debugLaunch.scrollPosition {
+                                groups?.applyDebugDocs(state: debugLaunch.state.rawValue, page: page)
+                                homeGroup = GroupsModel.debugTrailCrew
+                            } else if !routeDebugContentTarget(target) {
                                 open = target.module
                             }
                         }
@@ -2012,6 +2015,12 @@ struct RootView: View {
             accountPhase: account?.phase,
             onWire: wireAccountHooks
         ))
+        // A request to open a doc, or the answer to one, goes into Activity.
+        .task(id: "\(groups?.docAccessRevision.uuidString ?? "") \(groups?.groups.count ?? 0)") {
+            guard let groups, let owner = contentSession?.owner else { return }
+            let notes = await groups.docAccessNotes(owner: owner)
+            ActivityLog.shared.record(notes, owner: owner)
+        }
         .onChange(of: alertRevisions) { previous, current in
             for (module, revision) in current where previous[module] != revision {
                 moduleChanged(module)
@@ -3581,6 +3590,13 @@ struct RootView: View {
     private func openActivityTarget() {
         guard let target = activityTarget else { return }
         activityTarget = nil
+        if target.module == .groups, [GroupsModel.docRequestTarget, GroupsModel.docAnswerTarget].contains(target.kind) {
+            if groups == nil { groups = makeGroups() }
+            homeGroup = groups?.group(target.event ?? "")?.room ?? target.event
+            open = nil
+            groups?.openDocAccess(target)
+            return
+        }
         let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages, .groups, .reader, .ai, .health]
         if routed.contains(target.module), target.owner != nil {
             Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }

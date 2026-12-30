@@ -39,6 +39,8 @@ public struct HomeView: View {
     private let onAccount: (() -> Void)?
     private let onActivity: (() -> Void)?
     private let groupBar: AnyView?
+    /// A page inside the group has a header of its own.
+    @State private var hidesGroupBar = false
     private let onOutbox: (() -> Void)?
     private let notices: AnyView?
     private let greeting: String?
@@ -188,7 +190,8 @@ public struct HomeView: View {
                         .padding(.top, Space.s4)
                         .id(Self.topID)
                     }
-                    .safeAreaPadding(.top, Self.topBarHeight)
+                    .safeAreaPadding(.top, hidesGroupBar ? Space.s2 : Self.topBarHeight)
+                    .onPreferenceChange(HidesHomeGroupBar.self) { hides in Task { @MainActor in hidesGroupBar = hides } }
                     .refreshable { await onRefresh?() }
                     .onChange(of: groupScreen == nil) { scroller.scrollTo(Self.topID, anchor: .top) }
                     #if DEBUG
@@ -303,7 +306,12 @@ public struct HomeView: View {
     private var topBar: some View {
         Group {
             if let groupBar {
+                // Kept in place, so the sheets it holds stay up.
                 groupBar
+                    .frame(height: hidesGroupBar ? 0 : nil)
+                    .clipped()
+                    .opacity(hidesGroupBar ? 0 : 1)
+                    .accessibilityHidden(hidesGroupBar)
             } else {
                 HStack(spacing: Space.s2) {
                     FilterPill("Home", isSelected: true) {}

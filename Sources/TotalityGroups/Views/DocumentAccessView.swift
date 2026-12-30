@@ -22,6 +22,8 @@ struct DocumentAccessView: View {
     @State private var confirming: PendingChange?
     /// The folder the open file is in, when it gets its access from that.
     var folderName: String?
+    /// Shown as a sheet of its own, not pushed from the open doc.
+    var isSheet = false
 
     private struct PendingChange: Identifiable {
         let warning: AccessWarning
@@ -58,7 +60,7 @@ struct DocumentAccessView: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .pushedHeader("Who can open it")
+        .modifier(AccessHeader(isSheet: isSheet))
         .sheet(item: $confirming) { change in
             AccessConfirmSheet(warning: change.warning) { Task { await change.run() } }
         }
@@ -401,6 +403,19 @@ private struct AddPersonAccessView: View {
 }
 
 // MARK: - Parts
+
+private struct AccessHeader: ViewModifier {
+    let isSheet: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    func body(content: Content) -> some View {
+        if isSheet {
+            content.sheetHeader("Who can open it", close: "Close", onClose: { dismiss() })
+        } else {
+            content.pushedHeader("Who can open it")
+        }
+    }
+}
 
 private struct AccessScreen<Content: View>: View {
     let title: String

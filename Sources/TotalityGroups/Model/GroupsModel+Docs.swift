@@ -1388,7 +1388,10 @@ extension GroupsModel {
 
     /// Whether at least one unclaimed, bound pool room is currently available for `group`.
     public func hasAvailablePoolRoom(in group: Group) -> Bool {
-        !poolDocs(of: group).isEmpty
+        #if DEBUG
+        if debugDocs { return true }
+        #endif
+        return !poolDocs(of: group).isEmpty
     }
 
     /// A doc's rows in the list: one, or one for each file of a whole folder. None when it isn't shown there.
@@ -1539,6 +1542,9 @@ extension GroupsModel {
     /// Loads readable docs for `group`, hiding closed or restricted docs the signed-in user cannot open.
     /// Titles and excerpts are read strictly from each doc room's encrypted replay, never from group posts.
     public func loadDocs(in shown: Group) async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         guard !closed else { return }
         let hadRows = docsLoadState[shown.room], left = timesLeft
         let number = (docLoads[shown.room]?.started ?? 0) + 1

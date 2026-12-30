@@ -101,6 +101,12 @@ public final class GroupsModel {
     private(set) var lastIncrease: [String: Int] = [:]
     public internal(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
+    #if DEBUG
+    /// The Docs list is made up for a screenshot, so nothing reads over it.
+    @ObservationIgnored var debugDocs = false
+    @ObservationIgnored var debugDocsPage: String?
+    func debugSignIn(as username: String) { ownUsername = username }
+    #endif
     /// How far a deletion has got, 0 to 1, while one runs.
     public internal(set) var deletionProgress: Double?
     /// Rooms a deletion that stopped part way couldn't empty, by group.
@@ -201,6 +207,14 @@ public final class GroupsModel {
     public var privateMessageRevision = UUID()
     public var eventDraft: (room: String, title: String)?
     public var documentDraft: (room: String, title: String)?
+    /// The group whose Add sheet is up, and what was picked there for Docs to do.
+    public var addingTo: String?
+    var addRequest: GroupAddChoice?
+    /// The doc whose requests are to be looked at once it's open.
+    var openingDocAccess: String?
+    var joiningWithLink = false
+    /// Starts a new message, from the screen around the pills.
+    @ObservationIgnored var onNewMessage: (() -> Void)?
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?

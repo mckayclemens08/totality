@@ -693,3 +693,9 @@ extension View {
         }
     }
 }
+
+/// A page inside a group that has a header of its own asks Home to put its group pills away.
+public struct HidesHomeGroupBar: PreferenceKey {
+    public static var defaultValue: Bool { false }
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}

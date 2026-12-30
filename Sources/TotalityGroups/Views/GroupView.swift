@@ -7,7 +7,6 @@ public struct GroupView: View {
     let model: GroupsModel
     let group: Group
     @State private var sheet: Sheet?
-    @State private var wikiRoom: String?
     @State private var calendarRoom: String?
     @State private var docsRoom: String?
     @State private var agentsRoom: String?
@@ -16,6 +15,9 @@ public struct GroupView: View {
     @State private var confirmingLeave = false
     @State private var confirmingDelete = false
     @State private var linkOpens: String?
+    /// The folder open in Docs, and the rows chosen there. Either takes over the page.
+    @State private var docPath: [String] = []
+    @State private var chosenDocs: Set<String>?
 
     enum Sheet: String, Identifiable {
         case members, availability, settings, ownerLeave, search, export, deleting, newOwner
@@ -29,62 +31,18 @@ public struct GroupView: View {
 
     private var ownRole: GroupRole? { model.ownRole(in: group) }
 
-    /// Agents comes after Wiki once someone turns on Ask here, or a request waits for this person.
+    /// Whether Docs is showing a folder or choosing, with a header of its own.
+    private var isFullPage: Bool { docsRoom == group.room && (!docPath.isEmpty || chosenDocs != nil) }
+
+    /// Agents comes after Forum once someone turns on Ask here, or a request waits for this person.
     private var tabs: [String] {
-        model.showsAgents(in: group) ? ["Chat", "Forum", "Calendar", "Wiki", "Agents", "Docs"] : ["Chat", "Forum", "Calendar", "Wiki", "Docs"]
+        model.showsAgents(in: group) ? ["Chat", "Docs", "Calendar", "Forum", "Agents"] : ["Chat", "Docs", "Calendar", "Forum"]
     }
 
     public var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(group.name)
-                        .font(Typeface.display)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(summary)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                Spacer(minLength: Space.s2)
-                HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
-                HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
-                    if model.muting != nil { GroupMuteButton(model: model, group: group) }
-                    Button("Members", systemImage: "person.2") { sheet = .members }
-                    if model.agentsAvailable(in: group) {
-                        Button("Availability", systemImage: "clock") { sheet = .availability }
-                    }
-                    if model.agentsAvailable(in: group) {
-                        Toggle(isOn: Binding(get: { model.askOn.contains(group.room) }, set: { on in
-                            Task { await model.setAskOn(on, in: group) }
-                            if on { agentsRoom = group.room; wikiRoom = nil; calendarRoom = nil; docsRoom = nil; model.showingForum = nil }
-                        })) {
-                            Label("Use Ask in this group", systemImage: "sparkles")
-                        }
-                    }
-                    if ownRole?.manages == true {
-                        Button("Settings", systemImage: "gearshape") { sheet = .settings }
-                        Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
-                    }
-                    if model.canHandOver(group) {
-                        Button("Hand over group", systemImage: "arrow.left.arrow.right") { sheet = .newOwner }
-                    }
-                    if ownRole == .owner {
-                        Button("Delete group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-                    }
-                    Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                        if ownRole == .owner { sheet = .ownerLeave }
-                        else { confirmingLeave = true }
-                    }
-                    // Who owns it isn't known until the group has been read.
-                    .disabled(model.isSaved(group))
-                }
-            }
-
-            GroupHandoverBanner(model: model, group: group, onChoose: { sheet = .newOwner }, onLeave: { confirmingLeave = true })
-
-            WordTabs(tabs, selection: openTab) { $0 }
+            if !isFullPage { header }
 
             if let notice = model.notice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")
@@ -98,16 +56,15 @@ public struct GroupView: View {
                 ForumView(model: model, group: group).id(group.room)
             } else if calendarRoom == group.room {
                 GroupCalendarView(model: model, group: group).id(group.room)
-            } else if wikiRoom == group.room {
-                WikiView(model: model, group: group).id(group.room)
             } else if agentsRoom == group.room, model.showsAgents(in: group) {
                 GroupAgentsView(model: model, group: group).id(group.room)
             } else if docsRoom == group.room {
-                GroupDocsView(model: model, group: group).id(group.room)
+                GroupDocsView(model: model, group: group, path: $docPath, chosen: $chosenDocs).id(group.room)
             } else {
                 channelList
             }
         }
+        .modifier(docsRouting)
         .onChange(of: model.requestedHandover, initial: true) {
             if model.takeHandoverRequest(for: group) { sheet = .newOwner }
         }
@@ -191,16 +148,11 @@ public struct GroupView: View {
         .onDisappear { model.disappeared() }
         .onChange(of: model.documentDraft?.room, initial: true) {
             guard model.documentDraft?.room == group.room else { return }
-            model.showingForum = nil
-            wikiRoom = nil
-            calendarRoom = nil
-            agentsRoom = nil
-            docsRoom = group.room
+            showDocs()
         }
         .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
             guard model.requestedCalendarEvent?.group == group.room else { return }
             model.showingForum = nil
-            wikiRoom = nil
             agentsRoom = nil
             docsRoom = nil
             calendarRoom = group.room
@@ -221,12 +173,73 @@ public struct GroupView: View {
         }
     }
 
-    private func showDocument(_ room: String) {
+    @ViewBuilder private var header: some View {
+        let theme = Theme.current
+        HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(group.name)
+                    .font(Typeface.display)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text(summary)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: Space.s2)
+            HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
+            HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
+                if model.muting != nil { GroupMuteButton(model: model, group: group) }
+                Button("Members", systemImage: "person.2") { sheet = .members }
+                if model.agentsAvailable(in: group) {
+                    Button("Availability", systemImage: "clock") { sheet = .availability }
+                }
+                if model.agentsAvailable(in: group) {
+                    Toggle(isOn: Binding(get: { model.askOn.contains(group.room) }, set: { on in
+                        Task { await model.setAskOn(on, in: group) }
+                        if on { agentsRoom = group.room; calendarRoom = nil; docsRoom = nil; model.showingForum = nil }
+                    })) {
+                        Label("Use Ask in this group", systemImage: "sparkles")
+                    }
+                }
+                if ownRole?.manages == true {
+                    Button("Settings", systemImage: "gearshape") { sheet = .settings }
+                    Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
+                }
+                if model.canHandOver(group) {
+                    Button("Hand over group", systemImage: "arrow.left.arrow.right") { sheet = .newOwner }
+                }
+                if ownRole == .owner {
+                    Button("Delete group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                }
+                Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    if ownRole == .owner { sheet = .ownerLeave }
+                    else { confirmingLeave = true }
+                }
+                // Who owns it isn't known until the group has been read.
+                .disabled(model.isSaved(group))
+            }
+        }
+
+        GroupHandoverBanner(model: model, group: group, onChoose: { sheet = .newOwner }, onLeave: { confirmingLeave = true })
+
+        WordTabs(tabs, selection: openTab) { $0 }
+    }
+
+    /// What the pills, Activity and the Add sheet ask of this page.
+    private var docsRouting: some ViewModifier {
+        GroupDocsRouting(model: model, group: group, isFullPage: isFullPage, path: $docPath, chosen: $chosenDocs,
+                         showDocs: showDocs, addChannel: { addingChannel = true })
+    }
+
+    private func showDocs() {
         model.showingForum = nil
-        wikiRoom = nil
         calendarRoom = nil
         agentsRoom = nil
         docsRoom = group.room
+    }
+
+    private func showDocument(_ room: String) {
+        showDocs()
         linkOpens = room
     }
 
@@ -238,7 +251,7 @@ public struct GroupView: View {
 
     /// The open tab, when this person's role has no access to it.
     private var closedTab: (name: String, isSettled: Bool)? {
-        let kind: ChannelKind? = model.showingForum == group.room ? .forum : calendarRoom == group.room ? .calendar : wikiRoom == group.room ? .wiki : nil
+        let kind: ChannelKind? = model.showingForum == group.room ? .forum : calendarRoom == group.room ? .calendar : nil
         guard let kind, let channel = group.channels.first(where: { $0.kind == kind }), !model.opens(channel, in: group) else { return nil }
         return ("the \(kind.rawValue)", model.isSettled(channel, in: group))
     }
@@ -249,12 +262,10 @@ public struct GroupView: View {
         return Binding {
             if model.showingForum == room { return "Forum" }
             if calendarRoom == room { return "Calendar" }
-            if wikiRoom == room { return "Wiki" }
             if agentsRoom == room { return "Agents" }
             return docsRoom == room ? "Docs" : "Chat"
         } set: { tab in
             model.showingForum = tab == "Forum" ? room : nil
-            wikiRoom = tab == "Wiki" ? room : nil
             calendarRoom = tab == "Calendar" ? room : nil
             agentsRoom = tab == "Agents" ? room : nil
             docsRoom = tab == "Docs" ? room : nil
@@ -391,5 +402,60 @@ public struct GroupView: View {
         let count = model.shownUnread(channel, in: group)
         return (count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)")
             + (model.canPost(in: channel, of: group) || model.isSaved(group) ? "" : model.isSettled(channel, in: group) ? ", read only" : ", changing to read only")
+    }
+}
+
+private struct GroupDocsRouting: ViewModifier {
+    let model: GroupsModel
+    let group: Group
+    let isFullPage: Bool
+    @Binding var path: [String]
+    @Binding var chosen: Set<String>?
+    let showDocs: () -> Void
+    let addChannel: () -> Void
+    /// What was picked in the Add sheet, done once it has closed.
+    @State private var picked: GroupAddChoice?
+    @State private var afterAdd: (() -> Void)?
+
+    private var isAdding: Binding<Bool> {
+        Binding(get: { model.addingTo == group.room }, set: { if !$0 { model.addingTo = nil } })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .preference(key: HidesHomeGroupBar.self, value: isFullPage)
+            #if DEBUG
+            .onAppear { if model.debugDocs { showDocs() } }
+            #endif
+            .onChange(of: group.room) { path = []; chosen = nil }
+            .onChange(of: model.openingDoc, initial: true) { _, room in
+                // Activity and a private link open a doc from wherever this group was.
+                guard let room, group.docs.contains(where: { $0.room == room }) else { return }
+                showDocs()
+            }
+            .onChange(of: model.addRequest, initial: true) { _, request in
+                if request != nil { showDocs() }
+            }
+            .sheet(isPresented: isAdding, onDismiss: finishAdding) {
+                GroupAddSheet(model: model, group: group) { choice in
+                    picked = choice
+                    model.addingTo = nil
+                } other: { action in
+                    afterAdd = action
+                    model.addingTo = nil
+                }
+            }
+    }
+
+    private func finishAdding() {
+        afterAdd?()
+        afterAdd = nil
+        switch picked {
+        case .channel: addChannel()
+        case .event: model.eventDraft = (group.room, "")
+        case let choice?: model.addRequest = choice
+        case nil: break
+        }
+        picked = nil
     }
 }

@@ -125,7 +125,7 @@ struct GroupSearchView: View {
             if let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
                let id = UUID(uuidString: row.id.event) {
                 switch row.kind {
-                case .wiki: WikiDetail(model: model, group: current, channel: channel, id: id)
+                case .wiki: WikiScreen(model: model, group: current, start: WikiPagePlace(channel: channel, id: id))
                 case .calendar: GroupEventDetail(model: model, group: current, id: id)
                 case .forum:
                     ForumTopicView(model: model, group: current, forum: $forum,

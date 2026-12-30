@@ -143,6 +143,62 @@ struct DocLinkTests {
         #expect(opened.room == docRoom)
     }
 
+    /// GRP-11, two people: ask, decline, approve, revoke. Activity hears each step and never the doc's name.
+    @Test func activityFollowsARequest() async throws {
+        let (rooms, owner, room, docRoom) = try await setUp()
+        let link = try #require(GroupDocLink(group: room, doc: docRoom))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        func notes(_ who: String, _ model: GroupsModel) async -> [AppNotification] {
+            rooms.me = who
+            return await model.docAccessNotes(owner: who)
+        }
+        func answer(_ approve: Bool) async throws {
+            rooms.me = "mckay"
+            let group = try live(owner, room)
+            let doc = try #require(group.docs.first { $0.room == docRoom })
+            let request = try #require(await owner.reviewableRequests(in: group).first)
+            let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+            #expect(await owner.answer(request, approve: approve, snapshot: snapshot, in: group))
+        }
+        #expect(await member.requestDocAccess(link))
+        let asked = await notes("mckay", owner)
+        #expect(asked.map(\.title) == ["@priya asked for access"])
+        #expect(asked.first?.target.item == docRoom)
+        #expect(asked.first?.target.event == room)
+        #expect(await notes("priya", member).isEmpty)
+
+        try await answer(false)
+        let declined = await notes("priya", member)
+        #expect(declined.map(\.title) == ["@mckay declined your request"])
+        #expect(await notes("mckay", owner).isEmpty)
+
+        // Asking again after a no isn't allowed, so the manager lets them in from the request the group room holds.
+        rooms.me = "mckay"
+        rooms.post(try GroupDocAccessPost.request(docRoom).encoded(), to: room, as: "priya")
+        try await answer(true)
+        rooms.me = "priya"
+        await member.load()
+        let approved = await notes("priya", member)
+        #expect(approved.map(\.title) == ["@mckay gave you access"])
+        for note in asked + declined + approved { #expect(!(note.title + note.body).contains("Board minutes")) }
+
+        // Taken back again: opening the answer can't open the doc, only the link's sheet.
+        rooms.me = "mckay"
+        let group = try live(owner, room)
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        let priya = try #require(snapshot.roster.first { $0.username == "priya" })
+        #expect(await owner.setDocAccess(doc, grants: snapshot.setting(.noAccess, for: priya), in: group))
+        rooms.me = "priya"
+        await member.load()
+        member.openDocAccess(try #require(approved.first).target)
+        #expect(member.openingDoc == nil)
+        #expect(member.linkedDoc == link)
+    }
+
     @Test func siblingFilesAreSeparatePlaces() throws {
         let a = try #require(GroupDocLink(group: "!g:x", doc: "!d:x", file: UUID()))
         let b = try #require(GroupDocLink(group: "!g:x", doc: "!d:x", file: UUID()))
