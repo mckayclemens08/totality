@@ -62,6 +62,7 @@ public struct MailHomeView: View {
                 }
                     .background(Backdrop())
                     .edgeSwipeBack(model.showsInboxControls ? onClose : { model.closeListPage() })
+                    .clearsBottomBar()
                     .toolbar { if isWide { toolbar(isWide: isWide) } }
                     .navigationTitle(model.placeName)
                     #if os(iOS)
@@ -72,6 +73,7 @@ public struct MailHomeView: View {
                     #endif
                     .navigationDestination(item: isWide ? .constant(nil) : $opened) { id in
                         conversationPage(id, isPushed: true)
+                            .clearsBottomBar()
                     }
             }
             .tint(theme.accent.color)

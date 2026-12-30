@@ -40,7 +40,7 @@ struct BottomBarTests {
 
     @Test func theSharedBarIsAnInsetAndNoModuleListSlicesAboveIt() throws {
         let shell = try source("App/Totality/RootView.swift")
-        #expect(shell.contains("content.safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }"))
+        #expect(shell.contains(".safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }"))
         #expect(shell.contains("current: MainNavTab.lit(in: module),"))
         for path in ["Sources/TotalityMessages/Views/MessagesHomeView.swift",
                      "Sources/TotalityContacts/Views/ContactsHomeView.swift"] {
@@ -48,5 +48,14 @@ struct BottomBarTests {
             #expect(text.contains(".clippedAboveBar()"), "\(path)")
             #expect(!text.contains(".clipped()"), "\(path)")
         }
+    }
+
+    /// The shell's inset stops at a `NavigationStack`: without this Social's tabs sat under the bar.
+    @Test func everyModuleStackClearsTheBarOnItsFrontPage() throws {
+        for module in ["AI", "Calendar", "Mail", "Messages", "Music", "Photos", "Reader", "Social"] {
+            let text = try source("Sources/Totality\(module)/Views/\(module)HomeView.swift")
+            #expect(text.contains(".clearsBottomBar()"), "\(module)")
+        }
+        #expect(try source("App/Totality/RootView.swift").contains(".environment(\\.bottomBarInset, coveredByBar(module))"))
     }
 }

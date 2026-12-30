@@ -56,30 +56,35 @@ public struct SocialHomeView: View {
                     SocialTabBar(selected: tab, feedTitle: model.feed.name, me: model.me, onSelect: select)
                 }
             }
+            // Outside the tab bar's inset, so the tabs sit on top of the shared bar.
+            .clearsBottomBar()
             .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .post(let id): PostDetailView(model: model, id: id, open: open)
-                        .edgeSwipeBack(back)
-                case .searchPost(let id): PostDetailView(model: model, id: id, open: open, loadedOnly: true)
-                        .edgeSwipeBack(back)
-                case .publicPost(let id):
-                    let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
-                    PostDetailView(model: model, id: id, open: open, shared: .init(ref: ref, author: nil),
-                                   sharedRevision: sharedRevision, publicLinkOnly: true)
-                        .edgeSwipeBack(back)
-                case .sharedPost(let shared):
-                    PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
-                        .edgeSwipeBack(back)
-                case .profile(let name): SocialProfileView(model: model, username: name, open: open)
-                        .edgeSwipeBack(back)
-                        .noticeBanner($model.notice)
-                case .people(let name, let followers): FollowListView(model: model, username: name, followers: followers, open: open)
-                        .edgeSwipeBack(back)
-                        .noticeBanner($model.notice)
-                case .blueskyProfile(let handle): BlueskyProfileView(model: model, handle: handle, open: open)
-                        .edgeSwipeBack(back)
-                        .noticeBanner($model.notice)
+                Group {
+                    switch route {
+                    case .post(let id): PostDetailView(model: model, id: id, open: open)
+                            .edgeSwipeBack(back)
+                    case .searchPost(let id): PostDetailView(model: model, id: id, open: open, loadedOnly: true)
+                            .edgeSwipeBack(back)
+                    case .publicPost(let id):
+                        let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
+                        PostDetailView(model: model, id: id, open: open, shared: .init(ref: ref, author: nil),
+                                       sharedRevision: sharedRevision, publicLinkOnly: true)
+                            .edgeSwipeBack(back)
+                    case .sharedPost(let shared):
+                        PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
+                            .edgeSwipeBack(back)
+                    case .profile(let name): SocialProfileView(model: model, username: name, open: open)
+                            .edgeSwipeBack(back)
+                            .noticeBanner($model.notice)
+                    case .people(let name, let followers): FollowListView(model: model, username: name, followers: followers, open: open)
+                            .edgeSwipeBack(back)
+                            .noticeBanner($model.notice)
+                    case .blueskyProfile(let handle): BlueskyProfileView(model: model, handle: handle, open: open)
+                            .edgeSwipeBack(back)
+                            .noticeBanner($model.notice)
+                    }
                 }
+                .clearsBottomBar()
             }
             .hidesNavigationBar()
         }

@@ -36,8 +36,10 @@ public struct CalendarHomeView: View {
             content
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
+                .clearsBottomBar()
                 .navigationDestination(for: CalendarEntry.self) { entry in
                     EventDetailView(entry: entry, model: model, onOpen: onOpen) { path.removeAll() }
+                        .clearsBottomBar()
                 }
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

@@ -62,6 +62,8 @@ struct RootView: View {
     #if os(iOS)
     @State private var audioModuleAfterDismiss: ModuleID?
     @State private var dockedKeyboard = false
+    @State private var moduleBarHeight: CGFloat = 0
+    @State private var miniPlayerHeight: CGFloat = 0
     #endif
     /// Where a module zooms out of: its tile on Home.
     // Only which module was last open, on this device. It holds no content.
@@ -1382,6 +1384,7 @@ struct RootView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
                 .background(Backdrop())
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
             }
         }
         .alert("This article is no longer available.", isPresented: Binding(
@@ -1519,14 +1522,27 @@ struct RootView: View {
     /// Persistent 5-icon main navigation bar on top-level module screens (HOME-15). It's a safe-area
     /// inset, so a module's list runs behind it and its last row can still scroll clear.
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
+        content
+            .environment(\.bottomBarInset, coveredByBar(module))
+            .safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
+    }
+
+    /// The same height, handed to pages inside a module's `NavigationStack`, which the inset can't reach.
+    private func coveredByBar(_ module: ModuleID) -> CGFloat {
+        let bar = showsModuleBar(module) ? moduleBarHeight : 0
+        guard showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) else { return bar }
+        return bar + miniPlayerHeight
+    }
+
+    private func showsModuleBar(_ module: ModuleID) -> Bool {
+        showsMiniPlayer && MainNavTab.showsBar(
+            in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls
+        )
     }
 
     @ViewBuilder
     private func moduleNavigation(_ module: ModuleID) -> some View {
-        if showsMiniPlayer && MainNavTab.showsBar(
-            in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls
-        ) {
+        if showsModuleBar(module) {
             MainNavBar(
                 current: MainNavTab.lit(in: module),
                 onHome: {
@@ -1566,6 +1582,7 @@ struct RootView: View {
                 }
             )
             .padding(.vertical, Space.s2)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { moduleBarHeight = $0 }
         }
     }
 

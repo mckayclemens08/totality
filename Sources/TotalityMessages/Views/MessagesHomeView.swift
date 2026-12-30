@@ -77,6 +77,7 @@ public struct MessagesHomeView: View {
             }
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
+                .clearsBottomBar()
                 .navigationTitle("Messages")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -86,12 +87,15 @@ public struct MessagesHomeView: View {
                 #endif
                 .navigationDestination(isPresented: $showingQueue) {
                     MessageOutbox(outbox: .shared, close: { showingQueue = false })
+                        .clearsBottomBar()
                 }
                 .navigationDestination(isPresented: $showingRequests) {
                     MessageRequestsView(model: model, highlighted: highlightedRequestID)
+                        .clearsBottomBar()
                 }
                 .navigationDestination(isPresented: $searching) {
                     MessageSearchView(model: model, query: searchStart) { opened = $0 }
+                        .clearsBottomBar()
                 }
                 #if DEBUG
                 .navigationDestination(item: $model.sampleDestination) { target in
@@ -100,6 +104,7 @@ public struct MessagesHomeView: View {
                 #endif
                 .navigationDestination(item: $opened) { id in
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
+                        .clearsBottomBar()
                 }
         }
         .tint(theme.accent.color)

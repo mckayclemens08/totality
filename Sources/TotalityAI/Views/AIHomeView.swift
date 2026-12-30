@@ -187,6 +187,7 @@ public struct AIHomeView: View {
                 }
                 composerBar
             }
+            .clearsBottomBar()
             .background { Backdrop().ignoresSafeArea() }
             .navigationBarBackButtonHidden(true)
             .sheet(isPresented: $showingAccess) {

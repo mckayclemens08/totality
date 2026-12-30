@@ -69,12 +69,14 @@ public struct PhotosHomeView: View {
                         addButton
                     }
                 }
+                .clearsBottomBar()
                 #if os(iOS)
                 // Photos draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
                 .navigationDestination(for: PhotosModel.Scope.self) { scope in
                     ScopeScreen(model: model, scope: scope) { open($0, in: scope) } onAlbumDeleted: { path.removeAll() }
+                        .clearsBottomBar()
                 }
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)

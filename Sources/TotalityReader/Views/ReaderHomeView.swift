@@ -96,30 +96,38 @@ public struct ReaderHomeView: View {
             NavigationStack(path: $path) {
                 ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: onClose)
                     .edgeSwipeBack(onClose)
+                    .clearsBottomBar()
                     .navigationDestination(for: ReaderRoute.self) { route in
-                        switch route {
-                        case .folder(let id):
-                            ReaderFolderView(folder: id, model: model, path: $path, searching: $searching, onClose: nil)
-                        case .item(let item) where item.kind == .journal:
-                            JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
-                        case .item(let item):
-                            ReaderItemView(item: item, model: model)
-                        case .journal(let day):
-                            JournalView(model: model, showing: day)
-                        case .trash:
-                            ReaderTrashView(model: model)
-                        case .drive(let location):
-                            if let drive = model.drive {
-                                DriveFolderView(location: location, drive: drive)
+                        Group {
+                            switch route {
+                            case .folder(let id):
+                                ReaderFolderView(folder: id, model: model, path: $path, searching: $searching, onClose: nil)
+                            case .item(let item) where item.kind == .journal:
+                                JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
+                            case .item(let item):
+                                ReaderItemView(item: item, model: model)
+                            case .journal(let day):
+                                JournalView(model: model, showing: day)
+                            case .trash:
+                                ReaderTrashView(model: model)
+                            case .drive(let location):
+                                if let drive = model.drive {
+                                    DriveFolderView(location: location, drive: drive)
+                                }
+                            case .driveFile(let file):
+                                DriveFileView(route: file, model: model)
+                            case .shared:
+                                if let shared = model.shared { SharedDocsView(shared: shared) }
+                            case .sharedDoc(let room):
+                                if let shared = model.shared { SharedDocScreen(room: room, model: model, shared: shared) }
                             }
-                        case .driveFile(let file):
-                            DriveFileView(route: file, model: model)
-                        case .shared:
-                            if let shared = model.shared { SharedDocsView(shared: shared) }
-                        case .sharedDoc(let room):
-                            if let shared = model.shared { SharedDocScreen(room: room, model: model, shared: shared) }
                         }
+                        .clearsBottomBar()
                     }
+            }
+            // With its own player below the pages, they already stop above the bar.
+            .transformEnvironment(\.bottomBarInset) { height in
+                if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.readingItemID) { height = 0 }
             }
             .tint(Theme.current.accent.color)
             if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.readingItemID) {

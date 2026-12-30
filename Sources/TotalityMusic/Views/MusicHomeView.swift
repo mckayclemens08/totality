@@ -86,6 +86,7 @@ public struct MusicHomeView: View {
                     miniPlayer(playing, theme: theme)
                 }
             }
+            .clearsBottomBar()
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
             .navigationDestination(isPresented: $showingLiked) {
@@ -103,6 +104,7 @@ public struct MusicHomeView: View {
                     }
                 }
                 .padding(Space.s4)
+                .clearsBottomBar()
                 .background(Backdrop())
                 .navigationTitle("Liked")
             }
