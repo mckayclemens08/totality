@@ -515,7 +515,7 @@ public actor ServerMailStore: MailStore {
             } catch {
                 let problem = (error as? OutsideAccountError) ?? .problem(OutsideMailProblem.from(error))
                 guard problem != .cancelled else { continue }
-                let line = "\(account.address): \(OutsideWording.problem(problem, provider: account.provider))"
+                let line = "\(account.address): \(OutsideWording.signedOut(problem, provider: account.provider) ?? OutsideWording.problem(problem, provider: account.provider))"
                 problems.append(line)
                 if account.provider == .gmail, problem == .problem(.expired) {
                     expiredGmail[account.id] = line
@@ -995,6 +995,22 @@ extension ServerMailStore: OutsideAccountStore {
         try await checkRoom(for: candidate)
         try await vault.save(candidate, credential: .appPassword(signIn.appPassword), at: now())
         return candidate
+    }
+
+    public func renewAppPassword(_ id: UUID, appPassword: String) async throws {
+        func here() async throws -> OutsideAccount {
+            guard let outside = try await vault.outsideAccounts().first(where: { $0.id == id }),
+                  !outside.provider.signsInWithGoogle else { throw OutsideAccountError.notFound }
+            return outside
+        }
+        let outside = try await here()
+        guard let signIn = OutsideSignIn(provider: outside.provider, address: outside.address, appPassword: appPassword) else {
+            throw OutsideAccountError.problem(.wrongPassword)
+        }
+        if let problem = await outsideCheck.checkReading(signIn) { throw OutsideAccountError.problem(problem) }
+        if outside.canSend, let problem = await outsideCheck.checkSending(signIn) { throw OutsideAccountError.problem(problem) }
+        // Read again after the wait: removed meanwhile, it stays removed.
+        try await vault.save(try await here(), credential: .appPassword(signIn.appPassword), at: now())
     }
 
     public func googleSignIn(for id: UUID?, sending: Bool) async throws -> GoogleSignInRequest {

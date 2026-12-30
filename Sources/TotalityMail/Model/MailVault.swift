@@ -65,6 +65,9 @@ public actor MailVault {
     private static let messageSuffix = ".mail"
     private static let marksSuffix = ".mail.marks"
     private static let settingsSuffix = ".mail.settings"
+    /// Each address's own signature again. A version from before they existed drops them when it saves the
+    /// settings, on this device or another. On this device only.
+    private static let signaturesSuffix = ".mail.signatures"
     private static let keysSuffix = ".mail.keys"
     private static let draftSuffix = ".mail.draft"
     private static let draftBodySuffix = ".mail.draft.body"
@@ -93,6 +96,7 @@ public actor MailVault {
         messageSuffix: .content,
         marksSuffix: .metadata, marksSuffix + ".trash": .metadata,
         settingsSuffix: .metadata, settingsSuffix + ".trash": .metadata,
+        signaturesSuffix: .metadata,
         keysSuffix: .metadata,
         draftSuffix: .metadata, draftSuffix + ".trash": .metadata,
         draftBodySuffix: .content, draftBodySuffix + ".trash": .content,
@@ -529,7 +533,36 @@ public actor MailVault {
     public func settings() throws -> MailSettings? {
         let id = Self.settingsID(account: account)
         guard let sealed = try store.read(name(id, Self.settingsSuffix)) else { return nil }
-        return try openedSettings(id: id, sealed: sealed).settings
+        var settings = try openedSettings(id: id, sealed: sealed).settings
+        if try !keepSignatures(in: sealed), let kept = try keptSignatures() { settings.outsideSignatures = kept }
+        return settings
+    }
+
+    private struct SignaturesRecord: Codable, Equatable {
+        struct Settings: Codable, Equatable {
+            let outsideSignatures: [String: String]?
+        }
+
+        let account: String
+        let settings: Settings
+    }
+
+    private func keptSignatures() throws -> [String: String]? {
+        let id = Self.settingsID(account: account)
+        guard let sealed = try store.read(name(id, Self.signaturesSuffix)),
+              let record = try? open(SignaturesRecord.self, sealed, id: id, purpose: .metadata), record.account == account else { return nil }
+        return record.settings.outsideSignatures
+    }
+
+    /// Copies the signatures these settings carry. False when a version that doesn't know them wrote the settings.
+    private func keepSignatures(in sealed: Data) throws -> Bool {
+        let id = Self.settingsID(account: account)
+        let record = try open(SignaturesRecord.self, sealed, id: id, purpose: .metadata)
+        guard let signatures = record.settings.outsideSignatures else { return false }
+        if !isClosed, signatures != (try keptSignatures() ?? [:]) {
+            try store.write(try seal(record, id: id, purpose: .metadata), as: name(id, Self.signaturesSuffix))
+        }
+        return true
     }
 
     public func save(_ settings: MailSettings, at now: Date = Date()) throws {
@@ -537,7 +570,9 @@ public actor MailVault {
         let id = Self.settingsID(account: account)
         hashes[id] = nil
         let record = SettingsRecord(account: account, settings: settings, updatedAt: now)
-        try store.write(try seal(record, id: id, purpose: .metadata), as: name(id, Self.settingsSuffix))
+        let sealed = try seal(record, id: id, purpose: .metadata)
+        _ = try keepSignatures(in: sealed)
+        try store.write(sealed, as: name(id, Self.settingsSuffix))
     }
 
     // MARK: Pinned keys
@@ -866,6 +901,7 @@ extension MailVault: SyncArea {
             guard secrets != nil else { throw OutsideAccountError.unavailable }
             try keepSecret(of: object)
         }
+        if object.kind == .mailSettings { _ = try keepSignatures(in: object.meta) }
         if let body = object.body { try store.write(body, as: name(object.id, Self.draftBodySuffix)) }
         try store.write(object.meta, as: name(object.id, suffix))
         hashes[object.id] = nil

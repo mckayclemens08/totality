@@ -56,11 +56,12 @@ public struct MailSettings: Hashable, Codable, Sendable {
     public var alwaysLoadImages: Set<String>
     /// Written under each new message, reply, and forward. Empty means none.
     public var signature: String
+    /// By address. An address that isn't here uses `signature`. An empty one was cleared on purpose, and stays empty.
     public var outsideSignatures: [String: String] = [:]
 
     func signature(for sender: OutsideAccountLabel?) -> String {
         guard let sender else { return signature }
-        return outsideSignatures[sender.address.lowercased()] ?? ""
+        return outsideSignatures[sender.address.lowercased()] ?? signature
     }
 
     public init(

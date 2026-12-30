@@ -991,7 +991,7 @@ final class ICloudInbox: OutsideWireMaker, @unchecked Sendable {
         _ = try await addGmail(store, fake)
         icloud.acceptsPassword = false
         let result = try #require(await store.downloadOutside { _ in })
-        #expect(result.problems == ["mckay.clemens@icloud.com: iCloud didn't accept that address and app password. Check both, or make a new app password."])
+        #expect(result.problems == ["mckay.clemens@icloud.com: iCloud's app password no longer works. Choose Sign in again in Outside Accounts."])
         #expect(result.mailbox.messages.map(\.subject) == ["Kitchen drawings"])
         fake.refusesRefresh = true
         let later = try #require(await store.downloadOutside { _ in })

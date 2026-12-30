@@ -868,7 +868,7 @@ public final class MailModel {
         let signature = signature.trimmingCharacters(in: .whitespacesAndNewlines)
         guard signature != mailbox.settings.signature(for: sender) else { return }
         if let sender {
-            mailbox.settings.outsideSignatures[sender.address.lowercased()] = signature.isEmpty ? nil : signature
+            mailbox.settings.outsideSignatures[sender.address.lowercased()] = signature
         } else {
             mailbox.settings.signature = signature
         }

@@ -152,6 +152,41 @@ final class MailMemorySyncState: SyncStateStore, @unchecked Sendable {
         await #expect(throws: CryptoError.self) { try await second.store(planted, ifLocalHash: nil) }
     }
 
+    /// Item 15: a version from before an address could have its own signature leaves them out of what it saves.
+    @Test func anOlderVersionSavingSettingsLosesNoSignatures() async throws {
+        let key = try ContentRootKey.generate(), store = MailMemoryStore()
+        let vault = MailVault(store: store, rootKey: key, account: alice)
+        let id = MailVault.settingsID(account: alice)
+        func older(_ signature: String) throws -> SealedObject {
+            let raw: [String: Any] = ["account": alice, "updatedAt": 900_000_000.0, "settings": [
+                "folders": [], "blockedSenders": ["offers@cheapflights.example"], "alwaysLoadImages": [], "signature": signature,
+            ] as [String: Any]]
+            let sealed = try ContentCipher.seal(JSONSerialization.data(withJSONObject: raw), key: key.objectKey(for: id, purpose: .metadata), objectID: id)
+            return SealedObject(id: id, kind: .mailSettings, meta: sealed, body: nil)
+        }
+        var settings = MailSettings(signature: "Alice")
+        settings.outsideSignatures = ["alice@icloud.example": "Alice, Harbour Ferries", "alice@gmail.example": ""]
+        try await vault.save(settings)
+
+        // It arrives by sync, or the older version ran on this very device.
+        try await vault.store(older("Alice M."), ifLocalHash: vault.sealedHash(of: id))
+        let reopened = MailVault(store: store, rootKey: key, account: alice)
+        let after = try #require(try await reopened.settings())
+        #expect(after.outsideSignatures == settings.outsideSignatures)
+        #expect(after.signature == "Alice M." && after.blockedSenders == ["offers@cheapflights.example"])
+        // The next save here puts them back for every device.
+        try await reopened.save(after)
+        let other = MailVault(store: MailMemoryStore(), rootKey: key, account: alice)
+        try await other.store(#require(try await reopened.sealedObject(id)), ifLocalHash: nil)
+        #expect(try await other.settings()?.outsideSignatures == settings.outsideSignatures)
+        // Taking them all away here is a real change, not an older version's.
+        var none = after
+        none.outsideSignatures = [:]
+        try await reopened.save(none)
+        #expect(try await reopened.settings()?.outsideSignatures == [:])
+        #expect(try await reopened.sealedObjectIDs() == [id])
+    }
+
     @Test("Sync sees marks, settings, drafts, and outside accounts, never messages")
     func onlyMarksAndSettingsSync() async throws {
         let vault = MailVault(store: MailMemoryStore(), rootKey: try .generate(), account: alice)

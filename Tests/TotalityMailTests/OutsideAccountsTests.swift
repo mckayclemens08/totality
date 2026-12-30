@@ -8,8 +8,8 @@ import TotalityCore
 final class ProviderMaker: OutsideWireMaker, @unchecked Sendable {
     private let lock = NSLock()
     private var opened: [OutsideEndpoint] = []
-    private let acceptsReading: Bool
-    private let acceptsSending: Bool
+    var acceptsReading: Bool
+    var acceptsSending: Bool
 
     init(acceptsReading: Bool = true, acceptsSending: Bool = true) {
         self.acceptsReading = acceptsReading
@@ -254,6 +254,39 @@ private struct UntouchedMailServer: MailServer {
         let added = try await store.addOutside(icloud())
         await #expect(throws: OutsideAccountError.problem(.wrongPassword)) { try await store.setOutsideSending(added.id, on: true) }
         #expect(try await store.outsideAccounts().first?.canSend == false)
+    }
+
+    /// Item 10: an app password that was taken back at the provider.
+    @Test func signingInAgainKeepsTheAccountAndItsMail() async throws {
+        let maker = ProviderMaker()
+        let (store, vault) = try store(maker)
+        let added = try await store.addOutside(icloud())
+        try await store.setOutsideSending(added.id, on: true)
+        let mail = OutsideFetchedMessage(outside: added.id, providerID: "7:1", received: added.addedAt,
+                                         raw: Data("Subject: Permit pickup\r\n\r\nBring the printed copy.".utf8), isUnread: true)
+        try await vault.keepFetched(mail)
+        let before = try await vault.signIn(for: added.id)
+
+        // Turned down: the old one stays, and nothing else changes.
+        maker.acceptsReading = false
+        await #expect(throws: OutsideAccountError.problem(.wrongPassword)) { try await store.renewAppPassword(added.id, appPassword: "aaaa bbbb cccc dddd") }
+        #expect(try await vault.signIn(for: added.id) == before)
+
+        maker.acceptsReading = true
+        try await store.renewAppPassword(added.id, appPassword: "aaaa bbbb cccc dddd")
+        let kept = try #require(try await store.outsideAccounts().first)
+        #expect(kept.id == added.id && kept.canSend && kept.addedAt == added.addedAt)
+        #expect(try await store.outsideAccounts().count == 1)
+        let signIn = try #require(try await vault.signIn(for: added.id))
+        #expect(signIn != before && signIn.address == added.address)
+        #expect(Array(try await vault.fetched().values) == [mail])
+        // It sends, so sending was checked too.
+        #expect(maker.connections.suffix(2) == [OutsideProvider.icloud.reading, OutsideProvider.icloud.sending])
+
+        try await store.removeOutside(added.id)
+        await #expect(throws: OutsideAccountError.notFound) { try await store.renewAppPassword(added.id, appPassword: "aaaa bbbb cccc dddd") }
+        #expect(OutsideWording.signedOut(.problem(.wrongPassword), provider: .icloud)?.contains("Sign in again") == true)
+        #expect(OutsideWording.signedOut(.problem(.offline), provider: .icloud) == nil)
     }
 
     @Test func removingLeavesNoSignIn() async throws {

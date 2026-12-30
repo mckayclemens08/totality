@@ -482,6 +482,30 @@ private actor CountingStore: MailStore {
         #expect(reopened.draft.body == "See you Friday\n\n-- \nDana Whitfield")
     }
 
+    /// Item 12.
+    @Test func anAddressWithNoSignatureUsesTheUsualOneUntilItsCleared() async throws {
+        var box = mailbox()
+        let sender = OutsideAccountLabel(id: UUID(), provider: .icloud, address: "Test_Account2@example.com")
+        box.senders = [sender]
+        let store = CountingStore(box)
+        let model = await ready(store)
+        await model.setSignature("Dana")
+        func body() -> String {
+            let composer = MailComposer.new(in: model)
+            composer.send(from: sender)
+            return composer.draft.body
+        }
+        #expect(body() == "\n\n-- \nDana")
+        await model.setSignature("", for: sender)
+        #expect(!body().contains("Dana"))
+        // Still empty once saved and opened again, and after the usual one changes.
+        let kept = try #require(await store.settings.last)
+        let opened = try JSONDecoder().decode(MailSettings.self, from: JSONEncoder().encode(kept))
+        #expect(opened.signature(for: sender) == "")
+        await model.setSignature("Dana Whitfield")
+        #expect(!body().contains("Dana"))
+    }
+
     @Test("A new message's signature alone isn't saved, and a change is, once")
     func autosaveOnlyChanges() async throws {
         let store = CountingStore(mailbox())

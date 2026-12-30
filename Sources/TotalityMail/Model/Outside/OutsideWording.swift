@@ -100,6 +100,12 @@ public enum OutsideWording {
         }
     }
 
+    /// For an account that worked before: its app password was taken back or changed. Nil for anything else.
+    static func signedOut(_ error: OutsideAccountError, provider: OutsideProvider) -> String? {
+        guard !provider.signsInWithGoogle, error == .problem(.wrongPassword) || error == .problem(.expired) else { return nil }
+        return "\(provider.name)'s app password no longer works. Choose Sign in again in Outside Accounts."
+    }
+
     public static func problem(_ problem: OutsideMailProblem, provider: OutsideProvider) -> String {
         switch problem {
         case .offline: "You're offline. Connect, then try again."
@@ -111,7 +117,7 @@ public enum OutsideWording {
             : "\(provider.name) didn't allow it."
         case .expired: provider.signsInWithGoogle
             ? "Gmail's sign-in no longer works. Choose Sign in again in Outside Accounts."
-            : "Update your app password for \(provider.name)."
+            : "\(provider.name)'s app password no longer works. Choose Sign in again in Outside Accounts."
         case .needsAppPassword: "That looks like your \(provider.keeper) account password. \(provider.name) needs an app password made for Totality."
         case .refused(let said): said.isEmpty ? "\(provider.name) turned the sign-in down." : "\(provider.name) said: \(said)"
         case .unexpected: "\(provider.name) answered in a way Totality didn't expect. Try again later."
