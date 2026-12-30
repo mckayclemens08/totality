@@ -16,6 +16,11 @@ public struct PhotosHomeView: View {
     @State private var showingSync = false
     @State private var showingGoogle = false
     @State private var showingPicker = false
+    /// Set while Select is on.
+    @State private var selection: PhotoSelection?
+    @State private var sharingSelection = false
+    @State private var choosingAlbum = false
+    @State private var confirmingSelectionDelete = false
 
     /// The pills under the title (redesign, 2026-11-17). Videos and Favourites show their photos here.
     enum Tab: Hashable, CaseIterable {
@@ -65,11 +70,38 @@ public struct PhotosHomeView: View {
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .overlay(alignment: .bottomTrailing) {
-                    if model.phase == .ready && !isLibraryEmpty {
+                    if model.phase == .ready && !isLibraryEmpty && selection == nil {
                         addButton
                     }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let selection {
+                        SelectionBar(
+                            canShare: model.sender != nil, isEmpty: selection.count == 0,
+                            onShare: { sharingSelection = true }, onAlbum: { choosingAlbum = true },
+                            onDelete: { confirmingSelectionDelete = true }
+                        )
+                    }
+                }
                 .clearsBottomBar()
+                .sheet(isPresented: $sharingSelection) { ShareSheet(model: model, items: chosen, albumName: nil) }
+                .sheet(isPresented: $choosingAlbum) {
+                    AlbumPickerSheet(model: model, items: chosen) { selection = nil }
+                }
+                .confirmationDialog(
+                    chosen.count == 1 ? "Delete this photo?" : "Delete \(chosen.count) items?",
+                    isPresented: $confirmingSelectionDelete, titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) {
+                        let items = chosen
+                        selection = nil
+                        Task { await model.moveToRecentlyDeleted(items) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("They go to Recently deleted for \(PhotoLibrary.trashDays) days, on every device.")
+                }
+                .onChange(of: tab) { if tab == .albums { selection = nil } }
                 #if os(iOS)
                 // Photos draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
@@ -140,12 +172,37 @@ public struct PhotosHomeView: View {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
 
+    /// What's picked, as it is now.
+    private var chosen: [PhotoItem] {
+        guard let selection else { return [] }
+        let byID = Dictionary(model.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return selection.ids.compactMap { byID[$0] }.filter { $0.details.trashed == nil }
+    }
+
+    private func pick(_ item: PhotoItem) {
+        if selection?.toggle(item.id) == false { model.notice = "Select up to \(PhotoSelection.limit) at a time." }
+    }
+
+    @ViewBuilder private func grid(_ scope: PhotosModel.Scope, @ViewBuilder footer: @escaping () -> some View) -> some View {
+        PhotoGrid(
+            model: model, scope: scope,
+            onOpen: { selection == nil ? open($0, in: scope) : pick($0) },
+            selection: selection, onStartSelecting: selection == nil ? { selection = PhotoSelection() } : nil,
+            footer: footer
+        )
+    }
+
     private var isLibraryEmpty: Bool { model.items(in: .library).isEmpty }
 
     /// The shared Photos header above the library filters.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s2) {
+            if let selection {
+                ModuleHeader(selection.title, backTitle: "Cancel selecting", onBack: { self.selection = nil }) {
+                    HeaderButton("Done", systemImage: "checkmark") { self.selection = nil }
+                }
+            } else {
             ModuleHeader("Photos", onBack: onClose) {
                 AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
@@ -161,7 +218,8 @@ public struct PhotosHomeView: View {
                     #endif
                 }
             }
-            if ready {
+            }
+            if ready && selection == nil {
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }
             }
@@ -225,7 +283,7 @@ public struct PhotosHomeView: View {
                     title: tab == .videos ? "No videos yet" : "No favourites yet"
                 )
             } else {
-                PhotoGrid(model: model, scope: scope) { open($0, in: scope) } footer: { EmptyView() }
+                grid(scope) { EmptyView() }
             }
         case .ready where model.items(in: .library).isEmpty:
             EmptyCard(
@@ -240,7 +298,7 @@ public struct PhotosHomeView: View {
             }
             .padding(.horizontal, Space.s4)
         case .ready:
-            PhotoGrid(model: model, scope: .library) { open($0, in: .library) } footer: { LibraryFooter(model: model) }
+            grid(.library) { LibraryFooter(model: model) }
         }
     }
 }
@@ -250,6 +308,9 @@ struct PhotoGrid<Footer: View>: View {
     let model: PhotosModel
     let scope: PhotosModel.Scope
     let onOpen: (PhotoItem) -> Void
+    var selection: PhotoSelection? = nil
+    /// Shows Select beside the newest month.
+    var onStartSelecting: (() -> Void)? = nil
     @ViewBuilder let footer: () -> Footer
     @State private var pinch: CGFloat = 1
 
@@ -266,20 +327,38 @@ struct PhotoGrid<Footer: View>: View {
                                 Button { onOpen(item) } label: {
                                     PhotoCell(model: model, item: item, showsDaysLeft: scope == .recentlyDeleted)
                                         .clipShape(RoundedRectangle(cornerRadius: Space.s1, style: .continuous))
+                                        .overlay(alignment: .topTrailing) {
+                                            if selection?.contains(item.id) == true {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(Typeface.title)
+                                                    .foregroundStyle(theme.accentOn.color, theme.accent.color)
+                                                    .padding(Space.s1)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(selection?.contains(item.id) == true ? .isSelected : [])
                             }
                         }
                         .padding(.horizontal, gap)
                     } header: {
-                        Text(month.title)
+                        HStack {
+                            Text(month.title)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: Space.s2)
+                            if let onStartSelecting, month.id == model.months(in: scope).first?.id {
+                                Button("Select", action: onStartSelecting)
+                                    .buttonStyle(TextPress())
+                                    .foregroundStyle(theme.textPrimary.color)
+                            }
+                        }
                             .font(Typeface.callout.weight(.semibold))
                             .foregroundStyle(theme.textSecondary.color)
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Backdrop())
-                            .accessibilityAddTraits(.isHeader)
                     }
                 }
                 footer()
