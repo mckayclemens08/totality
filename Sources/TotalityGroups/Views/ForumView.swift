@@ -36,7 +36,12 @@ struct ForumView: View {
                 }
             }
             .offersAdd("New topic", isShown: (model.ownRole(in: group) ?? .guest) >= .member && model.canPost(to: .forum, in: group)) { model.makingTopic = true }
-            .task(id: model.forumRevision) {
+            .task(id: "\(model.forumRevision) \(model.isSaved(group)) \(model.phase == .loading)") {
+                if model.isSaved(group) {
+                    forum = model.savedForum(of: group)
+                    if forum != nil { openLink() } else { problem = model.savedProblem }
+                    return
+                }
                 do {
                     let result = try await model.forum(in: group)
                     guard !Task.isCancelled else { return }

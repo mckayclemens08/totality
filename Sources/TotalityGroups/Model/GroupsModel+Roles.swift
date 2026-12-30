@@ -13,7 +13,8 @@ extension GroupsModel {
     // MARK: Who may
 
     public func customRole(in group: Group) -> GroupCustomRole? {
-        group.members.first { $0.username.lowercased() == ownUsername?.lowercased() && !$0.isInvited }?.customRole
+        guard !isSaved(group) else { return nil }
+        return group.members.first { $0.username.lowercased() == ownUsername?.lowercased() && !$0.isInvited }?.customRole
     }
 
     /// The owner and admins who haven't opened a Totality that understands custom roles. Until there are none,
@@ -65,7 +66,7 @@ extension GroupsModel {
 
     /// Whether this person may add to a channel, forum, calendar or wiki. The server refuses them if not.
     public func canPost(in channel: GroupChannel, of group: Group) -> Bool {
-        customRole(in: group).map { $0.access(toChannel: channel.room) == .post } ?? true
+        !isSaved(group) && customRole(in: group).map { $0.access(toChannel: channel.room) == .post } ?? true
     }
 
     public func canPost(to kind: ChannelKind, in group: Group) -> Bool {

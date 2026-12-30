@@ -210,11 +210,6 @@ public struct GroupPillRow: View {
                 HStack(spacing: Space.s2) {
                     FilterPill("Home", isSelected: selected == nil) { choose(nil) }
                     let visible = model.visibleGroups
-                    if visible.isEmpty && model.phase == .loading && !savedPills.isEmpty {
-                        ForEach(savedPills) { pill in
-                            FilterPill(pill.name, badge: pill.unread, isSelected: selected == pill.room) { choose(pill.room) }
-                        }
-                    }
                     ForEach(visible) { group in
                         FilterPill(group.name, badge: model.unreadCount(group), isSelected: selected == group.room) { choose(group.room) }
                             .accessibilityLabel(accessibilityTitle(group))
@@ -229,6 +224,9 @@ public struct GroupPillRow: View {
                                 }
                                 if model.muting != nil { GroupMuteButton(model: model, group: group) }
                             }
+                    }
+                    ForEach(model.keptPills(saved: savedPills)) { pill in
+                        FilterPill(pill.name, badge: pill.unread, isSelected: selected == pill.room) { choose(pill.room) }
                     }
                     if visible.count < model.groups.count {
                         FilterPill("Hidden", isSelected: false) { model.showingHidden = true }

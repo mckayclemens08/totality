@@ -156,6 +156,9 @@ extension GroupsModel: GroupEventSource {
         readerAdds.removeAll()
         pendingIncompleteDocs.removeAll()
         clearGroupNames()
+        // A save already on its way lands before this returns, so signing out can erase it.
+        restoringSaved?.cancel()
+        await savingSaved?.value
         calendars = [:]
         wikis = [:]
         wikiFailures = []

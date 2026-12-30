@@ -135,7 +135,7 @@ struct GroupDocsView: View {
             }
         }
         .onChange(of: path) { chosen = nil }
-        .task(id: group.room) {
+        .task(id: "\(group.room) \(model.isSaved(group))") {
             model.ensureDocPoolTopUp(in: group)
             await model.loadDocs(in: group)
             await openLinkedDoc()

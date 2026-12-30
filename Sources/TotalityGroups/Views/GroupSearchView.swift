@@ -24,7 +24,7 @@ struct GroupSearchView: View {
     private var failed: Bool { !failures.sources.isEmpty }
     @FocusState private var typing: Bool
 
-    private var current: Group? { model.closed ? nil : model.group(group.room) }
+    private var current: Group? { model.closed ? nil : model.group(group.room) ?? model.savedGroup(group.room) }
 
     private func accessibleDocs(_ group: Group) -> [GroupDoc] {
         guard model.ownRole(in: group) != nil, model.rooms.membership(in: group.room) == .joined else { return [] }
@@ -32,6 +32,7 @@ struct GroupSearchView: View {
     }
 
     private func allowed(_ group: Group) -> [GroupChannel] {
+        if model.isSaved(group) { return model.shownChannels(of: group).filter { $0.kind != .voice && $0.kind != .text } }
         guard let role = model.ownRole(in: group), model.rooms.membership(in: group.room) == .joined else { return [] }
         return model.channels(of: group).filter {
             $0.kind != .voice && ($0.kind == .text || role >= .member)
@@ -248,8 +249,8 @@ struct GroupSearchView: View {
         refreshID += 1
         let request = refreshID
         let result = await session.results(activeQuery, limits: limits)
-        guard request == refreshID, !Task.isCancelled, current != nil,
-              let store, model.searchStorage?() === store else { return }
+        guard request == refreshID, !Task.isCancelled, let current,
+              model.isSaved(current) || (store != nil && model.searchStorage?() === store) else { return }
         page = result
     }
 
@@ -259,6 +260,21 @@ struct GroupSearchView: View {
         refreshID += 1
         page = .init()
         defer { if !Task.isCancelled { indexing = false } }
+        if let current, model.isSaved(current) {
+            let worker = SearchSession(revision: 0)
+            session = worker
+            forum = model.savedForum(of: current)
+            for channel in allowed(current) {
+                switch channel.kind {
+                case .wiki, .adminWiki: if let wiki = model.shownWiki(channel, in: current) { await worker.add(wiki, channel: channel) }
+                case .calendar: if let calendar = model.shownCalendar(of: current) { await worker.add(calendar, channel: channel) }
+                case .forum: if let forum { await worker.add(forum, channel: channel) }
+                case .text, .voice, .doc: break
+                }
+            }
+            await refresh()
+            return
+        }
         guard let current, let storage = model.searchStorage?() else {
             recentQueries = []
             failures.record(group.name)

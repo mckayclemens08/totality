@@ -446,6 +446,7 @@ final class FakeRooms: GroupRooms {
 
     func history(of room: String) async throws -> SharedRoomHistory {
         historyReads.append(room)
+        if failHistory.contains(room) { throw SharedRoomError.unavailable("Offline") }
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
         let readableFrom = hidesEarlierPosts ? invitedAt[room]?[me] ?? 0 : 0
         let timeline = r.timeline.enumerated().map { index, event -> SharedRoomEvent in
@@ -564,6 +565,8 @@ final class FakeRooms: GroupRooms {
     }
 
     var counts: [String: Int] = [:]
+    /// Rooms whose history can't be read just now.
+    var failHistory: Set<String> = []
     func unreadCounts(_ rooms: [String]) async -> [String: Int] { counts.filter { rooms.contains($0.key) } }
 
     /// Someone else posting, as the server would let them.

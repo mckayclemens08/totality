@@ -61,6 +61,18 @@ struct Forum: Sendable {
     private(set) var snapshotEvents: [UUID: [String]] = [:]
     private var snapshotsInProgress = ContentSnapshot()
     private(set) var hasUnreadable = false
+    init() {}
+
+    /// Items this device saved earlier, for showing.
+    init(saved: [Item]) {
+        for item in saved where items[item.id] == nil {
+            items[item.id] = item
+            order.append(item.id)
+            known.insert(item.id)
+            if let topic = item.topic { counts[topic, default: 0] += 1 }
+        }
+    }
+
     // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
     private var pendingRemovals: [UUID: Set<String>] = [:]
 

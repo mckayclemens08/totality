@@ -20,13 +20,13 @@ struct GroupCalendarView: View {
                 } else {
                     EmptyCard("The owner hasn't set up the calendar yet", systemImage: "calendar")
                 }
-            } else if let events = model.calendars[group.room] {
+            } else if let events = model.shownCalendar(of: group) {
                 settings
                 if events.hasUnreadable {
                     StateBanner("Some events couldn't be opened.", systemImage: "lock")
                 }
                 agenda(events)
-            } else if model.calendarFailures.contains(group.room) || group.listingIncomplete {
+            } else if model.calendarFailures.contains(group.room) || group.listingIncomplete || model.isSaved(group) {
                 EmptyCard("Calendar couldn't load", systemImage: "exclamationmark.circle") {
                     HeaderPill("Try again") { Task { await model.load() } }
                 }
@@ -43,7 +43,7 @@ struct GroupCalendarView: View {
         }
         .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
             guard let req = model.requestedCalendarEvent, req.group == group.room else { return }
-            guard let item = model.calendars[group.room]?.items.values.first(where: { $0.id.uuidString == req.event }) else { return }
+            guard let item = model.shownCalendar(of: group)?.items.values.first(where: { $0.id.uuidString == req.event }) else { return }
             if let begins = item.post.begins { month = begins }
             opened = item
             model.requestedCalendarEvent = nil
@@ -166,7 +166,7 @@ struct GroupEventDetail: View {
     var body: some View {
         VStack(spacing: Space.s4) {
             ModuleHeader("Event", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
-            if let item = model.calendars[group.room]?.items[id] {
+            if let item = model.shownCalendar(of: group)?.items[id] {
                 PageScroll {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         Text(item.post.title ?? "").font(Typeface.title)

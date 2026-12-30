@@ -77,6 +77,8 @@ public struct GroupView: View {
                         if ownRole == .owner { sheet = .ownerLeave }
                         else { confirmingLeave = true }
                     }
+                    // Who owns it isn't known until the group has been read.
+                    .disabled(model.isSaved(group))
                 }
             }
 
@@ -231,7 +233,7 @@ public struct GroupView: View {
     private var summary: String {
         let people = group.members.filter { !$0.isInvited }.count
         let label = people == 1 ? "1 member" : "\(people) members"
-        return [label, model.customRole(in: group)?.name ?? ownRole?.name].compactMap { $0 }.joined(separator: " · ")
+        return [label, model.shownRoleName(in: group)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The open tab, when this person's role has no access to it.
@@ -262,7 +264,7 @@ public struct GroupView: View {
     @ViewBuilder
     private var channelList: some View {
         let theme = Theme.current
-        let channels = model.channels(of: group).filter { $0.kind == .text && model.opens($0, in: group) }
+        let channels = model.shownChannels(of: group).filter { $0.kind == .text && model.opens($0, in: group) }
         let closed = group.channels.filter { $0.kind == .text && !model.opens($0, in: group) }
         VStack(alignment: .leading, spacing: Space.s2) {
             SectionLabel("Text")
@@ -321,11 +323,12 @@ public struct GroupView: View {
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                             Spacer(minLength: Space.s2)
-                            if !model.canPost(in: channel, of: group) {
+                            if !model.canPost(in: channel, of: group), !model.isSaved(group) {
                                 if model.isSettled(channel, in: group) { tag("Read only", systemImage: "eye") }
                                 else { tag("Changing to read only", systemImage: "clock") }
                             }
-                            if let count = model.unread[channel.room], count > 0 {
+                            let count = model.shownUnread(channel, in: group)
+                            if count > 0 {
                                 Text(count > 99 ? "99+" : "\(count)")
                                     .font(Typeface.micro)
                                     .fixedIcon()
@@ -385,8 +388,8 @@ public struct GroupView: View {
     }
 
     private func channelLabel(_ channel: GroupChannel) -> String {
-        let count = model.unread[channel.room] ?? 0
+        let count = model.shownUnread(channel, in: group)
         return (count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)")
-            + (model.canPost(in: channel, of: group) ? "" : model.isSettled(channel, in: group) ? ", read only" : ", changing to read only")
+            + (model.canPost(in: channel, of: group) || model.isSaved(group) ? "" : model.isSettled(channel, in: group) ? ", read only" : ", changing to read only")
     }
 }

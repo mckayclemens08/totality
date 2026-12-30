@@ -1805,7 +1805,7 @@ struct RootView: View {
             )),
             groupScreen: groups.flatMap { model in
                 guard let homeGroup else { return nil }
-                if let group = model.group(homeGroup) {
+                if let group = model.group(homeGroup) ?? model.savedGroup(homeGroup) {
                     return AnyView(GroupView(model: model, group: group).onAppear { AppTiming.shared.end(module: .groups) })
                 }
                 let invite = model.invites.first { $0.room == homeGroup }
@@ -3005,29 +3005,15 @@ struct RootView: View {
         targets.removeValue(forKey: ModuleID.social.rawValue)
         heroes.removeValue(forKey: ModuleID.social.rawValue)
 
+        var saved = HomeSnapshotLines(lines: lines, references: refs, targets: targets, heroes: heroes)
         for (module, glance) in readyPairs where isModuleReady[module] == true {
-            let key = module.rawValue
-            if let glance, !glance.isQuiet, !glance.lines.isEmpty {
-                lines[key] = Array(glance.lines.prefix(4))
-                if let ref = glance.reference { refs[key] = ref } else { refs.removeValue(forKey: key) }
-                if !glance.lineTargets.isEmpty {
-                    targets[key] = glance.lineTargets.prefix(4).map { $0?.owned(by: session.owner) }
-                } else {
-                    targets.removeValue(forKey: key)
-                }
-                if let hero = glance.hero { heroes[key] = hero } else { heroes.removeValue(forKey: key) }
-            } else {
-                lines.removeValue(forKey: key)
-                refs.removeValue(forKey: key)
-                targets.removeValue(forKey: key)
-                heroes.removeValue(forKey: key)
-            }
+            saved.read(glance, for: module, owner: session.owner)
         }
 
         return HomeSnapshot(
-            linesByModule: lines,
-            referencesByModule: refs.isEmpty ? nil : refs,
-            lineTargetsByModule: targets.isEmpty ? nil : targets,
+            linesByModule: saved.lines,
+            referencesByModule: saved.references.isEmpty ? nil : saved.references,
+            lineTargetsByModule: saved.targets.isEmpty ? nil : saved.targets,
             readerCover: readerReady ? reader?.homeCoverCopy : homeSnapshot?.readerCover,
             mailCard: mailReady ? currentMailCard : homeSnapshot?.mailCard,
             messagesCard: messagesReady ? currentMessagesCard : homeSnapshot?.messagesCard,
@@ -3044,7 +3030,7 @@ struct RootView: View {
                 guard groupsReady, let groups else { return homeSnapshot?.groupPills }
                 return groups.mergedHomePills(saved: homeSnapshot?.groupPills ?? [])
             }(),
-            heroesByModule: heroes.isEmpty ? nil : heroes,
+            heroesByModule: saved.heroes.isEmpty ? nil : saved.heroes,
             savedAt: Date()
         )
     }
@@ -3859,6 +3845,9 @@ struct RootView: View {
             )
             groupModel?.transcript = content.registry.groupTranscript
             snapshotStore = content.snapshots
+            groupModel?.snapshotStore = content.snapshots
+            // On its own, so Groups opens whatever else is still being read.
+            if let groupModel { Task { await groupModel.restoreSaved() } }
             if let store = content.snapshots, let expectedSession = contentSession {
                 let expectedStoreID = ObjectIdentifier(store)
                 let fastHome = Task { @MainActor () -> HomeSnapshot? in
@@ -4808,6 +4797,7 @@ struct RootView: View {
             inviteSigner: inviteSigner,
             inviteKeyStore: inviteKeyStore
         )
+        model.snapshotStore = snapshotStore
         model.settlesRoles = true
         model.movesGroups = true
         #if os(iOS)

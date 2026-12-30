@@ -23,11 +23,11 @@ struct WikiView: View {
                     .disabled(model.isWorking)
             }
             if let shared {
-                let restricted = model.ownRole(in: group)?.manages == true ? admins : nil
-                let isEmpty = model.wikis[shared.room]?.pages.isEmpty == true &&
-                    (restricted.flatMap { model.wikis[$0.room] }?.pages.isEmpty ?? true)
+                let restricted = model.ownRole(in: group)?.manages == true || model.isSaved(group) ? admins : nil
+                let isEmpty = model.shownWiki(shared, in: group)?.pages.isEmpty == true &&
+                    (restricted.flatMap { model.shownWiki($0, in: group) }?.pages.isEmpty ?? true)
                 listing(shared)
-                    .offersAdd("New page", isShown: !isEmpty && model.canPost(in: shared, of: group) && model.wikis[shared.room] != nil) { making = true }
+                    .offersAdd("New page", isShown: !isEmpty && model.canPost(in: shared, of: group) && model.shownWiki(shared, in: group) != nil) { making = true }
                 if let restricted { listing(restricted) }
                 if isEmpty {
                     EmptyCard("No pages yet", systemImage: "book") {
@@ -58,7 +58,7 @@ struct WikiView: View {
     }
 
     @ViewBuilder private func listing(_ channel: GroupChannel) -> some View {
-        if model.channels(of: group).contains(channel), let wiki = model.wikis[channel.room] {
+        if model.shownChannels(of: group).contains(channel), let wiki = model.shownWiki(channel, in: group) {
             if wiki.hasUnreadable { StateBanner("Some pages couldn't be opened.", systemImage: "lock") }
             ForEach(wiki.tree) { row in
                 Button {
@@ -69,7 +69,7 @@ struct WikiView: View {
                 .buttonStyle(SoftPress())
                 .padding(.leading, CGFloat(min(row.depth, 8)) * Space.s3)
             }
-        } else if model.wikiFailures.contains(channel.room) || !model.channels(of: group).contains(channel) {
+        } else if model.wikiFailures.contains(channel.room) || !model.shownChannels(of: group).contains(channel) || model.isSaved(group) {
             retry
         } else {
             LoadingCard("Wiki", status: "Opening pages")
@@ -92,7 +92,7 @@ struct WikiDetail: View {
 
     var body: some View {
         VStack(spacing: Space.s4) {
-            if let wiki = model.wikis[channel.room], let page = wiki.pages[id] {
+            if let wiki = model.shownWiki(channel, in: group), let page = wiki.pages[id] {
                 ModuleHeader("Page", backTitle: "Close", onBack: { dismiss() }) {
                     if model.canPost(in: channel, of: group) {
                         HeaderPill("Edit") { editing = true }

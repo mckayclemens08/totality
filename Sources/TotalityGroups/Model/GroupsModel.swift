@@ -72,6 +72,7 @@ public final class GroupsModel {
         let missing = ownRole(in: group) != .guest && group.channels.contains {
             $0.kind == .text && opens($0, in: group) && !verified.contains(Self.pair(group.room, $0))
         }
+        if isSaved(group) { return .ready }
         if phase == .loading { return .loading }
         if stale.contains(group.room) || missing || group.listingIncomplete { return refreshing ? .loading : .failed }
         return .ready
@@ -364,6 +365,17 @@ public final class GroupsModel {
     private let dismissalKey: String?
     private let namesFile: URL?
     private(set) var cachedNames: [String: String]
+    /// Where what Groups last showed is kept, sealed. Set by the app before the first load.
+    @ObservationIgnored public var snapshotStore: SavedSnapshotStore?
+    /// What was last shown, by room. Only for showing: see `GroupsModel+Saved`.
+    var savedGroups: [String: SavedGroup] = [:]
+    /// The last whole read of each forum, by its room.
+    @ObservationIgnored var readForums: [String: Forum] = [:]
+    @ObservationIgnored var savedIsRead = false
+    @ObservationIgnored var savedNeedsSaving = false
+    @ObservationIgnored var savedLostAccess = false
+    @ObservationIgnored var restoringSaved: Task<Void, Never>?
+    @ObservationIgnored var savingSaved: Task<Void, Never>?
     private var pendingNames: [String: String]?
     private var currentNames: [String: String] { pendingNames ?? cachedNames }
 
@@ -504,7 +516,8 @@ public final class GroupsModel {
         return groups.first { $0.room == current }
     }
 
-    public func ownRole(in group: Group) -> GroupRole? { group.role(of: ownUsername) }
+    /// Nil for a saved copy: what's saved never says what someone may do.
+    public func ownRole(in group: Group) -> GroupRole? { isSaved(group) ? nil : group.role(of: ownUsername) }
 
     static func pair(_ group: String, _ channel: GroupChannel) -> String {
         // A changed listing must never reuse verification for a different audience.
@@ -579,6 +592,12 @@ public final class GroupsModel {
     // Only names read from encrypted group history enter this device-only cache.
     private func saveNames(_ names: [String: String]) {
         guard pendingNames != nil || names != cachedNames else { return }
+        if snapshotStore != nil {
+            cachedNames = names
+            pendingNames = nil
+            saveSaved()
+            return
+        }
         if let namesFile {
             do {
                 try FileManager.default.createDirectory(at: namesFile.deletingLastPathComponent(),
@@ -601,7 +620,23 @@ public final class GroupsModel {
         pendingNames = nil
     }
 
+    var namesToSave: [String: String] { currentNames }
+
+    /// Names from the sealed copy, and from the file older builds kept them in.
+    func adoptNames(_ names: [String: String]) {
+        let older = cachedNames
+        cachedNames = older.merging(names) { _, sealed in sealed }
+        if !older.isEmpty { saveSaved() }
+    }
+
+    /// Names are in the sealed copy now.
+    func discardNamesFile() {
+        if let namesFile { try? FileManager.default.removeItem(at: namesFile) }
+    }
+
     func clearGroupNames() {
+        savedGroups = [:]
+        readForums = [:]
         cachedNames = [:]
         pendingNames = nil
         removals = []
@@ -624,6 +659,10 @@ public final class GroupsModel {
     func refresh(checking target: String?) async -> [GroupChannel]? {
         var result: [GroupChannel]?
         guard !closed else { return result }
+        if snapshotStore != nil {
+            await restoreSaved()
+            guard !closed else { return nil }
+        }
         if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
         loadNumber += 1
         let number = loadNumber
@@ -863,6 +902,8 @@ public final class GroupsModel {
             phase = .ready
             isIncomplete = trouble
             unresolvedRooms = behind
+            // What someone lost goes from the saved copy now, before the slower reads below.
+            updateSaved()
             // Only the winning refresh can consume the request, once the binding is verified.
             if let request = pendingOpen, !behind.contains(request.group),
                let updated = group(request.group),
@@ -908,6 +949,7 @@ public final class GroupsModel {
             calendars = fresh
             calendarFailures = failures
             agentBoards = agentBoards.filter { fresh[$0.key] != nil }
+            updateSaved()
             await updateReminders()
             if !closed, number == loadNumber { await answerStandingAgentRequests() }
             if !closed, number == loadNumber { await refreshAvailability() }
@@ -1732,7 +1774,11 @@ public final class GroupsModel {
               let role = ownRole(in: group), role >= .member else { throw SharedRoomError.notAllowed }
         let history = try await rooms.history(of: channel.room)
         guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
-        return Forum.reading(history: history, group: group)
+        let forum = Forum.reading(history: history, group: group)
+        guard !closed, channels(of: group).contains(channel) else { throw SharedRoomError.notAllowed }
+        readForums[channel.room] = forum
+        updateSaved()
+        return forum
     }
 
     /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.

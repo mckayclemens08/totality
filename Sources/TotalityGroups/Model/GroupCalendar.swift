@@ -125,6 +125,16 @@ struct GroupCalendar: Sendable {
     private(set) var hasUnreadable = false
     private(set) var cancelled = Set<UUID>()
 
+    init() {}
+
+    /// Events this device saved earlier, for showing.
+    init(saved: [Item], reported: [UUID: [String: RSVP]]) {
+        for var item in saved {
+            item.reported = reported[item.id] ?? [:]
+            items[item.id] = item
+        }
+    }
+
     static func reading(_ history: SharedRoomHistory) -> Self {
         var result = Self()
         guard history.isEncrypted else { return result }

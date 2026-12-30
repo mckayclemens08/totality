@@ -1537,6 +1537,7 @@ extension GroupsModel {
             if self.group(shown.room) == nil {
                 _ = await refresh(checking: nil)
             }
+            guard !isSaved(shown) else { throw SharedRoomError.unavailable(rooms.unavailableReason ?? "Couldn’t load docs.") }
             let liveGroup = self.group(shown.room) ?? shown
             let own = (await resolvedOwnUsername())
             let ordered = docs(of: liveGroup).sorted { a, b in

@@ -27,6 +27,7 @@ extension GroupsModel {
             openedLink = nil
         }
         guard muteAccountID == account else { return }
+        eraseSaved()
         clearSearch(account: account.uuidString)
         inheritedMutes = [:]
         if let defaults { Self.discardMutes(for: account, defaults: defaults) }
