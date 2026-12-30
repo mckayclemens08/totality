@@ -9,10 +9,16 @@ public final class HomeSnapshotCoordinator<Snapshot: Equatable & Sendable> {
     private var pending: Snapshot?
     private var task: Task<Void, Never>?
     private let delay: Duration
+    private let wait: @MainActor (Duration) async throws -> Void
     private let save: @MainActor (Snapshot) async -> Void
 
-    public init(delay: Duration = .seconds(1), save: @escaping @MainActor (Snapshot) async -> Void) {
+    /// `wait` is the clock. A test hands in its own, so it decides when the delay is over.
+    public init(
+        delay: Duration = .seconds(1), wait: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        save: @escaping @MainActor (Snapshot) async -> Void
+    ) {
         self.delay = delay
+        self.wait = wait
         self.save = save
     }
 
@@ -32,9 +38,9 @@ public final class HomeSnapshotCoordinator<Snapshot: Equatable & Sendable> {
         }
         pending = snapshot
         task?.cancel()
-        let delay = self.delay
+        let delay = self.delay, wait = self.wait
         task = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await wait(delay)
             guard !Task.isCancelled else { return }
             await self?.flush()
         }
