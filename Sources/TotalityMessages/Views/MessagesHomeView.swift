@@ -18,7 +18,6 @@ public struct MessagesHomeView: View {
     @State private var opened: String?
     #if DEBUG
     @State private var sharingContactPicture = false
-    @State private var picture: MessagePicture?
     @State private var pictureLaunch = MessagePicture.Launch()
     private var shareSample: ((@escaping () -> Void) -> AnyView)?
 
@@ -97,8 +96,8 @@ public struct MessagesHomeView: View {
                     MessageSearchView(model: model, query: searchStart) { opened = $0 }
                 }
                 #if DEBUG
-                .navigationDestination(item: $picture) { target in
-                    MessageSampleDestination(page: target) { picture = nil }
+                .navigationDestination(item: $model.sampleDestination) { target in
+                    MessageSampleDestination(page: target) { model.sampleDestination = nil }
                 }
                 #endif
                 .navigationDestination(item: $opened) { id in
@@ -263,7 +262,7 @@ public struct MessagesHomeView: View {
                 pendingCameraRecipients = ["sample-dana"]
                 if let data = DebugSampleAssets.picture(MessagePicture.scene) { composePayload = .photo(data: data) }
             case .sharecard: sharingContactPicture = true
-            case .outbox, .sharedList: picture = target
+            case .outbox, .sharedList: model.sampleDestination = target
             case .broadcast, .thread, .disappear, .leavechat, .pcard, .openonce:
                 DebugSampleAssets.page = page
                 opened = target.room
@@ -609,7 +608,7 @@ public struct MessagesHomeView: View {
             #endif
             Button("Waiting to send", systemImage: "clock") {
                 #if DEBUG
-                if model.isPicture { picture = .outbox; return }
+                if model.isPicture { model.sampleDestination = .outbox; return }
                 #endif
                 showingQueue = true
             }

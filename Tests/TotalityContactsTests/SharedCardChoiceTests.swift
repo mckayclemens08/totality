@@ -8,6 +8,12 @@ import Testing
     let model = ContactsModel(vault: nil, device: nil)
     model.applyDebugSample()
     let leo = try #require(model.cards.first { $0.username == "leo_marsh" })
+    let sheetCopy = ShareCardSheet.sharingCopy(leo)
+    let allFields = Set(sheetCopy.rows.map(\.id))
+    #expect(!leo.notes.isEmpty && sheetCopy.card.notes.isEmpty)
+    #expect(!sheetCopy.text(selected: allFields).contains(leo.notes))
+    #expect(VCard.parse(sheetCopy.vCard(selected: allFields)).first?.notes == "")
+    #expect(sheetCopy.mainRows.map { sheetCopy.defaults.contains($0.id) } == [true, true, false, false])
     let share = ContactShare(leo)
     #expect(share.mainRows.map { share.switchTitle($0) } == ["Phone", "Email", "Address", "Birthday"])
     let defaults = share.defaults

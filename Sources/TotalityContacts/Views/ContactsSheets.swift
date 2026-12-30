@@ -571,8 +571,8 @@ struct ShareCardSheet: View {
     let model: ContactsModel
     let onDone: () -> Void
     @State private var next = false
-    @State private var details = false
-    private let share: ContactShare
+    // Keep field IDs paired with the selection when the presenting view recreates its sample.
+    @State private var share: ContactShare
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var selected: Set<ContactShareField>
     @State private var messagesDraft: ShareRequest?
@@ -584,9 +584,15 @@ struct ShareCardSheet: View {
     init(model: ContactsModel, card: ContactCard, onDone: @escaping () -> Void) {
         self.model = model
         self.onDone = onDone
-        let copy = ContactShare(card)
-        share = copy
+        let copy = Self.sharingCopy(card)
+        _share = State(initialValue: copy)
         _selected = State(initialValue: copy.defaults)
+    }
+
+    static func sharingCopy(_ card: ContactCard) -> ContactShare {
+        var copy = card
+        copy.notes = ""
+        return ContactShare(copy)
     }
 
     var body: some View {
@@ -594,7 +600,11 @@ struct ShareCardSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if next {
+                        GlassGroup {
+                            ForEach(share.rows.filter { $0.id == .name || $0.id == .labels }) { row in field(row) }
+                        }
                         Text(text).font(Typeface.body)
+                        if text.isEmpty { Text("Choose at least one field.").font(Typeface.caption) }
                         destinations
                         ExportWarning("vCard")
                         if saving { ProgressView("Saving to Reader…") }
@@ -610,31 +620,19 @@ struct ShareCardSheet: View {
                                 }))
                             }
                         }
-                        Text(selected.contains(.notes) ? "Your private notes are included." : "Your notes are never included unless you select them in More.")
+                        Text("Your notes are never included.")
                             .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                        if details {
-                            GlassGroup {
-                                ForEach(share.rows.filter { !share.mainRows.map(\.id).contains($0.id) }) { row in field(row) }
-                            }
-                        }
-                        if text.isEmpty { Text("Choose at least one field.").font(Typeface.caption) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if !next {
-                HeaderPill("Next", isProminent: true, expands: true) { next = true }.disabled(text.isEmpty)
+                HeaderPill("Next", isProminent: true, expands: true) { next = true }
             }
         }
         .padding(Space.s4)
         .sheetHeader("Share \(share.card.shortName)’s card", onClose: {
             if next { next = false } else { onDone() }
-        }) {
-            if !next {
-                HeaderMenu("More", systemImage: "ellipsis") {
-                    Button("Name, labels and private notes") { details.toggle() }
-                }
-            }
-        }
+        })
         .presentationDetents([.fraction(0.53), .large])
         .presentationDragIndicator(.visible)
         .chatShareSheet(item: $messagesDraft, asDraft: true)
@@ -671,7 +669,6 @@ struct ShareCardSheet: View {
     private func field(_ row: ContactShare.Row) -> some View {
         let checked = selected.contains(row.id)
         let detail = if row.id == .labels, !checked { "Off by default" }
-            else if row.id == .notes, !checked { "Private · off by default" }
             else { row.value }
         return Button {
             withMotion(Motion.snappy) {

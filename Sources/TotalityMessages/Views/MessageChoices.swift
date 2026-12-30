@@ -63,6 +63,8 @@ struct RecipientChoice: View {
 }
 
 struct NewMessageView: View {
+    static var groupGuidance: String { "With more than \(GroupMembers.limit) people, start a group instead." }
+
     let model: MessagesModel
     let onDone: (String?) -> Void
     @State private var query = ""
@@ -102,8 +104,6 @@ struct NewMessageView: View {
                             }
                         }
                     }
-                    Text("With more than 20 people, start a group instead.")
-                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                     if !query.isEmpty || picked.count == 1 {
                         Text("If you haven't talked before, they'll see a request to accept first.").font(Typeface.caption)
                     }
@@ -112,12 +112,16 @@ struct NewMessageView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            Text(Self.groupGuidance)
+                .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             if working { ProgressView() }
             else { HeaderPill("Start chat", isProminent: true, expands: true, action: start) }
         }
         .padding(Space.s4)
         .sheetHeader("New message", onClose: { onDone(nil) })
-        .presentationDetents([.fraction(0.72), .large])
+        .presentationDetents([.fraction(0.76), .large])
         .presentationDragIndicator(.visible)
         .onAppear(perform: reset)
         .task(id: query) {

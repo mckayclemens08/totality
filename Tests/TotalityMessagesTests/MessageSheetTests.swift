@@ -132,8 +132,15 @@ import UIKit
             default: Issue.record("Unexpected chat target")
             }
         } else {
+            if target == .outbox || target == .sharedList {
+                messages.sampleDestination = target
+                #expect(!messages.showsListNavigation)
+                messages.sampleDestination = nil
+                #expect(messages.showsListNavigation)
+            }
             switch target {
             case .newmsg:
+                #expect(NewMessageView.groupGuidance == "With more than 20 people, start a group instead.")
                 #expect(messages.recentRecipients.map(\.displayName) == ["Dana Whitfield", "Priya Nair", "Sam Okafor", "Leo Marsh", "Ana Reyes"])
                 #expect(await messages.startSelection(["dana_w"]) == "sample-dana")
             case .newchannel: #expect(messages.chats.first(where: { $0.isChannel })?.title == "Ana’s trail notes")

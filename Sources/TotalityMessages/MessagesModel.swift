@@ -161,6 +161,7 @@ public final class MessagesModel {
     // Only the list needs these snippets. Never put them in ChatSummary or Home snapshots.
     var draftPreviews: [String: String] = [:]
     #if DEBUG
+    var sampleDestination: MessagePicture?
     var samplePins: Set<String> = []
     #endif
 
@@ -1163,7 +1164,12 @@ public final class MessagesModel {
     }
     /// The chat on screen, so a link opened from it can come back to it.
     public internal(set) var openedChat: String?
-    public var showsListNavigation: Bool { openedChat == nil }
+    public var showsListNavigation: Bool {
+        #if DEBUG
+        if sampleDestination != nil { return false }
+        #endif
+        return openedChat == nil
+    }
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
     /// Their name, members and settings belong to that part, so the chat screen offers none of them.
     public var managedChats: [String: String] = [:] {
