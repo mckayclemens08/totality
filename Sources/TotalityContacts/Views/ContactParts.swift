@@ -14,10 +14,14 @@ struct ContactRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7)
+            if card.photo == nil, card.username == nil, !card.company.isEmpty {
+                TileIconSquare("person", color: theme.textTertiary.color, size: Metric.groupFace)
+            } else {
+                PersonFace(photo: card.photo, name: card.shownName, diameter: Metric.groupFace)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(card.shownName)
-                    .font(Typeface.body)
+                    .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                 if !summary.text.isEmpty {
@@ -28,12 +32,6 @@ struct ContactRow: View {
                 }
             }
             Spacer(minLength: 0)
-            if card.isFavourite {
-                Image(systemName: "star.fill")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityLabel("Favorite")
-            }
             Image(systemName: "chevron.right")
                 .font(Typeface.caption.weight(.semibold))
                 .foregroundStyle(theme.textSecondary.color)
@@ -58,16 +56,15 @@ struct SectionLetter: View {
     }
 }
 
-/// The canvas's search box at the top of the list. It opens the search sheet, so it's a button that
-/// "Priya Patel's birthday is Sunday", on the soft accent wash.
+/// Opens the next birthday’s card.
 struct BirthdayBanner: View {
     let upcoming: Birthdays.Upcoming
-    let calendar: Calendar
+    let detail: String
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            Image(systemName: "birthday.cake")
+            Text("🎂")
                 .font(Typeface.title)
                 .foregroundStyle(theme.accent.color)
                 .accessibilityHidden(true)
@@ -75,8 +72,7 @@ struct BirthdayBanner: View {
                 Text("\(upcoming.card.shortName)’s birthday")
                     .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
-                let day = Birthdays.when(upcoming, in: calendar).capitalized
-                Text(upcoming.turning.map { "\(day), turning \($0)" } ?? day)
+                Text(detail)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
@@ -99,12 +95,13 @@ struct LabelPills: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
-                FilterPill(hasFavorites ? "Favorites" : "All", isSelected: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
+                HeaderPill(hasFavorites ? "Favorites" : "All", systemImage: hasFavorites ? "star" : nil,
+                           isProminent: selection == nil) { withMotion(Motion.snappy) { selection = nil } }
+                    .accessibilityAddTraits(selection == nil ? .isSelected : [])
                 ForEach(labels, id: \.self) { label in
                     FilterPill(label, isSelected: selection == label) { withMotion(Motion.snappy) { selection = label } }
                 }
             }
-            .padding(.vertical, Space.s2)
         }
         .scrollClipDisabled()
     }
@@ -212,6 +209,27 @@ extension View {
         }
         #else
         self
+        #endif
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func contactPage<Item: Identifiable, Page: View>(item: Binding<Item?>,
+                                                     @ViewBuilder content: @escaping (Item) -> Page) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, content: content)
+        #else
+        sheet(item: item, content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    func contactPage<Page: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Page) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, content: content)
+        #else
+        sheet(isPresented: isPresented, content: content)
         #endif
     }
 }

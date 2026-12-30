@@ -141,6 +141,8 @@ struct RecentlyDeletedSheet: View {
 
 struct ContactsSettingsSheet: View {
     @Bindable var model: ContactsModel
+    let onImport: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     let onDone: () -> Void
     @State private var updates: [ContactUpdate]?
     @State private var chosen: Set<UUID> = []
@@ -148,7 +150,7 @@ struct ContactsSettingsSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        ContactsSheet(title: "Contacts settings", cancel: "Done", onCancel: onDone) {
+        ContactsSheet(title: "iPhone Contacts", cancel: "Close", onCancel: onDone) {
             if model.offersManualCheck, let updates, !updates.isEmpty {
                 HeaderPill("Save \(chosen.count)", isProminent: true) {
                     Task {
@@ -159,11 +161,32 @@ struct ContactsSettingsSheet: View {
                 .disabled(chosen.isEmpty)
             }
         } content: {
-            Text("iPhone Contacts")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            if model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked {
+            Toggle(isOn: $model.settingsSync) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("Keep both the same").font(Typeface.callout.weight(.semibold))
+                    Text("Changes go both ways").font(Typeface.homeMusicArtist)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .accessibilityHint("Edits sync both ways for cards copied from this iPhone. Notes, labels and username links stay in Totality.")
+            .tint(theme.accent.color)
+            .itemCard()
+            .onChange(of: model.settingsSync) { _, _ in updates = nil; chosen = [] }
+            .disabled(!model.canConfigureSync && !model.settingsSync)
+
+            Button(action: onImport) {
+                HStack {
+                    Text("Bring in people").font(Typeface.callout.weight(.semibold))
+                    Spacer()
+                    Text("All or chosen").font(Typeface.homeMusicArtist).foregroundStyle(theme.textSecondary.color)
+                }
+                .frame(minHeight: Space.s6)
+                .itemCard()
+            }
+            .buttonStyle(SoftPress())
+            .disabled(!model.canOfferImport)
+
+            if !model.canConfigureSync {
                 Text("Totality can’t see your iPhone contacts.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
@@ -218,26 +241,26 @@ struct ContactsSettingsSheet: View {
                 }
                 .disabled(isChecking)
             }
-            Toggle(isOn: $model.twoWaySync) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Two-way sync")
-                        .font(Typeface.body.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text("Edits here also change iPhone Contacts, and changes there come in here, for cards copied from this iPhone.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .tint(theme.accent.color)
-            .itemCard()
-            .onChange(of: model.twoWaySync) { _, _ in updates = nil; chosen = [] }
-            .disabled(model.device == nil || model.deviceAccess == .denied || model.deviceAccess == .notAsked)
-            Text("Your Totality notes, labels and @username links are never written to the iPhone. Contacts you didn't share with Totality stay unseen.")
-                .font(Typeface.micro)
+            Text("Saved encrypted. Totality can’t read your address book.")
+                .font(Typeface.homeMusicArtist)
                 .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        #if os(iOS)
+        .presentationDetents(typeSize.isAccessibilitySize || updates != nil ? [.large] :
+            model.settingsSync && model.canConfigureSync ? [.height(Space.s8 * 4 + Space.s5), .large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
+        #endif
     }
 }
+
+#if DEBUG
+extension ContactsModel {
+    public func sampleSettings(close: @escaping () -> Void) -> some View {
+        ContactsSettingsSheet(model: self, onImport: close, onDone: close)
+    }
+}
+#endif
 
 // MARK: Import
 
@@ -468,6 +491,7 @@ struct MergeSheet: View {
 // MARK: Link to @username
 
 struct LinkSheet: View {
+    var onDraft: ((ContactCard) -> Void)? = nil
     let model: ContactsModel
     let card: ContactCard
     let onDone: () -> Void
@@ -491,12 +515,17 @@ struct LinkSheet: View {
                 #endif
                 .onSubmit { Task { await link() } }
                 .raisedField()
+            if !typed.isEmpty {
+                MentionPicker(query: String(typed.drop(while: { $0 == "@" })), peopleOnly: true) { mention in
+                    if case .person(let handle) = mention { typed = handle }
+                }
+            }
             if let problem {
                 Text(problem)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.danger.color)
             }
-            Text("Totality's server learns only that you looked up this profile, as when anyone opens one. The link itself stays inside the encrypted card.")
+            Text("Totality looks up the name you type for suggestions. The link itself stays inside the encrypted card.")
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
         }
@@ -505,8 +534,13 @@ struct LinkSheet: View {
     private func link() async {
         isChecking = true
         defer { isChecking = false }
-        switch await model.link(card, to: typed) {
-        case .linked: onDone()
+        let result: ContactsModel.LinkResult
+        if onDraft != nil { result = await model.linkedDraft(card, to: typed) }
+        else { result = await model.link(card, to: typed) }
+        switch result {
+        case .linked(let changed):
+            onDraft?(changed)
+            onDone()
         case .notAHandle: problem = "A username is 3 to 24 letters, numbers or underscores."
         case .noProfile: problem = "There's no profile you can see at that username."
         case .unavailable: problem = "Profiles couldn't be checked. You may be offline. Try again."

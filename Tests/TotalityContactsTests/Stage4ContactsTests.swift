@@ -183,3 +183,182 @@ extension Stage4ContactsTests {
         #expect(model.justDeleted == nil && model.live.isEmpty && model.deleted.count == 1)
     }
 }
+
+extension Stage4ContactsTests {
+    #if DEBUG
+    @MainActor @Test func peopleSampleOpensTheDisplayedPersonAndEditorOnce() throws {
+        for page in ["person", "edit"] {
+            let (model, _) = try makeModel()
+            model.applyPeopleFixture(state: "sample", page: page)
+            let leo = try #require(model.listGroups.favorites.first { $0.givenName == "Leo" })
+            #expect(model.listGroups.everyone.map(\.shownName) == ["Ana Reyes", "Dr. Lee", "Sam Okafor"])
+            #expect(model.duplicatePairs.first?.keep.name == "Dana Whitfield")
+            #expect(model.takePeoplePage() == (page == "person" ? .person(leo) : .edit(leo)))
+            model.applyPeopleFixture(state: "sample", page: page)
+            #expect(model.takePeoplePage() == nil)
+            #expect(leo.handle == "@leo_marsh")
+            #expect(leo.notes == "Has the roof box. Allergic to walnuts.")
+            #expect(leo.birthday == .init(month: 12, day: 27, year: 1995))
+            let view = ContactCardView(model: model, id: leo.id) {}
+            let rows = view.fieldRows(leo)
+            #expect(rows.map(\.key) == ["Mobile", "Home", "Home", "Birthday"])
+            #expect(Array(rows.map(\.value).prefix(3)) == ["801 555 0142", "leo@example.com", "418 E 900 S, Salt Lake City"])
+            #expect(model.history(for: leo).compactMap(\.duration) == [2460])
+            #expect(ContactSearch.filter(model.live, query: "555014 walnuts").map(\.id) == [leo.id])
+            #expect(model.upcoming.first?.card.id == leo.id)
+            let next = try #require(model.upcoming.first)
+            #expect(model.birthdayLine(next).hasSuffix("he’s 31"))
+        }
+    }
+
+    @MainActor @Test func peopleSettingsIsConsumedOnceAndLeavesSyncAlone() throws {
+        let (model, _) = try makeModel()
+        model.applyPeopleFixture(state: "sample", page: "settings")
+        #expect(model.takeSettingsPage())
+        model.applyPeopleFixture(state: "sample", page: "settings")
+        #expect(!model.takeSettingsPage())
+        #expect(model.settingsSync && model.canConfigureSync && !model.offersManualCheck)
+        model.settingsSync = false
+        #expect(model.offersManualCheck)
+        model.settingsSync = true
+        #expect(!model.twoWaySync)
+    }
+
+    @MainActor @Test func peopleLaunchStatesStayIsolatedOnLoadAndRetry() async throws {
+        for state in ["empty", "loading", "failed", "offline"] {
+            let (model, vault) = try makeModel()
+            let privateCard = sam()
+            try await vault.save(privateCard)
+            model.applyPeopleFixture(state: state, page: nil)
+            #expect(model.refreshFailed == (state == "failed"))
+            let saved = model.live
+            await model.load()
+            #expect(model.phase == (state == "loading" ? .loading : .ready))
+            #expect(model.live == saved)
+            #expect(model.live.isEmpty == (state == "empty" || state == "loading"))
+            #expect(!model.refreshFailed)
+            #expect(model.card(privateCard.id) == nil)
+            #expect(try await vault.everything().cards == [privateCard])
+        }
+    }
+    #endif
+
+    @MainActor @Test func personActionsCloseAndOpenOnlyTheChosenDestination() throws {
+        let (model, _) = try makeModel()
+        let card = sam()
+        var events: [String] = []
+        model.onMessage = { events.append("message " + $0) }
+        model.onProfile = { events.append("profile " + $0) }
+        model.onMail = { events.append("mail " + $0.joined()) }
+        let view = ContactCardView(model: model, id: card.id) { events.append("close") }
+        let handle = try #require(card.username)
+        let addresses = ContactCardView.mailAddresses(card)
+        let totality = try #require(card.totalityAddress)
+        #expect(addresses == [totality] + card.emailAddresses)
+        view.openMessage(handle)
+        view.openProfile(handle)
+        view.sendMail(to: addresses[1])
+        #expect(events == ["close", "message samokafor", "close", "profile samokafor", "close", "mail sam.okafor@gmail.com"])
+    }
+
+    @MainActor @Test func sameNameNeverAttachesAnUnrelatedCall() async throws {
+        let (model, _) = try makeModel()
+        let card = sam()
+        model.roomsForUsername = { $0 == card.username ? ["linked"] : [] }
+        for room in ["linked", "other"] {
+            _ = await model.record(CallRecord(id: UUID(), room: room, name: card.name, direction: .incoming,
+                                              startedAt: friday, duration: 120))
+        }
+        #expect(model.history(for: card).map(\.room) == ["linked"])
+        var unlinked = card
+        unlinked.username = nil
+        #expect(model.history(for: unlinked).isEmpty)
+    }
+
+    @MainActor @Test func manualEntryRequiresAChoiceForAnExistingNumber() async throws {
+        let (model, vault) = try makeModel()
+        let existing = sam()
+        try await vault.save(existing)
+        await model.load()
+        let namesake = ContactIdentity(ContactCard(givenName: "SAM", familyName: "Okafor"))
+        #expect(!namesake.matches(existing))
+        #expect(try await model.possibleMatches(namesake).map(\.id) == [existing.id])
+        var draft = ContactCard(phones: [.init(label: "Work", value: "801 555 0142")])
+        draft.fullNameInput = "Sam O"
+        let matches = try await model.possibleMatches(ContactIdentity(draft))
+        #expect(matches.map(\.id) == [existing.id])
+        do {
+            _ = try await model.saveSuggested(draft, acknowledged: [])
+            Issue.record("A matching number saved without Create separate")
+        } catch ContactVaultError.possibleDuplicates {}
+        #expect(model.live.count == 1)
+        let separate = try await model.saveSuggested(draft, acknowledged: [existing.id])
+        #expect(try await vault.card(separate.id).fullNameInput == "Sam O")
+        #expect(model.live.count == 2)
+    }
+
+    @MainActor @Test func compactEditPreservesOtherFieldsAndDoesNotLinkUntilSave() async throws {
+        let (model, vault) = try makeModel()
+        var original = sam()
+        original.username = nil
+        original.addresses = [.init(street: "418 E 900 S", city: "Salt Lake City")]
+        try await vault.save(original)
+        await model.load()
+        guard case .linked(var draft) = await model.linkedDraft(original, to: "@SamOkafor") else {
+            Issue.record("Unable to select username")
+            return
+        }
+        draft.fullNameInput = "Samuel Okafor"
+        draft.phones[0].value = "801 555 0155"
+        #expect(try await vault.card(original.id) == original)
+        let saved = try #require(await model.save(draft, over: original))
+        #expect(saved.fullNameInput == "Samuel Okafor")
+        #expect(saved.handle == "@samokafor")
+        #expect(saved.addresses == original.addresses && saved.emails == original.emails)
+        #expect(saved.notes == original.notes && saved.labels == original.labels)
+        #expect(saved.birthday == original.birthday)
+        await model.unlink(saved)
+        #expect(try await vault.card(original.id).username == nil)
+    }
+}
+
+extension Stage4ContactsTests {
+    @MainActor @Test func holdCallOffersThreeNumbersAndKeepsTheChoice() async throws {
+        let (model, _) = try makeModel()
+        var contact = sam()
+        contact.phones += [.init(label: "Home", value: "+1 801 555 0133"), .init(label: "Work", value: "801 555 0101")]
+        let saved = try #require(await model.save(contact, over: nil))
+        let view = ContactCardView(model: model, id: saved.id) {}
+        let numbers = view.callChoices(saved)
+        #expect(numbers == ["(801) 555-0142", "+1 801 555 0133", "801 555 0101"])
+        let number = try #require(numbers.last)
+        await model.rememberPhone(number, for: saved)
+        await model.load()
+        let reopened = try #require(model.card(saved.id))
+        #expect(model.preferredPhone(for: reopened) == number)
+        #expect(ContactCardView.phoneURL("tel", number)?.absoluteString == "tel:8015550101")
+        #expect(ContactCardView.phoneURL("sms", "+1 (801) 555-0133")?.absoluteString == "sms:+18015550133")
+    }
+
+    @MainActor @Test func settingsAccessThenChosenImportAndQuietSync() async throws {
+        let device = FakeDevice([momOnPhone, elenaOnPhone], access: .notAsked)
+        let (model, _) = try makeModel(device: device)
+        await model.load()
+        #expect(model.canOfferImport && !model.canConfigureSync)
+        #expect(await model.askForDeviceAccess() == .full)
+        #expect(model.canConfigureSync)
+        let offered = await model.notYetCopied()
+        #expect(offered.count == 2)
+        await model.copy(offered.filter { $0.id == elenaOnPhone.id })
+        #expect(model.live.map(\.origin?.deviceID) == [elenaOnPhone.id])
+        var changed = elenaOnPhone
+        changed.company = "Field station"
+        device.change(changed)
+        model.settingsSync = true
+        #expect(model.twoWaySync && !model.offersManualCheck)
+        await model.syncWithDevice()
+        #expect(model.live.first?.company == "Field station")
+        model.settingsSync = false
+        #expect(model.offersManualCheck)
+    }
+}

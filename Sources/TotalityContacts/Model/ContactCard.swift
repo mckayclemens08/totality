@@ -266,11 +266,16 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct ContactIdentity: Hashable, Sendable {
+    let fullName: String?
+    let phones: Set<String>
     let emails: Set<String>
     let username: String?
 
     init(_ card: ContactCard) {
-        emails = Set(card.known.emails)
+        let name = [card.givenName, card.familyName].map { $0.trimmingCharacters(in: .whitespaces) }
+        fullName = name.allSatisfy { !$0.isEmpty } ? name.joined(separator: " ").lowercased() : nil
+        phones = Set(card.phoneNumbers.map(ContactSearch.digits).filter { $0.count >= 7 })
+        emails = Set(card.known.emails.map { $0.lowercased() })
         username = card.username.flatMap(ContactCard.normalizedHandle)
     }
 
@@ -278,10 +283,17 @@ struct ContactIdentity: Hashable, Sendable {
         guard !card.isDeleted else { return false }
         let other = ContactIdentity(card)
         return (username != nil && username == other.username) || !emails.isDisjoint(with: other.emails)
+            || !phones.isDisjoint(with: other.phones)
+    }
+
+    /// A name alone can prompt a choice in the editor, never identify someone for automatic linking.
+    func possibleMatch(_ card: ContactCard) -> Bool {
+        guard !card.isDeleted else { return false }
+        return matches(card) || (fullName != nil && fullName == ContactIdentity(card).fullName)
     }
 
     func matchingDetail(_ other: Self) -> String? {
         if let username, username == other.username { return "@\(username)" }
-        return emails.intersection(other.emails).sorted().first
+        return emails.intersection(other.emails).sorted().first ?? phones.intersection(other.phones).sorted().first
     }
 }

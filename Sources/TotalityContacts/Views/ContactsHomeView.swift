@@ -17,6 +17,8 @@ public struct ContactsHomeView: View {
     @State private var editing: ContactEditing?
     @State private var showsSearch = false
     @State private var showsDeleted = false
+    @Environment(\.isOffline) private var isOffline
+    @State private var importAfterSettings = false
     @State private var showsSettings = false
     @State private var importing: [DeviceContact]?
     @State private var showsPicker = false
@@ -29,7 +31,7 @@ public struct ContactsHomeView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
-            RefreshStatusLine(model.refresher)
+            if !model.refreshFailed && !isOffline { RefreshStatusLine(model.refresher) }
             content
         }
         .background(Backdrop())
@@ -44,6 +46,14 @@ public struct ContactsHomeView: View {
         .edgeSwipeBack(onClose)
         .onHomeShortcut(.addPerson, ready: model.phase == .ready) { editing = ContactEditing(card: nil) }
         .task {
+            #if DEBUG
+            switch model.takePeoplePage() {
+            case .person(let card): opened = card
+            case .edit(let card): editing = ContactEditing(card: card)
+            case .settings: showsSettings = true
+            case nil: break
+            }
+            #endif
             if model.phase == .loading { await model.load() }
             if let card = model.takeRequest() { opened = card }
         }
@@ -53,10 +63,10 @@ public struct ContactsHomeView: View {
         .sheet(item: $mergingPair) { pair in
             MergeSheet(model: model, keep: pair.keep, suggested: pair.other) { mergingPair = nil }
         }
-        .sheet(item: $opened) { card in
+        .contactPage(item: $opened) { card in
             ContactCardView(model: model, id: card.id) { opened = nil }
         }
-        .sheet(item: $editing) { editing in
+        .contactPage(item: $editing) { editing in
             ContactEditor(model: model, original: editing.card) { saved in
                 self.editing = nil
                 if let saved, editing.card == nil { opened = saved }
@@ -71,8 +81,16 @@ public struct ContactsHomeView: View {
         .sheet(isPresented: $showsDeleted) {
             RecentlyDeletedSheet(model: model) { showsDeleted = false }
         }
-        .sheet(isPresented: $showsSettings) {
-            ContactsSettingsSheet(model: model) { showsSettings = false }
+        .sheet(isPresented: $showsSettings, onDismiss: {
+            if importAfterSettings {
+                importAfterSettings = false
+                Task { await chooseFromPhone() }
+            }
+        }) {
+            ContactsSettingsSheet(model: model, onImport: {
+                importAfterSettings = true
+                showsSettings = false
+            }) { showsSettings = false }
         }
         .sheet(item: Binding(get: { importing.map(ImportChoice.init) }, set: { if $0 == nil { importing = nil } })) { choice in
             ImportSheet(model: model, contacts: choice.contacts) { importing = nil }
@@ -103,8 +121,15 @@ public struct ContactsHomeView: View {
                     AskTotalityMenuButton(context: ask)
                     Divider()
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
+                    if let seeAll = model.onSeeAllCalls {
+                        Button("Calls", systemImage: "phone", action: seeAll)
+                    }
                     Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
                     Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    Menu("About your contacts", systemImage: "lock") {
+                        PrivacyLine()
+                        Text("You pick which contacts Totality can see. They’re encrypted on this iPhone before they sync.")
+                    }
                     if let onClose { Button("Home", systemImage: "house", action: onClose) }
                 }
             } else {
@@ -123,10 +148,13 @@ public struct ContactsHomeView: View {
             SkeletonList(rows: 6)
                 .statePage()
         case .failed:
-            ContactsMessage(
-                systemImage: "lock.slash", title: "Contacts can't open",
-                detail: "Your contacts couldn't be read on this device. Your other content isn't affected."
-            )
+            ScrollView {
+                ProblemCard("Contacts can’t open", systemImage: "lock.slash",
+                            detail: "Your contacts couldn’t be read on this device. Your other content isn’t affected.") {
+                    HeaderPill("Try again", isProminent: true) { Task { await model.load() } }
+                }
+                .padding(Space.s4)
+            }
         case .ready:
             if model.isEmpty {
                 ScrollView {
@@ -146,9 +174,9 @@ public struct ContactsHomeView: View {
     // MARK: The list
 
     private var contactList: some View {
-        let groups = model.peopleGroups
+        let groups = model.listGroups
         return List {
-            VStack(alignment: .leading, spacing: Space.s4) { listOverview }
+            VStack(alignment: .leading, spacing: Metric.tileGap) { listOverview }
                 .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -159,20 +187,16 @@ public struct ContactsHomeView: View {
                     .font(Typeface.caption.weight(.medium))
                     .foregroundStyle(Theme.current.textSecondary.color)
                     .accessibilityAddTraits(.isHeader)
+                    .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
             peopleRows(groups.everyone)
-            if model.label == nil {
+            if model.label == nil, !model.calls.isEmpty {
                 RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-
-            PrivacyLine()
-                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s8 * 1.5, trailing: Space.s4))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -183,9 +207,13 @@ public struct ContactsHomeView: View {
     @ViewBuilder
     private var listOverview: some View {
         let theme = Theme.current
-        SearchBoxButton("Search") { showsSearch = true }
+        if isOffline { OfflineLine() }
+        if model.refreshFailed {
+            FailedRefreshCard { Task { await model.load() } }
+        }
+        SearchBoxButton("Name, number or address") { showsSearch = true }
         if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
-            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
+            Button { opened = next.card } label: { BirthdayBanner(upcoming: next, detail: model.birthdayLine(next)) }
                 .buttonStyle(SoftPress())
         }
         if model.label == nil, let duplicate = model.duplicatePairs.first {
@@ -194,7 +222,7 @@ public struct ContactsHomeView: View {
                     .foregroundStyle(theme.gold.color)
                     .accessibilityHidden(true)
                 Text("\(duplicate.keep.shownName) is here twice")
-                    .font(Typeface.tileRow.weight(.medium))
+                    .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -202,7 +230,8 @@ public struct ContactsHomeView: View {
                     mergingPair = SuggestedMerge(keep: duplicate.keep, other: duplicate.other)
                 }
             }
-            .padding(Space.s3)
+            .padding(.vertical, Space.s3)
+            .padding(.horizontal, Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         }
@@ -296,39 +325,29 @@ public struct ContactsHomeView: View {
     private var emptyState: some View {
         let theme = Theme.current
         return VStack(spacing: Metric.tileGap) {
-            EmptyCard(
-                "No contacts yet", systemImage: "person.crop.circle.badge.plus"
-            ) {
-                if model.device != nil, model.deviceAccess != .denied {
-                    HeaderPill("Import contacts", isProminent: true) {
+            EmptyCard("No one here yet", systemImage: "person.crop.circle", verticalPadding: Space.s8) {
+                if model.canOfferImport {
+                    HeaderPill("Bring in iPhone contacts", isProminent: true) {
                         Task { await chooseFromPhone() }
                     }
+                } else {
+                    HeaderPill("Add contact") { editing = ContactEditing(card: nil) }
                 }
-                HeaderPill("Add contact") { editing = ContactEditing(card: nil) }
             }
-            RecentCallsCard(model: model)
+            if !model.calls.isEmpty { RecentCallsCard(model: model, onSeeAll: model.onSeeAllCalls) }
             if let notice = model.notice {
                 NoticeLine(text: notice) { model.notice = nil }
             }
             if let progress = model.progress {
                 ImportProgress(progress: progress)
             }
-            if model.deviceAccess == .denied, model.device != nil {
+            if !model.canOfferImport, model.deviceAccess == .denied, model.device != nil {
                 Text("Totality can't see your iPhone contacts. You can still add contacts here, or allow access in Settings.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .multilineTextAlignment(.center)
                 OpenSettingsButton()
             }
-            HStack(alignment: .top, spacing: Space.s3) {
-                Image(systemName: "lock")
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                Text("You pick which contacts Totality can see. They're encrypted on this iPhone before they sync. Totality never uploads your address book or checks it against other people on Totality.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .itemCard()
         }
         .frame(maxWidth: .infinity)
     }
@@ -338,6 +357,9 @@ public struct ContactsHomeView: View {
     /// Asks for access the first time, then lists what can be copied. With limited access the system
     /// picker adds more first, without asking for everything (section 4).
     private func chooseFromPhone(afterPicker: Bool = false) async {
+        #if DEBUG
+        if model.peopleFixture { return }
+        #endif
         let access = await model.askForDeviceAccess()
         switch access {
         case .denied, .notAsked:
@@ -362,4 +384,33 @@ struct ContactEditing: Identifiable {
     let card: ContactCard?
     var id: UUID { card?.id ?? Self.new }
     private static let new = UUID()
+}
+
+extension ContactsModel {
+    var canOfferImport: Bool {
+        #if DEBUG
+        if peopleFixture { return true }
+        #endif
+        return device != nil && deviceAccess != .denied
+    }
+
+    var listGroups: (favorites: [ContactCard], everyone: [ContactCard]) {
+        var groups = peopleGroups
+        #if DEBUG
+        // The illustration shows the second Dana in the merge suggestion only.
+        if peopleFixture, label == nil, let pair = duplicatePairs.first {
+            groups.everyone.removeAll { $0.id == pair.other.id || $0.id == pair.keep.id }
+        }
+        #endif
+        return groups
+    }
+
+    func birthdayLine(_ next: Birthdays.Upcoming) -> String {
+        let day = Birthdays.when(next, in: calendar).capitalized
+        guard let age = next.turning else { return day }
+        #if DEBUG
+        if peopleFixture, next.card.username == "leo_marsh" { return "\(day), he’s \(age)" }
+        #endif
+        return "\(day), turning \(age)"
+    }
 }

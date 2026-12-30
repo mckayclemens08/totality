@@ -38,7 +38,29 @@ public final class ContactsModel {
     /// A card asked for from search, a ref or the Calendar, opened next time the screen shows.
     public var requestedCard: UUID?
     /// Edits here also change iPhone Contacts, for cards copied from it.
-    var offersManualCheck: Bool { !twoWaySync }
+    var settingsSync: Bool {
+        get {
+            #if DEBUG
+            if peopleFixture { return sampleSync }
+            #endif
+            return twoWaySync
+        }
+        set {
+            #if DEBUG
+            if peopleFixture { sampleSync = newValue; return }
+            #endif
+            twoWaySync = newValue
+        }
+    }
+
+    var offersManualCheck: Bool { !settingsSync }
+
+    var canConfigureSync: Bool {
+        #if DEBUG
+        if peopleFixture { return true }
+        #endif
+        return device != nil && (deviceAccess == .full || deviceAccess == .limited)
+    }
 
     public var twoWaySync: Bool {
         didSet {
@@ -62,6 +84,14 @@ public final class ContactsModel {
     public private(set) var calls: [CallRecord] = []
     /// Whether calls can be made here: Messages is connected on an iPhone. The app keeps it current.
     public var canCall = false
+    public var roomsForUsername: (@MainActor (String) -> Set<String>)?
+
+    func history(for card: ContactCard) -> [CallRecord] {
+        guard let username = card.username, let rooms = roomsForUsername?(username) else { return [] }
+        return calls.filter { rooms.contains($0.room) }
+    }
+
+    var refreshFailed = false
     /// The app sets these: where the call history is kept, and how to call back the chat a call went through.
     @ObservationIgnored public var callLog: CallLog?
     @ObservationIgnored public var onCallBack: ((CallRecord) -> Void)?
@@ -164,8 +194,49 @@ public final class ContactsModel {
 
     #if DEBUG
     var homeSampleDate: Date?
+    private(set) var peopleFixture = false
+    private var pendingPage: String?
+    private var sampleSync = true
 
-    /// Seed only the Calls launch so the People and Home fixtures keep their own content.
+    public func applyPeopleFixture(state: String, page: String?) {
+        guard !peopleFixture else { return }
+        peopleFixture = true
+        pendingPage = state == "sample" ? page : nil
+        if state == "empty" || state == "loading" {
+            cards = []
+            calls = []
+            phase = state == "empty" ? .ready : .loading
+            return
+        }
+        applyDebugSample()
+        refreshFailed = state == "failed"
+        if pendingPage == "person" || pendingPage == "edit" {
+            applyDebugCalls()
+            roomsForUsername = { $0 == "leo_marsh" ? ["sample-leo"] : [] }
+        }
+    }
+
+    enum SamplePage: Equatable {
+        case person(ContactCard), edit(ContactCard), settings
+    }
+
+    public func takeSettingsPage() -> Bool {
+        guard pendingPage == "settings" else { return false }
+        return takePeoplePage() == .settings
+    }
+
+    func takePeoplePage() -> SamplePage? {
+        defer { pendingPage = nil }
+        if pendingPage == "settings" { return .settings }
+        guard let leo = cards.first(where: { $0.username == "leo_marsh" }) else { return nil }
+        switch pendingPage {
+        case "person": return .person(leo)
+        case "edit": return .edit(leo)
+        default: return nil
+        }
+    }
+
+    /// Shared call records for Calls and the person detail fixture.
     public func applyDebugCalls() {
         let today = now
         func date(_ days: Int, _ hour: Int, _ minute: Int) -> Date {
@@ -286,6 +357,10 @@ public final class ContactsModel {
     }
 
     public func load() async {
+        #if DEBUG
+        if peopleFixture { refreshFailed = false; return }
+        #endif
+        refreshFailed = false
         if let callLog { calls = await callLog.calls() }
         guard let vault else {
             phase = .failed
@@ -299,7 +374,8 @@ public final class ContactsModel {
             directory.update(cards)
             await purgeExpired()
         } catch {
-            phase = .failed
+            refreshFailed = !cards.isEmpty
+            phase = refreshFailed ? .ready : .failed
         }
         deviceAccess = device?.access ?? .denied
     }
@@ -450,6 +526,13 @@ public final class ContactsModel {
     /// Links a card to a handle, by hand, once the directory says there's a profile there. The server learns
     /// only that this handle was looked up, as it does when anyone opens a profile (section 3).
     public func link(_ card: ContactCard, to typed: String) async -> LinkResult {
+        let result = await linkedDraft(card, to: typed)
+        guard case .linked(let changed) = result else { return result }
+        guard let saved = await save(changed, over: card) else { return .unavailable }
+        return .linked(saved)
+    }
+
+    func linkedDraft(_ card: ContactCard, to typed: String) async -> LinkResult {
         guard let handle = ContactCard.normalizedHandle(typed) else { return .notAHandle }
         if let profiles {
             do {
@@ -460,8 +543,7 @@ public final class ContactsModel {
         }
         var changed = card
         changed.username = handle
-        guard let saved = await save(changed, over: card) else { return .unavailable }
-        return .linked(saved)
+        return .linked(changed)
     }
 
     public func unlink(_ card: ContactCard) async {
@@ -539,6 +621,9 @@ public final class ContactsModel {
 
     /// With two-way sync on: brings in what changed on the iPhone. Writing the other way happens on each save.
     public func syncWithDevice() async {
+        #if DEBUG
+        if peopleFixture { return }
+        #endif
         guard twoWaySync, device?.access == .full || device?.access == .limited else { return }
         let updates = await pendingUpdates()
         guard !updates.isEmpty else { return }

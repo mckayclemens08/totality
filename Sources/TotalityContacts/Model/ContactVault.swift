@@ -65,7 +65,7 @@ public actor ContactVault {
 
     func possibleMatches(_ identity: ContactIdentity) throws -> [ContactCard] {
         guard !isClosed else { throw ContactVaultError.closed }
-        return try everything().cards.filter(identity.matches).sorted { $0.sortKey < $1.sortKey }
+        return try everything().cards.filter(identity.possibleMatch).sorted { $0.sortKey < $1.sortKey }
     }
 
     func saveSuggested(_ card: ContactCard, acknowledged: Set<UUID>) throws {

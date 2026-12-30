@@ -226,11 +226,13 @@ struct RootView: View {
         let savedMessages = request.screen == "messages" && (request.state == .failed || request.state == .offline)
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard savedMessages || callsFixture || mailFixture else { return request }
+        let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
+        guard savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
     @State private var debugApplied = false
+    @State private var showingContactsSettingsDebug = false
     @State private var showingNotificationsDebug = false
     @State private var showingReportDebug = false
     @State private var showingNewGroupDebug = false
@@ -2389,6 +2391,9 @@ struct RootView: View {
             }
             #endif
             #if DEBUG
+            .sheet(isPresented: $showingContactsSettingsDebug) {
+                contacts?.sampleSettings { showingContactsSettingsDebug = false }
+            }
             .sheet(isPresented: $showingNotificationsDebug) {
                 NavigationStack {
                     NotificationsSettingsView(hub: .shared)
@@ -3610,6 +3615,11 @@ struct RootView: View {
             ai?.debugOpenModel = true
             return false
         }
+        if target.module == .contacts, requestedDebugLaunch?.state == .sample,
+           debugLaunch?.scrollPosition == "settings", let contacts {
+            if contacts.takeSettingsPage() { showingContactsSettingsDebug = true }
+            return true
+        }
         guard let id = target.id, !id.isEmpty else { return false }
         switch target.module {
         case .messages:
@@ -3716,7 +3726,12 @@ struct RootView: View {
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
-            contacts?.applyDebugSample()
+            if launch.module == .contacts {
+                contacts?.applyPeopleFixture(state: requestedDebugLaunch?.state.rawValue ?? "sample",
+                                             page: launch.scrollPosition)
+            } else {
+                contacts?.applyDebugSample()
+            }
             if launch.module == .calls {
                 callsListOverride = CallsListState.fixture(requestedDebugLaunch?.state.rawValue)
                 if callsListOverride == nil { contacts?.applyDebugCalls() }
@@ -5538,6 +5553,11 @@ struct RootView: View {
     private func connectContacts(_ model: ContactsModel, registry: ModuleRegistry) {
         messages.people.lookup = registry.people
         model.contactCopyReceiver = registry.receiver(for: .contacts)
+        model.roomsForUsername = { [weak messages] username in
+            Set((messages?.chats ?? []).filter {
+                $0.canLinkCalendarCall && $0.otherPerson == MessagesUsername.matrixID(username)
+            }.map(\.id))
+        }
         model.onMailContactCopy = { [weak model] text in
             guard let model, contacts === model, contentSession != nil else { return }
             mail.current.requestedContactCopy = text

@@ -15,9 +15,11 @@ extension ContactsModel {
                 givenName: "Leo", familyName: "Marsh",
                 phones: [.init(label: "Mobile", value: "801 555 0142")],
                 emails: [.init(label: "Home", value: "leo@example.com")],
+                addresses: [.init(street: "418 E 900 S", city: "Salt Lake City")],
                 birthday: bday,
+                notes: "Has the roof box. Allergic to walnuts.",
                 labels: ["Climbers", "Family"],
-                isFavourite: true, favouriteOrder: 0
+                isFavourite: true, favouriteOrder: 0, username: "leo_marsh"
             ),
             ContactCard(
                 id: UUID(uuidString: "00000000-0000-0000-0000-000000001202")!,
