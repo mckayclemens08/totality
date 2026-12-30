@@ -7,7 +7,7 @@ struct PlainLeftoversTests {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("leftovers-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let gone = ["SharedCards", "MessagesVideo", "camera-movie-1.mov", "chooser-movie-1.mov", "totality-1.mov", "photo-1.jpg", "GPXExport-1", UUID().uuidString, UUID().uuidString + ".m4a"]
+        let gone = ["SharedCards", "MessagesVideo", "camera-movie-1.mov", "chooser-movie-1.mov", "totality-1.mov", "photo-1.jpg", "voice-\(UUID().uuidString).m4a", "voice-42s-0123-1a2b3c4d.m4a", "GPXExport-1", UUID().uuidString, UUID().uuidString + ".m4a"]
         let kept = ["sync-incoming", "MailRules", "WritingRules", "CFNetworkDownload_x.tmp"]
         for name in gone + kept { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
         PlainLeftovers.sweep(in: folder)

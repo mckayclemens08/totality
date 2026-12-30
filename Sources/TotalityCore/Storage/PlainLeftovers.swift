@@ -6,7 +6,7 @@ import Foundation
 /// account stays then, and a video it's sending is still being read from one of these.
 public enum PlainLeftovers {
     static let folders: Set<String> = ["SharedCards", "HealthExport", "GroupExports", "MusicPlayback", "MessagesVideo"]
-    static let prefixes = ["chooser-movie-", "camera-movie-", "GPXExport-", "photo-", "totality-"]
+    static let prefixes = ["chooser-movie-", "camera-movie-", "GPXExport-", "photo-", "voice-", "totality-"]
 
     /// Files and folders named only by a random ID are recordings, trimmed clips and Ask's exports.
     static func isLeftover(_ name: String) -> Bool {
