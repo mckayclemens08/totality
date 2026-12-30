@@ -192,6 +192,17 @@ public struct DocText: Sendable, Equatable {
     }
 
     private static func runs(_ text: String) -> [Run] {
+        // Without escapes or emphasis the only possible styling is a link.
+        // Web links need a host. Keep all system schemes accepted by ContentLink.
+        if !text.utf8.contains(UInt8(ascii: "\\")), !text.utf8.contains(UInt8(ascii: "*")) {
+            if !text.utf8.contains(UInt8(ascii: "[")) || !text.utf8.contains(UInt8(ascii: ":")) { return [Run(text)] }
+            if !text.utf8.contains(UInt8(ascii: "/")) {
+                let lower = text.lowercased()
+                if !lower.contains("mailto:"), !lower.contains("tel:"), !lower.contains("maps:") {
+                    return [Run(text)]
+                }
+            }
+        }
         var parser = InlineParser(Array(text))
         return parser.parse()
     }

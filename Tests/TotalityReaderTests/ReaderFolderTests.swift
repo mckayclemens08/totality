@@ -80,6 +80,20 @@ import TotalityCore
         #expect(library.contents(of: nil).folders.count == 2)
     }
 
+    @Test("A branch leading into a cycle keeps its parent and move restrictions")
+    func branchIntoCycle() {
+        let id = UUID()
+        let other = entry("Other", in: id)
+        let root = entry("Root", in: other.id, id: id)
+        let branch = entry("Branch", in: id)
+        let leaf = entry("Leaf", in: branch.id)
+        let library = ReaderLibrary(folders: [leaf, branch, root, other])
+        #expect(library.path(to: leaf.id).map(\.id) == [id, branch.id, leaf.id])
+        #expect(library.descendants(of: id).map(\.id) == [branch.id, leaf.id])
+        #expect(!library.canMove(root, to: leaf.id))
+        #expect(library.canMove(other, to: leaf.id))
+    }
+
     @Test("A very deep tree stays quick and can't overflow anything")
     func deepTree() {
         var parent: UUID?

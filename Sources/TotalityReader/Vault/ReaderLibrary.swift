@@ -55,9 +55,9 @@ enum ReaderFilter: CaseIterable, Hashable {
 public struct ReaderLibrary: Sendable, Equatable {
     public let items: [ReaderItem]
     public let folders: [ReaderItem]
-    private let folderByID: [UUID: ReaderItem]
+    private let folderByID: [UUID: Int]
     private let looped: Set<UUID>
-    private let foldersByParent: [UUID?: [ReaderItem]]
+    private let foldersByParent: [UUID?: [Int]]
     private let itemsByParent: [UUID?: [ReaderItem]]
     public let opened: [UUID: Date]
 
@@ -65,42 +65,42 @@ public struct ReaderLibrary: Sendable, Equatable {
         self.items = items
         self.folders = folders
         self.opened = opened
-        let byID = Dictionary(folders.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let looped = Self.loops(in: byID)
+        let byID = Dictionary(folders.indices.map { (folders[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+        let looped = Self.loops(in: folders, byID: byID)
         let parent = { (entry: ReaderItem) in Self.parent(of: entry, folders: byID, looped: looped) }
         folderByID = byID
         self.looped = looped
-        foldersByParent = Dictionary(grouping: folders, by: parent)
+        foldersByParent = Dictionary(grouping: folders.indices) { parent(folders[$0]) }
         itemsByParent = Dictionary(grouping: items, by: parent)
     }
 
-    /// The folders that lead back to themselves. Each folder is walked once, however the tree is shaped.
-    private static func loops(in folders: [UUID: ReaderItem]) -> Set<UUID> {
+    /// Follow parent indices once. Only the suffix revisited on this walk forms a cycle.
+    private static func loops(in folders: [ReaderItem], byID: [UUID: Int]) -> Set<UUID> {
         var looped = Set<UUID>()
-        var finished = Set<UUID>()
-        for start in folders.keys where !finished.contains(start) {
-            var walk: [UUID] = []
-            var onWalk = Set<UUID>()
-            var next: UUID? = start
-            while let current = next, folders[current] != nil, !finished.contains(current), onWalk.insert(current).inserted {
+        var visited = Array(repeating: false, count: folders.count)
+        var walk: [Int] = []
+        for start in byID.values where !visited[start] {
+            walk.removeAll(keepingCapacity: true)
+            var next: Int? = start
+            while let current = next, !visited[current] {
+                visited[current] = true
                 walk.append(current)
-                next = folders[current]?.folderID
+                next = folders[current].folderID.flatMap { byID[$0] }
             }
-            if let repeated = next, onWalk.contains(repeated) {
-                looped.formUnion(walk.drop { $0 != repeated })
+            if let repeated = next, let first = walk.firstIndex(of: repeated) {
+                for index in walk[first...] { looped.insert(folders[index].id) }
             }
-            finished.formUnion(walk)
         }
         return looped
     }
 
-    private static func parent(of entry: ReaderItem, folders: [UUID: ReaderItem], looped: Set<UUID>) -> UUID? {
+    private static func parent(of entry: ReaderItem, folders: [UUID: Int], looped: Set<UUID>) -> UUID? {
         guard let parent = entry.folderID, folders[parent] != nil, !looped.contains(entry.id) else { return nil }
         return parent
     }
 
     public func contents(of folder: UUID?, sortedBy sort: ReaderSort = .opened) -> (folders: [ReaderItem], items: [ReaderItem]) {
-        (sorted(foldersByParent[folder] ?? [], by: sort), sorted(itemsByParent[folder] ?? [], by: sort))
+        (sorted((foldersByParent[folder] ?? []).map { folders[$0] }, by: sort), sorted(itemsByParent[folder] ?? [], by: sort))
     }
 
     public func opening(_ id: UUID, at date: Date) -> ReaderLibrary {
@@ -133,10 +133,12 @@ public struct ReaderLibrary: Sendable, Equatable {
         var path: [ReaderItem] = []
         var next = folder.flatMap { folderByID[$0] }
         while let current = next {
-            path.append(current)
-            next = parent(of: current).flatMap { folderByID[$0] }
+            path.append(folders[current])
+            if looped.contains(folders[current].id) { break }
+            next = folders[current].folderID.flatMap { folderByID[$0] }
         }
-        return path.reversed()
+        path.reverse()
+        return path
     }
 
     /// Every item and folder inside, at any depth.
@@ -144,16 +146,33 @@ public struct ReaderLibrary: Sendable, Equatable {
         var found: [ReaderItem] = []
         var waiting = [folder]
         while let next = waiting.popLast() {
-            let inside = contents(of: next)
-            found += inside.items + inside.folders
-            waiting += inside.folders.map(\.id)
+            if let children = itemsByParent[next] {
+                found.append(contentsOf: sorted(children, by: .opened))
+            }
+            guard let indices = foldersByParent[next] else { continue }
+            if indices.count == 1, let only = indices.first {
+                found.append(folders[only])
+                waiting.append(folders[only].id)
+            } else {
+                for child in sorted(indices.map { folders[$0] }, by: .opened) {
+                    found.append(child)
+                    waiting.append(child.id)
+                }
+            }
         }
         return found
     }
 
     public func canMove(_ entry: ReaderItem, to destination: UUID?) -> Bool {
         guard let destination else { return true }
-        return destination != entry.id && !path(to: destination).contains { $0.id == entry.id }
+        var next: UUID? = destination
+        while let id = next {
+            if id == entry.id { return false }
+            guard let index = folderByID[id], !looped.contains(id),
+                  let parent = folders[index].folderID, folderByID[parent] != nil else { break }
+            next = parent
+        }
+        return true
     }
 
     func matching(_ filter: ReaderFilter, sortedBy sort: ReaderSort) -> [ReaderItem] {
