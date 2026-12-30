@@ -71,9 +71,21 @@ struct MailConversationView: View {
             }
         }
         .background(Backdrop())
+        .onAppear { setReaderVisible(true) }
+        .onDisappear { setReaderVisible(false) }
         #if os(iOS)
         .toolbar(isPushed ? .hidden : .automatic, for: .navigationBar)
         #endif
+    }
+
+    // The split view keeps its inbox alongside the reader.
+    func setReaderVisible(_ visible: Bool) {
+        guard isPushed else { return }
+        if visible {
+            model.pushedConversationID = id
+        } else if model.pushedConversationID == id {
+            model.pushedConversationID = nil
+        }
     }
 
     private func hasReadableTarget(in conversation: MailConversation) -> Bool {

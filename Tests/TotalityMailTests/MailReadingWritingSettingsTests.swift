@@ -2,6 +2,7 @@
 import Foundation
 import Testing
 import PDFKit
+import SwiftUI
 import TotalityCore
 #if os(iOS)
 import UIKit
@@ -25,6 +26,20 @@ struct MailReadingWritingSettingsTests {
             model.applyDebugListPage(page)
             #expect(model.debugDestination == nil)
         }
+    }
+
+    @Test func pushedReaderHidesInboxNavigationUntilBack() throws {
+        let model = sample("read")
+        let id = try #require(model.conversations.first?.id)
+        let reader = MailConversationView(
+            id: id, model: model, revealedMessage: .constant(nil), isPushed: true,
+            onOpenLink: { _ in }, onWrite: { _ in }, onClose: {}
+        )
+        #expect(model.showsInboxControls)
+        reader.setReaderVisible(true)
+        #expect(!model.showsInboxControls)
+        reader.setReaderVisible(false)
+        #expect(model.showsInboxControls)
     }
 
     @Test func permitReaderActions() async throws {
@@ -114,6 +129,8 @@ struct MailReadingWritingSettingsTests {
         #expect(writer.draft.subject == "Cabin dates")
         #expect(writer.draft.to.first?.displayName == "Priya Nair")
         #expect(writer.draft.body.contains("- **Food** for two dinners"))
+        #expect(writer.routeSummary == "Sealed. Only you and Priya can read it")
+        writer.typed[.bcc] = "jo@usetotality.com"
         #expect(writer.routeSummary == "Sealed on your device before sending")
         writer.typed[.bcc] = "jo@example.com"
         #expect(writer.routeSummary == "Outside copies can be read by mail services")

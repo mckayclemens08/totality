@@ -338,7 +338,14 @@ public final class MailComposer: Identifiable {
 
     var routeSummary: String? {
         guard let note = routeNote else { return nil }
-        if note.isSealed { return "Sealed on your device before sending" }
+        if note.isSealed {
+            let recipients = prospectiveDraft.recipients
+            if recipients.count == 1,
+               let firstName = recipients.first?.name.split(whereSeparator: \.isWhitespace).first {
+                return "Sealed. Only you and \(firstName) can read it"
+            }
+            return "Sealed on your device before sending"
+        }
         if let sender { return "\(sender.provider.name) can read this" }
         if note.text == MailWording.mixedSending { return "Outside copies can be read by mail services" }
         return "Mail services can read this"

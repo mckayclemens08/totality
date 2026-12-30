@@ -178,8 +178,10 @@ public final class MailModel {
         } else { place = .inbox }
     }
 
+    var pushedConversationID: UUID?
+
     public var showsInboxControls: Bool {
-        !isSelecting && !searchingMail && place != .folder(.trash)
+        pushedConversationID == nil && !isSelecting && !searchingMail && place != .folder(.trash)
     }
 
     var selectionTitle: String { "\(selected.count) selected" }
