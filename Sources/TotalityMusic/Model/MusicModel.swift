@@ -525,6 +525,38 @@ public final class MusicModel {
         return playlist.trackIDs.compactMap { map[$0] }
     }
 
+    public func renamePlaylist(_ id: UUID, to name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await editPlaylist(id) { $0.name = trimmed }
+    }
+
+    /// Takes the song out of this playlist only; the song stays in the library.
+    public func removeFromPlaylist(_ trackID: UUID, playlist id: UUID) async {
+        await editPlaylist(id) { $0.trackIDs.removeAll { $0 == trackID } }
+    }
+
+    /// `offsets` and `destination` count the songs shown, as a list's drag reports them.
+    public func movePlaylistTracks(_ id: UUID, from offsets: IndexSet, to destination: Int) async {
+        guard let playlist = catalog.playlists.first(where: { $0.id == id }) else { return }
+        var shown = tracks(in: playlist).map(\.id)
+        guard offsets.allSatisfy(shown.indices.contains), (0...shown.count).contains(destination) else { return }
+        let moved = offsets.map { shown[$0] }
+        let insert = destination - offsets.filter { $0 < destination }.count
+        for offset in offsets.reversed() { shown.remove(at: offset) }
+        shown.insert(contentsOf: moved, at: insert)
+        // Songs this device doesn't have yet aren't shown; keep them, after the rest.
+        let hidden = playlist.trackIDs.filter { !shown.contains($0) }
+        await editPlaylist(id) { $0.trackIDs = shown + hidden }
+    }
+
+    private func editPlaylist(_ id: UUID, _ change: (inout MusicPlaylist) -> Void) async {
+        guard let index = catalog.playlists.firstIndex(where: { $0.id == id }) else { return }
+        change(&catalog.playlists[index])
+        catalog.playlists[index].updatedAt = Date()
+        _ = try? await vault.saveCatalog(catalog)
+    }
+
     public func deletePlaylist(_ playlist: MusicPlaylist) async {
         catalog.playlists.removeAll { $0.id == playlist.id }
         catalog.removedPlaylistDates[playlist.id] = Date()

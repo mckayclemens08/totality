@@ -9,6 +9,9 @@ public enum MusicSourceKind: String, Codable, Sendable, CaseIterable, Hashable {
     case spotify
     case youTubeMusic
 
+    /// Speed is only for audio this app plays itself: the person's own files and server.
+    public var allowsSpeed: Bool { self == .upload || self == .openSubsonic }
+
     public var displayName: String {
         switch self {
         case .upload: "My Files"
@@ -185,6 +188,26 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
         return cleanArtist.isEmpty ? cleanTitle : "\(cleanTitle) — \(cleanArtist)"
     }
 
+    /// Searches on other services, so someone without this one can still open the song. Built here; nothing is asked.
+    public var otherServiceLinks: [(source: MusicSourceKind, url: URL)] {
+        let words = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        let places: [(MusicSourceKind, String, String)] = [
+            (.appleMusic, "https://music.apple.com/us/search", "term"),
+            (.youTubeMusic, "https://music.youtube.com/search", "q"),
+        ]
+        return places.compactMap { place, base, name in
+            guard place != source, var parts = URLComponents(string: base) else { return nil }
+            parts.queryItems = [URLQueryItem(name: name, value: words)]
+            return parts.url.map { (place, $0) }
+        }
+    }
+
+    public var shareText: String {
+        ([headline, url.absoluteString] + otherServiceLinks.map { "\($0.source.displayName): \($0.url.absoluteString)" })
+            .joined(separator: "\n")
+    }
+
     public func chatRequest() -> ShareRequest {
         ShareRequest(
             ref: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline)),
@@ -193,14 +216,14 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
             snippet: url.absoluteString,
             link: url,
             linkReason: nil,
-            text: "\(headline)\n\(url.absoluteString)"
+            text: shareText
         )
     }
 
     public func socialDraft() -> PostDraft {
         PostDraft(
             title: headline,
-            body: url.absoluteString,
+            body: ([url] + otherServiceLinks.map(\.url)).map(\.absoluteString).joined(separator: "\n"),
             source: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline))
         )
     }

@@ -73,7 +73,7 @@ struct ShareTrackSheet: View {
     }
 
     private func copyLink() {
-        let ok = Clipboard.copy(item.url.absoluteString)
+        let ok = Clipboard.copy(item.shareText)
         withMotion(Motion.snappy) { copied = ok }
     }
 }

@@ -1341,6 +1341,8 @@ private struct SpotifyAddToPlaylistSheet: View {
     @State private var issue: String?
     @State private var loading = true
     @State private var adding = false
+    @State private var naming = false
+    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
@@ -1358,17 +1360,44 @@ private struct SpotifyAddToPlaylistSheet: View {
                     EmptyCard("No Spotify playlists", systemImage: "music.note.list")
                 }
             }
-            .sheetHeader("Add to playlist", onClose: { dismiss() })
-        }
-        .task {
-            defer { loading = false }
-            do {
-                playlists = try await providers.fetchSpotifyPlaylists()
-            } catch is CancellationError {
-                return
-            } catch {
-                issue = error.localizedDescription
+            .sheetHeader("Add to playlist", onClose: { dismiss() }) {
+                HeaderButton("Refresh playlists", systemImage: "arrow.clockwise") { Task { await load() } }
+                HeaderButton("New private playlist", systemImage: "plus") {
+                    newName = ""
+                    naming = true
+                }
             }
+            .alert("New private playlist", isPresented: $naming) {
+                TextField("Name", text: $newName)
+                Button("Create and add") { Task { await createAndAdd() } }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        issue = nil
+        defer { loading = false }
+        do {
+            playlists = try await providers.fetchSpotifyPlaylists()
+        } catch is CancellationError {
+            return
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func createAndAdd() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !adding else { return }
+        do {
+            let playlist = try await providers.createSpotifyPlaylist(name: name)
+            playlists.insert(playlist, at: 0)
+            await add(to: playlist)
+        } catch {
+            issue = error.localizedDescription
         }
     }
 
@@ -1439,33 +1468,105 @@ private struct PlaylistDetailSheet: View {
     let playlist: MusicPlaylist
     let onClose: () -> Void
     @State private var confirmingDelete = false
+    @State private var editing = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
-        let tracks = model.tracks(in: playlist)
+        // The sheet was opened with a copy; renames and reorders are read from the model.
+        let current = model.catalog.playlists.first { $0.id == playlist.id } ?? playlist
+        let tracks = model.tracks(in: current)
         NavigationStack {
-            PageList {
-                if tracks.isEmpty {
-                    EmptyCard("No tracks yet", systemImage: "music.note.list")
+            Group {
+                if editing, !tracks.isEmpty {
+                    editList(current, tracks)
                 } else {
-                    GlassGroup {
-                        ForEach(tracks) { track in
-                            MusicSheetRow(title: track.title, detail: track.subtitleAndSource) {
+                    playList(current, tracks)
+                }
+            }
+            .sheetHeader(current.name, onClose: onClose) {
+                HeaderButton(editing ? "Done editing" : "Edit playlist", systemImage: editing ? "checkmark" : "square.and.pencil") {
+                    editing.toggle()
+                }
+                HeaderMenu("Playlist options", systemImage: "ellipsis") {
+                    Button("Rename", systemImage: "pencil") {
+                        newName = current.name
+                        renaming = true
+                    }
+                    Button("Delete playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                }
+            }
+            .alert("Rename playlist", isPresented: $renaming) {
+                TextField("Name", text: $newName)
+                Button("Save") { Task { await model.renamePlaylist(current.id, to: newName) } }
+                Button("Cancel", role: .cancel) {}
+            }
+            .confirmsPermanentDelete("Delete the playlist “\(current.name)”?", isPresented: $confirmingDelete) {
+                Task {
+                    await model.deletePlaylist(current)
+                    onClose()
+                }
+            }
+        }
+    }
+
+    private func playList(_ current: MusicPlaylist, _ tracks: [MusicTrack]) -> some View {
+        PageList {
+            if tracks.isEmpty {
+                EmptyCard("No tracks yet", systemImage: "music.note.list")
+            } else {
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Play", systemImage: "play.fill", isProminent: true, expands: true) {
+                        model.isShuffled = false
+                        Task { await model.play(tracks[0], in: tracks) }
+                    }
+                    HeaderPill("Shuffle", systemImage: "shuffle", expands: true) {
+                        model.isShuffled = true
+                        if let first = tracks.randomElement() { Task { await model.play(first, in: tracks) } }
+                    }
+                }
+                GlassGroup {
+                    ForEach(tracks) { track in
+                        HStack(spacing: Space.s2) {
+                            MusicSheetRow(title: track.title, detail: track.subtitle) {
                                 Task { await model.play(track, in: tracks) }
+                            }
+                            Spacer(minLength: 0)
+                            HeaderMenu("Options for \(track.title)", systemImage: "ellipsis") {
+                                Button(track.isLiked ? "Unlike" : "Favorite", systemImage: track.isLiked ? "heart.slash" : "heart") {
+                                    Task { await model.toggleLike(track) }
+                                }
+                                Button("Remove from playlist", systemImage: "minus.circle") {
+                                    Task { await model.removeFromPlaylist(track.id, playlist: current.id) }
+                                }
                             }
                         }
                     }
                 }
             }
-            .sheetHeader(playlist.name, onClose: onClose) {
-                HeaderButton("Delete playlist", systemImage: "trash") { confirmingDelete = true }
+        }
+    }
+
+    private func editList(_ current: MusicPlaylist, _ tracks: [MusicTrack]) -> some View {
+        List {
+            ForEach(tracks) { track in
+                Text(track.title)
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
             }
-            .confirmsPermanentDelete("Delete the playlist “\(playlist.name)”?", isPresented: $confirmingDelete) {
-                Task {
-                    await model.deletePlaylist(playlist)
-                    onClose()
-                }
+            .onMove { offsets, destination in
+                Task { await model.movePlaylistTracks(current.id, from: offsets, to: destination) }
+            }
+            .onDelete { offsets in
+                let ids = offsets.map { tracks[$0].id }
+                Task { for id in ids { await model.removeFromPlaylist(id, playlist: current.id) } }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Backdrop())
+        #if os(iOS)
+        .environment(\.editMode, .constant(.active))
+        #endif
     }
 }
 

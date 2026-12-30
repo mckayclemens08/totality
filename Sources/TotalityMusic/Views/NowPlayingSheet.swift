@@ -285,25 +285,26 @@ struct NowPlayingSheet: View {
             : AnyLayout(HStackLayout(spacing: Space.s2))
         return layout {
             HeaderPill("Up next") { showingQueue = true }
-            Menu {
-                ForEach(MusicAudioPlayer.speeds, id: \.self) { rate in
-                    Button("\(rate.formatted(.number.precision(.fractionLength(0...2))))×") {
-                        model.player.setSpeed(rate)
+            if track.source.allowsSpeed {
+                Menu {
+                    ForEach(MusicAudioPlayer.speeds, id: \.self) { rate in
+                        Button("\(rate.formatted(.number.precision(.fractionLength(0...2))))×") {
+                            model.player.setSpeed(rate)
+                        }
                     }
+                } label: {
+                    Text("Speed: \(model.player.speed.formatted(.number.precision(.fractionLength(0...2))))×")
+                        .font(Typeface.callout.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
+                        .padding(.horizontal, Space.s4)
+                        .frame(minHeight: Metric.headerButton)
+                        .contentShape(Capsule())
                 }
-            } label: {
-                Text("Speed: \(model.player.speed.formatted(.number.precision(.fractionLength(0...2))))×")
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
-                    .padding(.horizontal, Space.s4)
-                    .frame(minHeight: Metric.headerButton)
-                    .contentShape(Capsule())
+                .menuIndicator(.hidden)
+                .buttonStyle(.plain)
+                .neumorphic(.raised, in: Capsule())
             }
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .neumorphic(.raised, in: Capsule())
-            .disabled(track.source == .appleMusic)
             if let share = appleMusicShare, appleMusicShareCandidate?.id == share.id {
                 HeaderPill("Share", systemImage: "square.and.arrow.up") {
                     if appleMusicShareCandidate?.id == share.id { sharingItem = share }

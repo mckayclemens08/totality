@@ -304,9 +304,17 @@ public struct MusicProviderManager: Sendable {
         request.httpBody = try JSONEncoder().encode(body)
         let (data, response) = try await spotifyRequest(request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw MusicProviderError.apiError("Spotify couldn’t update this playlist. Check that you can edit it.")
+            throw MusicProviderError.apiError(Self.spotifyCapacityMessage(data)
+                ?? "Spotify couldn’t update this playlist. Check that you can edit it.")
         }
         return data
+    }
+
+    /// Spotify lets this app's test registration have five people; the sixth is refused as "not registered".
+    nonisolated static func spotifyCapacityMessage(_ data: Data) -> String? {
+        let body = String(decoding: data, as: UTF8.self).lowercased()
+        guard body.contains("not registered") || body.contains("not be registered") else { return nil }
+        return "Spotify is full: Totality can connect five Spotify accounts, and all five are taken."
     }
 
     private func validSpotifyPlaylistID(_ id: String) -> Bool {
@@ -351,6 +359,7 @@ public struct MusicProviderManager: Sendable {
             let (data, response) = try await spotifyRequest(request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 403 {
+                if let full = Self.spotifyCapacityMessage(data) { throw MusicProviderError.apiError(full) }
                 throw MusicProviderError.apiError("Spotify restricted access to this library or playlist.")
             }
             guard (200..<300).contains(http.statusCode),

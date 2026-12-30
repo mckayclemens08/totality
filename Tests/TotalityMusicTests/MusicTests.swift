@@ -446,12 +446,17 @@ extension MusicTests {
         let share = try #require(request.shareItem(currentTrack: current))
         let chat = share.chatRequest()
         #expect(chat.link?.absoluteString == "https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
-        #expect(chat.messageText == "Motion Sickness — Phoebe Bridgers\nhttps://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
+        #expect(chat.messageText == """
+            Motion Sickness — Phoebe Bridgers
+            https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s
+            Apple Music: https://music.apple.com/us/search?term=Motion%20Sickness%20Phoebe%20Bridgers
+            YouTube Music: https://music.youtube.com/search?q=Motion%20Sickness%20Phoebe%20Bridgers
+            """)
         #expect(chat.ref.module == .player && chat.ref.kind == .audio)
 
         let post = share.socialDraft()
         #expect(post.title == "Motion Sickness — Phoebe Bridgers")
-        #expect(post.body == "https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
+        #expect(post.body == "https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s\nhttps://music.apple.com/us/search?term=Motion%20Sickness%20Phoebe%20Bridgers\nhttps://music.youtube.com/search?q=Motion%20Sickness%20Phoebe%20Bridgers")
         #expect(post.source.module == .player)
     }
 
