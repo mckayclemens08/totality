@@ -679,6 +679,9 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         _ = await refresh(checking: nil)
         if !waiting.isEmpty, !drainingWaiting { Task { await drainWaiting() } }
         scheduleOwnedDocPoolTopUps()
