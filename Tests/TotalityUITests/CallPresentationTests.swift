@@ -3,15 +3,15 @@ import Testing
 @testable import TotalityUI
 
 struct CallPresentationTests {
-    @Test func recentsSharingHintDoesNotAddASubtitle() throws {
+    /// Ruled (stage 4, decision 20): it's privacy text, so it shows under the switch, though the mockup has none.
+    @Test func recentsSharingIsSaidUnderTheSwitch() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: root.appendingPathComponent("App/Totality/VoiceCalls.swift"), encoding: .utf8)
         let start = try #require(source.range(of: "SwitchRow(\"Show in the Phone app’s Recents\""))
         let row = try #require(source[start.upperBound...].components(separatedBy: ".onChange").first)
-        #expect(!row.contains("detail:"))
-        #expect(row.contains(".accessibilityHint("))
-        #expect(row.contains("iCloud"))
+        #expect(row.contains("detail:"))
+        #expect(row.contains("shares calls with the Phone app and iCloud"))
     }
 
     private let now = Date(timeIntervalSince1970: 1_800_000_000)

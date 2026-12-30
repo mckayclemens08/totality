@@ -27,6 +27,7 @@ struct ContactEditor: View {
     @State private var saveError: String?
     @State private var retry = 0
     @State private var openMatch: ContactCard?
+    @State private var showsBothNames: Bool
 
     init(model: ContactsModel, original: ContactCard?, seed: ContactSeed? = nil, onDone: @escaping (ContactCard?) -> Void) {
         self.model = model
@@ -41,6 +42,7 @@ struct ContactEditor: View {
         _expanded = State(initialValue: seed != nil)
         _initialCard = State(initialValue: start)
         _card = State(initialValue: start)
+        _showsBothNames = State(initialValue: !start.fitsOneNameField)
         _hasBirthday = State(initialValue: start.birthday != nil)
         _knowsYear = State(initialValue: start.birthday?.year != nil)
         let birthday = start.birthday.flatMap { Birthdays.date(of: $0, in: $0.year ?? 2000, calendar: model.calendar) }
@@ -65,7 +67,14 @@ struct ContactEditor: View {
                         phoneFields
                     } else {
                         section("Name") {
-                            field("Name", text: Binding(get: { card.fullNameInput }, set: { card.fullNameInput = $0 }))
+                            if showsBothNames {
+                                field("First name", text: $card.givenName)
+                                field("Last name", text: $card.familyName)
+                            } else {
+                                field("Name", text: Binding(get: { card.fullNameInput }, set: {
+                                    if !card.setFullName($0, over: initialCard) { showsBothNames = true }
+                                }))
+                            }
                         }
                         ForEach($card.phones) { $phone in
                             section(phone.label.isEmpty ? "Phone" : phone.label) {
@@ -495,13 +504,41 @@ struct ContactEditor: View {
 extension ContactCard {
     var fullNameInput: String {
         get { [givenName, familyName].filter { !$0.isEmpty }.joined(separator: " ") }
-        set {
-            let parts = newValue.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
-            givenName = parts.first.map(String.init) ?? ""
-            familyName = parts.dropFirst().first.map(String.init) ?? ""
-            // Keep the trailing space while the family name is being entered.
-            if parts.count == 2 && familyName.isEmpty { givenName += " " }
+        set { splitName(newValue) }
+    }
+
+    /// Whether one box says where the first name ends: splitting at the first space gives these names back.
+    var fitsOneNameField: Bool {
+        var again = self
+        again.splitName(fullNameInput)
+        return again.givenName == givenName && again.familyName == familyName
+    }
+
+    /// The one Name box. A card that already had both names keeps where they were split for as long as the
+    /// text still fits it. False when it can't be told, so the editor shows both boxes.
+    mutating func setFullName(_ text: String, over original: ContactCard) -> Bool {
+        // A field reporting what it already shows changes nothing.
+        guard text != fullNameInput else { return true }
+        let given = original.givenName, family = original.familyName
+        if text == original.fullNameInput {
+            (givenName, familyName) = (given, family)
+        } else if !given.isEmpty, !family.isEmpty, text.hasSuffix(" " + family) {
+            (givenName, familyName) = (String(text.dropLast(family.count + 1)), family)
+        } else if !given.isEmpty, !family.isEmpty, text.hasPrefix(given + " ") {
+            (givenName, familyName) = (given, String(text.dropFirst(given.count + 1)))
+        } else {
+            splitName(text)
+            return original.fullNameInput.isEmpty || text.split(separator: " ").count <= 2
         }
+        return true
+    }
+
+    private mutating func splitName(_ text: String) {
+        let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
+        givenName = parts.first.map(String.init) ?? ""
+        familyName = parts.dropFirst().first.map(String.init) ?? ""
+        // Keep the trailing space while the family name is being entered.
+        if parts.count == 2 && familyName.isEmpty { givenName += " " }
     }
 }
 

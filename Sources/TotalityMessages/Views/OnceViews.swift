@@ -748,14 +748,8 @@ struct OnceComposeSheet: View {
     @State private var showingEncryptionNote = false
     @Environment(\.colorScheme) private var colorScheme
 
-    private var eligibleChats: [ChatSummary] {
-        messages.chats.filter { !$0.isChannel }
-    }
-
     private var recipientLabel: String {
-        Self.sendLabel(recipients.map { id in
-            eligibleChats.first(where: { $0.id == id }).map { (messages.people.title(of: $0), $0.isGroup) }
-        })
+        Self.sendLabel(recipients.map { messages.onceRecipient($0) })
     }
 
     /// A person goes by first name and a group by its whole name. `nil` is a chat the list doesn't have.
@@ -951,7 +945,7 @@ struct OnceComposeSheet: View {
         sending = true
         defer { sending = false }
 
-        let targets = recipients.filter { id in eligibleChats.contains(where: { $0.id == id }) }
+        let targets = recipients.filter { messages.onceRecipient($0) != nil }
         guard !targets.isEmpty else { return }
 
         switch payload {
@@ -1043,9 +1037,7 @@ struct OnceSendToSheet: View {
     }
 
     private var summaryLine: String {
-        let names = selected.compactMap { id in
-            messages.chats.first(where: { $0.id == id && !$0.isChannel }).map { messages.people.title(of: $0) }
-        }
+        let names = selected.compactMap { messages.onceRecipient($0)?.name }
         return names.joined(separator: ", ")
     }
 

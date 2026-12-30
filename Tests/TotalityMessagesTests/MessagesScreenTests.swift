@@ -52,8 +52,8 @@ import TotalityUI
         let regular = try height(.large)
         let large = try height(.accessibility5)
         #expect(large > regular * 2)
-        #expect(MessagesHomeView.navigationClearance(.accessibility5) == Metric.tabBar)
-        #expect(MessagesHomeView.navigationClearance(.large) == 0)
+        // The bar is a safe-area inset at every size: the list only adds breathing room under it.
+        #expect(MessagesHomeView.listEndMargin == Space.s6)
     }
 
     @Test func searchLoadsChannelAndRechecksAccess() async throws {

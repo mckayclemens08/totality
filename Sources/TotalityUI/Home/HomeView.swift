@@ -344,6 +344,26 @@ enum HomeGreeting {
 /// Main destinations in the shared 5-icon floating bar (HOME-15).
 public enum MainNavTab: Sendable, Equatable {
     case home, search, web, ask, account
+
+    /// A button is lit only on its own screen, so inside any other module nothing is.
+    public static func lit(in module: ModuleID) -> MainNavTab? {
+        switch module {
+        case .web: .web
+        case .ai: .ask
+        default: nil
+        }
+    }
+
+    /// The bar floats over a module's front page. A page with its own back arrow and no bar in the
+    /// design (a chat, a mail being read, Calls) shows none.
+    public static func showsBar(in module: ModuleID, inChatList: Bool, inMailList: Bool) -> Bool {
+        switch module {
+        case .calls: false
+        case .messages: inChatList
+        case .mail: inMailList
+        default: true
+        }
+    }
 }
 
 /// Shared floating 5-icon glass bar (HOME-15): Home, Search, Web, Ask, Account.

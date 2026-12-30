@@ -107,6 +107,18 @@ public final class MailModel {
     public private(set) var undo: MailUndo?
     var lastDeliveryMessageID: UUID?
     var lastDelivery: [MailDeliveryRow] = []
+
+    /// What the last send saved about each address, or nothing. Once someone else has answered in the
+    /// conversation, nothing is still waiting for a reply.
+    func sentStatus(for message: MailMessage) -> [MailDeliveryRow] {
+        guard lastDeliveryMessageID == message.id else { return [] }
+        let mine = [mailbox.address, message.outsideAccount?.address].compactMap { $0 }
+        let answered = mailbox.messages.contains { other in
+            other.conversationID == message.conversationID && other.date > message.date
+                && !mine.contains { MailDraft.isMe(other.from, $0) }
+        }
+        return answered ? lastDelivery.filter { $0.status != .waiting } : lastDelivery
+    }
     public var notice: String?
     private var expiredGmail: [UUID: String] = [:]
     private(set) var reconnecting: UUID?

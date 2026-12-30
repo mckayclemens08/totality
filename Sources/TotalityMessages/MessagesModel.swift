@@ -747,6 +747,15 @@ public final class MessagesModel {
         }
     }
 
+    /// Who a photo or video can be sent to: a chat in the list that isn't a broadcast channel, or a group's
+    /// channel, which the list doesn't hold, by the name the group gave it.
+    func onceRecipient(_ id: String) -> (name: String, isGroup: Bool)? {
+        if let chat = chats.first(where: { $0.id == id }) {
+            return chat.isChannel ? nil : (people.title(of: chat), chat.isGroup)
+        }
+        return managedChats[id].map { ($0, true) }
+    }
+
     /// Sends one photo or video to one or more 1:1/group chats. Broadcast channels are skipped.
     /// Returns the chat IDs that succeeded.
     public func sendOnceBatch(

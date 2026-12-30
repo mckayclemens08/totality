@@ -27,25 +27,13 @@ public struct ContactsHomeView: View {
         self.onClose = onClose
     }
 
-    /// People isn't a tab. Reserve the bar's actual height outside the List, which otherwise
-    /// scrolls rows behind a floating safe-area inset.
-    public static func withNavigation<Content: View, Bar: View>(
-        _ content: Content, @ViewBuilder bar: (MainNavTab?) -> Bar
-    ) -> some View {
-        VStack(spacing: 0) {
-            content.clipped()
-            bar(nil)
-        }
-        .background(Backdrop())
-    }
-
     public var body: some View {
         VStack(spacing: 0) {
             header
                 .background(Backdrop())
             if !model.refreshFailed && !isOffline { RefreshStatusLine(model.refresher) }
             content
-                .clipped()
+                .clippedAboveBar()
         }
         .background(Backdrop())
         .overlay(alignment: .bottom) {

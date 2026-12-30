@@ -158,14 +158,9 @@ struct MailMessageView: View {
         switch message.delivery {
         case .fine:
             if message.marks.folder == .sent {
-                let status = model.lastDeliveryMessageID == message.id ? model.lastDelivery : []
-                if status.isEmpty {
-                    MailStrip(systemImage: "clock", text: "No reply yet")
-                } else {
-                    ForEach(status) { item in
-                        MailStrip(systemImage: item.status == .delivered ? "checkmark" : item.status == .failed ? "exclamationmark.triangle" : "clock",
-                                  text: item.address + " · " + item.detail, isWarning: item.status == .failed)
-                    }
+                ForEach(model.sentStatus(for: message)) { item in
+                    MailStrip(systemImage: item.status == .delivered ? "checkmark" : item.status == .failed ? "exclamationmark.triangle" : "clock",
+                              text: item.address + " · " + item.detail, isWarning: item.status == .failed)
                 }
             }
         case .notSent(let reason):

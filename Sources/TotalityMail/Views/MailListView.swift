@@ -24,7 +24,6 @@ struct MailListView: View {
 
     var onSearch: (() -> Void)?
     @Environment(\.isOffline) private var offline
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     #if os(iOS)
     @State private var drag = MailSelectionDrag()
@@ -154,7 +153,6 @@ struct MailListView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, Space.s6, for: .scrollContent)
-                .padding(.bottom, typeSize.isAccessibilitySize && model.showsInboxControls ? Metric.tabBar : 0)
                 // The spinner stays until every account has been checked.
                 .pullsToRefresh(with: refresher)
             }
@@ -353,11 +351,8 @@ struct MailRow: View {
     let isOpen: Bool
 
     static func timestamp(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
-        if calendar.isDate(date, inSameDayAs: now) {
-            let hour = calendar.component(.hour, from: date)
-            let minute = calendar.component(.minute, from: date)
-            return String(format: "%d:%02d", hour % 12 == 0 ? 12 : hour % 12, minute)
-        }
+        // The phone's own clock: AM and PM, or 24 hours.
+        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
            calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
         return MailDate.short(date, now: now, calendar: calendar)

@@ -251,7 +251,7 @@ struct MailComposeView: View {
         .onAppear {
             if composer.draft.to.isEmpty { focus = .field(.to) }
             #if os(iOS)
-            if !composer.draft.to.isEmpty && composer.draft.origin == nil && !composer.draft.body.isEmpty {
+            if composer.draft.opensAsPreview {
                 preview = true
             }
             #endif

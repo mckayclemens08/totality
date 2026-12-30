@@ -389,14 +389,10 @@ extension Stage4ContactsTests {
         model.applyPeopleFixture(state: "sample", page: nil)
         let sam = try #require(model.listGroups.everyone.last)
         let row = ContactRow(card: sam, summary: ("Climbers", false)).frame(width: 360)
-        let bar = MainNavBar(current: nil, onHome: {}, onSearch: {})
-        var selected: MainNavTab? = .home
-        @MainActor func record(_ tab: MainNavTab?) -> MainNavBar {
-            selected = tab
-            return bar
-        }
-        let screen = ContactsHomeView.withNavigation(row) { record($0) }
-        #expect(selected == nil)
+        // People has no path of its own now: the shared rule lights nothing, and the shared bar is an inset.
+        #expect(MainNavTab.lit(in: .contacts) == nil)
+        let bar = MainNavBar(current: MainNavTab.lit(in: .contacts), onHome: {}, onSearch: {})
+        let screen = row.safeAreaInset(edge: .bottom, spacing: 0) { bar }
         let rendered = try #require(ImageRenderer(content: screen).cgImage)
         let person = try #require(ImageRenderer(content: row).cgImage)
         let navigation = try #require(ImageRenderer(content: bar).cgImage)

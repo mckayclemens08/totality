@@ -19,7 +19,8 @@ struct MailListFlowTests {
             "Permit approved", "On its way", "Winter on the Wasatch front", "See you at 10", "Cabin dates"
         ])
         let times = model.conversations.map { MailRow.timestamp($0.latest.date, now: model.today) }
-        #expect(times == ["8:31", "7:04", "6:00", "Yesterday", "Yesterday"])
+        let today = model.conversations.prefix(3).map { $0.latest.date.formatted(date: .omitted, time: .shortened) }
+        #expect(times == today + ["Yesterday", "Yesterday"])
         model.toggleInboxFilter(.file)
         model.toggleInboxFilter(.unread)
         #expect(model.conversations.count == 1)

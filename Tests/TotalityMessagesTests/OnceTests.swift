@@ -609,3 +609,19 @@ private func waitSync() async {
         #expect(ViewOnce.parse(filename: "IMG_4491.JPG") == nil)
     }
 }
+
+@Suite("Open once from a group channel")
+struct OnceFromAChannelTests {
+    @MainActor @Test func openOnceFromAGroupChannelNamesItAndSendsThere() async throws {
+        let room = TwoUserRoom()
+        let service = MultiChatService(userID: "@me:x", chats: [], channels: ["!trail": room.channel(for: "@me:x")])
+        let model = MessagesModel(account: { "acc" }, connector: { _ in service })
+        await model.connect()
+        #expect(model.onceRecipient("!trail") == nil)
+        model.managedChats["!trail"] = "Trail talk"
+        let named = try #require(model.onceRecipient("!trail"))
+        #expect(OnceComposeSheet.sendLabel([named]) == "Send to Trail talk")
+        #expect(await model.sendOnceBatch(photo: try sampleJPEG(), to: ["!trail"]) == ["!trail"])
+        #expect(room.entries.count == 1)
+    }
+}

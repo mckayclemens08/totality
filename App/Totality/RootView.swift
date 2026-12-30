@@ -1516,29 +1516,19 @@ struct RootView: View {
         )
     }
 
-    /// Persistent 5-icon main navigation bar on top-level module screens (HOME-15).
-    @ViewBuilder
+    /// Persistent 5-icon main navigation bar on top-level module screens (HOME-15). It's a safe-area
+    /// inset, so a module's list runs behind it and its last row can still scroll clear.
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
-        if module == .contacts {
-            ContactsHomeView.withNavigation(content) { current in
-                moduleNavigation(module, current: current)
-            }
-        } else {
-            let current: MainNavTab = switch module {
-            case .web: .web
-            case .ai: .ask
-            default: .home
-            }
-            content.safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module, current: current) }
-        }
+        content.safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
     }
 
     @ViewBuilder
-    private func moduleNavigation(_ module: ModuleID, current: MainNavTab?) -> some View {
-        if showsMiniPlayer && (module != .messages || messages.showsListNavigation)
-            && (module != .mail || mail.current.showsInboxControls) {
+    private func moduleNavigation(_ module: ModuleID) -> some View {
+        if showsMiniPlayer && MainNavTab.showsBar(
+            in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls
+        ) {
             MainNavBar(
-                current: current,
+                current: MainNavTab.lit(in: module),
                 onHome: {
                     AlertRouter.shared.navigateManually()
                     open = nil

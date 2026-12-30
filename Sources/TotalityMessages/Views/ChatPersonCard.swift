@@ -79,7 +79,7 @@ struct ChatPersonCard: View {
                         Button { removing = true } label: { danger("Remove from " + group) }
                         RowLine()
                     }
-                    Button { safety = true } label: { danger("Block or report") }
+                    Button { safety = true } label: { HStack { danger("Block or report"); Chevron() } }
                 }
                 if busy { ProgressView() }
                 if let error { Text(error).font(Typeface.caption).foregroundStyle(theme.danger.color) }
