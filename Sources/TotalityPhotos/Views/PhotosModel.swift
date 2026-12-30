@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
@@ -614,9 +615,24 @@ public final class PhotosModel {
 
     /// The camera and place, read from the original on this device.
     public func info(_ item: PhotoItem) async -> PhotoImport.Info? {
-        guard !item.details.isVideo else { return nil }
+        if item.details.isVideo { return await videoInfo(item) }
         guard let data = try? await original(item) else { return nil }
         return await Task.detached(priority: .userInitiated) { PhotoImport.info(from: data) }.value
+    }
+
+    /// Read through the sealed player's loader, so no plain copy of the movie is written.
+    private func videoInfo(_ item: PhotoItem) async -> PhotoImport.Info? {
+        guard let reader = try? await movie(item) else { return nil }
+        let loader = SealedMovieLoader(reader: reader, type: item.details.type)
+        let asset = loader.playerItem(for: item.id).asset
+        defer { withExtendedLifetime(loader) {} }
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        var values: [AVMetadataIdentifier: String] = [:]
+        for identifier in [AVMetadataIdentifier.commonIdentifierLocation, .commonIdentifierModel] {
+            guard let found = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first else { continue }
+            values[identifier] = try? await found.load(.stringValue)
+        }
+        return .video(location: values[.commonIdentifierLocation], camera: values[.commonIdentifierModel])
     }
 
     // MARK: Images

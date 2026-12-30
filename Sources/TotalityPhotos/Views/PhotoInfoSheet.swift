@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// A photo's caption and what it says about itself. The camera and place are read from the sealed
+/// A photo's or video's caption and what it says about itself. The camera and place are read from the sealed
 /// original on this device. The place is shown as coordinates and never looked up, which would send it
 /// to a server.
 struct PhotoInfoSheet: View {
@@ -16,7 +16,7 @@ struct PhotoInfoSheet: View {
     var body: some View {
         let theme = Theme.current
         let details = (model.current(item) ?? item).details
-        PhotoSheetLayout("Photo info", onClose: { dismiss() }, onSave: save) {
+        PhotoSheetLayout(details.isVideo ? "Video info" : "Photo info", onClose: { dismiss() }, onSave: save) {
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text("Caption")
@@ -37,6 +37,7 @@ struct PhotoInfoSheet: View {
                     row("Taken", details.taken?.formatted(date: .long, time: .shortened) ?? "Not in the file")
                     row("Added", details.added.formatted(date: .long, time: .shortened))
                     row("Size", "\(details.width) × \(details.height), \(details.byteCount.formatted(ByteCountFormatStyle(style: .file, spellsOutZero: false)))")
+                    if let duration = details.duration, details.isVideo { row("Length", PhotosModel.durationText(duration)) }
                     if isReading {
                         HStack(spacing: Space.s2) {
                             Text("Camera and place")
