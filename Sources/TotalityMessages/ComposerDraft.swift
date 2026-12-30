@@ -260,6 +260,17 @@ final class ComposerDelivery {
         }
     }
 
+    #if DEBUG
+    /// One waiting, one on its way and one that failed, for a sample picture.
+    func applySample(_ pictures: [Data]) {
+        for (index, data) in pictures.enumerated() { add(name: "Map \(index + 1).png", data: data, kind: .photo) }
+        guard items.count >= 3 else { return }
+        active = items[1].id
+        progress = 0.64
+        items[2].failure = "Map 3.png didn’t send."
+    }
+    #endif
+
     func discard(_ id: UUID) {
         guard active != id else { return }
         items.removeAll { $0.id == id }

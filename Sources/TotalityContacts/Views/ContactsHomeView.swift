@@ -183,7 +183,7 @@ public struct ContactsHomeView: View {
     @ViewBuilder
     private var listOverview: some View {
         let theme = Theme.current
-        SearchBoxButton { showsSearch = true }
+        SearchBoxButton("Search") { showsSearch = true }
         if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
             Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
                 .buttonStyle(SoftPress())

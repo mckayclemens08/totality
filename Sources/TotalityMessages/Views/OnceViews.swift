@@ -115,17 +115,21 @@ struct OnceBubbleView: View {
                 Image(systemName: "wifi.slash")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.danger.color)
+            } else if presentation.isNewAccent {
+                Image(systemName: "timer").font(Typeface.callout).foregroundStyle(theme.clay.color)
             } else {
                 OnceMarkIcon(shape: presentation.mark, filled: presentation.filled)
                     .foregroundStyle(presentation.markColor)
             }
             VStack(alignment: .leading, spacing: 0) {
                 Text(presentation.title)
-                    .font(Typeface.callout.weight(.semibold))
+                    .font(presentation.isNewAccent ? Typeface.tileRow : Typeface.callout.weight(.semibold))
                     .foregroundStyle(presentation.titleColor)
-                Text(presentation.subtitle)
-                    .font(Typeface.micro)
-                    .foregroundStyle(presentation.subtitleColor)
+                if !presentation.subtitle.isEmpty {
+                    Text(presentation.subtitle)
+                        .font(Typeface.micro)
+                        .foregroundStyle(presentation.subtitleColor)
+                }
             }
             if opening {
                 ProgressView()
@@ -153,9 +157,7 @@ struct OnceBubbleView: View {
     @ViewBuilder
     private func pillSurface(_ content: some View, presentation: Presentation, shape: RoundedRectangle) -> some View {
         let theme = Theme.current
-        if presentation.isNewAccent {
-            content.background(theme.accent.color, in: shape)
-        } else if presentation.isRaised {
+        if presentation.isNewAccent || presentation.isRaised {
             content.neumorphic(.raised, in: shape)
         } else {
             content.background(theme.highlight.color, in: shape)
@@ -255,10 +257,9 @@ struct OnceBubbleView: View {
         switch status {
         case .unopened:
             return Presentation(
-                mark: mediaMark, filled: true, markColor: theme.accentOn.color,
-                title: kindLabel, titleColor: theme.accentOn.color,
-                subtitle: "Tap to open · opens once",
-                subtitleColor: theme.accentOn.color.opacity(0.75),
+                mark: mediaMark, filled: true, markColor: theme.clay.color,
+                title: "Open-once \(kindLabel.lowercased())", titleColor: theme.textPrimary.color,
+                subtitle: "", subtitleColor: theme.textSecondary.color,
                 isNewAccent: true, isRaised: false, failedOffline: false, action: onOpen
             )
         case .canReplay:

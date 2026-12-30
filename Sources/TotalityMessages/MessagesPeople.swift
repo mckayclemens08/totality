@@ -45,6 +45,15 @@ public final class MessagesPeople {
         return name
     }
 
+    #if DEBUG
+    /// Names for sample pictures, in memory only.
+    func applySample(_ names: [String: String]) {
+        for (handle, name) in names {
+            entries[handle] = Entry(profile: PublicProfile(username: handle, displayName: name, bio: nil, photo: nil), fetched: now(), srgb: true)
+        }
+    }
+    #endif
+
     // MARK: Reading
 
     public func profile(ofMatrixID matrixID: String) -> PublicProfile? {

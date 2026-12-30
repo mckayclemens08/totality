@@ -7,98 +7,79 @@ import TotalityCore
 public struct UnifiedReportSheet: View {
     private let target: ReportTargetKind
     private let onReport: (ReportReason) async -> Bool
+    /// Blocks them after the report goes. Nil where there's no one person to block.
+    private let onBlock: (() async -> Bool)?
     private let onClose: () -> Void
     @State private var sending = false
     @State private var selected: ReportReason?
-    @State private var failed = false
+    @State private var problem: String?
+    @State private var blocksToo = true
+    /// The report went, and only the block is left to try again.
+    @State private var reported = false
 
     public init(
         target: ReportTargetKind,
         onReport: @escaping (ReportReason) async -> Bool,
+        onBlock: (() async -> Bool)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.target = target
         self.onReport = onReport
+        self.onBlock = onBlock
         self.onClose = onClose
     }
 
     public var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            ModuleHeader(target.title, backTitle: "Close", onBack: onClose)
-            Text(target.disclosure)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            if failed {
-                StateBanner("Couldn’t send report", systemImage: "exclamationmark.triangle", detail: "Check your connection and try again.", isProblem: true) {
-                    EmptyView()
-                }
-            }
-            PageScroll {
-                VStack(spacing: 0) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                GlassGroup {
                     ForEach(Array(ReportReason.allCases.enumerated()), id: \.element.id) { index, reason in
-                        if index > 0 {
-                            Divider().overlay(theme.line.color)
-                        }
-                        Button {
-                            selected = reason
-                        } label: {
-                            HStack(spacing: Space.s3) {
-                                Text(reason.rawValue)
-                                    .font(Typeface.body)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                Circle()
-                                    .strokeBorder(selected == reason ? theme.accent.color : theme.textTertiary.color, lineWidth: 1.5)
-                                    .background {
-                                        if selected == reason {
-                                            Circle().fill(theme.accent.color)
-                                        }
-                                    }
-                                    .overlay {
-                                        if selected == reason {
-                                            Image(systemName: "checkmark")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(theme.accentOn.color)
-                                        }
-                                    }
-                                    .frame(width: Metric.choiceMark, height: Metric.choiceMark)
-                                    .accessibilityHidden(true)
-                            }
-                            .padding(.vertical, Space.s3)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(SoftPress())
-                        .disabled(sending)
-                        .accessibilityLabel(reason.rawValue)
-                        .accessibilityAddTraits(selected == reason ? .isSelected : [])
+                        if index > 0 { RowLine() }
+                        ChoiceMarkRow(reason.rawValue, isOn: selected == reason) { selected = reason }
+                            .disabled(sending || reported)
                     }
                 }
-                .padding(.horizontal, Space.s4)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-            }
-            .topScrollFade()
-
-            HeaderPill("Send report", isProminent: true, expands: true) {
-                guard let selected else { return }
-                Task {
-                    sending = true
-                    failed = false
-                    let ok = await onReport(selected)
-                    sending = false
-                    if ok {
-                        Haptics.play(.send)
-                        onClose()
-                    } else {
-                        Haptics.play(.fail)
-                        failed = true
-                    }
+                if onBlock != nil {
+                    GlassGroup { SwitchRow("Block them too", isOn: $blocksToo).disabled(sending) }
                 }
+                Text(target.disclosure)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let problem {
+                    Text(problem).font(Typeface.callout).foregroundStyle(theme.danger.color)
+                }
+                HeaderPill(reported ? "Try blocking again" : "Send report", isProminent: true, expands: true, action: send)
+                    .disabled(selected == nil || sending)
+                    .padding(.top, Space.s2)
             }
-            .disabled(selected == nil || sending)
+            .padding(Space.s4)
         }
-        .headerPageInsets()
-        .background(Backdrop().ignoresSafeArea())
+        .sheetHeader(target.title, onClose: onClose)
+    }
+
+    private func send() {
+        guard let selected, !sending else { return }
+        Task {
+            sending = true
+            defer { sending = false }
+            problem = nil
+            if !reported {
+                guard await onReport(selected) else {
+                    Haptics.play(.fail)
+                    problem = "Couldn’t send the report. Check your connection and try again."
+                    return
+                }
+                reported = true
+            }
+            if blocksToo, let onBlock, await !onBlock() {
+                Haptics.play(.fail)
+                problem = "Your report was sent, but they couldn’t be blocked."
+                return
+            }
+            Haptics.play(.send)
+            onClose()
+        }
     }
 }

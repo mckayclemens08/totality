@@ -153,11 +153,23 @@ public enum DebugSampleAssets {
     public static var readerCoverScene: String?
     public static var photoScenes: [String] = []
     public static var activityUnreadOverride: Int?
+    /// The page or sheet a module opens on in sample pictures, from `-at`, such as `chat` or `settings`.
+    public static var page: String?
 
     public static func faceURL(initials: String) -> URL? {
         guard let facesFolder else { return nil }
         let url = facesFolder.appendingPathComponent("face-\(initials).svg")
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// A drawn scene as picture data, for a sample photo.
+    public static func picture(_ scene: String, side: CGFloat = 480) -> Data? {
+        let renderer = ImageRenderer(content: SceneArt(scene).frame(width: side, height: side * 0.7))
+        #if canImport(UIKit)
+        return renderer.uiImage?.pngData()
+        #else
+        return nil
+        #endif
     }
 
     public static func sceneOverride(for key: String) -> String? {

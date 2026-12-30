@@ -3674,6 +3674,7 @@ struct RootView: View {
             break
         case .sample:
             DebugSampleAssets.isSample = true
+            DebugSampleAssets.page = launch.scrollPosition
             reader?.applyDebugSample()
             messages.applyDebugSample()
             calendar?.applyDebugSample()

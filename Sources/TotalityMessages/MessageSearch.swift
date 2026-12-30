@@ -89,7 +89,11 @@ public struct MessageSearchPage: Sendable {
 
 /// Honest coverage disclosure for on-device message-word search (D3 / GAP-03).
 public enum MessageSearchCopy {
-    public static let coverageLine = "Searches on this iPhone. Covers about the last 3 months — open older chats to include them."
+    /// This iPhone keeps about the last three months to search, and anything older in chats that were opened.
+    public static func coverage(now: Date = Date(), calendar: Calendar = .current) -> String {
+        let back = calendar.date(byAdding: .month, value: -3, to: now) ?? now
+        return "Searched back to about \(back.formatted(.dateTime.month(.wide).day())), and further in chats you’ve opened."
+    }
     public static let noMatches = "No messages match"
 }
 

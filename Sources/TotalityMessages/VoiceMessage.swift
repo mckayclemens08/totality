@@ -383,6 +383,15 @@ public final class VoiceRecorder {
         self.keepAwake = keepAwake
     }
 
+    #if DEBUG
+    /// Seven seconds in, for a sample picture. Nothing is recorded.
+    func applySample() {
+        elapsed = 7
+        samples = (0..<64).map { 0.25 + 0.7 * abs(sin(Double($0) * 0.9) * cos(Double($0) * 0.37)) }
+        isRecording = true
+    }
+    #endif
+
     public func start() async {
         guard !isRecording, !Task.isCancelled else { return }
         startGeneration += 1
@@ -735,6 +744,7 @@ public struct VoiceMessageBubble: View {
         let theme = Theme.current
         let fg = isOwn ? theme.accentOn.color : theme.textPrimary.color
         let dim = isOwn ? theme.accentOn.color.opacity(0.35) : theme.textTertiary.color
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
         HStack(spacing: Space.s2) {
             Button {
                 if isActive {
@@ -766,32 +776,27 @@ public struct VoiceMessageBubble: View {
                 inactiveColor: dim,
                 onSeek: isActive ? { playback.seek(fraction: $0) } : nil
             )
-            .frame(width: 120, height: 24)
+            .frame(width: Metric.albumCell, height: Space.s5)
 
             Text(VoiceMessageMath.format(isActive ? max(0, duration - playback.currentTime) : duration))
-                .font(Typeface.micro.monospacedDigit())
-                .foregroundStyle(isOwn ? theme.accentOn.color.opacity(0.8) : theme.textSecondary.color)
+                .font(Typeface.caption.monospacedDigit())
+                .foregroundStyle(isOwn ? theme.accentOn.color : theme.textSecondary.color)
 
             Button {
                 playback.cycleSpeed()
                 Haptics.play(.toggle)
             } label: {
                 Text(playback.speed.label)
-                    .font(Typeface.micro.weight(.semibold))
+                    .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(fg)
-                    .padding(.horizontal, Space.s1 + 2)
-                    .padding(.vertical, 2)
-                    .background(fg.opacity(0.12), in: Capsule())
+                    .touchTarget()
             }
             .buttonStyle(TextPress())
             .accessibilityLabel("Playback speed \(playback.speed.label)")
         }
         .padding(.horizontal, Space.s3)
         .padding(.vertical, Space.s2)
-        .background(
-            isOwn ? theme.accent.color : theme.surface.color,
-            in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
-        )
+        .background { if isOwn { shape.fill(theme.accent.color) } else { Color.clear.neumorphic(.raised, in: shape) } }
         .opacity(loading ? 0.7 : 1)
     }
 }

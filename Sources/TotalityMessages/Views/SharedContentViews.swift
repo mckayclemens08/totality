@@ -173,41 +173,31 @@ struct SharedContentBubble: View {
 
     private func card(_ content: SharedCardContent) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Label("Shared post", systemImage: "paperplane")
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .textCase(.uppercase)
-                .foregroundStyle(theme.textSecondary.color)
-            HStack(spacing: Space.s2) {
-                PersonFace(photo: nil, name: content.authorName, diameter: Space.s6)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(content.authorName).font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                    Text("@\(content.author) · \(content.audience)").font(Typeface.micro).foregroundStyle(theme.textSecondary.color).lineLimit(1)
-                }
-            }
+        // The post's first line is its title, and what follows goes under it.
+        let lines = content.text.split(separator: "\n", maxSplits: 1).map(String.init)
+        return VStack(alignment: .leading, spacing: 0) {
             if let data = content.thumbnail {
-                OpenedImage(data: data)
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: Metric.sharedPreview)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                Color.clear
+                    .frame(height: Metric.sharedPreview + Space.s4)
+                    .overlay { OpenedImage(data: data).scaledToFill() }
+                    .clipShape(RoundedRectangle(cornerRadius: Radius.card - Space.s1, style: .continuous))
+                    .padding([.horizontal, .top], Space.s1)
                     .accessibilityHidden(true)
             }
-            if !content.text.isEmpty {
-                Text(content.text).font(Typeface.caption).foregroundStyle(theme.textPrimary.color).lineLimit(3)
-                    .multilineTextAlignment(.leading)
+            VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                Text(lines.first ?? "Post by \(content.authorName)").font(Typeface.tileRow.weight(.semibold)).lineLimit(2)
+                if lines.count > 1 {
+                    Text(lines[1]).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(3)
+                }
+                Text("\(content.authorName) · \(content.audience)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
             }
-            HStack(spacing: Space.s3) {
-                if let likes = content.likes { Label("\(likes)", systemImage: "heart") }
-                Label("\(content.comments)", systemImage: "bubble.right")
-            }
-            .font(Typeface.micro)
-            .foregroundStyle(theme.textSecondary.color)
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s3)
         }
-        .padding(Space.s3)
+        .foregroundStyle(theme.textPrimary.color)
+        .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 

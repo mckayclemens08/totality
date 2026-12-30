@@ -164,6 +164,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let decrypted: Bool
     /// Someone else in the chat has read up to this message or past it.
     public var seen: Bool
+    /// When someone last read this far, shown beside "Read".
+    public var readAt: Date?
     public let kind: Kind
     public let reactions: [ChatReaction]
     public internal(set) var replyTo: ReplyPreview?
@@ -386,11 +388,12 @@ public enum ListChange<Element> {
 extension ChatMessage {
     /// Marks each of your messages as seen when someone else has read it or anything after it.
     /// `readUpTo` is the index of the newest message someone else has read, if any.
-    public static func markingSeen(_ messages: [ChatMessage], readUpTo: Int?) -> [ChatMessage] {
+    public static func markingSeen(_ messages: [ChatMessage], readUpTo: Int?, at time: Date? = nil) -> [ChatMessage] {
         guard let readUpTo else { return messages }
         return messages.enumerated().map { index, message in
             var message = message
             message.seen = message.isOwn && index <= readUpTo
+            message.readAt = message.seen ? time : nil
             return message
         }
     }
@@ -717,6 +720,17 @@ public enum MessagesPreferences {
 
     static func setShareReadAndTyping(_ on: Bool, _ defaults: UserDefaults, user: String) {
         defaults.set(on, forKey: shareReadAndTypingKey + "." + user)
+    }
+
+    public static let shareTypingKey = "messages.shareTyping"
+
+    /// Follows the receipts choice until it's set by itself, because one switch used to cover both.
+    public static func shareTyping(_ defaults: UserDefaults = .standard, user: String?) -> Bool {
+        value(shareTypingKey, defaults, user) as? Bool ?? shareReadAndTyping(defaults, user: user)
+    }
+
+    static func setShareTyping(_ on: Bool, _ defaults: UserDefaults, user: String) {
+        defaults.set(on, forKey: shareTypingKey + "." + user)
     }
 
     private static func value(_ key: String, _ defaults: UserDefaults, _ user: String?) -> Any? {

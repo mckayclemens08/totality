@@ -17,7 +17,7 @@ public struct BlockedPeopleSheet: View {
     public var body: some View {
         let theme = Theme.current
         ScrollView {
-            LazyVStack(spacing: Metric.tileGap) {
+            VStack(spacing: Metric.tileGap) {
                 if let problem {
                     ProblemCard(problem, systemImage: "exclamationmark.triangle", detail: "Check your connection, then try again.") {
                         HeaderPill("Try again") { Task { await load() } }
@@ -25,15 +25,25 @@ public struct BlockedPeopleSheet: View {
                 }
                 if let names {
                     if names.isEmpty, problem == nil { EmptyCard("No one is blocked", systemImage: "hand.raised") }
-                    ForEach(names, id: \.self) { name in
-                        HStack(spacing: Space.s2) {
-                            Text(name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                            Spacer()
-                            HeaderPill(lifting == name ? "Unblocking…" : "Unblock") { Task { await unblock(name) } }
-                                .disabled(lifting != nil)
-                                .accessibilityLabel("Unblock \(name)")
+                    if !names.isEmpty {
+                        GlassGroup {
+                            ForEach(Array(names.enumerated()), id: \.element) { index, name in
+                                if index > 0 { RowLine() }
+                                HStack(spacing: Space.s3) {
+                                    TileIconSquare("hand.raised", color: theme.textSecondary.color)
+                                    VStack(alignment: .leading, spacing: Space.hairline) {
+                                        Text("@\(name)").font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+                                            .lineLimit(1)
+                                        Text("Messages, Mail and Social").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                    Spacer(minLength: 0)
+                                    HeaderPill(lifting == name ? "Unblocking…" : "Unblock") { Task { await unblock(name) } }
+                                        .disabled(lifting != nil)
+                                        .accessibilityLabel("Unblock \(name)")
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
                         }
-                        .itemCard()
                     }
                 } else if problem == nil {
                     ProgressView().tint(theme.textSecondary.color).padding(Space.s5)
@@ -41,7 +51,7 @@ public struct BlockedPeopleSheet: View {
             }
             .padding(Space.s4)
         }
-        .sheetHeader("Blocked people", onClose: onClose)
+        .sheetHeader("Blocked", onClose: onClose)
         .task { await load() }
     }
 

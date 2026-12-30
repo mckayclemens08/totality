@@ -44,6 +44,9 @@ public final class MessagesModel {
     func searchPage(_ query: String, through page: Int) async -> MessageSearchPage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return MessageSearchPage() }
+        #if DEBUG
+        if skipsAutomaticLoad { return MessageSearchPage(results: visibleMatches(sampleMatches(trimmed))) }
+        #endif
         guard let service else { return MessageSearchPage(failed: true) }
         let mine = generation
         let snapshot = await service.searchMessagePage(trimmed, throughPage: max(1, page))
@@ -195,7 +198,7 @@ public final class MessagesModel {
     }
 
     private var loadedChatList = false
-    public private(set) var requests: [ChatSummary] = [] {
+    public internal(set) var requests: [ChatSummary] = [] {
         didSet { if requests != oldValue { alertRevision += 1 } }
     }
     public private(set) var connection: Connection = .connecting
@@ -228,7 +231,7 @@ public final class MessagesModel {
     /// How a shared post or other item in a chat is drawn and opened, set by the app so Messages never imports
     /// the module that owns it.
     @ObservationIgnored public var sharedContent: SharedContentHooks?
-    public private(set) var keys: MessageKeys = .checking
+    public internal(set) var keys: MessageKeys = .checking
     /// The secret that locks the key backup, from the recovery key. Nil until it's on this device.
     /// Asked for the account Messages is connected as, so it's never one person's secret for another.
     private let recoverySecret: @Sendable (_ account: String) async -> String?
@@ -244,12 +247,21 @@ public final class MessagesModel {
     public var placementDefaults: UserDefaults
     /// The connected person's own choices, on this device.
     private(set) var shareReadAndTyping = true
+    private(set) var shareTyping = true
     private(set) var newChatsDisappear = Disappearing.off
 
     func setShareReadAndTyping(_ on: Bool) {
         guard let userID else { return }
+        // Typing keeps the choice it had, so turning one off never moves the other.
+        MessagesPreferences.setShareTyping(shareTyping, defaults, user: userID)
         MessagesPreferences.setShareReadAndTyping(on, defaults, user: userID)
         shareReadAndTyping = on
+    }
+
+    func setShareTyping(_ on: Bool) {
+        guard let userID else { return }
+        MessagesPreferences.setShareTyping(on, defaults, user: userID)
+        shareTyping = on
     }
 
     func setNewChatsDisappear(_ setting: Disappearing) {
@@ -305,7 +317,12 @@ public final class MessagesModel {
     /// Keeps the chat list fresh. The app runs it before Messages opens, and a pull runs it too.
     public let refresher = Refresher()
 
-    public var userID: String? { service?.userID }
+    public var userID: String? {
+        #if DEBUG
+        if skipsAutomaticLoad { return Self.sampleOwn }
+        #endif
+        return service?.userID
+    }
 
     /// The live connection, for the app's own adapters such as shared task lists. Nil until connected.
     public var connectedService: (any MessagesService)? { phase == .ready ? service : nil }
@@ -377,6 +394,7 @@ public final class MessagesModel {
             muteStore = MutedChats(account: service.account, defaults: defaults)
             mutedChats = muteStore?.all ?? []
             shareReadAndTyping = MessagesPreferences.shareReadAndTyping(defaults, user: service.userID)
+            shareTyping = MessagesPreferences.shareTyping(defaults, user: service.userID)
             newChatsDisappear = MessagesPreferences.newChatsDisappear(defaults, user: service.userID)
             people.open(file: peopleFile(current))
             service.observeConnection { [weak self] state in
@@ -898,6 +916,9 @@ public final class MessagesModel {
     }
 
     public func open(_ chat: String) async throws -> ChatModel {
+        #if DEBUG
+        if skipsAutomaticLoad { return sampleChat(chat) }
+        #endif
         // An alert can open a chat before Messages has connected.
         if service == nil || phase != .ready { await connect() }
         guard let service else {
@@ -1633,6 +1654,14 @@ public final class ChatModel {
     }
 
     private var share: Bool { MessagesPreferences.shareReadAndTyping(defaults, user: ownUserID) }
+    private var sharesTyping: Bool { MessagesPreferences.shareTyping(defaults, user: ownUserID) }
+    /// Under a day left, or read and waiting to go.
+    func goesSoon(_ message: ChatMessage, now: Date = Date()) -> Bool {
+        guard let lifetime = disappearingState.setting.lifetime else { return message.seen }
+        return message.time.addingTimeInterval(lifetime).timeIntervalSince(now) < min(86_400, lifetime / 2)
+    }
+    /// Whether the other person's receipts show: only while yours go to them.
+    var showsReceipts: Bool { share }
 
     /// False while the chat only shows on the home tile. Seeing it there isn't reading it, so nothing
     /// is marked read and no receipt goes until the person opens the chat.
@@ -1684,7 +1713,7 @@ public final class ChatModel {
             typing: { [weak self] names in
                 Task { @MainActor in
                     guard let self, !self.chatClosed else { return }
-                    self.typing = names.map(MessagesUsername.display)
+                    self.typing = self.sharesTyping ? names.map(MessagesUsername.display) : []
                 }
             }
         )
@@ -2281,7 +2310,7 @@ public final class ChatModel {
 
     /// Tells the other person you're typing, only while the switch allows it and only on a change.
     public func draftChanged() async {
-        let typingNow = share && !draft.isEmpty
+        let typingNow = sharesTyping && !draft.isEmpty
         guard typingNow != typingSent else { return }
         typingSent = typingNow
         await channel.setTyping(typingNow)

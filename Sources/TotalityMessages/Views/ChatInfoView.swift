@@ -36,26 +36,24 @@ struct ChatInfoView: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    header
-                    if let problem {
-                        Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                    }
-                    if reported {
-                        Banner(text: "Reported. Thank you. Nothing from this chat was sent with it.")
-                    }
-                    protection
-                    peopleCard
-                    settingsCard
-                    dangerCard
+        ScrollView {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                header
+                if let problem {
+                    Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
                 }
-                .padding(Space.s4)
+                if reported {
+                    Banner(text: "Reported. Thank you. Nothing from this chat was sent with it.")
+                }
+                changeCard
+                peopleCard
+                settingsCard
+                protection
+                HeaderPill(isChannel ? "Leave channel" : "Leave chat", expands: true, isDestructive: true) { confirmingLeave = true }
             }
-            .background(Backdrop())
-            .sheetHeader(isChannel ? "Channel info" : "Group info", close: "Done", onClose: onDone)
+            .padding(Space.s4)
         }
+        .pushedHeader(chat.title)
         .tint(theme.accent.color)
         .task { await reload() }
         .task(id: chat.groupPhotoLocation) {
@@ -96,7 +94,7 @@ struct ChatInfoView: View {
             Button("Turn on for everyone here") { Task { await chat.setDisappearing(setting) } }
             Button("Cancel", role: .cancel) {}
         } message: { setting in
-            Text("\(setting.explanation) Everyone in this chat sees that you turned it on.")
+            Text("\(setting.explanation) Everyone in this chat sees that you turned it on. It can't stop a screenshot or another camera.")
         }
         .confirmationDialog(
             removingMember.map { "Remove \(displayName($0.id)) from this group?" } ?? "",
@@ -112,157 +110,121 @@ struct ChatInfoView: View {
 
     // MARK: Pieces
 
-    private var header: some View {
+    @ViewBuilder private var header: some View {
         let theme = Theme.current
-        return VStack(spacing: Space.s2) {
-            Group {
-                if let photo {
-                    OpenedImage(data: photo).scaledToFill()
-                } else if isChannel {
-                    Image(systemName: "megaphone.fill")
-                        .font(Typeface.title)
-                        .foregroundStyle(theme.accent.color)
-                } else {
-                    Text(chat.title.first.map { String($0).uppercased() } ?? "?")
-                        .font(Typeface.display)
-                        .foregroundStyle(theme.textSecondary.color)
+        let size = Space.s8 + Space.s2
+        VStack(spacing: Space.s2) {
+            if let photo {
+                OpenedImage(data: photo).scaledToFill().frame(width: size, height: size).clipShape(Circle())
+            } else if isChannel {
+                TileIconSquare("speaker.wave.2", color: theme.gold.color, size: size)
+            } else {
+                // Everyone else first, as the chat shows them.
+                HStack(spacing: -Space.s3) {
+                    ForEach(people.filter { $0.id != ownID }.prefix(3)) { member in
+                        PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: displayName(member.id), diameter: size)
+                            .overlay { Circle().strokeBorder(theme.surface.color, lineWidth: Metric.selectionOutline) }
+                    }
                 }
+                .frame(minHeight: size)
             }
-            .frame(width: Space.s8 * 1.5, height: Space.s8 * 1.5)
-            .background(theme.surface.color)
-            .clipShape(Circle())
-            .accessibilityHidden(true)
-            Text(chat.title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-                .accessibilityAddTraits(.isHeader)
-            Text(subtitle)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if !isChannel, !chat.isManaged {
-                Label(GroupLabels.notEncrypted, systemImage: "lock.open")
+            if isChannel {
+                Text("Broadcast channel · \(ChannelLabels.followers(followerCount))")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-            }
-            if permissions.canRename {
-                HeaderPill("Change name and photo") { editing = true }
             }
         }
+        .accessibilityHidden(!isChannel)
         .frame(maxWidth: .infinity)
-        .padding(.top, Space.s2)
     }
 
-    private var subtitle: String {
-        if isChannel { return "Broadcast channel · \(ChannelLabels.followers(followerCount))" }
-        return "Group" + (loaded ? " · \(ChatInfoLabels.memberCount(members.count - invitedPeople.count))" : "")
-    }
+    private var people: [ChatMember] { ChatRoster.ordered(members, name: displayName) }
 
-    private var protection: some View {
-        let theme = Theme.current
-        return card {
-            Label(isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted, systemImage: "lock.fill")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if isChannel { Text(ChannelLabels.nameNotEncrypted).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
+    @ViewBuilder private var changeCard: some View {
+        if permissions.canRename || permissions.canAddPeople {
+            GlassGroup {
+                if permissions.canRename {
+                    Button { editing = true } label: { SettingsRow("Name and photo", value: chat.title, hasChevron: false) }
+                        .buttonStyle(SoftPress())
+                }
+                if permissions.canRename && permissions.canAddPeople { RowLine() }
+                if permissions.canAddPeople {
+                    Button { adding = true } label: {
+                        SettingsRow(isChannel ? "Invite followers" : "Add people",
+                                    value: loaded ? "\(members.count) of \(isChannel ? ChannelLimits.maxMembers : GroupMembers.limit)" : nil,
+                                    hasChevron: false)
+                    }
+                    .buttonStyle(SoftPress())
+                }
+            }
         }
+    }
+
+    /// What's sealed and who can see what, said where people look for it.
+    private var protection: some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted)
+            Text(isChannel ? ChannelLabels.nameNotEncrypted : "The name and photo aren't end-to-end encrypted.")
+            Text(isChannel ? ChannelLabels.followersVisible : ChatInfoLabels.groupMembersVisible)
+        }
+        .font(Typeface.caption)
+        .foregroundStyle(Theme.current.textSecondary.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var peopleCard: some View {
-        let theme = Theme.current
-        let admins = ChatRoster.admins(members)
-        card {
-            if isChannel {
-                SectionLabel("Followers")
-                Text(ChannelLabels.followers(followerCount))
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(ChannelLabels.followersVisible)
+        if !loaded {
+            GlassGroup { ProgressView().frame(maxWidth: .infinity).padding(.vertical, Space.s3) }
+        } else {
+            if isChannel, !invitedPeople.isEmpty, permissions.canAddPeople {
+                SectionLabel("Invited", sentenceCase: true)
+                rows(invitedPeople)
+                Text("Invited people count toward the \(ChannelLimits.maxMembers)-person limit until they accept or you take the invite back.")
                     .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if !invitedPeople.isEmpty && permissions.canAddPeople {
-                    SectionLabel("Invited (\(invitedPeople.count))")
-                    ForEach(invitedPeople) { member in row(member) }
-                    Text("Invited people count toward the \(ChannelLimits.maxMembers)-person limit until they accept or you take the invite back.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                SectionLabel("Admins")
-            } else {
-                SectionLabel("Admins")
+                    .foregroundStyle(Theme.current.textSecondary.color)
             }
-            if !loaded {
-                ProgressView().frame(maxWidth: .infinity)
-            } else if admins.isEmpty {
-                Text("No one else runs this \(isChannel ? "channel" : "group").")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            } else {
-                ForEach(admins) { member in row(member) }
-            }
-            Text(ChatInfoLabels.adminsNote(canManage: permissions.canManageAdmins))
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            if !isChannel {
-                SectionLabel("Members")
-                if loaded {
-                    ForEach(ChatRoster.ordered(members, name: displayName)) { member in row(member) }
-                    Text(ChatInfoLabels.groupMembersVisible)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+            if isChannel { SectionLabel("Admins", sentenceCase: true) }
+            rows(isChannel ? ChatRoster.admins(members) : people)
+        }
+    }
+
+    @ViewBuilder private func rows(_ list: [ChatMember]) -> some View {
+        if !list.isEmpty {
+            GlassGroup {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, member in
+                    if index > 0 { RowLine() }
+                    row(member)
                 }
-            }
-            if permissions.canAddPeople {
-                Button { adding = true } label: {
-                    Label(isChannel ? "Invite followers" : "Add people", systemImage: "person.badge.plus")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                }
-                .buttonStyle(TextPress())
             }
         }
     }
 
     private var settingsCard: some View {
-        let theme = Theme.current
-        return card {
-            HStack(spacing: Space.s2) {
-                Text("Disappearing messages").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
-                TimerChip(setting: chat.disappearing) { setting in
-                    if setting == .off {
-                        Task { await chat.setDisappearing(.off) }
-                    } else if setting != chat.disappearing {
-                        pendingSetting = setting
+        GlassGroup {
+            Menu {
+                ForEach(Disappearing.allCases) { setting in
+                    Button { choose(setting) } label: {
+                        if setting == chat.disappearing { Label(setting.label, systemImage: "checkmark") } else { Text(setting.label) }
                     }
                 }
+            } label: {
+                SettingsRow("Disappearing messages", value: chat.disappearing.label, hasChevron: false)
             }
-            Toggle(isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
+            RowLine()
+            SwitchRow("Mute notifications", isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
                 Task { await messages.setMuted(chat.chatID, on) }
-            })) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Mute notifications").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                    Text(ChatInfoLabels.muteDetail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                }
-            }
+            }))
+            RowLine()
+            Button { reporting = true } label: { SettingsRow(isChannel ? "Report channel" : "Report chat") }
+                .buttonStyle(SoftPress())
         }
     }
 
-    private var dangerCard: some View {
-        let theme = Theme.current
-        return card {
-            Button { confirmingLeave = true } label: {
-                Label(isChannel ? "Leave channel" : "Leave group", systemImage: "rectangle.portrait.and.arrow.right")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
-            }
-            .buttonStyle(TextPress())
-            Button { reporting = true } label: {
-                Label(isChannel ? "Report channel" : "Report group", systemImage: "exclamationmark.bubble")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.danger.color)
-            }
-            .buttonStyle(TextPress())
+    private func choose(_ setting: Disappearing) {
+        if setting == .off {
+            Task { await chat.setDisappearing(.off) }
+        } else if setting != chat.disappearing {
+            pendingSetting = setting
         }
     }
 
@@ -271,19 +233,18 @@ struct ChatInfoView: View {
         let own = member.id == ownID
         let name = own ? "You" : displayName(member.id)
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name, diameter: Space.s6 + Space.s1)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(name).font(Typeface.body).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                Text("@\(MessagesUsername.display(member.id))")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
-            }
+            PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name)
+            Text(name).font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
+                .accessibilityHint("@\(MessagesUsername.display(member.id))")
             Spacer(minLength: Space.s2)
-            Text(member.role).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            if member.isOwner || member.isAdmin || member.invited {
+                Text(member.isOwner && !isChannel ? "Admin" : member.role).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
             if member.invited, isChannel, permissions.canAddPeople {
                 Menu {
                     Button("Cancel invite", systemImage: "xmark.circle", role: .destructive) { Task { await cancelInvite(member) } }
                 } label: {
-                    ToolbarGlyph(systemImage: "ellipsis")
+                    Chevron().touchTarget()
                 }
                 .accessibilityLabel("Manage invite for \(name)")
             } else if permissions.canManageAdmins, !own, !member.isOwner, !member.invited {
@@ -300,19 +261,13 @@ struct ChatInfoView: View {
                         }
                     }
                 } label: {
-                    ToolbarGlyph(systemImage: "ellipsis")
+                    Chevron().touchTarget()
                 }
                 .accessibilityLabel("Manage \(name)")
             }
         }
+        .padding(.vertical, Space.s2)
         .accessibilityElement(children: .contain)
-    }
-
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3, content: content)
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     // MARK: Actions

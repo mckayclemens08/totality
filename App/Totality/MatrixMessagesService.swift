@@ -1892,6 +1892,13 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
             editableEvents.removeAll(keepingCapacity: true)
             copyablePhotoEvents.removeAll(keepingCapacity: true)
             var readUpTo: Int?
+            var readAt: UInt64?
+            func noteRead(_ event: EventTimelineItem) {
+                let theirs = event.readReceipts.filter { $0.key != ownUserID }.values
+                guard !theirs.isEmpty else { return }
+                readUpTo = result.count - 1
+                readAt = theirs.compactMap(\.timestamp).max()
+            }
             let joined = items.lastIndex { Self.isJoin($0, by: ownUserID) }
             for (index, item) in items.enumerated() {
                 guard let event = item.asEvent() else { continue }
@@ -1930,7 +1937,7 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     onceRemovedFromChat: onceRemovedFromChat
                 ) else {
                     // Someone who read as far as a hidden note has read everything above it.
-                    if !result.isEmpty, event.readReceipts.keys.contains(where: { $0 != ownUserID }) { readUpTo = result.count - 1 }
+                    if !result.isEmpty { noteRead(event) }
                     continue
                 }
                 result.append(message)
@@ -1942,12 +1949,11 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                     copyablePhotoEvents[message.id] = serverEventID
                 }
                 sendIDs[message.id] = event.eventOrTransactionId
-                if !message.isOnceNotice, event.readReceipts.keys.contains(where: { $0 != ownUserID }) {
-                    readUpTo = result.count - 1
-                }
+                if !message.isOnceNotice { noteRead(event) }
             }
             shownCount = result.count
-            return ChatMessage.markingSeen(result, readUpTo: readUpTo)
+            return ChatMessage.markingSeen(result, readUpTo: readUpTo,
+                                           at: readAt.map { Date(timeIntervalSince1970: Double($0) / 1000) })
         }
     }
 

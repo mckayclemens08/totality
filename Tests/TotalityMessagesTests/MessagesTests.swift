@@ -462,6 +462,20 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     let seen = ChatMessage.markingSeen(messages, readUpTo: 1)
     #expect(seen.map(\.seen) == [true, false, false])
     #expect(ChatMessage.markingSeen(messages, readUpTo: nil).allSatisfy { !$0.seen })
+    #expect(ChatMessage.markingSeen(messages, readUpTo: 1, at: jan1).map(\.readAt) == [jan1, nil, nil])
+}
+
+@Test func typingFollowsTheOldSwitchUntilItsSetByItself() throws {
+    let suite = "typing-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let mira = "@mira:x"
+    #expect(MessagesPreferences.shareTyping(defaults, user: mira))
+    MessagesPreferences.setShareReadAndTyping(false, defaults, user: mira)
+    #expect(!MessagesPreferences.shareTyping(defaults, user: mira), "someone who turned both off stays hidden after updating")
+    MessagesPreferences.setShareTyping(true, defaults, user: mira)
+    #expect(MessagesPreferences.shareTyping(defaults, user: mira))
+    #expect(!MessagesPreferences.shareReadAndTyping(defaults, user: mira), "receipts stay as they were")
 }
 
 @Test func chatsSortNewestFirstWithQuietOnesLast() {

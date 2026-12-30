@@ -59,29 +59,6 @@ struct SectionLetter: View {
 }
 
 /// The canvas's search box at the top of the list. It opens the search sheet, so it's a button that
-/// looks like the raised field, not a field.
-struct SearchBoxButton: View {
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            HStack(spacing: Space.s3) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                placeholder("Name, number or address")
-                    .font(Typeface.body)
-                Spacer(minLength: 0)
-            }
-            .raisedField()
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel("Search contacts")
-    }
-}
-
 /// "Priya Patel's birthday is Sunday", on the soft accent wash.
 struct BirthdayBanner: View {
     let upcoming: Birthdays.Upcoming

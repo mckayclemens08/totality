@@ -62,50 +62,116 @@ struct ComposerStrip: View {
             ScrollView(.horizontal) {
                 HStack(spacing: Space.s2) {
                     ForEach(delivery.items) { item in
-                        HStack(spacing: Space.s3) {
-                            AttachmentLabel(item: item, store: delivery.store, status: status(item), failed: item.failure != nil)
-                                .frame(maxWidth: Metric.tabItemWidth + Space.s8 * 2, alignment: .leading)
-                            if delivery.active == item.id {
-                                chipButton("Cancel \(item.displayName)", "xmark") { delivery.cancel() }
-                            } else {
-                                if item.failure != nil, !item.mayHaveSent {
-                                    chipButton("Try \(item.displayName) again", "arrow.clockwise") {
-                                        Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
-                                    }.disabled(busy)
-                                }
-                                chipButton("Remove \(item.displayName)", "xmark") { delivery.discard(item.id) }.disabled(busy)
+                        AttachmentTile(
+                            item: item, store: delivery.store, status: status(item), failed: item.failure != nil,
+                            isBusy: busy,
+                            onRemove: { if delivery.active == item.id { delivery.cancel() } else { delivery.discard(item.id) } },
+                            canRemove: delivery.active == item.id || !busy,
+                            onRetry: item.failure == nil || item.mayHaveSent || delivery.active == item.id ? nil : {
+                                Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
                             }
-                        }
-                        .font(Typeface.callout)
-                        .padding(Space.s4)
-                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+                        )
                     }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
+                .padding(Space.s4)
             }
             .scrollIndicators(.hidden)
-            .foregroundStyle(Theme.current.textPrimary.color)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
+            if let reason = delivery.items.compactMap(\.failure).first {
+                Text(reason).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.s5)
+            }
         }
-    }
-
-    /// A plain mark: the card it sits on is already raised.
-    private func chipButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(Typeface.caption.weight(.semibold))
-                .foregroundStyle(Theme.current.textSecondary.color)
-        }
-        .buttonStyle(.plain)
-        .touchTarget()
-        .accessibilityLabel(title)
     }
 
     private func status(_ item: DraftAttachment) -> String? {
         if item.waiting != nil || delivery.active == item.id, model.outbox?.isOnline == false { return "Sends when you’re online" }
         if delivery.active == item.id {
-            return delivery.progress.map { "Uploading, \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Uploading…"
+            return delivery.progress.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Sending"
         }
         return item.waiting == nil ? item.failure : "Waiting to send"
+    }
+}
+
+/// One thing being sent: its picture, a cross to take it out, and how far it's got or what went wrong.
+private struct AttachmentTile: View {
+    let item: DraftAttachment
+    let store: ComposerStore?
+    let status: String?
+    let failed: Bool
+    let isBusy: Bool
+    let onRemove: () -> Void
+    let canRemove: Bool
+    let onRetry: (() -> Void)?
+    @State private var picture: CGImage?
+
+    var body: some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        ZStack {
+            if let picture {
+                Image(decorative: picture, scale: 1).resizable().scaledToFill()
+            } else {
+                VStack(spacing: Space.s1) {
+                    Image(systemName: item.symbol).font(Typeface.title).foregroundStyle(theme.textSecondary.color)
+                    Text(verbatim: item.displayName).font(Typeface.micro).foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(2).multilineTextAlignment(.center)
+                }
+                .padding(Space.s2)
+            }
+        }
+        .frame(width: Metric.attachment, height: Metric.attachment)
+        .background(theme.highlight.color)
+        .clipShape(shape)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([item.displayName, status].compactMap { $0 }.joined(separator: ", "))
+        .overlay(alignment: .bottom) {
+            if let onRetry {
+                Button(action: onRetry) { mark("Try again") }
+                    .buttonStyle(SoftPress())
+                    .disabled(isBusy)
+                    .accessibilityLabel("Try \(item.displayName) again. \(status ?? "")")
+            } else if let status {
+                mark(status).accessibilityHidden(true)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            Button(action: onRemove) {
+                Image(systemName: "xmark")
+                    .font(Typeface.micro.weight(.semibold))
+                    .foregroundStyle(PhotoOverlay.ink.color)
+                    .fixedIcon()
+                    .frame(width: Metric.removeButton, height: Metric.removeButton)
+                    .background(PhotoOverlay.chip.color, in: Circle())
+                    .padding(Space.s1)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+            .disabled(!canRemove)
+            .accessibilityLabel(status == nil || failed ? "Remove \(item.displayName)" : "Cancel \(item.displayName)")
+        }
+        .task(id: item.id) {
+            guard case .photo = item.kind, let store else { return }
+            let (id, pixels) = (item.id, Int(Metric.attachment * 3))
+            picture = await Task.detached { (try? store.payload(id)).flatMap { PhotoPrep.picture($0, side: pixels) } }.value
+        }
+    }
+
+    private func mark(_ words: String) -> some View {
+        Text(words)
+            .font(Typeface.micro)
+            .monospacedDigit()
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .lineLimit(2)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, Space.s2)
+            .padding(.vertical, Space.hairline * 3)
+            .background(PhotoOverlay.backdrop.color.opacity(0.7), in: Capsule())
+            .padding(Space.s1)
     }
 }
 
@@ -126,7 +192,7 @@ private struct AttachmentLabel: View {
                 if let picture {
                     Image(decorative: picture, scale: 1).resizable().scaledToFill()
                 } else {
-                    Image(systemName: symbol).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    Image(systemName: item.symbol).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                 }
             }
             .frame(width: side, height: side)
@@ -148,17 +214,17 @@ private struct AttachmentLabel: View {
             picture = await Task.detached { (try? store.payload(id)).flatMap { PhotoPrep.picture($0, side: pixels) } }.value
         }
     }
-
-    private var symbol: String {
-        switch item.kind {
-        case .photo: "photo"
-        case .video: "video"
-        case .file: item.isVoice ? "waveform" : "doc"
-        }
-    }
 }
 
 extension DraftAttachment {
+    var symbol: String {
+        switch kind {
+        case .photo: "photo"
+        case .video: "video"
+        case .file: isVoice ? "waveform" : "doc"
+        }
+    }
+
     var isVoice: Bool {
         guard case .file("audio/mp4") = kind else { return false }
         return VoiceAttachmentMeta.parse(name) != nil

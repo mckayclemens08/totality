@@ -19,7 +19,7 @@ struct Stage4MessagesTests {
         #expect(model.pinnedRooms(defaults).contains("sample-dana"))
         #expect(ChatPlacement.pinned(defaults).isEmpty)
         #expect(rows.contains { $0.isChannel })
-        #expect(model.messageRequests.count == 2)
+        #expect(model.messageRequests.count == 1 && model.requests.count == 1, "one from a person and one from a group")
         #expect(model.draftPreviews["sample-leo"] == "see you at")
         #expect(model.filtered("see you at").isEmpty)
         model.markRoomRemoved("sample-leo")
