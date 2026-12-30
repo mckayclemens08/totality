@@ -115,86 +115,62 @@ struct MailActionButtons: View {
     }
 }
 
-/// The bar under an open conversation, and under a list while selecting. It offers the three things
-/// people do most, and the menu holds the rest.
+/// Bulk actions keep their targets fixed while a menu or confirmation is open.
 struct MailActionBar: View {
     let model: MailModel
     let conversations: [MailConversation]
-    let onDone: () -> Void
-
-    @State private var confirmingDelete = false
+    @State private var deleting: [MailConversation]?
 
     private func run(_ action: MailAction) {
-        Task {
-            await model.perform(action, on: conversations)
-            onDone()
-        }
+        Task { await model.perform(action, on: conversations) }
     }
 
     var body: some View {
-        let theme = Theme.current
         let place = model.place
-        let isEmpty = conversations.isEmpty
         HStack(spacing: Space.s2) {
-            if model.isSelecting {
-                Text(conversations.count == 1 ? "1 selected" : "\(conversations.count) selected")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
             if MailActions.canArchive(in: place) {
-                control("archivebox", label: "Archive") { run(.archive) }
+                HeaderPill("Archive", expands: true) { run(.archive) }
             } else if place == .folder(.trash) || place == .folder(.spam) {
-                control("tray.and.arrow.down", label: place == .folder(.spam) ? "Not spam" : "Restore") { run(.move(.inbox)) }
+                HeaderPill(place == .folder(.spam) ? "Not spam" : "Restore", expands: true) { run(.move(.inbox)) }
             }
-            if place != .folder(.trash) {
-                control("trash", label: "Move to trash") { run(.trash) }
-            } else {
-                control("trash.slash", label: "Delete permanently") { confirmingDelete = true }
-            }
-            let starred = conversations.contains(where: \.isStarred)
-            control(starred ? "star.fill" : "star", label: starred ? "Remove star" : "Star") { run(starred ? .unstar : .star) }
-            Spacer(minLength: 0)
+            let movable = MailActions.canMove(in: place)
             Menu {
-                MailActionButtons(model: model, conversations: conversations) { confirmingDelete = true }
+                if movable {
+                    MailMoveButtons(model: model, conversations: conversations)
+                    Divider()
+                }
+                Button("Mark as read", systemImage: "envelope.open") { run(.markRead) }
+                Button("Mark as unread", systemImage: "envelope.badge") { run(.markUnread) }
+                Button("Star", systemImage: "star") { run(.star) }
+                Button("Remove star", systemImage: "star.slash") { run(.unstar) }
+                Menu("More") {
+                    MailActionButtons(model: model, conversations: conversations) { deleting = conversations }
+                }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(Typeface.body.weight(.semibold))
-                    .fixedIcon()
-                    .frame(width: Space.s7, height: Space.s7)
-                    .contentShape(Rectangle())
+                Text(movable ? "Move" : "More")
+                    .font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .neumorphic(.raised, in: Capsule())
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .accessibilityLabel("More")
+            .accessibilityHint("Includes read, unread, star and more actions")
+            if place == .folder(.trash) {
+                HeaderPill("Delete", expands: true, isDestructive: true) { deleting = conversations }
+            } else {
+                HeaderPill("Trash", expands: true, isDestructive: true) { run(.trash) }
+            }
         }
-        .disabled(isEmpty)
-        .opacity(isEmpty ? 0.35 : 1)
-        .foregroundStyle(theme.textPrimary.color)
+        .disabled(conversations.isEmpty)
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
-        .background(Backdrop())
-        .confirmsPermanentDelete(
-            conversations.count == 1 ? "Delete this conversation permanently?" : "Delete \(conversations.count) conversations permanently?",
-            detail: OutsideWording.deletingForever(conversations.flatMap(\.messages)), isPresented: $confirmingDelete
-        ) {
+        .confirmsPermanentDelete($deleting, title: {
+            $0.count == 1 ? "Delete this conversation permanently?" : "Delete \($0.count) conversations permanently?"
+        }, detail: { OutsideWording.deletingForever($0.flatMap(\.messages)) }) { rows in
             Task {
-                await model.deleteForever(conversations)
-                onDone()
+                if place == .folder(.trash) { await model.deleteTrashed(rows) }
+                else { await model.deleteForever(rows) }
             }
         }
-    }
-
-    private func control(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(Typeface.body)
-                .fixedIcon()
-                .frame(width: Space.s7, height: Space.s7)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 }

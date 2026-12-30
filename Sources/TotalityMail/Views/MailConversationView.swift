@@ -18,7 +18,7 @@ struct MailConversationView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var conversation: MailConversation? {
-        model.mailbox.conversation(id, in: model.place)
+        model.listedConversation(id)
     }
 
     var body: some View {

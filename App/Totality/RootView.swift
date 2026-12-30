@@ -225,7 +225,8 @@ struct RootView: View {
         guard let request = requestedDebugLaunch else { return nil }
         let savedMessages = request.screen == "messages" && (request.state == .failed || request.state == .offline)
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
-        guard savedMessages || callsFixture else { return request }
+        let mailFixture = request.module == .mail && [.empty, .loading, .failed].contains(request.state)
+        guard savedMessages || callsFixture || mailFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -1520,7 +1521,8 @@ struct RootView: View {
         default: .home
         }
         return content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer && (module != .messages || messages.showsListNavigation) {
+            if showsMiniPlayer && (module != .messages || messages.showsListNavigation)
+                && (module != .mail || mail.current.showsInboxControls) {
                 MainNavBar(
                     current: current,
                     onHome: {
@@ -3679,6 +3681,20 @@ struct RootView: View {
         }
     }
 
+    private func applyMailFixture(_ launch: DebugScreenLaunch) {
+        guard launch.module == .mail else { mail.current.applyDebugSample(); return }
+        switch requestedDebugLaunch?.state {
+        case .empty: mail.current.applyDebugMailboxState(.ready)
+        case .failed: mail.current.applyDebugMailboxState(.failed)
+        case .loading: mail.current.applyDebugMailboxState(.loading(nil))
+        default:
+            mail.current.applyDebugListPage(launch.scrollPosition)
+            if let page = launch.scrollPosition, ["search", "select", "trash"].contains(page) {
+                DebugSampleAssets.page = nil
+            }
+        }
+    }
+
     /// Feeds a `-show NAME -as STATE` launch flag straight into the real model (no overlays).
     private func applyDebugState(_ launch: DebugScreenLaunch) {
         if launch.state == .sample, let facesPath = launch.facesPath {
@@ -3696,7 +3712,7 @@ struct RootView: View {
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
             tasks?.applyDebugSample()
-            mail.current.applyDebugSample()
+            applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
             contacts?.applyDebugSample()
@@ -3718,6 +3734,7 @@ struct RootView: View {
             case .reader: reader?.skipsAutomaticLoad = true; reader?.applyEmptyReadyState()
             case .tasks: tasks?.skipsAutomaticLoad = true; tasks?.applyEmptyReadyState()
             case .calendar: calendar?.skipsAutomaticLoad = true; calendar?.applyEmptyReadyState()
+            case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
             default: break
             }
@@ -3738,6 +3755,7 @@ struct RootView: View {
                 calendar?.skipsAutomaticLoad = true
                 calendar?.applySavedEvents(calendarSnapshot?.events ?? [])
                 calendar?.markRefreshFailed()
+            case .mail: mail.current.applyDebugMailboxState(.failed)
             case .messages:
                 messages.skipsAutomaticLoad = true
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
@@ -3749,6 +3767,7 @@ struct RootView: View {
             case .reader: reader?.skipsAutomaticLoad = true
             case .tasks: tasks?.skipsAutomaticLoad = true
             case .calendar: calendar?.skipsAutomaticLoad = true
+            case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
             default: break
             }
@@ -4199,8 +4218,8 @@ struct RootView: View {
 
     private func warmMailForHome(waitForCheck: Bool = true) async {
         #if DEBUG
-        if debugLaunch?.state == .sample {
-            mail.current.applyDebugSample()
+        if let debugLaunch, debugLaunch.state == .sample {
+            applyMailFixture(debugLaunch)
             return
         }
         #endif

@@ -20,6 +20,8 @@ public struct MailHomeView: View {
 
     @State private var opened: UUID?
     @State private var revealedMessage: MailMessageReference?
+    @FocusState private var searchFocused: Bool
+    @State private var emptying: [MailConversation]?
     @State private var showingFolders = false
     @State private var composing: MailComposer?
     /// Shows the account, where signing in and the recovery key live.
@@ -56,7 +58,7 @@ public struct MailHomeView: View {
                     content(isWide: isWide)
                 }
                     .background(Backdrop())
-                    .edgeSwipeBack(onClose)
+                    .edgeSwipeBack(model.showsInboxControls ? onClose : { model.closeListPage() })
                     .toolbar { if isWide { toolbar(isWide: isWide) } }
                     .navigationTitle(model.placeName)
                     #if os(iOS)
@@ -73,6 +75,10 @@ public struct MailHomeView: View {
             .overlay(alignment: .bottom) { bottomBar }
             .motion(Motion.snappy, value: model.undo)
             .motion(Motion.snappy, value: model.notice)
+        }
+        .confirmsPermanentDelete($emptying, title: { "Permanently delete \($0.count) conversations?" },
+                                 detail: { OutsideWording.deletingForever($0.flatMap(\.messages)) }) { rows in
+            Task { await model.deleteTrashed(rows) }
         }
         .sheet(isPresented: $showingFolders) {
             NavigationStack {
@@ -172,7 +178,7 @@ public struct MailHomeView: View {
                 "Your mail didn't open", systemImage: "exclamationmark.triangle",
                 detail: "Totality couldn't reach your mailbox, and nothing on this device has changed."
             ) {
-                HeaderPill("Try again", isProminent: true) { Task { await model.refresh() } }
+                HeaderPill("Try again", isProminent: true) { Task { await model.retryMailbox() } }
             }
             .statePage()
             .safeAreaInset(edge: .top, spacing: 0) { MailSampleNote(model: model) }
@@ -202,7 +208,7 @@ public struct MailHomeView: View {
                         .frame(width: Self.foldersWidth)
                     list(isWide: true).frame(width: Self.listWidth)
                     Group {
-                        if let opened, model.mailbox.conversation(opened, in: model.place) != nil {
+                        if let opened, model.listedConversation(opened) != nil {
                             conversationPage(opened).id(opened)
                         } else {
                             MailStateView(systemImage: "envelope", title: "No conversation open")
@@ -234,6 +240,9 @@ public struct MailHomeView: View {
 
     @discardableResult
     private func refreshArticles() async -> RefreshOutcome {
+        #if DEBUG
+        if model.hasDebugMailbox { articles = []; return .done }
+        #endif
         guard let loadArticles else { return .done }
         do {
             let items = try await loadArticles()
@@ -258,41 +267,75 @@ public struct MailHomeView: View {
         }
     }
 
+    private func startSearch() {
+        model.searchingMail = true
+        searchFocused = true
+    }
+
+    @ViewBuilder private var listMenu: some View {
+        Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
+        if model.place != .inbox {
+            Button("Inbox", systemImage: "tray") { model.place = .inbox }
+        }
+        if !model.conversations.isEmpty {
+            Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
+        }
+        AskTotalityMenuButton(context: AIAskContext(module: .mail))
+        if let onClose { Button("Home", systemImage: "house", action: onClose) }
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                Text(model.placeName)
-                    .font(Typeface.display)
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if model.phase == .ready {
-                    if model.isSelecting {
-                        HeaderPill("Done", isProminent: true) { model.endSelecting() }
-                    } else {
-                        HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
-                        HeaderMenu("More", systemImage: "ellipsis") {
-                            Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
-                            if model.place != .inbox {
-                                Button("Inbox", systemImage: "tray") { model.place = .inbox }
-                            }
-                            if !model.conversations.isEmpty {
-                                Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
-                            }
-                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
-                            if let onClose { Button("Home", systemImage: "house", action: onClose) }
-                        }
-                    }
-                } else if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+        VStack(alignment: .leading, spacing: Metric.tileGap) {
+            if model.isSelecting {
+                PageBar(onBack: model.closeListPage) {
+                    PageBarTitle(model.selectionTitle)
+                } trailing: {
+                    HeaderButton("Done", systemImage: "checkmark") { model.endSelecting() }
                 }
-            }
-            if model.phase == .ready {
+            } else if model.searchingMail {
+                PageBar(onBack: model.closeListPage) {
+                    PageBarTitle("Search mail")
+                } trailing: { EmptyView() }
                 SearchBox("Search mail", text: $model.query)
+                    .focused($searchFocused)
+            } else if model.place == .folder(.trash), model.phase == .ready {
+                PageBar(onBack: model.closeListPage) {
+                    Text(model.placeName).font(Typeface.screenTitle).accessibilityAddTraits(.isHeader)
+                } trailing: {
+                    HeaderMenu("Trash options", systemImage: "trash") {
+                        Button("Empty Trash", systemImage: "trash", role: .destructive) {
+                            emptying = model.conversations
+                        }.disabled(model.conversations.isEmpty)
+                        Button("Search mail", systemImage: "magnifyingglass", action: startSearch)
+                        Button("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
+                        Menu("Accounts") {
+                            Button("All accounts") { model.accountFilter = .all }
+                            Button("Totality") { model.accountFilter = .totality }
+                            ForEach(model.mailbox.outsideAccounts, id: \.id) { account in
+                                Button(account.address) { model.accountFilter = .outside(account.id) }
+                            }
+                        }
+                        listMenu
+                    }
+                }
+            } else {
+                HStack(spacing: Space.s2) {
+                    Text(model.placeName).font(Typeface.display).accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if model.phase == .ready {
+                        HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
+                        HeaderMenu("More", systemImage: "ellipsis") { listMenu }
+                    } else if let onClose {
+                        HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+                    }
+                }
+                if model.phase == .ready { SearchBoxButton("Search mail", action: startSearch) }
             }
         }
+        .foregroundStyle(Theme.current.textPrimary.color)
         .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s2)
+        .padding(.top, Space.s2)
+        .padding(.bottom, Metric.tileGap)
     }
 
     private func conversationPage(_ id: UUID, isPushed: Bool = false) -> some View {

@@ -14,6 +14,11 @@ struct MailListView: View {
     var onRefreshArticles: (@MainActor @Sendable () async -> RefreshOutcome)?
     var unsubscribeArticle: ((String) async -> Void)?
 
+    #if os(iOS)
+    @State private var drag = MailSelectionDrag()
+    #endif
+    @State private var confirmingSearch = false
+    @State private var permanentDelete: MailConversation?
     @State private var discarding: MailDraft?
     @State private var refresher = Refresher()
 
@@ -37,9 +42,9 @@ struct MailListView: View {
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
         let notes = MailMailboxNotes(model: model, refresher: refresher, hasSaved: !conversations.isEmpty || !drafts.isEmpty || !visibleArticles.isEmpty)
-        VStack(spacing: Space.s2) {
+        VStack(spacing: Metric.tileGap) {
             MailSampleNote(model: model)
-            MailAccountChips(model: model)
+            if model.showsInboxControls, model.phase == .ready { MailAccountChips(model: model) }
             if refresher.problem == Refresher.offlineLine && model.waiting == 0 {
                 RefreshStatusLine(refresher)
             }
@@ -49,7 +54,7 @@ struct MailListView: View {
                     ScrollView {
                         VStack(spacing: Space.s3) {
                             if notes.isVisible { notes }
-                            if notes.failures.isEmpty && model.gmailRepairs.isEmpty && model.phase != .failed { empty }
+                            if notes.failures.isEmpty && !notes.showsRepair && model.phase != .failed { empty }
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
@@ -59,7 +64,7 @@ struct MailListView: View {
                 List {
                     if notes.isVisible {
                         notes
-                            .listRowInsets(EdgeInsets(top: Space.s1, leading: 0, bottom: Space.s1, trailing: 0))
+                            .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: Metric.tileGap, trailing: 0))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
@@ -92,21 +97,31 @@ struct MailListView: View {
                         draftRow(draft)
                             .glassGroupRow(GlassGroupPosition(index: index, count: drafts.count))
                     }
-                    if model.place == .folder(.trash) {
-                        Text("Mail here is permanently deleted after 30 days.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .bareListRow()
-                    }
                     ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
                         row(conversation)
+                            #if os(iOS)
+                            .background(MailDragRow(id: conversation.id, model: model, drag: drag))
+                            #endif
                             .glassGroupRow(GlassGroupPosition(index: index, count: conversations.count))
                     }
-                    if isSearching {
+                    if model.place == .folder(.trash), !model.isSelecting {
+                        Text("Gone for good after 30 days.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, Space.s2)
+                            .bareListRow()
+                    }
+                    if isSearching, !model.isSelecting {
                         olderMail
+                            .padding(.top, Space.s2)
                             .bareListRow()
                     }
                 }
+                #if os(iOS)
+                .onDisappear { drag.detach() }
+                .onAppear { drag.attachIfNeeded() }
+                #endif
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, Space.s6, for: .scrollContent)
@@ -128,8 +143,12 @@ struct MailListView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if model.isSelecting {
-                MailActionBar(model: model, conversations: model.selected, onDone: {})
+                MailActionBar(model: model, conversations: model.selected)
             }
+        }
+        .confirmsPermanentDelete($permanentDelete, title: { _ in "Delete this conversation permanently?" },
+                                 detail: { OutsideWording.deletingForever($0.messages) }) { row in
+            Task { await model.deleteTrashed([row]) }
         }
         .confirmationDialog("Discard this draft?", isPresented: isDiscarding, titleVisibility: .visible, presenting: discarding) { draft in
             Button("Discard draft", role: .destructive) {
@@ -213,16 +232,17 @@ struct MailListView: View {
                         MailStrip(systemImage: "exclamationmark.triangle", text: problem, isWarning: true)
                     }
                 } else {
-                    HeaderPill("Search \(names) for older mail", systemImage: "clock.arrow.circlepath", expands: true) {
-                        Task { await model.searchOutside() }
-                    }
-                    Text(OutsideWording.searchNote(names))
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                    HeaderPill("Search older mail", expands: true) { confirmingSearch = true }
+                        .confirmationDialog("Search \(names)?", isPresented: $confirmingSearch, titleVisibility: .visible) {
+                            Button("Search older mail") { Task { await model.searchOutside() } }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text(OutsideWording.searchNote(names))
+                        }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Space.s4)
+            .padding(.horizontal, model.conversations.isEmpty ? Space.s4 : 0)
         }
     }
 
@@ -231,7 +251,7 @@ struct MailListView: View {
         let isSelected = model.selection.contains(conversation.id)
         return MailRow(
             conversation: conversation, heading: conversation.heading(me: model.mailbox.address, showingRecipients: model.place.showsRecipients),
-            date: MailDate.short(conversation.latest.date, now: model.today),
+            date: MailRow.timestamp(conversation.latest.date, now: model.today),
             purgeDate: model.place == .folder(.trash) ? conversation.latest.marks.trashedAt?.addingTimeInterval(30 * 86_400) : nil,
             isSelecting: model.isSelecting, isSelected: isSelected, isOpen: opened == conversation.id
         )
@@ -273,9 +293,15 @@ struct MailListView: View {
             }
         }
         .contextMenu {
+            if let account = conversation.latest.outsideAccount { Text(account.address) }
+            if conversation.hasAttachments { Label("Has an attachment", systemImage: "paperclip") }
             Button("Select", systemImage: "checkmark.circle") { model.beginSelecting(conversation) }
             Divider()
-            MailActionButtons(model: model, conversations: [conversation])
+            if model.place == .folder(.trash) {
+                MailActionButtons(model: model, conversations: [conversation]) { permanentDelete = conversation }
+            } else {
+                MailActionButtons(model: model, conversations: [conversation])
+            }
         }
     }
 
@@ -284,8 +310,7 @@ struct MailListView: View {
     }
 }
 
-/// One conversation on a list: who, when, what about, and the start of it. Unread mail carries a dot and
-/// heavier type, so it reads without colour.
+/// Unread mail uses heavier type and a spoken label.
 struct MailRow: View {
     let conversation: MailConversation
     let heading: String
@@ -295,12 +320,25 @@ struct MailRow: View {
     let isSelected: Bool
     let isOpen: Bool
 
+    static func timestamp(_ date: Date, now: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDate(date, inSameDayAs: now) {
+            let hour = calendar.component(.hour, from: date)
+            let minute = calendar.component(.minute, from: date)
+            return String(format: "%d:%02d", hour % 12 == 0 ? 12 : hour % 12, minute)
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
+        return MailDate.short(date, now: now, calendar: calendar)
+    }
+
     static func badge(for sender: String, theme: Theme) -> (icon: String, tone: ColorToken) {
         let words = Set(sender.lowercased().split { !$0.isLetter }.map(String.init))
         if !words.isDisjoint(with: ["books", "library", "bookstore"]) { return ("book", theme.plum) }
         if !words.isDisjoint(with: ["ranger", "parks", "hiking"]) { return ("figure.hiking", theme.pine) }
         if !words.isDisjoint(with: ["dr", "clinic", "calendar"]) { return ("calendar", theme.gold) }
         if !words.isDisjoint(with: ["news", "newsletter", "crew"]) { return ("newspaper", theme.pine) }
+        if words.contains("rentals") { return ("house.fill", theme.clay) }
+        if words.contains("dealfinder") { return ("envelope", theme.textTertiary) }
         return ("person.2", theme.blue)
     }
 
@@ -315,96 +353,62 @@ struct MailRow: View {
     var body: some View {
         let theme = Theme.current
         let isUnread = conversation.isUnread
-        HStack(alignment: .top, spacing: Space.s3) {
+        HStack(spacing: Space.s3) {
             if isSelecting {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(Typeface.headline)
-                    .foregroundStyle(isSelected ? theme.accent.color : theme.textSecondary.color)
-                    .frame(height: Space.s6 + Space.s2)
-            }
-            let badge = Self.badge(for: heading, theme: theme)
-            TileIconSquare(conversation.isUnreadable ? "lock" : badge.icon, color: badge.tone.color)
-            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    Text(heading)
-                        .font(isUnread ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    if conversation.messages.count > 1 {
-                        Text("\(conversation.messages.count)")
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .padding(.horizontal, Space.s2)
-                            .padding(.vertical, Space.s1 / 2)
-                            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                    }
-                    Spacer(minLength: Space.s2)
-                    Text(date)
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(1)
-                }
-                if let purgeDate {
-                    Text("Deletes \(purgeDate.formatted(date: .abbreviated, time: .omitted))")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.danger.color)
-                }
-                if conversation.isUnreadable {
-                    Text("This message couldn’t be decrypted here.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                } else {
-                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                        Text([conversation.subject, conversation.latest.preview].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(isUnread ? Typeface.caption.weight(.medium) : Typeface.caption)
-                            .foregroundStyle(isUnread ? theme.textPrimary.color : theme.textSecondary.color)
+                TickMark(isDone: isSelected)
+                Text(conversation.subject)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+            } else {
+                let badge = Self.badge(for: heading, theme: theme)
+                TileIconSquare(conversation.isUnreadable ? "lock" : badge.icon, color: badge.tone.color)
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    HStack(spacing: Space.s1) {
+                        Text(heading)
+                            .font(Typeface.callout.weight(isUnread ? .bold : .medium))
                             .lineLimit(1)
-                        Spacer(minLength: 0)
-                        if conversation.hasAttachments {
-                            Image(systemName: "paperclip")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .accessibilityLabel("Has an attachment")
+                        if conversation.messages.count > 1 {
+                            Text("\(conversation.messages.count)").font(Typeface.micro)
                         }
                         if conversation.isStarred {
-                            Image(systemName: "star.fill")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.accent.color)
-                                .accessibilityLabel("Starred")
-                        }
-                        if let outside = conversation.latest.outsideAccount {
-                            // Which account it came through, small, on the subject's line.
-                            Text(outside.provider.name)
-                                .font(Typeface.micro)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, Space.s2)
-                                .padding(.vertical, Space.s1 / 2)
-                                .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                                .accessibilityLabel("In \(outside.provider.name), \(outside.address)")
+                            Image(systemName: "star.fill").font(Typeface.caption).accessibilityLabel("Starred")
                         }
                     }
-                    if let problem {
-                        Text(problem)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.danger.color)
+                    .foregroundStyle(theme.textPrimary.color)
+                    if conversation.isUnreadable {
+                        Text("This message couldn’t be decrypted here.")
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    } else {
+                        let preview = conversation.latest.preview
+                        (Text(conversation.subject).foregroundColor(theme.textPrimary.color)
+                         + Text(preview.isEmpty ? "" : " · " + preview)
+                            .foregroundColor(isUnread ? theme.textPrimary.color : theme.textSecondary.color))
+                            .font(Typeface.caption.weight(isUnread ? .semibold : .regular))
+                            .lineLimit(1)
+                        if let problem {
+                            Text(problem).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                        }
+                    }
+                    if let purgeDate {
+                        Text("Deletes \(purgeDate.formatted(date: .abbreviated, time: .omitted))")
+                            .font(Typeface.micro).foregroundStyle(theme.danger.color)
                     }
                 }
+                Spacer(minLength: 0)
+                Text(date)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            // Unread shows as a dot as well as heavier type, so it reads without colour.
-            Circle()
-                .fill(isUnread ? theme.textPrimary.color : .clear)
-                .frame(width: Space.s2, height: Space.s2)
-                .frame(maxHeight: .infinity)
         }
-        .padding(.vertical, Space.s2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // Rows share the list's glass card; the open or picked one gets a flat wash.
-        .selectionWash(isOpen || isSelected, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous).inset(by: -Space.s2))
+        .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .leading)
+        .selectionWash(isOpen, in: RoundedRectangle(cornerRadius: Radius.md))
         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityElement(children: .combine)
-        .accessibilityValue(isUnread ? "Unread" : "")
+        .accessibilityValue(Text([isUnread ? "Unread" : nil, conversation.hasAttachments ? "Has an attachment" : nil,
+                                  conversation.latest.outsideAccount?.address].compactMap { $0 }.joined(separator: ", ")))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -480,8 +484,10 @@ struct MailMailboxNotes: View {
 
     static let serverFailure = "Totality’s mail server isn’t answering"
 
+    var showsRepair: Bool { model.showsInboxControls && !model.gmailRepairs.isEmpty }
+
     var isVisible: Bool {
-        showsOffline || !model.gmailRepairs.isEmpty || !failures.isEmpty || model.mailbox.isFull
+        showsOffline || showsRepair || !failures.isEmpty || model.mailbox.isFull
     }
 
     private var offlineDetail: String {
@@ -500,7 +506,7 @@ struct MailMailboxNotes: View {
                 StateBanner("You're offline", detail: offlineDetail)
                     .padding(.horizontal, Space.s4)
             }
-            ForEach(model.gmailRepairs, id: \.id) { account in
+            ForEach(showsRepair ? model.gmailRepairs : [], id: \.id) { account in
                 StateBanner("Sign in to Gmail again", systemImage: "exclamationmark.triangle",
                             detail: model.mailbox.outsideAccounts.count > 1 ? account.address : "Nothing is lost",
                             isProblem: true) {

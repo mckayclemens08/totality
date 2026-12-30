@@ -24,6 +24,15 @@ public final class MailModel {
         case noAccount, waitingForBackup, keyConflict
     }
 
+    /// Confirm only the copies shown when the sheet opened. A restore or new arrival may race it.
+    func deleteTrashed(_ rows: [MailConversation]) async {
+        let approved = Set(rows.flatMap(\.messages).map(\.id))
+        let current = mailbox.messages.filter { approved.contains($0.id) && $0.marks.folder == .trash }
+        guard !current.isEmpty else { return }
+        endSelecting()
+        await eraseNow(Set(current.map(\.id)))
+    }
+
     public internal(set) var phase = Phase.loading(nil) {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
@@ -48,6 +57,7 @@ public final class MailModel {
         let query: String
         let filter: MailAccountFilter
         var filters: Set<InboxFilter> = []
+        var selecting = false
     }
     public private(set) var isOffline = false
     /// Which outside account is downloading, and how far it's got. Nil when none is.
@@ -100,6 +110,11 @@ public final class MailModel {
     private(set) var reconnecting: UUID?
 
     #if DEBUG
+    var debugToday: Date?
+    var hasDebugMailbox = false
+    var openedDebugList = false
+    var sampleArticleID: UUID?
+    var sampleFiles: [UUID: Data] = [:]
     var sampleRepair: OutsideAccountLabel?
     #endif
 
@@ -142,6 +157,39 @@ public final class MailModel {
         didSet { inboxFilters = [] }
     }
     public var query = ""
+    var searchingMail = false
+
+    func closeListPage() {
+        if isSelecting { endSelecting() }
+        else if searchingMail {
+            query = ""
+            searchingMail = false
+            outsideSearch = nil
+        } else { place = .inbox }
+    }
+
+    public var showsInboxControls: Bool {
+        !isSelecting && !searchingMail && place != .folder(.trash)
+    }
+
+    var selectionTitle: String { "\(selected.count) selected" }
+
+    func selectRange(from first: UUID, through last: UUID, addingTo initial: Set<UUID>) {
+        let rows = conversations
+        guard let start = rows.firstIndex(where: { $0.id == first }),
+              let end = rows.firstIndex(where: { $0.id == last }) else { return }
+        isSelecting = true
+        let range = initial.union(rows[min(start, end)...max(start, end)].map(\.id))
+        selection = range.intersection(conversations.map(\.id))
+    }
+
+    func listedConversation(_ id: UUID) -> MailConversation? {
+        if place == .inbox && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let messages = mailbox.messages.filter { $0.conversationID == id && place.shows($0) }
+            return messages.isEmpty ? nil : MailConversation(id: id, messages: messages)
+        }
+        return mailbox.conversation(id, in: place)
+    }
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
     public var requestedMessage: MailMessageReference?
@@ -249,7 +297,7 @@ public final class MailModel {
     }
 
     public var conversations: [MailConversation] {
-        let key = GroupedKey(place: place, query: query, filter: shownFilter, filters: inboxFilters)
+        let key = GroupedKey(place: place, query: query, filter: shownFilter, filters: inboxFilters, selecting: isSelecting)
         if let known = grouped[key] { return known }
         let fresh = conversations(in: mailbox)
         grouped[key] = fresh
@@ -262,7 +310,13 @@ public final class MailModel {
     }
 
     private func conversations(in mailbox: Mailbox) -> [MailConversation] {
-        let all = mailbox.conversations(in: place, matching: query)
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        var all = place == .inbox && !term.isEmpty
+            ? mailbox.searchableConversations().filter { $0.matches(term) }
+            : mailbox.conversations(in: place, matching: term)
+        #if DEBUG
+        if isSelecting, let sampleArticleID { all.removeAll { $0.id == sampleArticleID } }
+        #endif
         guard case .folder = place else { return all }
         let account = shownFilter
         let filters = place == .inbox ? inboxFilters : []
@@ -300,6 +354,9 @@ public final class MailModel {
     /// What's saved on the device, shown without touching the network, so the tile has mail the moment
     /// the launch screen goes. Does nothing once Mail has something to show.
     public func showStored() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         guard phase != .ready, let cached = await store.cached(), phase != .ready else { return }
         mailbox = merged(cached, here: Since())
         phase = .ready
@@ -355,6 +412,7 @@ public final class MailModel {
     public func request(_ conversation: UUID, in place: MailPlace) {
         requestedMessage = nil
         self.place = place
+        searchingMail = false
         query = ""
         requestedConversation = conversation
     }
@@ -399,16 +457,30 @@ public final class MailModel {
     }
 
     static let searchLimit = 50
-    public var today: Date { now() }
+    public var today: Date {
+        #if DEBUG
+        if let debugToday { return debugToday }
+        #endif
+        return now()
+    }
 
     /// How many changes are still on their way.
     public var waiting: Int {
         Set(waitingMarks.keys).union(waitingErase).count + (settingsWait ? 1 : 0)
     }
 
-    /// Brings Mail up to date: on opening, on coming back to the app, on a timer while it's open, and on
-    /// a pull. One runs at a time, and asking while one is under way waits for it to finish.
+    func retryMailbox() async {
+        #if DEBUG
+        if hasDebugMailbox, phase == .failed { phase = .ready; return }
+        #endif
+        await refresh()
+    }
+
+    /// Concurrent checks wait for the same refresh.
     public func refresh() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         if let syncing {
             await syncing.value
             return
@@ -422,6 +494,9 @@ public final class MailModel {
     /// Whatever changed here while the fetch was out stays changed. What's already on the device shows
     /// first, so nothing waits on the network.
     public func load() async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         var clock = MailClock("load")
         isChecking = true
         defer {
@@ -549,6 +624,12 @@ public final class MailModel {
     public func searchOutside() async {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty, outsideSearch?.isSearching != true else { return }
+        #if DEBUG
+        if hasDebugMailbox {
+            outsideSearch = OutsideSearchState(query: query, isSearching: false)
+            return
+        }
+        #endif
         let before = Set(mailbox.messages.map(\.id))
         outsideSearch = OutsideSearchState(query: query, isSearching: true)
         let fetch = UUID()
@@ -799,6 +880,9 @@ public final class MailModel {
     }
 
     public func data(of attachment: MailAttachment) async -> Data? {
+        #if DEBUG
+        if hasDebugMailbox { return sampleFiles[attachment.id] }
+        #endif
         do {
             return try await store.data(of: attachment.id)
         } catch MailStoreError.noKey {
@@ -926,6 +1010,9 @@ public final class MailModel {
     // MARK: The store
 
     private func keep(_ marks: [UUID: MailMarks]) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         guard !marks.isEmpty else { return }
         do {
             try await store.save(marks)
@@ -949,6 +1036,9 @@ public final class MailModel {
     }
 
     private func erase(_ ids: Set<UUID>) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.erase(ids)
         } catch MailStoreError.offline {
