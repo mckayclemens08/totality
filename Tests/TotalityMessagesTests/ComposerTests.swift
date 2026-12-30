@@ -90,6 +90,50 @@ struct ComposerTests {
         #expect(chat.delivery.items.last?.failure == nil)
     }
 
+    @Test func reopenedDraftClearsOnlyOnItsOwnSentEchoWithoutResending() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let chat = ChatModel(channel: channel)
+        let file = try proof(chat)
+        let other = try proof(chat)
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (finish, release) = AsyncStream<Void>.makeStream()
+        channel.uploadAction = { _ in
+            signal.yield(())
+            for await _ in finish { break }
+            throw MessagesError.deliveryUnknown
+        }
+        let sending = Task { await chat.sendAttachments([file.id], reply: nil) }
+        for await _ in started { break }
+        // Read exactly what was persisted while the queue owned the send.
+        let reopened = ChatModel(channel: channel)
+        release.finish()
+        await sending.value
+        #expect(channel.uploadIDs == [file.id])
+        func echo(_ id: UUID, own: Bool = true, state: ChatMessage.State = .sent) -> ChatMessage {
+            var message = ChatMessage(id: own ? id.uuidString : "peer-copy", sender: own ? "me" : "peer",
+                                      body: file.name, isOwn: own, time: Date(), state: state)
+            message.uploadID = id
+            return message
+        }
+        channel.startingMessages = [echo(file.id, state: .sending), echo(file.id, own: false), echo(UUID())]
+        await reopened.start()
+        defer { reopened.close() }
+        for _ in 0..<100 where !reopened.loaded { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reopened.loaded)
+        #expect(reopened.delivery.items.first?.failure == "May have sent")
+        channel.uploadAction = { _ in Issue.record("Queue-owned upload retried") }
+        await reopened.sendAttachments([file.id], reply: nil)
+        channel.publish?([echo(file.id)])
+        for _ in 0..<100 where reopened.delivery.items.count > 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(reopened.delivery.items.map(\.id) == [other.id])
+        #expect(ChatModel(channel: channel).delivery.items.map(\.id) == [other.id])
+        let store = try #require(reopened.delivery.store)
+        #expect(try store.read(file.id.uuidString) == nil)
+        #expect(try store.payload(other.id) == content)
+        #expect(channel.uploadIDs == [file.id])
+    }
+
     @Test func unconfirmedUploadIsDiscardOnlyEvenAfterReopening() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let channel = storedChannel()

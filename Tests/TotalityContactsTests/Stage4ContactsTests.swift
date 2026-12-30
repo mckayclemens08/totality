@@ -170,6 +170,23 @@ extension Stage4ContactsTests {
         for value in ["May 3", "1990", "1990-15-03"] { #expect(read(value) == nil) }
     }
 
+    @Test func peopleRowRoutesSwipesAndHoldToTheirActions() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent(
+            "Sources/TotalityContacts/Views/ContactsHomeView.swift"), encoding: .utf8)
+        let hold = try #require(source.range(of: ".contextMenu { rowMenu(card) }"))
+        let leading = try #require(source[hold.upperBound...].range(of: ".swipeActions(edge: .leading"))
+        let trailing = try #require(source[leading.upperBound...].range(of: ".swipeActions(edge: .trailing"))
+        let menu = try #require(source[trailing.upperBound...].range(of: "private func rowMenu("))
+        let right = source[leading.upperBound..<trailing.lowerBound]
+        let left = source[trailing.upperBound..<menu.lowerBound]
+        #expect(right.contains("model.onMessage") && right.contains("message(handle)"))
+        #expect(left.contains("await model.delete(current)"))
+        #expect(!right.contains("toggleFavourite") && !left.contains("toggleFavourite"))
+        #expect(source[menu.upperBound...].prefix(800).contains("await model.toggleFavourite(card)"))
+    }
+
     @MainActor @Test func deletingOffersUndoForAMomentAndPutsTheFavoriteBack() async throws {
         let (model, _) = try makeModel()
         await model.load()

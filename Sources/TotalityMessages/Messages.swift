@@ -151,6 +151,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
     public var attachmentName: String?
+    /// Opaque filename prefix assigned before handing the attachment to the send queue.
+    public var uploadID: UUID?
     #if DEBUG
     var sampleOfflineHint = false
     #endif
@@ -502,7 +504,7 @@ public enum AppointmentMessageLookup: Sendable, Equatable {
 public protocol ChatChannel: AnyObject, Sendable {
     var composerStore: ComposerStore? { get }
     func downloadFile(_ message: String) async throws -> Data
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws
     var title: String { get }
     func observe(
@@ -591,7 +593,7 @@ public extension ChatChannel {
     var knowsPeople: Bool { true }
     var composerStore: ComposerStore? { nil }
     func downloadFile(_ message: String) async throws -> Data { throw MessagesError.offline }
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         throw MessagesError.failed("Attachments aren’t available in this chat.")
     }

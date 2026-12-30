@@ -271,6 +271,15 @@ final class ComposerDelivery {
     }
     #endif
 
+    /// After a restart only the chat queue owns these sends. Never make them retryable.
+    func reconcile(_ messages: [ChatMessage]) {
+        guard items.contains(where: { $0.mayHaveSent }) else { return }
+        let sent = Set(messages.compactMap { $0.isOwn && $0.state == .sent ? $0.uploadID : nil })
+        for item in items where item.mayHaveSent && sent.contains(item.id) {
+            discard(item.id)
+        }
+    }
+
     func discard(_ id: UUID) {
         guard active != id else { return }
         items.removeAll { $0.id == id }
@@ -338,7 +347,7 @@ final class ComposerDelivery {
             try Task.checkCancellation()
             let base: Double
             if case .manifest = upload { base = 0.99 } else { base = 0 }
-            try await channel.upload(upload, replyingTo: reply) { fraction in
+            try await channel.upload(upload, uploadID: id, replyingTo: reply) { fraction in
                 Task { @MainActor in
                     if self.active == id { self.progress = base + (1 - base) * fraction }
                 }

@@ -1700,6 +1700,7 @@ public final class ChatModel {
                             self.savedHere.removeValue(forKey: id)
                         }
                     }
+                    self.delivery.reconcile(messages)
                     let lostHistory = Self.lostHistory(from: self.all, to: messages)
                     self.all = messages
                     self.now = Date()

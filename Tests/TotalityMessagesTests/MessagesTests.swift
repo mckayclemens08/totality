@@ -170,10 +170,12 @@ final class FakeChannel: ChatChannel, ChatChunkTransport, @unchecked Sendable {
         return try await chunkAction(bytes)
     }
     var composerStore: ComposerStore?
+    private(set) var uploadIDs: [UUID] = []
     var uploadAction: (@Sendable (ComposerUpload) async throws -> Void)?
     var sendError: MessagesError?
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
+        lock.withLock { uploadIDs.append(uploadID) }
         progress(0.5)
         if case .file(_, let name, _) = attachment { lock.withLock { uploaded.append(name) } }
         try await uploadAction?(attachment)

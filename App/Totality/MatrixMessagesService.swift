@@ -2113,6 +2113,9 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
             sentWithoutPhotoRestriction: sentWithoutPhotoRestriction, isEdited: edited, isPlainText: plainText
         )
         result.encryptionFailed = encryptionFailed
+        if state == .sent, let filename = Self.ownUploadFilename(event) {
+            result.uploadID = UUID(uuidString: String(filename.prefix(36)))
+        }
         if fileSources[id] != nil { result.attachmentName = body }
         result.threadRoot = like.threadRoot
         if let summary = like.threadSummary {
@@ -2350,19 +2353,24 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
     }
     private var uploads: [String: UploadWatch] = [:]
 
-    // Called under the timeline lock.
-    private func observeUpload(_ event: EventTimelineItem) {
-        guard !uploads.isEmpty, event.isOwn, case .msgLike(let like) = event.content,
-              case .message(let message) = like.kind else { return }
+    private static func ownUploadFilename(_ event: EventTimelineItem) -> String? {
+        guard event.isOwn, case .msgLike(let like) = event.content,
+              case .message(let message) = like.kind else { return nil }
         let filename: String
         switch message.msgType {
         case .image(let image): filename = image.filename
         case .video(let video): filename = video.filename
         case .audio(let audio): filename = audio.filename
         case .file(let file): filename = file.filename
-        default: return
+        default: return nil
         }
-        guard let watch = uploads[filename] else { return }
+        return filename
+    }
+
+    // Called under the timeline lock.
+    private func observeUpload(_ event: EventTimelineItem) {
+        guard !uploads.isEmpty, let filename = Self.ownUploadFilename(event),
+              let watch = uploads[filename] else { return }
         if let state = event.localSendState {
             uploads[filename]?.transaction = event.eventOrTransactionId
             watch.events.yield(state)
@@ -2381,13 +2389,13 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
         } catch { throw MatrixMessagesService.translate(error) }
     }
 
-    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+    func upload(_ attachment: ComposerUpload, uploadID: UUID, replyingTo: String?,
                 progress: @escaping @Sendable (Double) -> Void) async throws {
         guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
         guard room.membership() == .joined, channelAccess?.canPost != false, !isReadOnly else {
             throw MessagesError.failed("You can no longer send to this chat.")
         }
-        let token = UUID().uuidString
+        let token = uploadID.uuidString
         let filename: String
         let bytes: Data
         let caption: String?
