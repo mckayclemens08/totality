@@ -1,12 +1,10 @@
-// Pure handler for short-lived Cloudflare TURN relay credentials (D4 / GAP-04).
-// Zero secrets in code: reads CLOUDFLARE_TURN_KEY_ID and CLOUDFLARE_TURN_API_TOKEN from env.
-// Enforces a 900 GB/month cap (free tier is 1,000 GB/month) and per-user rate limiting.
-// Never logs user IDs, IPs, credentials, or relay tokens.
+// The handler behind turn-credentials, with everything it reaches passed in, so it can be tested.
+// It never logs who asked, their address, or a pass.
 
-export const MONTHLY_CAP_BYTES = 900_000_000_000;
-export const DEFAULT_TTL_SECONDS = 3600;
-export const RATE_LIMIT_MAX = 20;
-export const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+/** `turn_pass_reserve` sets data aside for a pass that lasts this long. Change both together. */
+export const TTL_SECONDS = 2 * 60 * 60;
+
+export type Reservation = "allowed" | "limited" | "capped" | "unavailable";
 
 export interface TurnIceServer {
   urls: string[];
@@ -18,11 +16,8 @@ export interface TurnDeps {
   keyId?: string;
   apiToken?: string;
   authUser: (authHeader: string) => Promise<{ id: string } | null>;
-  monthlyBytesUsed?: () => Promise<number>;
-  /** Durable atomic monthly quota check + reservation. Fails closed on `"unavailable"`. */
-  reserveMonthlyUsage?: () => Promise<"allowed" | "capped" | "unavailable">;
-  fetchFn?: typeof fetch;
-  now?: () => number;
+  /** Counts one pass for this person and for the month. Anything but "allowed" means no pass. */
+  reserve: (owner: string) => Promise<Reservation>;
 }
 
 export function jsonReply(status: number, body?: Record<string, unknown>): Response {
@@ -38,10 +33,6 @@ function isAllowedTurnURL(raw: unknown): raw is string {
 }
 
 export function createTurnCredentialsHandler(deps: TurnDeps) {
-  const hits = new Map<string, number[]>();
-  const nowFn = deps.now ?? (() => Date.now());
-  const fetchFn = deps.fetchFn ?? fetch;
-
   return async (request: Request): Promise<Response> => {
     if (request.method !== "POST") return jsonReply(405, { error: "method_not_allowed" });
 
@@ -50,47 +41,39 @@ export function createTurnCredentialsHandler(deps: TurnDeps) {
       return jsonReply(401, { error: "unauthorized" });
     }
 
-    const user = await deps.authUser(authHeader);
+    let user: { id: string } | null;
+    try {
+      user = await deps.authUser(authHeader);
+    } catch {
+      return jsonReply(503, { error: "unavailable" });
+    }
     if (!user) return jsonReply(401, { error: "unauthorized" });
 
     if (!deps.keyId || !deps.apiToken) {
       return jsonReply(503, { error: "not_configured" });
     }
 
-    const now = nowFn();
-    const recent = (hits.get(user.id) ?? []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
-    if (recent.length >= RATE_LIMIT_MAX) {
-      hits.set(user.id, recent);
-      return jsonReply(429, { error: "rate_limited" });
+    let verdict: Reservation;
+    try {
+      verdict = await deps.reserve(user.id);
+    } catch {
+      verdict = "unavailable";
     }
-    recent.push(now);
-    hits.set(user.id, recent);
-
-    if (deps.reserveMonthlyUsage) {
-      const verdict = await deps.reserveMonthlyUsage();
-      if (verdict === "unavailable") {
-        return jsonReply(503, { error: "usage_store_unavailable" });
-      }
-      if (verdict === "capped") {
-        return jsonReply(429, { error: "monthly_cap_reached" });
-      }
-    } else if (deps.monthlyBytesUsed) {
-      const used = await deps.monthlyBytesUsed();
-      if (used >= MONTHLY_CAP_BYTES) {
-        return jsonReply(429, { error: "monthly_cap_reached" });
-      }
-    }
+    if (verdict === "limited") return jsonReply(429, { error: "rate_limited" });
+    if (verdict === "capped") return jsonReply(429, { error: "monthly_cap_reached" });
+    if (verdict !== "allowed") return jsonReply(503, { error: "unavailable" });
 
     const endpoint = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(deps.keyId)}/credentials/generate-ice-servers`;
     let cfResponse: Response;
     try {
-      cfResponse = await fetchFn(endpoint, {
+      cfResponse = await fetch(endpoint, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${deps.apiToken}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ ttl: DEFAULT_TTL_SECONDS }),
+        body: JSON.stringify({ ttl: TTL_SECONDS }),
+        signal: AbortSignal.timeout(5_000),
       });
     } catch {
       return jsonReply(502, { error: "relay_unavailable" });
@@ -125,6 +108,6 @@ export function createTurnCredentialsHandler(deps: TurnDeps) {
       return jsonReply(502, { error: "invalid_relay_response" });
     }
 
-    return jsonReply(200, { iceServers, ttl: DEFAULT_TTL_SECONDS });
+    return jsonReply(200, { iceServers, ttl: TTL_SECONDS });
   };
 }
