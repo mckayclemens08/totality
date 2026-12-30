@@ -503,6 +503,9 @@ final class FakeRooms: GroupRooms {
         if isShut { throw SharedRoomError.stillOpening }
     }
 
+    /// The next post goes through, and its answer is lost.
+    var loseNextReply = false
+
     func post(_ body: String, to room: String) async throws {
         try checkOpen()
         beforePost?()
@@ -520,6 +523,7 @@ final class FakeRooms: GroupRooms {
         let eid = UUID().uuidString
         rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
         if let kind = post?.kind, loseReceipt.remove(kind) != nil { throw SharedRoomError.deliveryUnknown }
+        if loseNextReply { loseNextReply = false; throw SharedRoomError.deliveryUnknown }
         afterPost?()
     }
 

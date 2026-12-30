@@ -693,6 +693,7 @@ struct RootView: View {
                     await messages.drainPosts()
                     await messages.drainFiles()
                     await social?.drainWaiting()
+                    await groups?.drainWaiting()
                 }
             }
         }
@@ -3858,7 +3859,7 @@ struct RootView: View {
                 await social?.drainWaiting()
             }
             // On its own, so Groups opens whatever else is still being read.
-            if let groupModel { Task { await groupModel.restoreSaved() } }
+            if let groupModel { Task { await groupModel.restoreSaved(); await groupModel.drainWaiting() } }
             if let store = content.snapshots, let expectedSession = contentSession {
                 let expectedStoreID = ObjectIdentifier(store)
                 let fastHome = Task { @MainActor () -> HomeSnapshot? in
@@ -4817,6 +4818,7 @@ struct RootView: View {
             inviteKeyStore: inviteKeyStore
         )
         model.snapshotStore = snapshotStore
+        Outbox.shared.register(model, for: .groups)
         model.settlesRoles = true
         model.movesGroups = true
         #if os(iOS)

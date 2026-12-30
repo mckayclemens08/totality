@@ -73,6 +73,15 @@ struct Forum: Sendable {
         }
     }
 
+    /// Something of this person's that hasn't gone yet, shown with what has.
+    mutating func addWaiting(_ item: Item) {
+        guard !known.contains(item.id) else { return }
+        known.insert(item.id)
+        order.append(item.id)
+        items[item.id] = item
+        if let topic = item.topic { counts[topic, default: 0] += 1 }
+    }
+
     // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
     private var pendingRemovals: [UUID: Set<String>] = [:]
 

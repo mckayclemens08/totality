@@ -51,7 +51,7 @@ public final class SocialModel {
     var waiting: [WaitingSocial] = []
     /// Words that were refused or cancelled, kept to be written again: comments by post, and one post.
     var returnedComments: [UUID: String] = [:]
-    var returnedPost: ReturnedPost?
+    var returnedPosts: [ReturnedPost] = []
     var sendingWaiting: UUID?
     @ObservationIgnored var drainingWaiting = false
     @ObservationIgnored var writingWaiting: Task<Void, any Error>?

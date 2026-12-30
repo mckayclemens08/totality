@@ -29,6 +29,8 @@ struct ComposeView: View {
     @State private var capture = AudioCapture()
     @State private var importingAudio = false
     @State private var video = VideoPick()
+    /// The handed-back post on screen, kept until this one is posted or thrown away.
+    @State private var restored: UUID?
 
     private var attachments: [Attachment] {
         switch kind {
@@ -144,13 +146,16 @@ struct ComposeView: View {
             .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
             .task { await takeDraft() }
         }
-        .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil)
+        .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil || video.prepared != nil)
         .onDisappear { capture.discard(); video.discard() }
     }
 
     private var cancelButton: some View {
-        HeaderButton("Cancel", systemImage: "xmark", action: onClose)
-            .disabled(posting)
+        HeaderButton("Cancel", systemImage: "xmark") {
+            if let restored { Task { await model.dropReturnedPost(restored) } }
+            onClose()
+        }
+        .disabled(posting)
     }
 
     private var audienceButton: some View {
@@ -177,6 +182,7 @@ struct ComposeView: View {
             Task {
                 defer { posting = false }
                 if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID, mayWait: true) {
+                    if let restored { await model.dropReturnedPost(restored) }
                     onPublished(post)
                 }
             }
@@ -244,8 +250,8 @@ struct ComposeView: View {
     /// picks who sees it and presses Post; nothing is posted from the draft alone.
     private func takeDraft() async {
         guard let draft = model.takeComposerDraft() else {
-            // Words from a post that couldn't be sent come back here.
-            if title.isEmpty, text.isEmpty, let kept = await model.takeReturnedPost() { (title, text) = (kept.title, kept.body) }
+            // A post that couldn't be sent comes back here, with its files.
+            if title.isEmpty, text.isEmpty, attachments.isEmpty, let kept = await model.returnedDraft() { restore(kept) }
             return
         }
         model.notice = model.composerDraftNotice
@@ -260,6 +266,21 @@ struct ComposeView: View {
             photoProblem = "The picture couldn't be added. You can post the words alone."
         }
         preparing = false
+    }
+
+    private func restore(_ kept: (id: UUID, title: String, body: String, attachments: [Attachment])) {
+        (restored, title, text) = (kept.id, kept.title, kept.body)
+        let files = kept.attachments
+        if let clip = files.first(where: { $0.kind == .audio }) {
+            kind = .audio
+            capture.restore(clip)
+        } else if let film = files.first(where: { $0.kind == .video }), let cover = files.first(where: { $0.kind == .photo }) {
+            kind = .video
+            video.restore(VideoPrep.Prepared(video: film, cover: cover))
+        } else if !files.isEmpty {
+            kind = .photo
+            photos = files
+        }
     }
 
     private func addPhotos(_ media: [ChosenMedia]) async {

@@ -35,9 +35,13 @@ struct WaitingSocial: Codable, Sendable, Identifiable, Equatable {
     var words: String { kind == .post ? (title.isEmpty ? body : title) : body }
 }
 
+/// A post that was cancelled or refused, with its sealed files, kept until it's posted or thrown away.
 struct ReturnedPost: Codable, Sendable, Equatable {
+    var id: UUID? = UUID()
     var title: String
     var body: String
+    var files: [WaitingSocial.File]?
+    var keys: [String]?
 }
 
 struct SocialOutboxFile: Codable, Sendable, Equatable {
@@ -47,6 +51,7 @@ struct SocialOutboxFile: Codable, Sendable, Equatable {
     var items: [WaitingSocial]
     var comments: [UUID: String]
     var post: ReturnedPost?
+    var more: [ReturnedPost]?
 }
 
 /// The server or the room says no: not now and not later.
@@ -107,7 +112,7 @@ extension SocialModel {
         waitingOwner = file.username
         waiting = file.items
         returnedComments = file.comments
-        returnedPost = file.post
+        returnedPosts = [file.post].compactMap { $0 } + (file.more ?? [])
         for item in waiting where item.kind == .post { Task { await loadWaitingMedia(item) } }
         applyWaiting()
     }
@@ -123,7 +128,7 @@ extension SocialModel {
     func clearWaiting() {
         waiting = []
         returnedComments = [:]
-        returnedPost = nil
+        returnedPosts = []
         sendingWaiting = nil
         waitingIsRead = false
         waitingOwner = nil
@@ -139,7 +144,8 @@ extension SocialModel {
     /// One write at a time, in order, of the list as it is now.
     func writeWaiting() async throws {
         guard let store = snapshotStore, let accountID, let username = waitingOwner else { throw SocialError.offline }
-        let file = SocialOutboxFile(account: accountID, username: username, items: waiting, comments: returnedComments, post: returnedPost)
+        let file = SocialOutboxFile(account: accountID, username: username, items: waiting, comments: returnedComments,
+                                    post: returnedPosts.first, more: Array(returnedPosts.dropFirst()))
         let earlier = writingWaiting
         let task = Task {
             _ = await earlier?.result
@@ -232,12 +238,24 @@ extension SocialModel {
         return words
     }
 
-    func takeReturnedPost() async -> ReturnedPost? {
+    /// The oldest post handed back, with its files. It stays kept until `dropReturnedPost`.
+    func returnedDraft() async -> (id: UUID, title: String, body: String, attachments: [Attachment])? {
         await restoreSaved()
-        guard let kept = returnedPost else { return nil }
-        returnedPost = nil
+        guard let kept = returnedPosts.first, let id = kept.id else { return nil }
+        var attachments: [Attachment] = []
+        for (file, key) in zip(kept.files ?? [], kept.keys ?? []) {
+            guard let data = await snapshotStore?.load(Data.self, key: key) else { continue }
+            attachments.append(Attachment(kind: file.kind, data: data, width: file.width, height: file.height, duration: file.duration))
+        }
+        return (id, kept.title, kept.body, attachments)
+    }
+
+    /// It was posted or thrown away.
+    func dropReturnedPost(_ id: UUID) async {
+        guard let index = returnedPosts.firstIndex(where: { $0.id == id }) else { return }
+        let gone = returnedPosts.remove(at: index)
         try? await writeWaiting()
-        return kept
+        for key in gone.keys ?? [] { await snapshotStore?.remove(key: key) }
     }
 
     /// Takes it off the screen and keeps its words as a draft.
@@ -251,11 +269,16 @@ extension SocialModel {
         case .comment:
             if let id = item.post { returnedComments[id] = [returnedComments[id], item.body].compactMap { $0 }.joined(separator: "\n") }
         case .post:
-            returnedPost = ReturnedPost(title: returnedPost.map { $0.title.isEmpty ? item.title : $0.title } ?? item.title,
-                                        body: [returnedPost?.body, item.body].compactMap { $0 }.joined(separator: "\n"))
+            // Words alone join each other. A post with files stays its own draft.
+            if item.files.isEmpty, var last = returnedPosts.last, (last.files ?? []).isEmpty {
+                if last.title.isEmpty { last.title = item.title }
+                last.body = [last.body, item.body].joined(separator: "\n")
+                returnedPosts[returnedPosts.count - 1] = last
+            } else {
+                returnedPosts.append(ReturnedPost(title: item.title, body: item.body, files: item.files, keys: item.mediaKeys))
+            }
         }
         try? await writeWaiting()
-        for key in item.mediaKeys { await snapshotStore?.remove(key: key) }
     }
 
     func cancelWaiting(_ id: UUID) async {

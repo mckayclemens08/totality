@@ -536,6 +536,15 @@ final class VideoPick {
         }
     }
 
+    /// The video of a post that couldn't be sent, already made ready. There is no original left to trim.
+    func restore(_ kept: VideoPrep.Prepared) {
+        discard()
+        prepared = kept
+        range = TrimRange(start: 0, end: kept.video.duration ?? 0)
+        length = kept.video.duration ?? 0
+        state = .ready
+    }
+
     func discard() {
         preparationID = UUID()
         preparation?.cancel()
@@ -687,7 +696,7 @@ struct VideoPickSection: View {
             }
             HStack(spacing: Space.s2) {
                 Button { choosing = true } label: {
-                    PickLabel(text: pick.source == nil ? "Choose a video" : "Choose another")
+                    PickLabel(text: pick.source == nil && pick.prepared == nil ? "Choose a video" : "Choose another")
                 }
                 .buttonStyle(TextPress())
                 .disabled(pick.state == .preparing)
@@ -696,7 +705,7 @@ struct VideoPickSection: View {
             }
             switch pick.state {
             case .ready:
-                if let video = pick.prepared?.video {
+                if let video = pick.prepared?.video, pick.originalBytes > 0 {
                     Text("Prepared on this iPhone: \(Self.size(pick.originalBytes)) → \(Self.size(video.data.count))")
                         .font(Typeface.caption.monospacedDigit()).foregroundStyle(theme.success.color)
                 }

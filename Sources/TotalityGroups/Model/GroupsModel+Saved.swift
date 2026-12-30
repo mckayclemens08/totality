@@ -116,9 +116,9 @@ extension GroupsModel {
     }
 
     func shownCalendar(of group: Group) -> GroupCalendar? {
-        guard isSaved(group) else { return calendars[group.room] }
+        guard isSaved(group) else { return applyWaiting(to: calendars[group.room], of: group) }
         guard let saved = savedGroups[group.room] else { return nil }
-        return saved.calendar.map { GroupCalendar(saved: $0, reported: saved.reported) }
+        return applyWaiting(to: saved.calendar.map { GroupCalendar(saved: $0, reported: saved.reported) }, of: group)
     }
 
     func savedForum(of group: Group) -> Forum? {
@@ -159,7 +159,9 @@ extension GroupsModel {
         if let restoringSaved { return await restoringSaved.value }
         let task = Task { [weak self] in
             let loaded = await store.load(GroupsSnapshot.self, key: GroupsSnapshot.key)
+            let waiting = await store.load(GroupsOutboxFile.self, key: GroupsOutboxFile.key)
             self?.adopt(loaded, from: store)
+            if self?.snapshotStore === store { self?.adopt(waiting) }
         }
         restoringSaved = task
         await task.value
@@ -196,6 +198,7 @@ extension GroupsModel {
         savedIsRead = false
         savedGroups = [:]
         readForums = [:]
+        eraseWaiting(from: store)
         Task {
             await saving?.value
             await store.remove(key: GroupsSnapshot.key)

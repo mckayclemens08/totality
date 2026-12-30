@@ -21,6 +21,7 @@ struct ForumTopicView: View {
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var writing: Bool
+    @State private var restored: UUID?
 
     private var theme: Theme { .current }
     private var channels: [GroupChannel] { model.channels(of: group).filter { $0.kind == .text } }
@@ -32,7 +33,7 @@ struct ForumTopicView: View {
     var body: some View {
         VStack(spacing: Space.s3) {
             if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
-            if let forum, let topic = forum.items[id] {
+            if let forum = model.withWaiting(forum, in: group), let topic = forum.items[id] {
                 let replies = forum.replies(to: topic)
                 header(topic)
                 discussion(topic, replies: replies)
@@ -47,6 +48,11 @@ struct ForumTopicView: View {
         .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+        // A reply that couldn't be sent comes back to its topic.
+        .task(id: model.returnedDraft(in: group, topic: id)) {
+            guard draft.text.isEmpty, let kept = model.returnedDraft(in: group, topic: id) else { return }
+            (restored, draft.text) = (kept.id, kept.body)
+        }
         .sheet(item: $editing) { item in
             ForumEditor(model: model, group: group, existing: forum?.tags ?? [], item: item)
         }
@@ -72,7 +78,7 @@ struct ForumTopicView: View {
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: Space.s1)
-            if manages(topic) {
+            if manages(topic) && !model.isWaitingPost(topic.id) {
                 HeaderMenu("More for this topic", systemImage: "ellipsis") {
                     if topic.lockedBy == nil && topic.author == model.ownUsername {
                         Button("Edit") { editing = topic }
@@ -101,6 +107,7 @@ struct ForumTopicView: View {
                             }
                         }
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        if model.isWaitingPost(topic.id) { WaitingMark() }
                     }
                     .itemCard()
                     HStack(spacing: Space.s2) {
@@ -132,23 +139,25 @@ struct ForumTopicView: View {
                 MemberFace(reply.author, diameter: Space.s6)
                 Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 Spacer()
-                HeaderMenu("More for this reply", systemImage: "ellipsis") {
-                    if topic.lockedBy == nil && reply.author == model.ownUsername {
-                        Button("Edit") { editing = reply }
-                    }
-                    if topic.lockedBy == nil && manages(topic) {
-                        let marked = topic.answer == reply.id
-                        Button(marked ? "Clear answer" : "Mark as answer") {
-                            send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
+                if !model.isWaitingPost(reply.id) {
+                    HeaderMenu("More for this reply", systemImage: "ellipsis") {
+                        if topic.lockedBy == nil && reply.author == model.ownUsername {
+                            Button("Edit") { editing = reply }
+                        }
+                        if topic.lockedBy == nil && manages(topic) {
+                            let marked = topic.answer == reply.id
+                            Button(marked ? "Clear answer" : "Mark as answer") {
+                                send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
+                            }
+                        }
+                        Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
+                        Button("Copy link") { copy(reply) }
+                        if manages(reply) {
+                            Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
                         }
                     }
-                    Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
-                    Button("Copy link") { copy(reply) }
-                    if manages(reply) {
-                        Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
-                    }
+                    .disabled(sending)
                 }
-                .disabled(sending)
             }
             VStack(alignment: .leading, spacing: Space.s2) {
                 if topic.answer == reply.id {
@@ -156,7 +165,8 @@ struct ForumTopicView: View {
                         .font(Typeface.callout)
                 }
                 Text(MentionText.attributed(reply.body).linkingAddresses(webOnly: true)).font(Typeface.body)
-                if topic.lockedBy == nil, model.canPost(to: .forum, in: group) {
+                if model.isWaitingPost(reply.id) { WaitingMark() }
+                else if topic.lockedBy == nil, model.canWrite(.forum, in: group) {
                     Button("Reply") { draft.parent = reply; writing = true }
                         .disabled(sending)
                         .buttonStyle(TextPress()).font(Typeface.caption)
@@ -173,7 +183,7 @@ struct ForumTopicView: View {
                 Text(MentionText.attributed(draft.text)).font(Typeface.body).textSelection(.enabled).lineLimit(5).itemCard()
             }
             Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
-        } else if !model.canPost(to: .forum, in: group) {
+        } else if !model.canWrite(.forum, in: group) {
             if model.isSettled(.forum, in: group) {
                 Label("You can read this forum but not post", systemImage: "eye").font(Typeface.callout).itemCard()
             } else {
@@ -237,8 +247,11 @@ struct ForumTopicView: View {
         Task {
             defer { sending = false }
             do {
-                try await model.send(post, in: group)
-                if post.kind == .reply {
+                let waits = try await model.submit(post, in: group)
+                if post.kind == .reply, let restored { await model.dropDraft(restored) }
+                if post.kind == .reply && waits {
+                    draft = Forum.ReplyDraft()
+                } else if post.kind == .reply {
                     let refreshed = try await model.forum(in: group)
                     forum = refreshed
                     problem = draft.confirm(post, in: refreshed)

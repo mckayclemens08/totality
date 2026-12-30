@@ -135,6 +135,11 @@ struct GroupCalendar: Sendable {
         }
     }
 
+    /// An answer still waiting to go takes the place of the one already there.
+    mutating func answerWaiting(_ event: UUID, _ answer: RSVP, as name: String) {
+        items[event]?.answers[name] = answer
+    }
+
     static func reading(_ history: SharedRoomHistory) -> Self {
         var result = Self()
         guard history.isEncrypted else { return result }

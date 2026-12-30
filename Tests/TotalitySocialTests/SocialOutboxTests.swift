@@ -155,4 +155,32 @@ import TotalityCore
         #expect(await model.setFollowing(false, "ana") == false)
         #expect(model.outboxItems.isEmpty)
     }
+
+    @Test func aCancelledPostKeepsItsFilesUntilPostedOrThrownAway() async throws {
+        var (model, rooms, _, _) = try await offline()
+        let clip = Data("recorded sound".utf8), photo = Data("a picture".utf8)
+        for round in 1...2 {
+            if round == 2 { online(rooms); await model.load(); world.offline = true; rooms.offline = true }
+            let audio = UUID(), picture = UUID()
+            _ = await model.submitPost(.everyone, title: "", body: "With sound \(round)",
+                                       attachments: [Attachment(kind: .audio, data: clip, duration: 3)], submissionID: audio, mayWait: true)
+            _ = await model.submitPost(.everyone, title: "", body: "With a photo",
+                                       attachments: [Attachment(kind: .photo, data: photo)], submissionID: picture, mayWait: true)
+            await model.cancelWaiting(audio)
+            await model.cancelWaiting(picture)
+            // Closed with the draft unposted: both are still there, one at a time.
+            model = await reopened(model, rooms)
+            let first = try #require(await model.returnedDraft())
+            #expect(first.body == "With sound \(round)" && first.attachments.map(\.data) == [clip] && first.attachments.first?.duration == 3)
+            #expect(await model.returnedDraft()?.id == first.id, "Looking at it doesn't use it up")
+            await model.dropReturnedPost(first.id)
+            let second = try #require(await model.returnedDraft())
+            #expect(second.body == "With a photo" && second.attachments.map(\.data) == [photo])
+            let keys = try #require(model.returnedPosts.first?.keys)
+            await model.dropReturnedPost(second.id)
+            model = await reopened(model, rooms)
+            #expect(await model.returnedDraft() == nil)
+            for key in keys { #expect(await model.snapshotStore?.load(Data.self, key: key) == nil) }
+        }
+    }
 }

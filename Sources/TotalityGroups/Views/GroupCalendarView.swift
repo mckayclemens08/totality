@@ -182,27 +182,30 @@ struct GroupEventDetail: View {
                                 else { problem = "That link isn't available." }
                             }
                         }
+                        if isWaiting { WaitingMark() }
                         if item.post.askAnswers == true {
                             HStack(spacing: Space.s2) {
                                 ForEach(RSVP.allCases, id: \.self) { answer in
                                     FilterPill("\(answer.rawValue.capitalized) · \(item.count(answer))",
-                                               isSelected: item.answers[model.ownUsername ?? ""] == answer) {
-                                        send(CalendarPost(kind: .rsvp, event: id, answer: answer))
+                                               isSelected: model.myAnswer(to: item, in: group) == answer) {
+                                        respond(answer)
                                     }
                                 }
                             }
+                            .disabled(!model.canWrite(.calendar, in: group))
                         }
                         if item.author == model.ownUsername || model.ownRole(in: group)?.manages == true {
                             HStack(spacing: Space.s2) {
                                 HeaderPill("Edit") { editing = true }
                                 HeaderPill("Cancel event", isDestructive: true) { cancelling = true }
                             }
+                            .disabled(!model.canPost(to: .calendar, in: group))
                         }
                         if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     }
                     .font(Typeface.body)
                     .itemCard()
-                    .disabled(sending || !model.canPost(to: .calendar, in: group))
+                    .disabled(sending)
                 }
                 .topScrollFade()
                 .sheet(isPresented: $editing) { GroupEventEditor(model: model, group: group, item: item) }
@@ -217,6 +220,19 @@ struct GroupEventDetail: View {
         .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+    }
+
+    private var isWaiting: Bool { model.isWaitingAnswer(id, in: group) }
+
+    private func respond(_ answer: RSVP) {
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                try await model.answerEvent(answer, to: id, in: group)
+                problem = nil
+            } catch { problem = GroupsModel.describe(error) }
+        }
     }
 
     private func send(_ post: CalendarPost) {

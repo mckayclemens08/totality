@@ -26,7 +26,7 @@ struct ForumView: View {
                     EmptyCard("Forum couldn't load", systemImage: "exclamationmark.circle", detail: problem) {
                         HeaderPill("Try again") { Task { await model.load() } }
                     }
-                } else if let forum {
+                } else if let forum = model.withWaiting(forum, in: group) {
                     if forum.hasUnreadable {
                         StateBanner("Some posts couldn't be opened on this device.", systemImage: "lock")
                     }
@@ -35,7 +35,7 @@ struct ForumView: View {
                     LoadingCard("Forum", status: "Opening topics")
                 }
             }
-            .offersAdd("New topic", isShown: (model.ownRole(in: group) ?? .guest) >= .member && model.canPost(to: .forum, in: group)) { model.makingTopic = true }
+            .offersAdd("New topic", isShown: model.canWrite(.forum, in: group)) { model.makingTopic = true }
             .task(id: "\(model.forumRevision) \(model.isSaved(group)) \(model.phase == .loading)") {
                 if model.isSaved(group) {
                     forum = model.savedForum(of: group)
@@ -106,6 +106,7 @@ struct ForumView: View {
             Button { opened = topic } label: {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text(topic.title ?? "").font(Typeface.headline)
+                    if model.isWaitingPost(topic.id) { WaitingMark() }
                     Text(metadata(topic, count: forum.replyCount(topic.id)))
                         .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                     if topic.answer != nil {
@@ -143,6 +144,8 @@ struct ForumEditor: View {
     @State private var posting = false
     @State private var problem: String?
     @FocusState private var writing: Bool
+    /// The handed-back words on screen, kept until they're posted or thrown away.
+    @State private var restored: UUID?
 
     init(model: GroupsModel, group: Group, existing: [String], item: Forum.Item? = nil) {
         self.model = model
@@ -166,7 +169,10 @@ struct ForumEditor: View {
     var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
-            ModuleHeader(heading, backTitle: "Cancel", onBack: { dismiss() }) {
+            ModuleHeader(heading, backTitle: "Cancel", onBack: {
+                if let restored { Task { await model.dropDraft(restored) } }
+                dismiss()
+            }) {
                 HeaderPill(item == nil ? "Post" : "Save", isProminent: true) { post() }
                     .disabled(posting || !valid)
             }
@@ -223,6 +229,10 @@ struct ForumEditor: View {
             .disabled(!ForumPost.label(newTag, limit: 24) || tags.contains { $0.lowercased() == newTag.lowercased() })
             Button("Cancel", role: .cancel) {}
         }
+        .onAppear {
+            guard item == nil, title.isEmpty, text.isEmpty, let kept = model.returnedDraft(in: group, topic: nil) else { return }
+            (restored, title, tags, text) = (kept.id, kept.title, kept.tags, kept.body)
+        }
     }
 
     private func post() {
@@ -232,7 +242,8 @@ struct ForumEditor: View {
         Task {
             defer { posting = false }
             do {
-                try await model.send(post, in: group)
+                try await model.submit(post, in: group)
+                if let restored { await model.dropDraft(restored) }
                 dismiss()
             } catch { problem = GroupsModel.describe(error) }
         }

@@ -371,6 +371,13 @@ public final class GroupsModel {
     var savedGroups: [String: SavedGroup] = [:]
     /// The last whole read of each forum, by its room.
     @ObservationIgnored var readForums: [String: Forum] = [:]
+    // What was approved here and hasn't reached the group yet; see GroupsModel+Outbox.
+    var waiting: [WaitingGroupPost] = []
+    var returnedDrafts: [GroupDraft] = []
+    var sendingWaiting: UUID?
+    @ObservationIgnored var drainingWaiting = false
+    @ObservationIgnored var writingWaiting: Task<Void, any Error>?
+    @ObservationIgnored public var isNetworkDown: () -> Bool = { Outbox.shared.isOffline }
     @ObservationIgnored var savedIsRead = false
     @ObservationIgnored var savedNeedsSaving = false
     @ObservationIgnored var savedLostAccess = false
@@ -414,7 +421,7 @@ public final class GroupsModel {
     }
 
     private var loadNumber = 0
-    private(set) var forumRevision = 0
+    var forumRevision = 0
     /// Whether a group is on screen. Nothing reloads for a group nobody is looking at.
     @ObservationIgnored private var shownGroups = 0
     @ObservationIgnored private var missedPosts = false
@@ -648,6 +655,7 @@ public final class GroupsModel {
 
     public func load() async {
         _ = await refresh(checking: nil)
+        if !waiting.isEmpty, !drainingWaiting { Task { await drainWaiting() } }
         scheduleOwnedDocPoolTopUps()
         scheduleDocLevels()
         if settlesRoles, !settlingRoles { Task { await settleRoles() } }
