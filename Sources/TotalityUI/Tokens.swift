@@ -528,14 +528,23 @@ public enum PhotoOverlay {
 
 /// The call screen: the same dark ground in light and dark, so a call looks like a call wherever it comes in.
 public enum CallTone {
-    public static let top = ColorToken(0x363B45)
-    public static let bottom = ColorToken(0x17171C)
+    public static let rowFace: CGFloat = 42
+    public static let face: CGFloat = 120
+    public static let ringingTop: CGFloat = 84
+    public static let ringingBottom: CGFloat = 70
+    public static let activeTop: CGFloat = 90
+    public static let activeBottom: CGFloat = 60
+    public static let caller = Font.custom(Typeface.sans, size: 32, relativeTo: .largeTitle).weight(.medium)
+    public static let incomingCaller = Font.custom(Typeface.sans, size: 36, relativeTo: .largeTitle).weight(.medium)
+    public static let middle = ColorToken(0x2D3138)
+    public static let top = ColorToken(0x5D6470)
+    public static let bottom = ColorToken(0x121317)
     public static let ink = ColorToken(0xFFFFFF)
-    public static let secondaryInk = ColorToken(0xFFFFFF, opacity: 0.78)
+    public static let secondaryInk = ColorToken(0xFFFFFF, opacity: 0.85)
     /// A round control, off and on.
-    public static let control = ColorToken(0xFFFFFF, opacity: 0.18)
+    public static let control = ColorToken(0xFFFFFF, opacity: 0.20)
     public static let controlOn = ColorToken(0xFFFFFF)
     public static let controlOnInk = ColorToken(0x111111)
-    public static let answer = ColorToken(0x2E7D4F)
-    public static let end = ColorToken(0xC4372D)
+    public static let answer = ColorToken(0x34A853)
+    public static let end = ColorToken(0xD9483B)
 }

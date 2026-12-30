@@ -216,13 +216,16 @@ struct RootView: View {
     @State private var messagesSnapshot: MessagesSnapshot?
     @State private var tasksSnapshot: TasksSnapshot?
     @State private var calendarSnapshot: CalendarSnapshot?
+    @State private var callsListOverride: CallsListState?
     #if DEBUG
     @State private var requestedDebugLaunch = DebugScreenLaunch.parse()
     // Use the isolated sample launch path for saved-state pictures, including its
     // account, background-job and snapshot-write guards.
     private var debugLaunch: DebugScreenLaunch? {
-        guard let request = requestedDebugLaunch, request.screen == "messages",
-              request.state == .failed || request.state == .offline else { return requestedDebugLaunch }
+        guard let request = requestedDebugLaunch else { return nil }
+        let savedMessages = request.screen == "messages" && (request.state == .failed || request.state == .offline)
+        let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
+        guard savedMessages || callsFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -2211,7 +2214,7 @@ struct RootView: View {
         case .calls:
             VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats,
                            history: contacts?.calls ?? [], historyDate: contacts?.now ?? Date(),
-                           ready: voiceService != nil, close: closeModule)
+                           ready: voiceService != nil, listOverride: callsListOverride, close: closeModule)
                 .onAppear { AppTiming.shared.end(module: .calls) }
         #endif
         case .messages:
@@ -3697,7 +3700,10 @@ struct RootView: View {
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
             contacts?.applyDebugSample()
-            if launch.module == .calls { contacts?.applyDebugCalls() }
+            if launch.module == .calls {
+                callsListOverride = CallsListState.fixture(requestedDebugLaunch?.state.rawValue)
+                if callsListOverride == nil { contacts?.applyDebugCalls() }
+            }
             weather?.applyDebugSample()
             hiking?.applyDebugSample()
             health?.applyDebugSample()

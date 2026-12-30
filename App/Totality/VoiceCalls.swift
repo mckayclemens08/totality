@@ -83,6 +83,10 @@ final class VoiceCalls {
     private var seen: [UUID: Date] = [:]
     private var peer: RTCPeerConnection?
     private var declining = false
+    var canHold: Bool {
+        microphone != nil && peer?.receivers.contains(where: { $0.track is RTCAudioTrack }) == true
+    }
+
     private var microphone: RTCAudioTrack?
     private var timeout: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
@@ -999,6 +1003,10 @@ private final class CallPeerDelegate: NSObject, RTCPeerConnectionDelegate {
     }
 }
 
+extension VoiceCalls: CallControlTarget {
+    var displayedCallID: UUID? { call?.id }
+}
+
 struct VoiceCallsHome: View {
     let calls: VoiceCalls
     let people: MessagesPeople
@@ -1006,31 +1014,72 @@ struct VoiceCallsHome: View {
     let history: [CallRecord]
     let historyDate: Date
     let ready: Bool
+    let listOverride: CallsListState?
     let close: () -> Void
     @Bindable private var callSettings = CallSettings.shared
     @State private var pickingCall = false
+    @State private var picked: ChatSummary?
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var query = ""
+    @State private var preview: CallPresentation?
+    @State private var sampleRings = true
+    @State private var sampleRecents = false
+    @State private var retried = false
 
     private var isSample: Bool {
         #if DEBUG
-        DebugSampleAssets.isSample
+        DebugSampleAssets.isSample || listOverride != nil
         #else
         false
         #endif
+    }
+
+    private var state: CallsListState {
+        .resolve(history: !history.isEmpty, ready: ready || isSample, people: !choices.isEmpty,
+                 override: listOverride, retried: retried)
+    }
+
+    private var choices: [ChatSummary] {
+        if !isSample { return chats }
+        guard listOverride == nil else { return [] }
+        return history.map { ChatSummary(id: $0.room, title: $0.name) }
+    }
+
+    private func destination(for chat: ChatSummary?) -> CallsListState.Destination {
+        CallsListState.destination(hasChat: chat != nil, sample: isSample, ready: ready, busy: calls.call != nil)
+    }
+
+    private func start(_ chat: ChatSummary) {
+        switch destination(for: chat) {
+        case .preview:
+            #if DEBUG
+            preview = CallPresentation.sample(page: "call", name: chat.title, now: Date())
+            #endif
+            return
+        case .dial:
+            Task { await calls.dial(chat) }
+        case .unavailable:
+            return
+        }
     }
 
     var body: some View {
         let theme = Theme.current
         VStack(spacing: 0) {
             ModuleHeader("Calls", onBack: close) {
-                HeaderButton("New call", systemImage: "plus") { pickingCall = true }
-                    .disabled(isSample || !ready || chats.isEmpty)
+                HeaderButton("New call", systemImage: "plus") {
+                    query = ""
+                    pickingCall = true
+                }
+                .disabled(destination(for: choices.first) == .unavailable)
             }
             .padding(.horizontal, Space.s4)
             .headerTop()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Space.s4) {
-                        if let notice = calls.notice {
+                        if !isSample, let notice = calls.notice {
                             Label(notice, systemImage: "info.circle")
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
@@ -1043,25 +1092,21 @@ struct VoiceCallsHome: View {
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         }
-                        if !history.isEmpty {
-                            historyCard
-                        } else if !ready {
-                            EmptyCard("Messages isn't connected", systemImage: "phone")
-                        } else if chats.isEmpty {
-                            EmptyCard("No calls yet", systemImage: "phone")
-                        } else {
-                            chatsCard
+                        switch state {
+                        case .history: historyCard
+                        case .people: chatsCard
+                        case .disconnected: EmptyCard("Messages isn't connected", systemImage: "phone")
+                        case .empty: EmptyCard("No calls yet", systemImage: "phone")
+                        case .loading: SkeletonList(rows: 4)
+                        case .failed:
+                            FailedRefreshCard(hasSaved: false, "Couldn’t load calls") { retried = true }
                         }
-
-                        // Settings card matching calls-light.jpg (CALL-02, CALL-03)
-                        if callSettings.isAvailable {
-                            settingsCard.disabled(isSample)
-                        }
+                        if isSample || callSettings.isAvailable { settingsCard }
                     }
                     .padding(Space.s4)
                 }
                 .onChange(of: calls.highlightedCallID, initial: true) { _, target in
-                    guard let target else { return }
+                    guard !isSample, let target else { return }
                     withMotion(Motion.smooth) { proxy.scrollTo(target, anchor: .center) }
                 }
             }
@@ -1070,14 +1115,36 @@ struct VoiceCallsHome: View {
         // The page's one backdrop, as on every other module; without it the screen was flat white.
         .background(Backdrop())
         .foregroundStyle(Theme.current.textPrimary.color)
-        .sheet(isPresented: $pickingCall) {
+        #if DEBUG
+        .onAppear {
+            guard isSample, listOverride == nil, let page = DebugSampleAssets.page,
+                  let sample = CallPresentation.sample(page: page, name: "Dana Whitfield", now: Date()) else { return }
+            DebugSampleAssets.page = nil
+            preview = sample
+        }
+        .fullScreenCover(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+            if let preview {
+                VoiceCallScreen(panel: preview, photo: nil, notice: nil) { action in
+                    self.preview = preview.previewAfter(action, now: Date())
+                }
+            }
+        }
+        #endif
+        .sheet(isPresented: $pickingCall, onDismiss: {
+            guard let picked else { return }
+            self.picked = nil
+            start(picked)
+        }) {
             NavigationStack {
                 ScrollView {
                     LazyVStack(spacing: Space.s2) {
-                        ForEach(chats) { chat in
+                        SearchBox("Search people", text: $query)
+                        let matches = choices.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+                        if matches.isEmpty { EmptyCard("No matches", systemImage: "magnifyingglass") }
+                        ForEach(matches) { chat in
                             Button {
+                                picked = chat
                                 pickingCall = false
-                                Task { await calls.dial(chat) }
                             } label: {
                                 HStack(spacing: Space.s3) {
                                     PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
@@ -1105,38 +1172,38 @@ struct VoiceCallsHome: View {
             ForEach(Array(history.enumerated()), id: \.element.id) { index, record in
                 historyRow(record)
                 if index < history.count - 1 {
-                    Divider().padding(.leading, Space.s4 + Space.s7 + Space.s3)
+                    Divider().padding(.horizontal, Space.s4)
                 }
             }
         }
-        .padding(.vertical, Space.s2)
+        .padding(.vertical, Space.s1)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private func historyRow(_ record: CallRecord) -> some View {
         let theme = Theme.current
-        let matchingChat = chats.first(where: { $0.id == record.room })
+        let matchingChat = choices.first(where: { $0.id == record.room })
         let photo = matchingChat?.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }
-        let isHighlighted = calls.highlightedCallID == record.id
+        let isHighlighted = !isSample && calls.highlightedCallID == record.id
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: photo, name: record.name, diameter: Space.s7)
+            PersonFace(photo: photo, name: record.name, diameter: CallTone.rowFace)
             VStack(alignment: .leading, spacing: Space.hairline * 2) {
                 Text(record.name)
                     .font(Typeface.tileRow.weight(.semibold))
-                    .foregroundStyle(record.isMissed ? theme.danger.color : theme.textPrimary.color)
-                    .lineLimit(1)
+                    .foregroundStyle(record.isMissed && record.missedWhileBusy != true ? theme.danger.color : theme.textPrimary.color)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 Text(record.historyDetail(now: historyDate, calendar: .current))
-                    .font(Typeface.caption)
+                    .font(Typeface.homeMusicArtist)
                     .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
-            Spacer(minLength: 0)
-            HeaderPill("Call \(record.name)", systemImage: "phone", iconOnly: true) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderButton("Call \(record.name)", systemImage: "phone") {
                 if let matchingChat {
-                    Task { await calls.dial(matchingChat) }
+                    start(matchingChat)
                 }
             }
-            .disabled(isSample || !ready || calls.call != nil || matchingChat == nil)
+            .disabled(destination(for: matchingChat) == .unavailable)
         }
         .padding(.vertical, Space.s2)
         .padding(.horizontal, Space.s4)
@@ -1149,11 +1216,11 @@ struct VoiceCallsHome: View {
             ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
                 chatRow(chat)
                 if index < chats.count - 1 {
-                    Divider().padding(.leading, Space.s4 + Space.s7 + Space.s3)
+                    Divider().padding(.horizontal, Space.s4)
                 }
             }
         }
-        .padding(.vertical, Space.s2)
+        .padding(.vertical, Space.s1)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
@@ -1164,7 +1231,7 @@ struct VoiceCallsHome: View {
             Text(chat.title).font(Typeface.tileRow.weight(.semibold)).lineLimit(2)
             Spacer(minLength: 0)
             HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
-                Task { await calls.dial(chat) }
+                start(chat)
             }
             .disabled(calls.call != nil)
         }
@@ -1173,24 +1240,17 @@ struct VoiceCallsHome: View {
     }
 
     private var settingsCard: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Toggle("Ring like a phone call", isOn: $callSettings.ringsLikePhone)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-                .onChange(of: callSettings.ringsLikePhone) { _, _ in Haptics.play(.toggle) }
+        VStack(alignment: .leading, spacing: Space.s1) {
+            SwitchRow("Ring like a phone call", isOn: isSample ? $sampleRings : $callSettings.ringsLikePhone)
+                .onChange(of: isSample ? sampleRings : callSettings.ringsLikePhone) { _, _ in Haptics.play(.toggle) }
             Divider()
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Toggle("Show in the Phone app's Recents", isOn: $callSettings.showsInRecents)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .onChange(of: callSettings.showsInRecents) { _, _ in Haptics.play(.toggle) }
-                Text("Your Totality call history syncs sealed between your devices. Turning this on also shares calls with the Phone app and iCloud.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
+            SwitchRow("Show in the Phone app’s Recents",
+                      detail: "Your Totality history syncs sealed between your devices. Turning this on also shares calls with the Phone app and iCloud.",
+                      isOn: isSample ? $sampleRecents : $callSettings.showsInRecents)
+                .onChange(of: isSample ? sampleRecents : callSettings.showsInRecents) { _, _ in Haptics.play(.toggle) }
         }
-        .padding(Space.s4)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
@@ -1206,9 +1266,9 @@ struct VoiceCallPresentation: ViewModifier {
     func body(content: Content) -> some View {
         content
             // While iOS is ringing, its own banner is the way to answer.
-            .sheet(isPresented: Binding(get: { isTop && calls.call != nil && !(calls.usesCallKit && calls.call?.phase == .incoming) }, set: { _ in })) {
+            .fullScreenCover(isPresented: Binding(get: { isTop && calls.call != nil && !(calls.usesCallKit && calls.call?.phase == .incoming) }, set: { _ in })) {
                 VoiceCallSheet(calls: calls, people: people)
-                    .presentationBackground(Theme.current.bg.color)
+                    .presentationBackground(CallTone.bottom.color)
             }
             .alert("Voice call", isPresented: Binding(
                 get: { isTop && !showingCalls && calls.call == nil && calls.notice != nil },
@@ -1227,85 +1287,129 @@ private struct VoiceCallSheet: View {
 
     var body: some View {
         if let call = calls.call {
-            ZStack {
-                LinearGradient(
-                    colors: [CallTone.top.color, CallTone.bottom.color],
-                    startPoint: .top, endPoint: .bottom
-                )
-                .ignoresSafeArea()
-                VStack(spacing: Space.s5) {
-                    Spacer(minLength: Space.s6)
-                    PersonFace(photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: call.chat.title, diameter: Space.s8 * 2.2)
-                        .accessibilityHidden(true)
-                    VStack(spacing: Space.s2) {
-                        Text(call.chat.title)
-                            .font(Typeface.display)
-                            .foregroundStyle(CallTone.ink.color)
-                            .multilineTextAlignment(.center)
-                            .accessibilityAddTraits(.isHeader)
-                        if let connectedAt = call.connectedAt, call.phase == .connected {
-                            TimelineView(.periodic(from: connectedAt, by: 1)) { ctx in
-                                let seconds = max(0, Int(ctx.date.timeIntervalSince(connectedAt)))
-                                Text(String(format: "Connected · %d:%02d", seconds / 60, seconds % 60))
-                                    .font(Typeface.callout.monospacedDigit())
-                                    .foregroundStyle(CallTone.secondaryInk.color)
-                            }
-                        } else {
-                            Text(call.phase.rawValue)
-                                .font(Typeface.callout)
-                                .foregroundStyle(CallTone.secondaryInk.color)
-                        }
-                    }
-                    if let notice = calls.notice {
-                        Text(notice).font(Typeface.callout).foregroundStyle(CallTone.secondaryInk.color)
-                    }
-                    Spacer()
-                    VStack(spacing: Space.s4) {
-                        if call.phase == .connected {
-                            HStack(spacing: Space.s5) {
-                                callControl(calls.muted ? "Unmute" : "Mute", symbol: calls.muted ? "mic.slash" : "mic",
-                                            selected: calls.muted) { calls.toggleMute() }
-                                callControl("Speaker", symbol: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
-                                            selected: calls.speaker) { calls.toggleSpeaker() }
-                                callControl(calls.isOnHold ? "Resume" : "Hold", symbol: calls.isOnHold ? "play.fill" : "pause.fill",
-                                            selected: calls.isOnHold) { calls.toggleHold() }
-                            }
-                        }
-                        HStack(spacing: Space.s6) {
-                            if call.phase == .incoming {
-                                callControl("Answer", symbol: "phone.fill", positive: true) { Task { await calls.answer() } }
-                            }
-                            callControl(call.phase == .incoming ? "Decline" : "End", symbol: "phone.down.fill", destructive: true) {
-                                Task { await calls.hangUp() }
-                            }
-                        }
-                    }
-                    .padding(.bottom, Space.s6)
-                }
-                .padding(.horizontal, Space.s6)
+            let stage: CallPresentation.Stage = switch call.phase {
+            case .incoming: .ringing
+            case .connected: .active(call.connectedAt ?? call.startedAt)
+            case .dialing, .connecting: .waiting(call.phase.rawValue)
             }
-            .interactiveDismissDisabled()
+            let panel = CallPresentation(name: call.chat.title, stage: stage, muted: calls.muted,
+                                         speaker: calls.speaker, held: calls.isOnHold, canHold: calls.canHold)
+            VoiceCallScreen(panel: panel,
+                            photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo },
+                            notice: calls.notice) { action in
+                Task { await panel.perform(action, for: call.id, on: calls) }
+            }
+        }
+    }
+}
+
+private struct VoiceCallScreen: View {
+    let panel: CallPresentation
+    let photo: Data?
+    let notice: String?
+    let perform: (CallPresentation.Action) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var ringing: Bool { panel.stage == .ringing }
+
+    var body: some View {
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    if ringing {
+                        status
+                    } else {
+                        PersonFace(photo: photo, name: panel.name, diameter: CallTone.face)
+                            .padding(.bottom, Space.s3)
+                    }
+                    Text(panel.name)
+                        .font(ringing ? CallTone.incomingCaller : CallTone.caller)
+                        .foregroundStyle(CallTone.ink.color)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.vertical, Space.s1 + Space.hairline * 2)
+                    if !ringing { status }
+                    if let notice {
+                        Text(notice).font(Typeface.callout).foregroundStyle(CallTone.secondaryInk.color)
+                            .padding(.top, Space.s3)
+                    }
+                    Spacer(minLength: Space.s5)
+                    controls
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, ringing ? Space.s6 - Space.hairline * 2 : Space.s5)
+                .padding(.top, ringing ? CallTone.ringingTop : CallTone.activeTop)
+                .padding(.bottom, ringing ? CallTone.ringingBottom : CallTone.activeBottom)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background {
+                EllipticalGradient(stops: [
+                    .init(color: CallTone.top.color, location: 0),
+                    .init(color: CallTone.middle.color, location: 0.45),
+                    .init(color: CallTone.bottom.color, location: 1)
+                ], center: UnitPoint(x: 0.2, y: 0), startRadiusFraction: 0, endRadiusFraction: 0.8)
+                .scaleEffect(x: 1.5, y: 1, anchor: UnitPoint(x: 0.2, y: 0))
+                .ignoresSafeArea()
+            }
+        }
+        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled()
+    }
+
+    private var status: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text(panel.status(at: context.date))
+                .font(ringing ? Typeface.body : Typeface.callout.monospacedDigit())
+                .foregroundStyle(CallTone.secondaryInk.color)
         }
     }
 
-    private func callControl(_ title: String, symbol: String, selected: Bool = false,
-                             destructive: Bool = false, positive: Bool = false, action: @escaping () -> Void) -> some View {
-        let fill: Color = (destructive ? CallTone.end : positive ? CallTone.answer : selected ? CallTone.controlOn : CallTone.control).color
-        let fg = (selected ? CallTone.controlOnInk : CallTone.ink).color
-        return Button(role: destructive ? .destructive : nil, action: action) {
+    private var controls: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Space.s4))
+            : AnyLayout(HStackLayout(spacing: Space.s5))
+        return VStack(spacing: Space.s5 + Space.hairline * 2) {
+            if ringing {
+                layout {
+                    button(.decline, "Decline", "phone.down")
+                    if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    button(.accept, "Accept", "phone")
+                }
+            } else {
+                if panel.actions.contains(.mute) {
+                    layout {
+                        button(.mute, panel.muted ? "Unmute" : "Mute", panel.muted ? "mic" : "mic.slash", panel.muted)
+                        button(.speaker, "Speaker", panel.speaker ? "speaker.wave.2.fill" : "speaker.wave.2", panel.speaker)
+                        if panel.actions.contains(.hold) {
+                            button(.hold, panel.held ? "Resume" : "Hold", panel.held ? "play.fill" : "pause.fill", panel.held)
+                        }
+                    }
+                }
+                button(.end, "End", "phone.down")
+            }
+        }
+    }
+
+    private func button(_ action: CallPresentation.Action, _ title: String, _ symbol: String,
+                        _ selected: Bool = false) -> some View {
+        let destructive = action == .end || action == .decline
+        let fill = destructive ? CallTone.end : action == .accept ? CallTone.answer : selected ? CallTone.controlOn : CallTone.control
+        let size = Space.s8 + (ringing ? Space.s3 : Space.s2)
+        return Button(role: destructive ? .destructive : nil) { perform(action) } label: {
             VStack(spacing: Space.s2) {
                 Image(systemName: symbol)
-                    .font(Typeface.title)
-                    .foregroundStyle(fg)
+                    .font(Typeface.statNumber.weight(.regular))
+                    .foregroundStyle((selected ? CallTone.controlOnInk : CallTone.ink).color)
                     .fixedIcon()
-                    .frame(width: Space.s8 + Space.s2, height: Space.s8 + Space.s2)
-                    .background(fill, in: Circle())
+                    .frame(width: size, height: size)
+                    .background(fill.color, in: Circle())
                     .accessibilityHidden(true)
                 Text(title)
-                    .font(Typeface.caption.weight(.medium))
-                    .foregroundStyle(CallTone.secondaryInk.color)
-                    .fixedSize()
+                    .font((ringing ? Typeface.tileRow : Typeface.homeMusicArtist).weight(.medium))
+                    .foregroundStyle(CallTone.ink.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: ringing ? nil : .infinity)
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(selected ? .isSelected : [])
