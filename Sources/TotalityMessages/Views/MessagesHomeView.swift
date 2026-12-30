@@ -50,6 +50,9 @@ public struct MessagesHomeView: View {
 
     public var body: some View {
         let theme = Theme.current
+        #if DEBUG && os(iOS)
+        let sampleLibrary = model.skipsAutomaticLoad && DebugSampleAssets.isSample ? SampleChatPhotos.shared : nil
+        #endif
         NavigationStack {
             // The header sits above the content, not over it, so one backdrop runs behind both without a seam (2026-12-02).
             VStack(spacing: 0) {
@@ -76,6 +79,11 @@ public struct MessagesHomeView: View {
                 }
         }
         .tint(theme.accent.color)
+        #if DEBUG && os(iOS)
+        .transformEnvironment(\.photoChooser) { library in
+            if let sampleLibrary { library = sampleLibrary }
+        }
+        #endif
         .onHomeShortcut(.newMessage, ready: model.phase == .ready) { composing = true }
         .onHomeShortcut(.searchMessages, ready: model.phase == .ready) { searching = true }
         .sheet(isPresented: $composing) {
@@ -181,12 +189,20 @@ public struct MessagesHomeView: View {
         .sheet(isPresented: $showingSettings) {
             MessageSettingsView(model: model, onBlocked: { leaveSettings { showingBlocked = true } },
                                 onBackup: { leaveSettings(fixBackup) }, onDone: { showingSettings = false })
-                .halfSheet()
+                .presentationDetents([.fraction(0.8), .large])
+                .presentationDragIndicator(.visible)
         }
         .task { await model.connect() }
         .onAppear(perform: openRequested)
         #if DEBUG
-        .task(id: model.phase == .ready) { if model.phase == .ready { openSamplePage() } }
+        .task(id: model.phase == .ready) {
+            guard model.phase == .ready, model.skipsAutomaticLoad else { return }
+            // Let the list finish its opening transition before a sheet captures its backdrop.
+            if DebugSampleAssets.page == "settings" || DebugSampleAssets.page == "blocked" {
+                try? await Task.sleep(for: .milliseconds(450))
+            }
+            if !Task.isCancelled { openSamplePage() }
+        }
         #endif
         .onChange(of: model.requestedChat) { openRequested() }
         .onChange(of: model.requestedRequestID, initial: true) { _, id in
@@ -282,6 +298,9 @@ public struct MessagesHomeView: View {
                 opened = chat.id
             }
         )
+        .overlay(alignment: .bottom) {
+            if position == .first || position == .middle { RowLine().offset(y: Space.s1) }
+        }
         .glassGroupRow(position)
         .contextMenu {
             Button(chat.unread > 0 ? "Read" : "Unread", systemImage: chat.unread > 0 ? "envelope.open" : "envelope.badge") {
@@ -338,7 +357,7 @@ public struct MessagesHomeView: View {
         let theme = Theme.current
         let visibleChats = model.filtered("")
         let arranged = ChatPlacement.arrange(visibleChats, pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
-        let chats = arranged.main
+        let chats = model.listOrder(arranged.main)
         let requestCount = model.requests.count + model.messageRequests.count
         return List {
                 VStack(alignment: .leading, spacing: Space.s3) {
@@ -346,7 +365,7 @@ public struct MessagesHomeView: View {
                         OfflineLine()
                     }
                     if model.refreshFailed {
-                        FailedRefreshCard(hasSaved: !model.chats.isEmpty) { Task { await model.connect() } }
+                        FailedRefreshCard(hasSaved: !model.chats.isEmpty || requestCount > 0) { Task { await model.connect() } }
                     }
                     if let pending = model.undoDeleteChatInfo {
                         HStack(spacing: Space.s3) {
@@ -390,9 +409,11 @@ public struct MessagesHomeView: View {
                     if !composing {
                         RequestOffer(model: model)
                     }
-                    SearchBoxButton("Search") {
-                        searchStart = ""
-                        searching = true
+                    if model.showsListSearch {
+                        SearchBoxButton("Search") {
+                            searchStart = ""
+                            searching = true
+                        }
                     }
                 }
                 .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
@@ -426,16 +447,11 @@ public struct MessagesHomeView: View {
                 }
 
                 if chats.isEmpty && arranged.archived.isEmpty && !model.refreshFailed {
-                    Group {
-                            MessagesStateView(
-                                systemImage: "bubble.left.and.bubble.right",
-                                title: model.connection == .offline ? "No messages saved here" : "No messages yet",
-                                detail: model.connection == .offline
-                                    ? "When you're back online, your messages can load again."
-                                    : "",
-                                action: .init(label: "Message someone") { composing = true }
-                            )
-                            .frame(minHeight: Space.s8 * 5)
+                    let offline = isOffline || model.connection == .offline
+                    EmptyCard(offline ? "No messages saved here" : "No messages yet", systemImage: "bubble.left",
+                              detail: offline ? "When you're back online, your messages can load again." : nil,
+                              verticalPadding: Space.s8) {
+                        HeaderPill("Message someone", isProminent: true) { composing = true }
                     }
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
                     .listRowBackground(Color.clear)
@@ -478,6 +494,7 @@ public struct MessagesHomeView: View {
 
             }
             .listStyle(.plain)
+            .contentMargins(.bottom, Metric.tabBar, for: .scrollContent)
             .scrollContentBackground(.hidden)
             .topScrollFade()
             .environment(\.defaultMinListRowHeight, 0)
@@ -500,7 +517,7 @@ public struct MessagesHomeView: View {
     private var header: some View {
         let ready = model.phase == .ready
         return HStack(spacing: Space.s2) {
-            Text("Messages").font(Typeface.display).accessibilityAddTraits(.isHeader)
+            Text("Messages").font(Typeface.display).lineLimit(1).minimumScaleFactor(0.45).accessibilityAddTraits(.isHeader)
             Spacer()
             if ready {
                 HeaderMenu("New", systemImage: "plus") {
@@ -569,6 +586,7 @@ struct ChatFace: View {
 }
 
 struct ChatRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let chat: ChatSummary
     let messages: MessagesModel
     /// Inside the chat list's one card, a row has no card of its own.
@@ -583,13 +601,16 @@ struct ChatRow: View {
         let unread = chat.unread > 0
         let title = self.title
         HStack(spacing: Space.s3) {
-            let mainContent = HStack(spacing: Space.s3) {
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
+                : AnyLayout(HStackLayout(spacing: Space.s3))
+            let mainContent = layout {
                 ChatFace(chat: chat, title: title, messages: messages)
                 VStack(alignment: .leading, spacing: Space.hairline + Space.hairline) {
                     Text(title)
                         .font(Typeface.tileRow.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     statusLine()
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -653,7 +674,7 @@ struct ChatRow: View {
             }
         }
         .padding(.horizontal, inCard ? 0 : Space.s3)
-        .padding(.vertical, inCard ? Space.s1 + Space.s1 / 2 : Space.s3)
+        .padding(.vertical, inCard ? Space.s1 / 2 : Space.s3)
         .modifier(OwnCard(isOn: !inCard))
         .task(id: messages.phase == .ready) {
             if inCard, messages.phase == .ready { await messages.loadDraftPreview(chat.id) }
@@ -667,7 +688,7 @@ struct ChatRow: View {
             Text("Draft: \(draft)")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         } else if let lastOnce = chat.lastOnce {
             HStack(spacing: Space.s2) {
                 OnceMarkIcon(lastOnce: lastOnce.kind)
@@ -675,14 +696,14 @@ struct ChatRow: View {
                 Text(lastOnce.label)
                     .font(lastOnce.isNew ? Typeface.caption.weight(.medium) : Typeface.caption)
                     .foregroundStyle(lastOnce.isNew ? theme.textPrimary.color : theme.textSecondary.color)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             }
         } else {
             // An unread message can take a moment to be opened, so the chat is never called empty meanwhile.
             Text(chat.lastLine ?? (chat.unread > 0 ? "New message" : "No messages yet"))
                 .font(chat.unread > 0 ? Typeface.caption.weight(.medium) : Typeface.caption)
                 .foregroundStyle(chat.unread > 0 ? theme.textPrimary.color : theme.textSecondary.color)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         }
     }
 
@@ -787,5 +808,19 @@ struct NewGroupView: View {
                 model.notice = nil
             }
         }
+    }
+}
+
+extension MessagesModel {
+    var showsListSearch: Bool { !chats.isEmpty || !requests.isEmpty || !messageRequests.isEmpty || refreshFailed }
+
+    func listOrder(_ arranged: [ChatSummary]) -> [ChatSummary] {
+        #if DEBUG
+        // The picture shows the unread conversation above the pinned one.
+        if skipsAutomaticLoad, !samplePins.isEmpty {
+            return arranged.filter { $0.unread > 0 } + arranged.filter { $0.unread == 0 }
+        }
+        #endif
+        return arranged
     }
 }

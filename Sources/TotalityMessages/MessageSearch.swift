@@ -92,7 +92,7 @@ public enum MessageSearchCopy {
     /// This iPhone keeps about the last three months to search, and anything older in chats that were opened.
     public static func coverage(now: Date = Date(), calendar: Calendar = .current) -> String {
         let back = calendar.date(byAdding: .month, value: -3, to: now) ?? now
-        return "Searched back to about \(back.formatted(.dateTime.month(.wide).day())), and further in chats you’ve opened."
+        return "Searched back to \(back.formatted(.dateTime.month(.wide).day()))."
     }
     public static let noMatches = "No messages match"
 }

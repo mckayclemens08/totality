@@ -7,10 +7,12 @@ public struct EmptyCard<Actions: View>: View {
     private let detail: String?
     private let actions: Actions
     private let alignment: HorizontalAlignment
+    private var verticalPadding: CGFloat?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(_ title: String, systemImage: String, detail: String? = nil, @ViewBuilder actions: () -> Actions) {
+    public init(_ title: String, systemImage: String, detail: String? = nil, verticalPadding: CGFloat? = nil, @ViewBuilder actions: () -> Actions) {
         self.init(title, systemImage: systemImage, detail: detail, alignment: .center, actions: actions)
+        self.verticalPadding = verticalPadding
     }
 
     fileprivate init(
@@ -61,7 +63,7 @@ public struct EmptyCard<Actions: View>: View {
         }
         .multilineTextAlignment(isCentered ? .center : .leading)
         .frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
-        .padding(.vertical, isCentered ? Space.s6 + Space.s2 : Space.s5)
+        .padding(.vertical, verticalPadding ?? (isCentered ? Space.s6 + Space.s2 : Space.s5))
         .padding(.horizontal, Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }

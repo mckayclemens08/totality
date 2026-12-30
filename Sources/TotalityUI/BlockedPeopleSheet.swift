@@ -30,11 +30,12 @@ public struct BlockedPeopleSheet: View {
                             ForEach(Array(names.enumerated()), id: \.element) { index, name in
                                 if index > 0 { RowLine() }
                                 HStack(spacing: Space.s3) {
-                                    TileIconSquare("hand.raised", color: theme.textSecondary.color)
+                                    let email = name.contains("@") && !name.hasPrefix("@")
+                                    TileIconSquare(email ? "envelope" : "hand.raised", color: theme.textSecondary.color)
                                     VStack(alignment: .leading, spacing: Space.hairline) {
-                                        Text("@\(name)").font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+                                        Text(email ? name : "@\(name)").font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
                                             .lineLimit(1)
-                                        Text("Messages, Mail and Social").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                        if !email { Text("Messages, Mail and Social").font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
                                     }
                                     Spacer(minLength: 0)
                                     HeaderPill(lifting == name ? "Unblocking…" : "Unblock") { Task { await unblock(name) } }
@@ -52,6 +53,8 @@ public struct BlockedPeopleSheet: View {
             .padding(Space.s4)
         }
         .sheetHeader("Blocked", onClose: onClose)
+        .presentationDetents([.height(Space.s8 * 3 + Space.s5), .large])
+        .presentationDragIndicator(.visible)
         .task { await load() }
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 
 /// The one shared Report sheet for Messages, Social, Groups, and Mail (Ruling C5, GAP-60).
-/// Always shows all 8 canonical `ReportReason` values and an accurate disclosure.
+/// Chat reports put False information in More and offer impersonation in the list.
 /// Never sends message, email, or private post bodies.
 public struct UnifiedReportSheet: View {
     private let target: ReportTargetKind
@@ -12,6 +12,8 @@ public struct UnifiedReportSheet: View {
     private let onClose: () -> Void
     @State private var sending = false
     @State private var selected: ReportReason?
+    private let onImpersonation: (() async -> Bool)?
+    @State private var impersonation = false
     @State private var problem: String?
     @State private var blocksToo = true
     /// The report went, and only the block is left to try again.
@@ -21,9 +23,12 @@ public struct UnifiedReportSheet: View {
         target: ReportTargetKind,
         onReport: @escaping (ReportReason) async -> Bool,
         onBlock: (() async -> Bool)? = nil,
+        onImpersonation: (() async -> Bool)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.target = target
+        self.onImpersonation = onImpersonation
+        _selected = State(initialValue: target.initialReason)
         self.onReport = onReport
         self.onBlock = onBlock
         self.onClose = onClose
@@ -36,9 +41,21 @@ public struct UnifiedReportSheet: View {
                 GlassGroup {
                     ForEach(Array(ReportReason.allCases.enumerated()), id: \.element.id) { index, reason in
                         if index > 0 { RowLine() }
-                        ChoiceMarkRow(reason.rawValue, isOn: selected == reason) { selected = reason }
-                            .disabled(sending || reported)
+                        if reason == .falseInfo, onImpersonation != nil {
+                            ChoiceMarkRow("Pretending to be someone", isOn: impersonation) {
+                                selected = nil
+                                impersonation = true
+                            }.disabled(sending || reported)
+                        } else {
+                            ChoiceMarkRow(onImpersonation == nil ? reason.rawValue : reason.label, isOn: selected == reason) {
+                                selected = reason
+                                impersonation = false
+                            }.disabled(sending || reported)
+                        }
                     }
+                }
+                if selected == .falseInfo && onImpersonation != nil {
+                    ChoiceMarkRow(ReportReason.falseInfo.rawValue, isOn: true) {}.disabled(true)
                 }
                 if onBlock != nil {
                     GlassGroup { SwitchRow("Block them too", isOn: $blocksToo).disabled(sending) }
@@ -51,22 +68,32 @@ public struct UnifiedReportSheet: View {
                     Text(problem).font(Typeface.callout).foregroundStyle(theme.danger.color)
                 }
                 HeaderPill(reported ? "Try blocking again" : "Send report", isProminent: true, expands: true, action: send)
-                    .disabled(selected == nil || sending)
+                    .disabled((selected == nil && !impersonation) || sending)
                     .padding(.top, Space.s2)
             }
             .padding(Space.s4)
         }
-        .sheetHeader(target.title, onClose: onClose)
+        .sheetHeader(target.title, onClose: onClose) {
+            if onImpersonation != nil {
+                HeaderMenu("More reasons", systemImage: "ellipsis") {
+                    Button(ReportReason.falseInfo.rawValue) { selected = .falseInfo; impersonation = false }
+                }.disabled(sending || reported)
+            }
+        }
     }
 
     private func send() {
-        guard let selected, !sending else { return }
+        guard !sending else { return }
+        sending = true
         Task {
-            sending = true
             defer { sending = false }
             problem = nil
             if !reported {
-                guard await onReport(selected) else {
+                let sent: Bool
+                if impersonation, let onImpersonation { sent = await onImpersonation() }
+                else if let selected { sent = await onReport(selected) }
+                else { return }
+                guard sent else {
                     Haptics.play(.fail)
                     problem = "Couldn’t send the report. Check your connection and try again."
                     return

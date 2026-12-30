@@ -154,6 +154,8 @@ struct ChatView: View {
     @State private var showingCameraForCompose = false
     @State private var showingPhotos = false
     @State private var showingReader = false
+    @State private var showingEvents = false
+    @Environment(\.chatEventChoices) private var eventChoices
     @State private var showingFiles = false
     @State private var importing = false
     @State private var reviewing = false
@@ -291,8 +293,7 @@ struct ChatView: View {
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
-                // Keep short conversations below the header while opening long ones at the newest message.
-                .frame(minHeight: minHeight, alignment: .top)
+                .frame(minHeight: minHeight, alignment: model.transcriptAlignment)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                     guard let settlesUntil, settlesUntil > .now else { return }
                     proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
@@ -574,6 +575,7 @@ struct ChatView: View {
                 onBlock: model.otherPerson.map { person in
                     { if await messages.block(person: person, leaving: model.chatID) { leavesAfterReport = true; return true } else { return false } }
                 },
+                onImpersonation: { await model.report("Reported for impersonation") },
                 onClose: {
                     reportingChat = false
                     if leavesAfterReport { onGone() }
@@ -709,11 +711,12 @@ struct ChatView: View {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(message.body).font(compact ? Typeface.tileRow : Typeface.tileRow.weight(.semibold)).lineLimit(compact ? 1 : nil)
                     if !compact {
-                        Text("\(message.isOwn ? "You" : messages.people.name(ofMatrixID: message.sender)), \(MessagesTime.short(message.time))")
+                        Text(message.pinDetail(sender: messages.people.name(ofMatrixID: message.sender)))
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
                     }
                 }
+                if !compact && message.isDocumentPin { Spacer(minLength: 0); Chevron() }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -737,18 +740,15 @@ struct ChatView: View {
                     GlassGroup {
                         ForEach(Array(model.pins.enumerated()), id: \.element.id) { index, message in
                             if index > 0 { RowLine() }
-                            HStack(spacing: Space.s2) {
-                                pinButton(message, compact: false)
-                                if model.canManagePins {
-                                    HeaderMenu("Pin options", systemImage: "ellipsis") {
+                            pinButton(message, compact: false)
+                                .contextMenu {
+                                    if model.canManagePins {
                                         Button("Unpin", systemImage: "pin.slash") {
                                             Task { await model.setPin(message, pinned: false) }
-                                        }
+                                        }.disabled(model.updatingPin)
                                     }
-                                    .disabled(model.updatingPin)
                                 }
-                            }
-                            .padding(.vertical, Space.s2)
+                                .padding(.vertical, Space.s2)
                         }
                     }
                 }
@@ -757,7 +757,8 @@ struct ChatView: View {
         }
         .foregroundStyle(Theme.current.textPrimary.color)
         .sheetHeader("Pinned", onClose: { showingPins = false })
-        .halfSheet()
+        .presentationDetents([.height(Space.s8 * 3 + Space.s5), .large])
+        .presentationDragIndicator(.visible)
     }
 
     @ViewBuilder private var appointmentSourceCard: some View {
@@ -1021,8 +1022,11 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var chatActions: some View {
-        if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
-            HeaderButton("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
+        if model.offersVoiceCall {
+            HeaderButton("Voice call", systemImage: "phone") {
+                guard let startVoiceCall else { model.notice = "Calls aren’t available right now."; return }
+                startVoiceCall(model.chatID)
+            }
         }
         if let access = model.channelAccess, access.canInvite, !model.isManaged {
             HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
@@ -1030,6 +1034,11 @@ struct ChatView: View {
         if model.isManaged {
             HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
                 threadSheet = ThreadDestination(root: nil)
+            }
+            if model.threadRoot == nil && model.channelAccess == nil {
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    Button("Open-once photo or video", systemImage: "timer") { showingOncePhotos = true }
+                }
             }
             if model.pins.isEmpty {
                 HeaderButton("Pins", systemImage: "pin") { showingPins = true }
@@ -1062,6 +1071,9 @@ struct ChatView: View {
 
     private var chatMenu: some View {
         HeaderMenu("Chat settings", systemImage: "ellipsis") {
+            if model.threadRoot == nil && model.channelAccess == nil {
+                Button("Open-once photo or video", systemImage: "timer") { showingOncePhotos = true }
+            }
             Section("Disappearing messages") {
                 disappearingChoices(model.disappearing) { setting in
                     if setting == .off {
@@ -1289,21 +1301,27 @@ struct ChatView: View {
     }
 
     /// What the Add sheet offers under the photos.
-    private var attachRows: [AttachRow] {
+    var attachRows: [AttachRow] {
         var rows: [AttachRow] = []
-        if camera { rows.append(AttachRow(.camera) { showingCameraForCompose = false; showingCamera = true }) }
+        rows.append(AttachRow(.camera) {
+            guard camera else { model.notice = "Camera isn’t available on this device."; return }
+            showingCameraForCompose = false
+            showingCamera = true
+        })
         rows.append(AttachRow(.files) { showingFiles = true })
-        if messages.readerAttachments != nil { rows.append(AttachRow(.reader) { showingReader = true }) }
-        if mentionSharing != nil {
+        rows.append(AttachRow(.reader) {
+            guard messages.readerAttachments != nil else { model.notice = "Reader isn’t available right now."; return }
+            showingReader = true
+        })
+        if mentionSharing != nil || messages.userID != nil {
             // The @ list under the field finds them, and asks before sharing one that's private.
             rows.append(AttachRow("Task list", systemImage: "checklist", tint: .teal) {
+                guard mentionSharing != nil else { model.notice = "Tasks aren’t available right now."; return }
                 model.draft += model.draft.isEmpty || model.draft.hasSuffix(" ") ? "@" : " @"
                 writing = true
             })
         }
-        if model.threadRoot == nil && model.channelAccess == nil {
-            rows.append(AttachRow("Open-once photo or video", systemImage: "timer", tint: .gold) { showingOncePhotos = true })
-        }
+        rows.append(AttachRow("Event", systemImage: "calendar", tint: .gold) { showingEvents = true })
         return rows
     }
 
@@ -1332,6 +1350,14 @@ struct ChatView: View {
             Task {
                 defer { importing = false }
                 for url in urls { await model.attachFile(url) }
+            }
+        }
+        .sheet(isPresented: $showingEvents) {
+            ChatEventPicker(events: eventChoices()) { event in
+                showingEvents = false
+                if !event.attach(to: model.delivery) {
+                    model.notice = model.delivery.storageError ?? "Couldn’t attach the event."
+                }
             }
         }
         .sheet(isPresented: $showingReader) {
@@ -2369,3 +2395,20 @@ private struct MessageSelectionView: UIViewRepresentable {
     }
 }
 #endif
+
+extension ChatMessage {
+    var isDocumentPin: Bool {
+        SharedContentLink.parse(body)?.roomLink?.kind == .doc ||
+            (kind == .text && attachmentName != nil && !VoiceAttachmentMeta.isVoiceFilename(attachmentName))
+    }
+
+    func pinDetail(sender: String) -> String {
+        let who = isDocumentPin ? "Doc" : isOwn ? "You" : String(sender.split(separator: " ").first ?? "")
+        return "\(who), \(MessagesTime.result(time))"
+    }
+}
+
+extension ChatModel {
+    var transcriptAlignment: Alignment { threadRoot == nil ? .bottom : .top }
+    var offersVoiceCall: Bool { !isGroup && otherPerson != nil && extraPeople.isEmpty }
+}

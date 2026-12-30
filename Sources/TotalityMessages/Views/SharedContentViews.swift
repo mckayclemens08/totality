@@ -68,7 +68,7 @@ struct SharedContentBubble: View {
                 Button { open(loadID) } label: { card(content) }
                     .disabled(opening != nil)
                     .buttonStyle(SoftPress())
-                    .accessibilityHint("Opens the post")
+                    .accessibilityHint(shared.ref.kind == .hike ? "Opens the hike" : "Opens the post")
             case .live(let content)?:
                 if let link = shared.roomLink {
                     Button { open(loadID) } label: { liveCard(link, content) }
@@ -98,7 +98,7 @@ struct SharedContentBubble: View {
                 )
             }
         }
-        .frame(maxWidth: Space.s8 * 4)
+        .frame(maxWidth: shared.ref.kind == .hike ? Metric.cover + Space.s6 : Space.s8 * 4)
         .task(id: Look(access: loadID, beat: hooks?.beat())) {
             // Looking again under the same access keeps the card, and an opening one, as it is.
             let isShown = loadID.active && presentation.visible(for: loadID) != nil
@@ -178,7 +178,7 @@ struct SharedContentBubble: View {
         return VStack(alignment: .leading, spacing: 0) {
             if let data = content.thumbnail {
                 Color.clear
-                    .frame(height: Metric.sharedPreview + Space.s4)
+                    .frame(height: shared.ref.kind == .hike ? Metric.sharedPreview : Metric.sharedPreview + Space.s4)
                     .overlay { OpenedImage(data: data).scaledToFill() }
                     .clipShape(RoundedRectangle(cornerRadius: Radius.card - Space.s1, style: .continuous))
                     .padding([.horizontal, .top], Space.s1)
@@ -189,7 +189,9 @@ struct SharedContentBubble: View {
                 if lines.count > 1 {
                     Text(lines[1]).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(3)
                 }
-                Text("\(content.authorName) · \(content.audience)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                if shared.ref.kind != .hike {
+                    Text("\(content.authorName) · \(content.audience)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                }
             }
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)

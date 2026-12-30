@@ -15,7 +15,7 @@ extension MessagesModel {
     }
 
     /// Seeds the approved mockup's sample chats and requests in memory only.
-    public func applyDebugSample() {
+    public func applyDebugSample(page: String? = nil) {
         skipsAutomaticLoad = true
         let yesterday = Self.sampleTime(1, 18, 5)
         chats = [
@@ -28,10 +28,13 @@ extension MessagesModel {
         ]
         samplePins = ["sample-priya"]
         updateDraftPreview("sample-leo", text: "see you at")
-        messageRequests = [MessageRequest(username: "river_guide", sent: yesterday)]
-        requests = [ChatSummary(id: "sample-moab", title: ChannelMarker.requestTitle(from: "leo_marsh", isChannel: false), isRequest: true,
+        messageRequests = [MessageRequest(username: "river_guide", sent: yesterday, preview: "Hi, I saw your post about the pass")]
+        requests = [ChatSummary(id: "sample-moab", title: "Moab weekend", isRequest: true,
                                 from: Self.sampleID("leo_marsh"), isGroup: true)]
-        people.applySample(["dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
+        if page == "search" {
+            chats.append(ChatSummary(id: "sample-gear", title: "gear, Trail Crew", isGroup: true))
+        }
+        people.applySample(["river_guide": "Leo Marsh", "dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
         reach = .followers
         keys = .backedUp
         blockList = SampleBlocks()
@@ -42,13 +45,14 @@ extension MessagesModel {
     /// What the word "stove" finds in the sample.
     func sampleMatches(_ words: String) -> [MessageSearchResult] {
         guard words.localizedCaseInsensitiveContains("stove") else { return [] }
+        let reference = DebugSampleAssets.homeDate
         func hit(_ id: Int, _ room: String, _ title: String, _ handle: String, _ snippet: String, _ days: Int) -> MessageSearchResult {
             MessageSearchResult(roomID: room, roomTitle: title, eventID: "$stove\(id)", senderName: Self.sampleID(handle),
-                                snippet: snippet, timestamp: Self.sampleTime(days, 12, 0))
+                                snippet: snippet, timestamp: Calendar.current.date(byAdding: .day, value: -days, to: reference) ?? reference)
         }
         return [
             hit(1, "sample-sam", "Sam Okafor", "sam_okafor", "I have the spare stove", 1),
-            hit(2, "sample-bookclub", "Book club", "priya_n", "Whose stove is this?", 23),
+            hit(2, "sample-gear", "gear, Trail Crew", "priya_n", "Whose stove is this?", 23),
             hit(3, "sample-dana", "Dana Whitfield", "dana_w", "New stove came today", 75),
         ]
     }
@@ -91,12 +95,14 @@ extension MessagesModel {
         var read = message("m2", "Yes! Leo’s driving. I’ll bring the map", own: true, at: sampleTime(0, 8, 41), seen: true,
                            reply: ReplyPreview(sender: dana, text: "Are we still on for Saturday?"))
         read.readAt = sampleTime(0, 8, 54)
+        var document = message("p2", "Uintas route notes", at: Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 12)) ?? sampleTime(13, 10, 0))
+        document.attachmentName = "Uintas route notes.pdf"
         return [
-            message("p2", "Uintas route notes", at: sampleTime(6, 10, 0)),
+            document,
             message("p1", "Gate code 4417, trailhead at 7", at: sampleTime(3, 9, 0)),
             message("m1", "Are we still on for Saturday?", at: sampleTime(0, 8, 40)),
             read,
-            message("m3", "totality://item/social/post/6f1e6f0a-6d57-4a53-9a55-0d7d1f1f2a11?by=leo_marsh", at: sampleTime(0, 8, 43),
+            message("m3", "totality://share/hiking/hike/6f1e6f0a-6d57-4a53-9a55-0d7d1f1f2a11?by=leo_marsh", at: sampleTime(0, 8, 43),
                     reactions: [ChatReaction(key: "❤️", count: 2, mine: true)]),
             voice,
             message("m5", "Trailhead at 7, bring layers", at: sampleTime(0, 8, 52), edited: true),
@@ -107,7 +113,7 @@ extension MessagesModel {
 }
 
 private final class SampleBlocks: BlockList {
-    private var blocked = ["dealfinder_8812", "ridge_promos"]
+    private var blocked = ["dealfinder_8812", "ads@example.com"]
     func names() async throws -> [String] { blocked }
     func block(_ name: String, by account: String) async throws {}
     func extendFromMessages(_ name: String, by account: String) async throws {}
@@ -145,14 +151,14 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
         return ChannelPins(events: pins, creators: [own], manageLevel: 0, canManage: true, ordinaryChat: true)
     }
     func members() async throws -> [ChatMember] {
-        [ChatMember(id: MessagesModel.sampleID("leo_marsh"), level: ChannelPower.owner),
+        [ChatMember(id: MessagesModel.sampleID("leo_marsh"), level: ChannelPower.admin),
          ChatMember(id: MessagesModel.sampleID("priya_n"), level: 0),
          ChatMember(id: MessagesModel.sampleID("sam_okafor"), level: 0),
-         ChatMember(id: MessagesModel.sampleID("dana_w"), level: 0),
-         ChatMember(id: MessagesModel.sampleOwn, level: 0)]
+         ChatMember(id: MessagesModel.sampleID("zoe"), level: 0),
+         ChatMember(id: MessagesModel.sampleOwn, level: ChannelPower.owner)]
     }
     func observeDisappearing(_ onChange: @escaping @Sendable (DisappearingState) -> Void) async {
-        onChange(DisappearingState(setting: isGroup || attached ? .off : .week, since: Date().addingTimeInterval(-3_600 * 24 * 30)))
+        onChange(DisappearingState(setting: isGroup || attached ? .off : .week, since: Date().addingTimeInterval(-3_600 * 24 * 5)))
     }
     func loadEarlier() async {}
     func send(_ text: String, replyingTo: String?) async throws {}
@@ -169,5 +175,30 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
     func markRead(share: Bool) async {}
     func setTyping(_ typing: Bool) async {}
     func close() {}
+}
+#endif
+
+#if DEBUG && os(iOS)
+import UIKit
+
+/// A sample Add sheet must never read or save into the signed-in photo library.
+@MainActor
+final class SampleChatPhotos: PhotoChoosing {
+    static let shared = SampleChatPhotos()
+    let unavailableReason: String? = nil
+    private let scenes = ["lake1", "pine1", "dusk1", "dawn1", "night1", "storm1"]
+    let choices = (0..<6).map { ChoosablePhoto(id: UUID(), date: Date().addingTimeInterval(-Double($0)), isVideo: false) }
+    func refreshChoices() async {}
+    func thumbnail(of id: UUID) async -> CGImage? {
+        guard let data = try? await photo(id) else { return nil }
+        return UIImage(data: data)?.cgImage
+    }
+    func photo(_ id: UUID) async throws -> Data {
+        guard let index = choices.firstIndex(where: { $0.id == id }),
+              let data = DebugSampleAssets.picture(scenes[index]) else { throw MessagesError.offline }
+        return data
+    }
+    func video(_ id: UUID) async throws -> URL { throw MessagesError.offline }
+    func keep(_ media: [ChosenMedia]) async {}
 }
 #endif

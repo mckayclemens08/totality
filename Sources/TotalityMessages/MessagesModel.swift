@@ -1162,7 +1162,8 @@ public final class MessagesModel {
         }
     }
     /// The chat on screen, so a link opened from it can come back to it.
-    @ObservationIgnored public internal(set) var openedChat: String?
+    public internal(set) var openedChat: String?
+    public var showsListNavigation: Bool { openedChat == nil }
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
     /// Their name, members and settings belong to that part, so the chat screen offers none of them.
     public var managedChats: [String: String] = [:] {

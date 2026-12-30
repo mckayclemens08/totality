@@ -140,6 +140,7 @@ private struct PhotoChooserModifier: ViewModifier {
                         if !oneAtATime { isPresented = false }
                         await onChoose(media)
                     } onCancel: { isPresented = false }
+                    .presentationDragIndicator(sources.isEmpty ? .automatic : .visible)
                 }
             }
             .photosPicker(

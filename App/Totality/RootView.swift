@@ -217,7 +217,15 @@ struct RootView: View {
     @State private var tasksSnapshot: TasksSnapshot?
     @State private var calendarSnapshot: CalendarSnapshot?
     #if DEBUG
-    @State private var debugLaunch = DebugScreenLaunch.parse()
+    @State private var requestedDebugLaunch = DebugScreenLaunch.parse()
+    // Use the isolated sample launch path for saved-state pictures, including its
+    // account, background-job and snapshot-write guards.
+    private var debugLaunch: DebugScreenLaunch? {
+        guard let request = requestedDebugLaunch, request.screen == "messages",
+              request.state == .failed || request.state == .offline else { return requestedDebugLaunch }
+        return DebugScreenLaunch(screen: request.screen, state: .sample,
+                                 scrollPosition: request.scrollPosition, facesPath: request.facesPath)
+    }
     @State private var debugApplied = false
     @State private var showingNotificationsDebug = false
     @State private var showingReportDebug = false
@@ -442,7 +450,7 @@ struct RootView: View {
 
     private var effectiveIsOffline: Bool {
         #if DEBUG
-        if debugLaunch?.state == .offline { return true }
+        if requestedDebugLaunch?.state == .offline { return true }
         #endif
         return NetworkMonitor.shared.isOffline
     }
@@ -1509,7 +1517,7 @@ struct RootView: View {
         default: .home
         }
         return content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer {
+            if showsMiniPlayer && (module != .messages || messages.showsListNavigation) {
                 MainNavBar(
                     current: current,
                     onHome: {
@@ -2212,6 +2220,11 @@ struct RootView: View {
                 showingAccount = true
             })
                 .environment(\.chatPlacementDefaults, accountDefaults)
+                .environment(\.chatEventChoices, {
+                    (calendar?.events ?? []).map {
+                        ChatEventChoice(id: $0.id, title: $0.title, start: $0.start, end: $0.end, allDay: $0.isAllDay)
+                    }
+                })
                 .environment(\.openURL, contentLinkAction)
                 .environment(\.contactEditor, suggestedContactEditor)
                 .onAppear { if messages.phase == .ready { AppTiming.shared.end(module: .messages) } }
@@ -3676,7 +3689,8 @@ struct RootView: View {
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
             reader?.applyDebugSample()
-            messages.applyDebugSample()
+            messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
+            if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
             tasks?.applyDebugSample()
             mail.current.applyDebugSample()

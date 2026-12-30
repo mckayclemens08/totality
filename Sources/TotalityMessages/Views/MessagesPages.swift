@@ -15,7 +15,8 @@ struct MessageRequestsView: View {
                 VStack(spacing: Metric.tileGap) {
                     if let notice = model.notice { Banner(text: notice) }
                     ForEach(model.messageRequests) { request in
-                        RequestCard(name: "@\(request.username)", detail: "Wants to message you", face: .person(request.username),
+                        RequestCard(name: "@\(request.username)", detail: request.preview ?? "Wants to message you",
+                                    face: .person(model.people.shownName(of: request.username), model.people.photo(of: request.username)),
                                     isHighlighted: highlighted == request.id || highlighted == request.username,
                                     onAccept: { await model.accept(request) }, onDelete: { await model.decline(request) },
                                     onBlock: { await model.block(request) })
@@ -24,8 +25,8 @@ struct MessageRequestsView: View {
                     ForEach(model.requests) { request in
                         RequestCard(name: request.isGroup ? request.title : "@\(request.title)",
                                     detail: request.isChannel ? "Invited you to follow a broadcast channel"
-                                        : request.isGroup ? "Added you to a group chat" : "Wants to message you",
-                                    face: request.isChannel ? .channel : request.isGroup ? .group : .person(request.title),
+                                        : request.isGroup ? model.invitationLine(request) : request.lastMessage ?? "Wants to message you",
+                                    face: request.isChannel ? .channel : request.isGroup ? .group : .person(request.title, model.people.photo(of: request.title)),
                                     blocks: request.isGroup ? request.from.map(MessagesUsername.display) : nil,
                                     isHighlighted: highlighted == request.id,
                                     onAccept: { await model.accept(request) }, onDelete: { await model.decline(request) },
@@ -59,7 +60,7 @@ struct MessageRequestsView: View {
 
 private struct RequestCard: View {
     enum Face: Equatable {
-        case person(String), group, channel
+        case person(String, Data?), group, channel
     }
 
     let name: String
@@ -81,7 +82,7 @@ private struct RequestCard: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 switch face {
-                case .person(let person): PersonFace(photo: nil, name: person)
+                case .person(let person, let photo): PersonFace(photo: photo, name: person)
                 case .group: TileIconSquare("person.2", color: theme.plum.color)
                 case .channel: TileIconSquare("speaker.wave.2", color: theme.gold.color)
                 }
@@ -135,6 +136,7 @@ struct MessageSearchView: View {
     @State private var again = 0
     @State private var words = MessageWordSearch()
     @FocusState private var typing: Bool
+    @Environment(\.dismiss) private var dismiss
 
     init(model: MessagesModel, query: String = "", onOpen: @escaping (String) -> Void) {
         self.model = model
@@ -149,7 +151,6 @@ struct MessageSearchView: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         let chats = asked.isEmpty ? [] : model.filtered(query)
         ScrollView {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
@@ -178,7 +179,17 @@ struct MessageSearchView: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .background(Backdrop())
-        .pushedHeader("Search")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Text("Search").font(Typeface.headline).accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                .overlay(alignment: .leading) {
+                    HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+                }
+                .padding(.horizontal, Space.s4).headerTop()
+        }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .onChange(of: query) { depth = 1 }
         .task(id: request) { await words.run(request, in: model) }
         .onAppear { if query.isEmpty { typing = true } }
@@ -186,7 +197,7 @@ struct MessageSearchView: View {
 
     private func row(_ hit: MessageSearchResult) -> some View {
         let theme = Theme.current
-        let chat = model.chats.first { $0.id == hit.roomID }
+        let chat = model.searchFace(for: hit)
         return Button {
             if let room = model.openSearchHit(hit) {
                 onOpen(room)
@@ -203,7 +214,7 @@ struct MessageSearchView: View {
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(2)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Text(MessagesTime.short(hit.timestamp)).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                Text(MessagesTime.result(hit.timestamp, now: model.searchDate)).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
             }
             .multilineTextAlignment(.leading)
             .padding(.vertical, Space.s2)
@@ -235,7 +246,7 @@ struct MessageSearchView: View {
         } else {
             if words.results.isEmpty && !foundChats { EmptyCard(MessageSearchCopy.noMatches, systemImage: "magnifyingglass") }
             if words.hasMore { HeaderPill("More results", expands: true) { depth += 1 } }
-            Text(MessageSearchCopy.coverage())
+            Text(model.searchCoverage)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .multilineTextAlignment(.center)
@@ -335,4 +346,28 @@ struct MessageSettingsView: View {
             }
         }
     }
+}
+
+extension MessagesModel {
+    func invitationLine(_ request: ChatSummary) -> String {
+        guard let sender = request.from else { return "Added you to a group chat" }
+        let name = people.name(ofMatrixID: sender).split(separator: " ").first.map(String.init) ?? MessagesUsername.display(sender)
+        return "\(name) added you to a group chat"
+    }
+
+    func searchFace(for hit: MessageSearchResult) -> ChatSummary? {
+        #if DEBUG
+        if skipsAutomaticLoad && hit.roomID == "sample-gear" { return nil }
+        #endif
+        return managedChats[hit.roomID] == nil ? chats.first { $0.id == hit.roomID } : nil
+    }
+
+    var searchDate: Date {
+        #if DEBUG
+        if skipsAutomaticLoad { return DebugSampleAssets.homeDate }
+        #endif
+        return Date()
+    }
+
+    var searchCoverage: String { MessageSearchCopy.coverage(now: searchDate) }
 }

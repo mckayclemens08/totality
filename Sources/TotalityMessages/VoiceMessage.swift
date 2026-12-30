@@ -598,18 +598,19 @@ public struct VoiceRecordSheet: View {
                     .padding(.horizontal, Space.s4)
             } else {
                 Text(VoiceMessageMath.format(recorder.elapsed))
-                    .font(Typeface.display.monospacedDigit())
+                    .font(Typeface.number.monospacedDigit()).scaleEffect(1.6)
+                    .frame(minHeight: Space.s8)
                     .foregroundStyle(theme.textPrimary.color)
                     .contentTransition(.numericText())
 
                 VoiceWaveformView(
-                    samples: VoiceMessageMath.resample(recorder.samples),
+                    samples: recorder.recordingBars,
                     progress: 1.0,
                     activeColor: theme.textPrimary.color,
                     inactiveColor: theme.textTertiary.color
                 )
-                .frame(height: 36)
-                .padding(.horizontal, Space.s6)
+                .frame(height: Space.s5)
+                .padding(.horizontal, Space.s4)
                 .offset(x: min(0, dragX))
 
                 Text(recorder.isLocked ? "Recording locked" : "Slide left to cancel, lift to send")
@@ -678,10 +679,10 @@ public struct VoiceWaveformView: View {
 
     public var body: some View {
         GeometryReader { geo in
-            HStack(alignment: .center, spacing: 2.5) {
+            HStack(alignment: .center, spacing: Space.hairline * 2) {
                 ForEach(Array(samples.enumerated()), id: \.offset) { index, value in
                     let fraction = Double(index + 1) / Double(max(1, samples.count))
-                    Capsule()
+                    Rectangle()
                         .fill(fraction <= progress ? activeColor : inactiveColor)
                         .frame(maxWidth: .infinity)
                         .frame(height: max(4, geo.size.height * CGFloat(value)))
@@ -799,4 +800,8 @@ public struct VoiceMessageBubble: View {
         .background { if isOwn { shape.fill(theme.accent.color) } else { Color.clear.neumorphic(.raised, in: shape) } }
         .opacity(loading ? 0.7 : 1)
     }
+}
+
+extension VoiceRecorder {
+    var recordingBars: [Double] { VoiceMessageMath.resample(samples, count: 72) }
 }

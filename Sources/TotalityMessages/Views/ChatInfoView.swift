@@ -15,6 +15,8 @@ struct ChatInfoView: View {
     @State private var loaded = false
     @State private var photo: Data?
     @State private var editing = false
+    @State private var showingSettings = false
+    @State private var showingAllMembers = false
     @State private var adding = false
     @State private var confirmingLeave = false
     @State private var reporting = false
@@ -47,13 +49,26 @@ struct ChatInfoView: View {
                 }
                 changeCard
                 peopleCard
-                settingsCard
-                protection
+                if showingSettings {
+                    settingsCard
+                    protection
+                }
                 HeaderPill(isChannel ? "Leave channel" : "Leave chat", expands: true, isDestructive: true) { confirmingLeave = true }
             }
             .padding(Space.s4)
         }
-        .pushedHeader(chat.title)
+        .pushedHeader(chat.title) {
+            HeaderMenu("More", systemImage: "ellipsis") {
+                Button(showingSettings ? "Hide chat settings" : "Chat settings", systemImage: "gearshape") {
+                    showingSettings.toggle()
+                }
+                if !isChannel {
+                    Button(showingAllMembers ? "Show fewer members" : "All members (\(people.count))", systemImage: "person.3") {
+                        showingAllMembers.toggle()
+                    }
+                }
+            }
+        }
         .tint(theme.accent.color)
         .task { await reload() }
         .task(id: chat.groupPhotoLocation) {
@@ -81,8 +96,9 @@ struct ChatInfoView: View {
             UnifiedReportSheet(
                 target: .chat(name: chat.title),
                 onReport: { reason in
-                    await send(report: reason)
+                    await send(report: reason.sentence)
                 },
+                onImpersonation: { await send(report: "Reported for impersonation") },
                 onClose: { reporting = false }
             )
         }
@@ -112,7 +128,7 @@ struct ChatInfoView: View {
 
     @ViewBuilder private var header: some View {
         let theme = Theme.current
-        let size = Space.s8 + Space.s2
+        let size = Space.s8
         VStack(spacing: Space.s2) {
             if let photo {
                 OpenedImage(data: photo).scaledToFill().frame(width: size, height: size).clipShape(Circle())
@@ -184,7 +200,12 @@ struct ChatInfoView: View {
                     .foregroundStyle(Theme.current.textSecondary.color)
             }
             if isChannel { SectionLabel("Admins", sentenceCase: true) }
-            rows(isChannel ? ChatRoster.admins(members) : people)
+            if isChannel {
+                rows(ChatRoster.admins(members))
+            } else {
+                let others = people.filter { $0.id != ownID }
+                rows(showingAllMembers ? people : Array(others.prefix(3)))
+            }
         }
     }
 
@@ -312,8 +333,8 @@ struct ChatInfoView: View {
         }
     }
 
-    private func send(report reason: ReportReason) async -> Bool {
-        if await chat.report(reason.sentence) {
+    private func send(report reason: String) async -> Bool {
+        if await chat.report(reason) {
             reported = true
             problem = nil
             return true

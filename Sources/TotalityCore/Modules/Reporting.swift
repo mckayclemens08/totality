@@ -14,6 +14,16 @@ public enum ReportReason: String, CaseIterable, Identifiable, Codable, Sendable 
 
     public var id: String { rawValue }
 
+    /// Short display labels keep the stored values and the moderation API stable.
+    public var label: String {
+        switch self {
+        case .harassment: "Harassment"
+        case .violence: "Violence"
+        case .nudity: "Sexual content"
+        default: rawValue
+        }
+    }
+
     /// Short sentence suitable for server report submission that contains only the reason, never content.
     public var sentence: String {
         switch self {
@@ -37,9 +47,15 @@ public enum ReportTargetKind: Equatable, Sendable {
     case comment(handle: String, isEncrypted: Bool)
     case email(sender: String)
 
+    /// Opening the sheet never submits a report. Send is always an explicit tap.
+    public var initialReason: ReportReason? {
+        if case .chat = self { return .spam }
+        return nil
+    }
+
     public var title: String {
         switch self {
-        case .chat: "Report chat"
+        case .chat: "Report"
         case .person(let handle): "Report \(handle)"
         case .post: "Report post"
         case .comment: "Report comment"
@@ -52,7 +68,7 @@ public enum ReportTargetKind: Equatable, Sendable {
     public var disclosure: String {
         switch self {
         case .chat:
-            "End-to-end encrypted. No messages are sent with this report — only the chat ID and your reason go to the moderator."
+            "Sends the chat ID and your reason to Totality. No messages are included."
         case .person(let handle):
             "Reports go to Totality's moderator. No messages are included, and \(handle) isn't told who reported them."
         case .post(let handle, let isEncrypted):
