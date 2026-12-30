@@ -72,7 +72,42 @@ public struct OpenSubsonicClient: Sendable {
         return container.compactMap { parseSong($0, server: server) }
     }
 
-    public func searchTracks(server: OpenSubsonicServer, query: String, limit: Int = 30, password: String? = nil) async throws -> [MusicTrack] {
+    /// The server's whole library: OpenSubsonic answers an empty search with every song, a page at a time.
+    public func fetchLibrary(server: OpenSubsonicServer, pageSize: Int = 500, password: String? = nil) async throws -> [MusicTrack] {
+        var all: [MusicTrack] = []
+        var seen: Set<String> = []
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            let page = try await searchTracks(server: server, query: "", limit: pageSize, offset: offset, password: password)
+            let fresh = page.filter { seen.insert($0.sourceID).inserted }
+            all.append(contentsOf: fresh)
+            // A server that ignores the offset sends the same songs again; that ends the read too.
+            if page.count < pageSize || fresh.isEmpty { break }
+            offset += page.count
+        }
+        // A server that answers an empty search with nothing still has random songs to offer.
+        return all.isEmpty ? try await fetchTracks(server: server, limit: pageSize, password: password) : all
+    }
+
+    /// The original file of a song, for keeping on this iPhone.
+    public func download(_ track: MusicTrack, server: OpenSubsonicServer) async throws -> Data {
+        let password = try resolvePassword(serverID: server.id, override: nil)
+        let url = try buildURL(server: server, endpoint: "download.view",
+                               extra: [URLQueryItem(name: "id", value: track.sourceID)], password: password)
+        let (data, response) = try await fetcher(url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw OpenSubsonicError.httpError((response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        // A refusal comes back as a 200 with a message in place of the song.
+        let type = http.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
+        guard !data.isEmpty, !type.contains("json"), !type.contains("xml") else {
+            throw OpenSubsonicError.serverError("The server didn’t send the song.")
+        }
+        return data
+    }
+
+    public func searchTracks(server: OpenSubsonicServer, query: String, limit: Int = 30, offset: Int = 0, password: String? = nil) async throws -> [MusicTrack] {
         let pass = try resolvePassword(serverID: server.id, override: password)
         let url = try buildURL(
             server: server,
@@ -80,6 +115,7 @@ public struct OpenSubsonicClient: Sendable {
             extra: [
                 URLQueryItem(name: "query", value: query),
                 URLQueryItem(name: "songCount", value: String(limit)),
+                URLQueryItem(name: "songOffset", value: String(offset)),
                 URLQueryItem(name: "artistCount", value: "0"),
                 URLQueryItem(name: "albumCount", value: "0"),
             ],

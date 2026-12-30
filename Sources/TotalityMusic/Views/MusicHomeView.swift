@@ -183,6 +183,8 @@ public struct MusicHomeView: View {
             .sheet(item: Bindable(model).activeYouTubeTrack, onDismiss: finishTrackShare) { track in
                 YouTubeTrackPlayerSheet(model: model, track: track) { position, rate in
                     model.youTubePlaybackSample(position: position, rate: rate, trackID: track.id)
+                } onEnded: {
+                    await model.youTubeEnded(trackID: track.id)
                 } onClose: {
                     model.activeYouTubeTrack = nil
                 } onShareHandoff: { handoff in
@@ -364,6 +366,14 @@ public struct MusicHomeView: View {
 
         // The shared search box, whose placeholder meets AA (the bare field's was too faint).
         SearchBox("Search songs, artists, or albums", text: Bindable(model).searchQuery)
+            .task(id: model.searchQuery) {
+                let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty, !model.catalog.servers.isEmpty else { return }
+                try? await Task.sleep(for: Motion.askingPause)
+                guard !Task.isCancelled else { return }
+                // Offline, the library's own matches still show.
+                _ = try? await model.searchServers(query)
+            }
 
         FilterPills([MusicSourceKind?.none] + MusicSourceKind.allCases.map(Optional.some), selection: Bindable(model).selectedSourceFilter) {
             $0?.displayName ?? "All"
@@ -372,6 +382,16 @@ public struct MusicHomeView: View {
         if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
            model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
             spotifySearchContent(theme: theme)
+        }
+
+        if let download = model.downloadProgress {
+            HStack(spacing: Space.s3) {
+                ProgressView()
+                Text("Downloading \(download.done + 1) of \(download.total)")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .itemCard()
         }
 
         if model.isImporting || model.isSyncing {
@@ -551,7 +571,7 @@ public struct MusicHomeView: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
-                    Text(track.source.privacyBadge)
+                    Text(model.keptTrackIDs.contains(track.id) ? "Downloaded" : track.source.privacyBadge)
                         .font(Typeface.micro)
                         .foregroundStyle(track.source == .upload ? theme.success.color : theme.textSecondary.color)
                 }
@@ -572,6 +592,25 @@ public struct MusicHomeView: View {
                 Button("Add to playlist", systemImage: "music.note.list") { pendingTrackForPlaylist = track }
                 Button(track.isLiked ? "Unlike" : "Favorite", systemImage: track.isLiked ? "heart.slash" : "heart") {
                     Task { await model.toggleLike(track) }
+                }
+                if track.source == .openSubsonic {
+                    if model.keptTrackIDs.contains(track.id) {
+                        Button("Remove download", systemImage: "xmark.circle") { Task { await model.removeDownloads([track]) } }
+                    } else {
+                        Button(model.failedDownloads.contains(track.id) ? "Retry download" : "Download", systemImage: "arrow.down.circle") {
+                            Task { await model.keep([track]) }
+                        }
+                    }
+                    if !track.album.isEmpty {
+                        Button("Download album", systemImage: "square.and.arrow.down.on.square") {
+                            Task { await model.keep(model.albumTracks(of: track)) }
+                        }
+                        if model.albumTracks(of: track).contains(where: { model.keptTrackIDs.contains($0.id) }) {
+                            Button("Remove album download", systemImage: "xmark.circle") {
+                                Task { await model.removeDownloads(model.albumTracks(of: track)) }
+                            }
+                        }
+                    }
                 }
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -1467,6 +1506,7 @@ private struct YouTubeTrackPlayerSheet: View {
     let model: MusicModel
     let track: MusicTrack
     let onPlaybackSample: (TimeInterval?, Double) -> Void
+    let onEnded: @MainActor () async -> Bool
     let onClose: () -> Void
     let onShareHandoff: (@escaping () -> Void) -> Void
     @State private var sharingItem: MusicShareItem?
@@ -1477,7 +1517,7 @@ private struct YouTubeTrackPlayerSheet: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: Space.s3) {
-                YouTubeEmbedWebView(videoID: track.sourceID) { position, rate, isCurrent in
+                YouTubeEmbedWebView(videoID: track.sourceID, autoplay: model.youTubeAutoplayID == track.id, onEnded: onEnded) { position, rate, isCurrent in
                     if isCurrentVideo != isCurrent { isCurrentVideo = isCurrent }
                     onPlaybackSample(position, rate)
                 }
@@ -1512,20 +1552,25 @@ private struct YouTubeTrackPlayerSheet: View {
 private final class YouTubeListeningObserver {
     var task: Task<Void, Never>?
 
-    func observe(_ view: WKWebView, videoID: String, sample: @escaping (TimeInterval?, Double, Bool) -> Void) {
+    func observe(
+        _ view: WKWebView, videoID: String, onEnded: @escaping @MainActor () async -> Bool,
+        sample: @escaping (TimeInterval?, Double, Bool) -> Void
+    ) {
         task?.cancel()
         // Read the existing embed's media clock without changing its controls or making a request.
         let script = """
             (() => {
                 if (location.origin !== 'https://www.youtube-nocookie.com') return null;
                 const video = document.querySelector('video');
-                if (!video || video.ended) return null;
+                if (!video) return null;
                 const id = document.getElementById('movie_player')?.getVideoData?.()?.video_id ?? '';
+                if (video.ended) return { id, ended: true };
                 return { id, time: video.currentTime, rate: video.playbackRate, playing: !video.paused && !video.seeking };
             })()
             """
         task = Task { @MainActor [weak view] in
             var confirmedPlayback = false
+            var ended = false
             while !Task.isCancelled, let view {
                 let result = try? await view.evaluateJavaScript(script, in: nil, contentWorld: .page)
                 guard !Task.isCancelled else { return }
@@ -1535,6 +1580,11 @@ private final class YouTubeListeningObserver {
                 confirmedPlayback = matches && (playing || confirmedPlayback)
                 let time = (media?["time"] as? Double).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
                 sample(playing ? time : nil, media?["rate"] as? Double ?? 1, confirmedPlayback)
+                let finished = matches && media?["ended"] as? Bool == true
+                if finished, !ended, await onEnded(), !Task.isCancelled {
+                    _ = try? await view.evaluateJavaScript("document.querySelector('video')?.play(); null", in: nil, contentWorld: .page)
+                }
+                ended = finished
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -1544,6 +1594,8 @@ private final class YouTubeListeningObserver {
 #if os(iOS)
 private struct YouTubeEmbedWebView: UIViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
@@ -1551,13 +1603,14 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        if autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         let view = WKWebView(frame: .zero, configuration: config)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1") {
+        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1\(autoplay ? "&autoplay=1" : "")") {
             if view.url != url { view.load(URLRequest(url: url)) }
         }
     }
@@ -1569,13 +1622,15 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
 #elseif os(macOS)
 private struct YouTubeEmbedWebView: NSViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 

@@ -30,6 +30,17 @@ public final class MusicModel {
 
     public private(set) var isImporting = false
     public private(set) var isSyncing = false
+    /// Server songs sealed on this iPhone, which play with no network.
+    public private(set) var keptTrackIDs: Set<UUID> = []
+    public private(set) var downloadProgress: (done: Int, total: Int)?
+    /// The songs a download couldn't get, for Retry.
+    public private(set) var failedDownloads: [UUID] = []
+    /// The video the queue moved on to, which starts without a tap.
+    public private(set) var youTubeAutoplayID: UUID?
+    /// Bumped by a disconnect, so a read that was already on its way adds nothing back.
+    @ObservationIgnored private var connectionEpoch: [MusicSourceKind: Int] = [:]
+    /// The songs Apple's own queue was given.
+    @ObservationIgnored private var appleQueuedIDs: Set<UUID> = []
     public var notice: String?
     /// One-shot request from the Music Home tile to open a track or the active player (HOME-06).
     public var requestedPlayerTrackID: UUID?
@@ -126,6 +137,7 @@ public final class MusicModel {
             while !Task.isCancelled, let self {
                 // Set only when they change, so a paused song redraws nothing.
                 let position = self.providers.appleMusicPosition ?? 0, playing = self.providers.isAppleMusicPlaying
+                if let songID = self.providers.appleMusicSongID { self.appleMusicMoved(to: songID) }
                 if self.appleMusicTime != position { self.appleMusicTime = position }
                 if self.appleMusicIsPlaying != playing { self.appleMusicIsPlaying = playing }
                 if self.appleMusicIsPlaying || self.player.audioFocus?.activeModule == .player {
@@ -306,6 +318,7 @@ public final class MusicModel {
         let loaded = (try? await vault.loadCatalog()) ?? MusicCatalog()
         guard catalogRead == read else { return }
         catalog = loaded
+        keptTrackIDs = await vault.keptTrackIDs()
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         // Each is marked removed, so saving doesn't merge it back in from the copy on disk.
         if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await vault.saveCatalog(catalog) }
@@ -375,6 +388,8 @@ public final class MusicModel {
         coverThumbnails.removeAll()
         coverThumbRevision = 0
         catalog = MusicCatalog()
+        keptTrackIDs = []
+        failedDownloads = []
         await vault.close()
         phase = .idle
     }
@@ -538,6 +553,25 @@ public final class MusicModel {
         }
         let insertIndex = min(queue.count, queueIndex + 1)
         queue.insert(track, at: insertIndex)
+        addToAppleQueue(track, next: true)
+    }
+
+    private func addToAppleQueue(_ track: MusicTrack, next: Bool) {
+        // At the end only while everything after the current song is Apple's, or it would jump the others.
+        guard appleMusicTrack != nil, track.source == .appleMusic,
+              next || queue.dropFirst(queueIndex + 1).allSatisfy({ $0.source == .appleMusic }) else { return }
+        appleQueuedIDs.insert(track.id)
+        Task { await providers.queueAppleMusicTrack(id: track.sourceID, next: next) }
+    }
+
+    /// Apple moved on by itself (the lock screen, or the end of a song).
+    func appleMusicMoved(to songID: String) {
+        guard let current = appleMusicTrack, current.sourceID != songID else { return }
+        let matches = queue.indices.filter { queue[$0].sourceID == songID && appleQueuedIDs.contains(queue[$0].id) }
+        guard let index = matches.first(where: { $0 > queueIndex }) ?? matches.first else { return }
+        queueIndex = index
+        appleMusicTrack = queue[index]
+        publishAppleMusic()
     }
 
     /// Only reverse the reviewed insertion while the queue and playback position still match.
@@ -592,8 +626,18 @@ public final class MusicModel {
         if queue.isEmpty && player.currentTrack == nil {
             Task { await play(track) }
         } else {
+            addToAppleQueue(track, next: false)
             queue.append(track)
         }
+    }
+
+    /// A visible video reached its end. True means play it again. A closed or replaced player changes nothing.
+    public func youTubeEnded(trackID: UUID) async -> Bool {
+        guard activeYouTubeTrack?.id == trackID else { return false }
+        if repeatMode == .one { return true }
+        await skipNext()
+        youTubeAutoplayID = activeYouTubeTrack.flatMap { $0.id == trackID ? nil : $0.id }
+        return false
     }
 
     public func skipNext() async {
@@ -631,6 +675,8 @@ public final class MusicModel {
     }
 
     private func advanceAfterFinish() async {
+        // A late "finished" from a file that another source has already replaced moves nothing.
+        guard spotify.request == nil, activeYouTubeTrack == nil, appleMusicTrack == nil else { return }
         if repeatMode == .one, let current = player.currentTrack {
             await startPlayback(of: current)
             return
@@ -646,6 +692,7 @@ public final class MusicModel {
         playAttempt += 1
         let attempt = playAttempt
         activeYouTubeTrack = nil
+        youTubeAutoplayID = nil
         stopAppleMusic()
         if track.source != .spotify { stopSpotify() }
         switch track.source {
@@ -661,6 +708,16 @@ public final class MusicModel {
                 return false
             }
         case .openSubsonic:
+            if await vault.hasKeptAudio(for: track.id) {
+                do {
+                    let file = try await vault.preparePlayableFile(for: track)
+                    guard !closed, !Task.isCancelled, attempt == playAttempt else { return false }
+                    player.playLocalFile(url: file, track: track, artwork: nil)
+                    return true
+                } catch {
+                    // A kept copy that won't open is streamed instead.
+                }
+            }
             guard let serverID = track.serverID,
                   let server = catalog.servers.first(where: { $0.id == serverID }) else {
                 notice = "The OpenSubsonic server for this track was removed."
@@ -680,7 +737,11 @@ public final class MusicModel {
         case .appleMusic:
             player.stop()
             do {
-                try await providers.playAppleMusicTrack(id: track.sourceID)
+                var following = repeatMode == .one || queue.isEmpty ? [] : Array(
+                    queue.dropFirst(queueIndex + 1).prefix { $0.source == .appleMusic }.prefix(99))
+                if isShuffled { following.shuffle() }
+                appleQueuedIDs = Set(following.map(\.id) + [track.id])
+                try await providers.playAppleMusicTrack(id: track.sourceID, then: following.map(\.sourceID))
                 guard !closed, !Task.isCancelled, attempt == playAttempt else { return false }
                 appleMusicTrack = track
                 appleMusicTime = 0
@@ -720,7 +781,7 @@ public final class MusicModel {
             updated.lastSyncedAt = Date()
             updated.updatedAt = Date()
             catalog.servers.append(updated)
-            let fetched = try await subsonic.fetchTracks(server: updated, password: password)
+            let fetched = try await subsonic.fetchLibrary(server: updated, password: password)
             mergeRemoteTracks(fetched, source: .openSubsonic, serverID: updated.id)
             _ = try? await vault.saveCatalog(catalog)
         } catch {
@@ -761,7 +822,7 @@ public final class MusicModel {
     }
 
     private func updateOpenSubsonicServer(_ server: OpenSubsonicServer) async throws {
-        let fetched = try await subsonic.fetchTracks(server: server)
+        let fetched = try await subsonic.fetchLibrary(server: server)
         try Task.checkCancellation()
         guard let index = catalog.servers.firstIndex(where: { $0.id == server.id }) else { return }
         mergeRemoteTracks(fetched, source: .openSubsonic, serverID: server.id)
@@ -777,9 +838,70 @@ public final class MusicModel {
         catalog.removedServerDates[server.id] = now
         for track in catalog.tracks where track.serverID == server.id {
             catalog.removedTrackDates[track.id] = now
+            await vault.removeKeptAudio(for: track.id)
+            keptTrackIDs.remove(track.id)
         }
         catalog.tracks.removeAll { $0.serverID == server.id }
         _ = try? await vault.saveCatalog(catalog)
+    }
+
+    /// Asks each connected server's own search and adds what it finds to the library, so it can be played and kept.
+    public func searchServers(_ query: String) async throws -> [MusicTrack] {
+        var found: [MusicTrack] = []
+        var failure: Error?
+        for server in catalog.servers {
+            do {
+                let hits = try await subsonic.searchTracks(server: server, query: query)
+                guard !closed, !Task.isCancelled, catalog.servers.contains(where: { $0.id == server.id }) else { continue }
+                mergeRemoteTracks(hits, source: .openSubsonic, serverID: server.id)
+                let ids = Set(hits.map(\.sourceID))
+                found += catalog.tracks.filter { $0.serverID == server.id && ids.contains($0.sourceID) }
+            } catch {
+                failure = error
+            }
+        }
+        if let failure, found.isEmpty { throw failure }
+        if !found.isEmpty { _ = try? await vault.saveCatalog(catalog) }
+        return found
+    }
+
+    // MARK: Downloads
+
+    /// Seals server songs on this iPhone. Ones already kept are skipped, so calling it again is the retry.
+    public func keep(_ tracks: [MusicTrack]) async {
+        guard downloadProgress == nil else { return }
+        let wanted = tracks.filter { $0.source == .openSubsonic && !keptTrackIDs.contains($0.id) }
+        failedDownloads = []
+        guard !wanted.isEmpty else { return }
+        defer { downloadProgress = nil }
+        for (done, track) in wanted.enumerated() {
+            guard !closed, !Task.isCancelled else { return }
+            downloadProgress = (done, wanted.count)
+            guard let server = catalog.servers.first(where: { $0.id == track.serverID }) else { continue }
+            do {
+                let data = try await subsonic.download(track, server: server)
+                // Removed while it was coming down: keep nothing.
+                guard !closed, catalog.servers.contains(where: { $0.id == server.id }) else { continue }
+                try await vault.keepAudio(data, for: track)
+                keptTrackIDs.insert(track.id)
+            } catch {
+                failedDownloads.append(track.id)
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    /// Every song of this one's album on the same server.
+    public func albumTracks(of track: MusicTrack) -> [MusicTrack] {
+        guard !track.album.isEmpty else { return [track] }
+        return catalog.tracks.filter { $0.source == track.source && $0.serverID == track.serverID && $0.album == track.album }
+    }
+
+    public func removeDownloads(_ tracks: [MusicTrack]) async {
+        for track in tracks where keptTrackIDs.contains(track.id) {
+            await vault.removeKeptAudio(for: track.id)
+            keptTrackIDs.remove(track.id)
+        }
     }
 
     // MARK: Connected Streaming Accounts
@@ -800,7 +922,9 @@ public final class MusicModel {
         isSyncing = true
         defer { isSyncing = false }
         do {
+            let epoch = connectionEpoch[.spotify]
             let fetched = try await providers.fetchSpotifySavedTracks()
+            guard !closed, epoch == connectionEpoch[.spotify] else { return }
             mergeRemoteTracks(fetched, source: .spotify)
             _ = try? await vault.saveCatalog(catalog)
         } catch {
@@ -811,6 +935,7 @@ public final class MusicModel {
     public func disconnectSpotify() async {
         // Pause first and wait: once the sign-in is gone, Spotify can't be told to stop.
         // Always, even when nothing's playing now: a Stop's pause may still be on its way.
+        connectionEpoch[.spotify, default: 0] += 1
         spotifySample = nil
         await spotify.stopAndWait()
         providers.disconnectSpotify()
@@ -826,7 +951,9 @@ public final class MusicModel {
         isSyncing = true
         defer { isSyncing = false }
         do {
+            let epoch = connectionEpoch[.youTubeMusic]
             let fetched = try await providers.fetchYouTubeLikedTracks()
+            guard !closed, epoch == connectionEpoch[.youTubeMusic] else { return }
             mergeRemoteTracks(fetched, source: .youTubeMusic)
             _ = try? await vault.saveCatalog(catalog)
         } catch {
@@ -835,6 +962,7 @@ public final class MusicModel {
     }
 
     public func disconnectYouTubeMusic() async {
+        connectionEpoch[.youTubeMusic, default: 0] += 1
         providers.disconnectYouTubeMusic()
         let now = Date()
         for track in catalog.tracks where track.source == .youTubeMusic {
@@ -858,7 +986,7 @@ public final class MusicModel {
         // Drop entries a provider sent with no name, which can't be played (an empty Spotify row), first, so a
         // corrected copy of the same song can come in below.
         dropTracks { $0.source == source && (!Self.hasVisibleName($0) || Self.isBrokenSpotifyEntry($0)) }
-        let existingKeys = Dictionary(
+        var existingKeys = Dictionary(
             catalog.tracks
                 .filter { $0.source == source && (serverID == nil || $0.serverID == serverID) }
                 .map { ("\($0.source.rawValue):\($0.sourceID)", $0.id) },
@@ -868,6 +996,7 @@ public final class MusicModel {
             let key = "\(item.source.rawValue):\(item.sourceID)"
             if existingKeys[key] == nil {
                 catalog.tracks.append(item)
+                existingKeys[key] = item.id
             }
         }
     }
