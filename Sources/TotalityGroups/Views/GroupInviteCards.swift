@@ -212,8 +212,8 @@ struct GroupInviteCard: View {
             name: invite.inviter ?? link?.creatorHandle,
             icon: "person.2",
             iconColor: Theme.current.plum.color,
-            title: link.map { "\(isJoining || waiting ? "Joining" : "Join") \($0.groupName)" } ?? invite.inviter.map { "@\($0)" } ?? "A group",
-            detail: detail(link: link, partial: partial, verified: verified, waiting: waiting, isJoining: isJoining)
+            title: title,
+            detail: detail
         ) {
             if isJoining {
                 ProgressView()
@@ -248,14 +248,26 @@ struct GroupInviteCard: View {
         .disabled(model.isWorking || model.joining != nil || model.refreshing)
     }
 
-    private func detail(link: PersistedJoinRequest?, partial: Bool, verified: Bool, waiting: Bool, isJoining: Bool) -> String {
+    var title: String {
+        guard let link = model.verifiedLinkInvites[invite] else {
+            return invite.inviter.map { "@\($0)" } ?? "A group"
+        }
+        return model.joining == invite || model.waitsForAdmin(invite)
+            ? "Joining \(link.groupName)" : link.groupName
+    }
+
+    var detail: String {
+        let verified = model.confirmedInvites.contains(invite)
         if model.failedDecline == invite { return "Couldn’t decline this invitation" }
-        if waiting { return "Its channels appear once an admin’s phone adds you" }
-        if isJoining { return "Joining the group and its channels" }
-        if partial { return "Couldn’t finish joining the group and its channels" }
+        if model.waitsForAdmin(invite) { return "Its channels appear once an admin’s phone adds you" }
+        if model.joining == invite { return "Joining the group and its channels" }
+        if model.pendingChannels.contains(invite) { return "Couldn’t finish joining the group and its channels" }
         if model.failedJoins.contains(invite), verified { return "Couldn’t join this group" }
         if !verified { return "Couldn’t verify this invitation" }
-        if let link { return "@\(invite.inviter ?? link.creatorHandle) invited you" }
+        if let link = model.verifiedLinkInvites[invite] {
+            let handle = invite.inviter ?? link.creatorHandle
+            return "\(handle.prefix(1).uppercased())\(handle.dropFirst()) invited you"
+        }
         let role = model.inviteRoles[invite].map { " as \($0.name)" } ?? ""
         return "Invited you to a group\(role)"
     }

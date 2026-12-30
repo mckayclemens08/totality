@@ -26,6 +26,9 @@ struct HomeTests {
         #expect(crew.name == "Trail Crew")
         #expect(model.unreadCount(crew) == 2)
         let invite = try #require(GroupInviteCards.visibleInvites(model).first)
+        let card = GroupInviteCards(model: model).invitationCard(for: invite)
+        #expect(card.title == "Wasatch Book Club")
+        #expect(card.detail == "Priya invited you")
         #expect(!GroupInviteCards.shows(model, dismissed: [invite.room]))
         #expect(GroupInviteCards.shows(model))
     }
