@@ -117,11 +117,27 @@ final class WritingEditorController: NSObject {
         expectingLoad = true
         readinessDeadline?.cancel()
         readinessDeadline = Task { @MainActor [weak self, weak view] in
-            do { try await Task.sleep(for: Self.startupLimit) } catch { return }
+            guard (try? await Self.waited(for: { self?.pageReady ?? true })) == false else { return }
             guard let self, let view, self.webView === view, !self.pageReady else { return }
             self.phase = .failed("The editor took too long to open. Your document is still saved.")
         }
         view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
+    }
+
+    /// Waits for the page, and says whether it answered. The limit is counted in pauses this app was awake for, not
+    /// read off a clock: after the app was suspended or the main thread was busy, the page's answer is still queued,
+    /// and it gets its turn before the page is called too slow.
+    static func waited(
+        for answered: @MainActor () -> Bool, limit: Duration = startupLimit, step: Duration = .milliseconds(20),
+        pause: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> Bool {
+        var spent = Duration.zero
+        while !answered() {
+            guard spent < limit else { return false }
+            try await pause(step)
+            spent += step
+        }
+        return true
     }
 
     /// Puts a doc in the page, replacing what's there.
@@ -307,10 +323,7 @@ final class WritingEditorController: NSObject {
         let editor = WritingEditorController()
         editor.load("", library: references)
         await editor.start()
-        let deadline = ContinuousClock.now + startupLimit
-        while editor.phase == .starting, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        _ = try await waited(for: { editor.phase != .starting })
         try Task.checkCancellation()
         guard editor.phase == .ready, let document = await editor.exportDocument(markdown, title: title) else {
             throw ReaderError.notReadable

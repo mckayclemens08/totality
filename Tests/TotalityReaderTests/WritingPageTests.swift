@@ -145,6 +145,29 @@ import WebKit
         return editor
     }
 
+    @Test("A page that was ready while the app was held up isn't called too slow, and one that never answers is")
+    func startupLimitCountsOnlyTimeAwake() async throws {
+        // The first pause takes far longer than the whole limit, as it does when the app is suspended.
+        let clock = ContinuousClock()
+        let began = clock.now
+        var pauses = 0
+        let answered = try await WritingEditorController.waited(for: { pauses == 2 }, limit: .milliseconds(100), step: .milliseconds(20)) { _ in
+            pauses += 1
+            if pauses == 1 { try await Task.sleep(for: .milliseconds(150)) }
+        }
+        #expect(answered)
+        #expect(began.duration(to: clock.now) > .milliseconds(100))
+
+        pauses = 0
+        let silent = try await WritingEditorController.waited(for: { false }, limit: .milliseconds(100), step: .milliseconds(20)) { _ in pauses += 1 }
+        #expect(!silent)
+        #expect(pauses == 5)
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await WritingEditorController.waited(for: { false }) { _ in throw CancellationError() }
+        }
+    }
+
     private func pageText(_ editor: WritingEditorController) async throws -> String {
         let webView = try #require(editor.webView)
         let reply = try await webView.callAsyncJavaScript("return window.totality.text()", arguments: [:], in: nil, contentWorld: .page)
