@@ -69,6 +69,8 @@ public final class PhotosModel {
     public internal(set) var isFull = false
     public internal(set) var isOffline = false
     public private(set) var isAdding = false
+    /// Set by Stop while an add runs: the item being read finishes, and no more are started.
+    private var stopRequested = false
     public private(set) var unreadable = 0
     public var notice: String?
     /// What would let Photos open, when it can't. Nil when there's nothing the person can do here.
@@ -310,10 +312,12 @@ public final class PhotosModel {
     public func add(picks: [Pick]) async {
         guard let library, !picks.isEmpty else { return }
         isAdding = true
+        stopRequested = false
         defer { isAdding = false }
         var added: [PhotoItem] = []
         var problems = AddProblems()
         for pick in picks {
+            if stopRequested { break }
             var made: [URL] = []
             do {
                 switch pick {
@@ -349,6 +353,11 @@ public final class PhotosModel {
         }
         notice = Self.addNotice(problems)
         await upload()
+    }
+
+    /// What's already in stays.
+    public func stopAdding() {
+        stopRequested = true
     }
 
     struct AddProblems: Equatable {

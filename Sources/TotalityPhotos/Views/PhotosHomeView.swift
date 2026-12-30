@@ -2,6 +2,9 @@ import PhotosUI
 import SwiftUI
 import TotalityCore
 import TotalityUI
+#if os(iOS)
+import AVFoundation
+#endif
 
 /// The library: every photo, newest first, by month. Add opens Apple's picker, which asks for no access
 /// to the photo library. Only what the person picks is read.
@@ -16,6 +19,9 @@ public struct PhotosHomeView: View {
     @State private var showingSync = false
     @State private var showingGoogle = false
     @State private var showingPicker = false
+    @State private var choosingSource = false
+    @State private var chosenSource: AddPhotosSheet.Source?
+    @State private var usingCamera = false
     /// Set while Select is on.
     @State private var selection: PhotoSelection?
     @State private var sharingSelection = false
@@ -28,10 +34,10 @@ public struct PhotosHomeView: View {
 
         var title: String {
             switch self {
-            case .library: "Library"
+            case .library: "Months"
             case .albums: "Albums"
             case .videos: "Videos"
-            case .favourites: "Favourites"
+            case .favourites: "Favorites"
             }
         }
 
@@ -69,11 +75,6 @@ public struct PhotosHomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
-                .overlay(alignment: .bottomTrailing) {
-                    if model.phase == .ready && !isLibraryEmpty && selection == nil {
-                        addButton
-                    }
-                }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let selection {
                         SelectionBar(
@@ -136,13 +137,30 @@ public struct PhotosHomeView: View {
         } message: {
             Text(model.notice ?? "")
         }
-        .photosPicker(isPresented: $showingPicker, selection: $picked, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
+        .sheet(isPresented: $choosingSource, onDismiss: openChosenSource) {
+            AddPhotosSheet(hasCamera: hasCamera, hasGoogle: model.canImportFromGoogle) { chosenSource = $0 }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $usingCamera) {
+            CameraPicker(kinds: .photosAndVideos, longestVideo: VideoImport.maxDuration) { result in
+                usingCamera = false
+                guard let result else { return }
+                let pick: PhotosModel.Pick = switch result {
+                case .photo(let data): .photo { data }
+                case .video(let url): .video { url }
+                }
+                Task { await model.add(picks: [pick]) }
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+        .photosPicker(isPresented: $showingPicker, selection: $picked, maxSelectionCount: PhotoSelection.limit, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
         .task { await model.load() }
         .sheet(isPresented: $showingGoogle) { GoogleImportSheet(model: model) }
         #if os(iOS)
         .sheet(isPresented: $showingSync) { SyncSheet(model: model) }
         #endif
-        .onHomeShortcut(.addPhotos, ready: model.phase == .ready) { showingPicker = true }
+        .onHomeShortcut(.addPhotos, ready: model.phase == .ready) { choosingSource = true }
         .onHomeShortcut(.albums, ready: model.phase == .ready) { tab = .albums }
         .onChange(of: model.requestedItem, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
@@ -206,13 +224,13 @@ public struct PhotosHomeView: View {
             ModuleHeader("Photos", onBack: onClose) {
                 AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
-                    if model.canImportFromGoogle {
-                        HeaderButton("Add from Google Photos", systemImage: "square.and.arrow.down.on.square.fill") { showingGoogle = true }
-                    }
+                    HeaderButton("Add photos", systemImage: "plus") { choosingSource = true }
+                        .disabled(model.isAdding)
                     #if os(iOS)
                     if model.canSync {
-                        HeaderButton("Sync this iPhone", systemImage: model.isSyncing ? "hourglass" : "arrow.triangle.2.circlepath") {
-                            showingSync = true
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            Button(model.isSyncing ? "Syncing this iPhone" : "Sync this iPhone",
+                                   systemImage: "arrow.triangle.2.circlepath") { showingSync = true }
                         }
                     }
                     #endif
@@ -222,23 +240,45 @@ public struct PhotosHomeView: View {
             if ready && selection == nil {
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }
+                addingRow
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
     }
 
-    /// The accent + opens Apple's picker; while photos are adding it shows that instead.
-    @ViewBuilder private var addButton: some View {
+    private var hasCamera: Bool {
+        #if os(iOS)
+        CameraPicker.isAvailable
+        #else
+        false
+        #endif
+    }
+
+    private func openChosenSource() {
+        defer { chosenSource = nil }
+        switch chosenSource {
+        case .iPhone: showingPicker = true
+        case .google: showingGoogle = true
+        case .camera:
+            #if os(iOS)
+            if [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) {
+                model.notice = "Camera access is off. You can allow it in Settings, under Totality."
+            } else {
+                usingCamera = true
+            }
+            #endif
+        case nil: break
+        }
+    }
+
+    /// While photos are adding: a way to stop.
+    @ViewBuilder private var addingRow: some View {
         if model.isAdding {
-            ProgressView()
-                .accessibilityLabel("Adding photos")
-                .frame(width: Metric.addButton, height: Metric.addButton)
-                .neumorphic(.raised, in: Circle())
-                .padding(Space.s4)
-        } else {
-            AddButton("Add photos") { showingPicker = true }
-                .padding(Space.s4)
+            HStack(spacing: Space.s2) {
+                ProgressView().accessibilityLabel("Adding photos")
+                HeaderPill("Stop adding", systemImage: "stop.fill") { model.stopAdding() }
+            }
         }
     }
 
@@ -290,11 +330,8 @@ public struct PhotosHomeView: View {
                 "No photos yet", systemImage: "photo.on.rectangle",
                 detail: "Photos and videos are sealed here before they upload, so only your devices can see them."
             ) {
-                if model.isAdding {
-                    ProgressView().accessibilityLabel("Adding photos")
-                } else {
-                    HeaderPill("Add photos", systemImage: "plus") { showingPicker = true }
-                }
+                HeaderPill("Add photos", systemImage: "plus") { choosingSource = true }
+                    .disabled(model.isAdding)
             }
             .padding(.horizontal, Space.s4)
         case .ready:
@@ -363,8 +400,7 @@ struct PhotoGrid<Footer: View>: View {
                 }
                 footer()
             }
-            // Room for the + button under the last row.
-            .padding(.bottom, Metric.addButton + Space.s5)
+            .padding(.bottom, Space.s5)
         }
         .scaleEffect(pinch, anchor: .center)
         .gesture(

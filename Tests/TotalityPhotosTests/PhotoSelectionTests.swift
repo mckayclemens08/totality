@@ -30,3 +30,21 @@ import Testing
         #expect(model.items(in: .recentlyDeleted).count == 2)
     }
 }
+
+@Suite struct PhotoAddStopTests {
+    @MainActor @Test func stoppingKeepsWhatIsInAndStartsNoMore() async throws {
+        let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: .generate(), store: FakeStore(), rows: FakeRows())
+        let model = PhotosModel(library: library)
+        await model.load()
+        let first = samplePhoto(width: 300, height: 200), second = samplePhoto(width: 200, height: 300)
+        await model.add(picks: [
+            .photo { await model.stopAdding(); return first },
+            .photo { second },
+        ])
+        #expect(model.items.count == 1)
+        #expect(model.isAdding == false)
+        // A new add is not held back by the last Stop.
+        await model.add(picks: [.photo { second }])
+        #expect(model.items.count == 2)
+    }
+}
