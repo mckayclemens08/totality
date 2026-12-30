@@ -99,13 +99,9 @@ extension GroupsModel {
         let gear = wikiPage("Shared gear", in: start.id, 2)
         let pages = [start, wikiPage("How we plan a trip", in: start.id, 1), gear, wikiPage("Winter safety", in: start.id, 3),
                      wikiPage("Stoves", in: gear.id, 4), wikiPage("Tents", in: gear.id, 5), wikiPage("Water filters", in: gear.id, 6),
-                     wikiPage("Where we meet", in: nil, 7)].map { page in
-            var page = page
-            // One front page, so the list opens straight onto it.
-            if page.title == "Where we meet" { page.parent = start.id }
-            return page
-        }
-        wikis[channels[1].room] = Wiki(saved: pages)
+        ]
+        // The eighth sits further down, so the front page lists three.
+        wikis[channels[1].room] = Wiki(saved: pages + [wikiPage("Fuel", in: pages[4].id, 7)])
 
         invites = []
         confirmedInvites = []

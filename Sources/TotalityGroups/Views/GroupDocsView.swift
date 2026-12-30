@@ -173,7 +173,7 @@ struct GroupDocsView: View {
                 DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: target.doc,
                                    isFolder: target.isFolder, folderName: target.folderName, isSheet: true)
             }
-            .halfSheet()
+            .presentationDetents([.fraction(0.68), .large])
         }
         .sheet(item: $wikiPage) { place in
             WikiScreen(model: model, group: group, start: place)

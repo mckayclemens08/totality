@@ -44,7 +44,7 @@ public struct GroupView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if !isFullPage { header }
 
-            if let notice = model.notice {
+            if let notice = model.shownNotice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")
                     .onTapGesture { model.notice = nil }
             }

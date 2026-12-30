@@ -107,6 +107,13 @@ public final class GroupsModel {
     @ObservationIgnored var debugDocsPage: String?
     func debugSignIn(as username: String) { ownUsername = username }
     #endif
+    /// The notice to show. A made-up screen has no rooms to connect to, so it shows none.
+    var shownNotice: String? {
+        #if DEBUG
+        if debugDocs { return nil }
+        #endif
+        return notice
+    }
     /// How far a deletion has got, 0 to 1, while one runs.
     public internal(set) var deletionProgress: Double?
     /// Rooms a deletion that stopped part way couldn't empty, by group.

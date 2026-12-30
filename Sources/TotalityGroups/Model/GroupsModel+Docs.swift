@@ -1503,6 +1503,9 @@ extension GroupsModel {
 
     /// Reads only the docs that others changed since their rows were read, or `added` here. The rest stay as they are.
     public func loadChangedDocs(added: String? = nil, in shown: Group) async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         guard !closed else { return }
         guard docsLoadState[shown.room]?.isRead == true, let live = group(shown.room) else { return await loadDocs(in: shown) }
         if case .ready(let rows) = docsLoadState[shown.room] {

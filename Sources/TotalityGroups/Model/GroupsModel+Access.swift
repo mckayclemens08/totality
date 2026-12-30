@@ -136,7 +136,7 @@ extension GroupsModel {
         if debugDocs {
             let sam = GroupMember(username: "sam", role: .member)
             return GroupDocAccessSnapshot(
-                doc: doc, restricted: true, roster: shown.members.filter { $0.role != .owner },
+                doc: doc, restricted: false, roster: shown.members.filter { $0.role != .owner },
                 grants: GroupDocGrants(roleGrants: [.admin: .edit, .member: .edit, .guest: .view], userGrants: ["sam": .comment]),
                 docDefault: .edit, callerIsOwner: true
             )
