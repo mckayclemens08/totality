@@ -48,6 +48,12 @@ enum MailHTML {
 
     /// Only worth asking about if the message has any. This may be wrong in the safe direction: an extra
     /// question, never a load.
+    static func pictureTitle(_ html: String) -> String {
+        let count = html.matches(of: /(?i)<img\b[^>]*\s(src|srcset)\s*=\s*["']?\s*(https?:)?\/\//).count
+        if count == 0 { return "Pictures not loaded" }
+        return count == 1 ? "1 picture not loaded" : "\(count) pictures not loaded"
+    }
+
     static func hasRemoteImages(_ html: String) -> Bool {
         html.contains(/(?i)(src|srcset|background)\s*=\s*["']?\s*(https?:)?\/\/|url\(\s*["']?\s*(https?:)?\/\//)
     }

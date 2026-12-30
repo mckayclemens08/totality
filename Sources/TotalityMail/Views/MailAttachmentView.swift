@@ -29,53 +29,58 @@ struct MailAttachmentView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
-                Image(systemName: systemImage)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.s2) {
-                        filename
-                        fileSize
-                    }
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        filename
-                        fileSize
-                    }
+                let invite = attachment.isCalendarInvite
+                if invite {
+                    fileMenu { TileIconSquare("calendar", color: theme.gold.color) }
+                } else {
+                    TileIconSquare(systemImage, color: theme.clay.color).tappable(toggle)
                 }
-                ReceivedFileMenu(attachment.name, read: model.canSaveToReader ? {
-                    if let kept = await model.saveToReader(attachment) { await model.openInReader(kept) }
-                } : nil, contents: { await model.data(of: attachment) }) { isBusy in
-                    Group {
-                        if isBusy { ProgressView() } else { Image(systemName: "ellipsis").font(Typeface.body).fixedIcon() }
-                    }
-                    .foregroundStyle(theme.accent.color)
-                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                    .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    filename
+                    if !invite { fileSize }
                 }
-                .accessibilityLabel("What to do with \(attachment.name)")
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .tappable {
+                    if invite, let review = calendarHandoffs.reviewInvite { reviewInvite(review) }
+                    else { toggle() }
+                }
+                if invite, let review = calendarHandoffs.reviewInvite {
+                    if checkingInvite { ProgressView() }
+                    else { HeaderPill("Add") { reviewInvite(review) }.accessibilityLabel("Review and add to Calendar") }
+                }
+                if !invite {
+                    fileMenu { Image(systemName: "chevron.right").font(Typeface.caption).fixedIcon() }
+                }
             }
-            .contentShape(Rectangle())
-            .tappable(toggle)
-            if attachment.preview == nil {
+            .frame(minHeight: Space.s8 - Space.s1)
+            if attachment.preview == nil && !attachment.isCalendarInvite {
                 Text("This kind of file can't be previewed.")
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textSecondary.color)
             }
-            if attachment.isCalendarInvite, let review = calendarHandoffs.reviewInvite {
-                if checkingInvite { ProgressView("Opening calendar invite…").font(Typeface.caption) }
-                else { HeaderPill("Review & add to Calendar", systemImage: "plus", isProminent: true) { reviewInvite(review) } }
-                if let inviteProblem {
-                    Text(inviteProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                }
+            if let inviteProblem {
+                Text(inviteProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
             }
             if isOpen, let data {
                 MailAttachmentPreview(kind: attachment.preview, data: data)
             }
         }
         .onDisappear { inviteRead?.cancel() }
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+    }
+
+    private func fileMenu<Icon: View>(@ViewBuilder icon: @escaping () -> Icon) -> some View {
+        ReceivedFileMenu(attachment.name, read: model.canSaveToReader ? {
+            if let kept = await model.saveToReader(attachment) { await model.openInReader(kept) }
+        } : nil, contents: { await model.data(of: attachment) }) { isBusy in
+            Group {
+                if isBusy { ProgressView() } else { icon() }
+            }
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("What to do with \(attachment.name)")
     }
 
     private func reviewInvite(_ review: @escaping @MainActor (Data) -> Bool) {
@@ -95,17 +100,27 @@ struct MailAttachmentView: View {
     }
 
     private var filename: some View {
-        Text(attachment.name)
-            .font(Typeface.caption)
+        Text(attachment.isCalendarInvite && attachment.name.lowercased().hasSuffix(".ics")
+             ? String(attachment.name.dropLast(4)) : attachment.name)
+            .font(Typeface.callout)
             .foregroundStyle(Theme.current.textPrimary.color)
-            .lineLimit(1)
+            .lineLimit(attachment.isCalendarInvite ? nil : 1)
             .truncationMode(.middle)
     }
 
     private var fileSize: some View {
-        Text(attachment.size.formatted(.byteCount(style: .file)))
-            .font(Typeface.tileDetail)
+        let size = attachment.size.formatted(.byteCount(style: .file))
+        return Text(pageCount.map { "\($0) \($0 == 1 ? "page" : "pages") · \(size)" } ?? size)
+            .font(Typeface.homeMusicArtist)
             .foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    private var pageCount: Int? {
+        guard attachment.preview == .pdf else { return nil }
+        #if DEBUG
+        if let bytes = model.sampleFiles[attachment.id] { return PDFDocument(data: bytes)?.pageCount }
+        #endif
+        return data.flatMap { PDFDocument(data: $0)?.pageCount }
     }
 
     private func toggle() {

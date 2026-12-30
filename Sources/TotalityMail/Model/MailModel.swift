@@ -105,6 +105,8 @@ public final class MailModel {
     /// Searching outside accounts for older mail: nil until asked, then how it went for `query`.
     public private(set) var outsideSearch: OutsideSearchState?
     public private(set) var undo: MailUndo?
+    var lastDeliveryMessageID: UUID?
+    var lastDelivery: [MailDeliveryRow] = []
     public var notice: String?
     private var expiredGmail: [UUID: String] = [:]
     private(set) var reconnecting: UUID?
@@ -120,6 +122,7 @@ public final class MailModel {
     var debugToday: Date?
     var hasDebugMailbox = false
     var openedDebugList = false
+    var debugDestination: MailDebugDestination?
     var sampleArticleID: UUID?
     var sampleFiles: [UUID: Data] = [:]
     var sampleRepair: OutsideAccountLabel?
@@ -884,6 +887,18 @@ public final class MailModel {
 
     // MARK: Images and attachments
 
+    func setAlwaysLoadPictures(_ enabled: Bool) async {
+        mailbox.settings.alwaysLoadPictures = enabled
+        settingsChanged()
+        await keep(mailbox.settings)
+    }
+
+    func unblockAddress(_ address: String) async {
+        guard mailboxIsCurrent, mailbox.settings.blockedSenders.remove(address) != nil else { return }
+        settingsChanged()
+        await keep(mailbox.settings)
+    }
+
     public func alwaysLoadImages(from sender: MailAddress) async {
         mailbox.settings.alwaysLoadImages.insert(sender.key)
         settingsChanged()
@@ -981,6 +996,9 @@ public final class MailModel {
         mailbox.drafts.removeAll { $0.id == draft.id }
         mailbox.drafts.insert(draft, at: 0)
         draftsChanged()
+        #if DEBUG
+        if hasDebugMailbox { return true }
+        #endif
         do {
             try await store.save(draft)
             return mailboxIsCurrent && mailbox.drafts.contains(where: { $0.id == draft.id })
@@ -994,6 +1012,9 @@ public final class MailModel {
         guard mailboxIsCurrent else { return }
         mailbox.drafts.removeAll { $0.id == draft.id }
         draftsChanged()
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.discard(draft: draft.id)
         } catch {
@@ -1005,8 +1026,13 @@ public final class MailModel {
     /// press. Whoever didn't get it stays on the draft, which is still here, and the result says why.
     public func send(_ draft: MailDraft) async throws -> MailSendResult {
         guard mailboxIsCurrent, !Task.isCancelled else { throw MailStoreError.noAccount }
+        #if DEBUG
+        guard !hasDebugMailbox else { throw MailStoreError.noAccount }
+        #endif
         let result = try await store.send(draft)
         guard mailboxIsCurrent else { return result }
+        lastDeliveryMessageID = result.sent
+        lastDelivery = result.recipients.map { MailDeliveryRow(subject: draft.subject, recipient: $0) }
         mailbox.drafts.removeAll { $0.id == draft.id }
         if let remaining = result.remaining { mailbox.drafts.insert(remaining, at: 0) }
         draftsChanged()
@@ -1036,6 +1062,9 @@ public final class MailModel {
     }
 
     private func keep(_ settings: MailSettings) async {
+        #if DEBUG
+        guard !hasDebugMailbox else { return }
+        #endif
         do {
             try await store.save(settings)
         } catch MailStoreError.offline {

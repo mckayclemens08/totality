@@ -47,12 +47,8 @@ struct MailBodyEditor: View {
     @Binding var text: String
     let height: CGFloat
     let focus: FocusState<MailComposeView.Focus?>.Binding
-    @State private var editor = MailTextCoordinator()
-    @State private var pending: MailStyle?
-    @State private var words = ""
-    @State private var address = ""
-    @State private var asking = false
-    @State private var preview = false
+    let editor: MailTextCoordinator
+    @Binding var preview: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -63,6 +59,8 @@ struct MailBodyEditor: View {
                 .accessibilityHidden(preview)
             if preview {
                 Text(formattedPreview)
+                    .lineSpacing(Space.s1)
+                    .onTapGesture { preview = false; editor.view?.becomeFirstResponder() }
                     .font(Typeface.body)
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,16 +75,49 @@ struct MailBodyEditor: View {
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                tool(preview ? "Edit message" : "Preview formatting", preview ? "pencil" : "textformat") {
-                    editor.view?.resignFirstResponder()
-                    preview.toggle()
-                }
-                if !preview { editingTools }
-            }
+    }
+
+    private var formattedPreview: AttributedString {
+        let lines = text.components(separatedBy: "\n").map { line in
+            if line.hasPrefix("- ") { return "• " + String(line.dropFirst(2)) }
+            if line.hasPrefix("> ") { return "“" + String(line.dropFirst(2)) + "”" }
+            return line
         }
-        .itemCard()
+        let body = lines.joined(separator: "\n")
+        var result = (try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(body)
+        if let marker = result.range(of: "\n-- \n") {
+            var signature = AttributedString(result[marker.upperBound...])
+            signature.foregroundColor = Theme.current.textSecondary.color
+            result = AttributedString(result[..<marker.lowerBound]) + AttributedString("\n") + signature
+        }
+        return result
+    }
+
+}
+
+struct MailFormatBar<Extras: View>: View {
+    let editor: MailTextCoordinator
+    @Binding var preview: Bool
+    let extras: () -> Extras
+    @State private var pending: MailStyle?
+    @State private var words = ""
+    @State private var address = ""
+    @State private var asking = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            extras().frame(maxWidth: .infinity)
+
+            tool(preview ? "Edit message" : "Preview formatting", "textformat") {
+                if preview { editor.view?.becomeFirstResponder() }
+                else { editor.view?.resignFirstResponder() }
+                preview.toggle()
+            }
+            editingTools
+        }
+        .padding(.horizontal, Space.s2)
+        .neumorphic(.raised, in: Capsule())
         .alert(pending?.rawValue.capitalized ?? "Format", isPresented: $asking) {
             TextField("Text", text: $words)
             if pending == .link {
@@ -101,20 +132,10 @@ struct MailBodyEditor: View {
         }
     }
 
-    private var formattedPreview: AttributedString {
-        let lines = text.components(separatedBy: "\n").map { line in
-            if line.hasPrefix("- ") { return "• " + String(line.dropFirst(2)) }
-            if line.hasPrefix("> ") { return "“" + String(line.dropFirst(2)) + "”" }
-            return line
-        }
-        let body = lines.joined(separator: "\n")
-        return (try? AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(body)
-    }
-
     @ViewBuilder private var editingTools: some View {
         ForEach(MailStyle.allCases, id: \.rawValue) { style in
             tool(style.rawValue.capitalized, style.symbol) {
+                preview = false
                 words = editor.selection
                 address = ""
                 pending = style
@@ -122,14 +143,12 @@ struct MailBodyEditor: View {
                 else { editor.apply(style, words: words) }
             }
         }
-        tool("Mention", "at") { editor.view?.insertText("@") }
-        tool("Undo", "arrow.uturn.backward") { editor.view?.undoManager?.undo() }
     }
 
     private func tool(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(Typeface.body)
-                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                .frame(maxWidth: .infinity, minHeight: Space.s7)
                 .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress()).accessibilityLabel(title)
@@ -137,7 +156,7 @@ struct MailBodyEditor: View {
 }
 
 @MainActor
-private final class MailTextCoordinator: NSObject, UITextViewDelegate {
+final class MailTextCoordinator: NSObject, UITextViewDelegate {
     weak var view: UITextView?
     var changed: ((String) -> Void)?
     var focused: ((Bool) -> Void)?

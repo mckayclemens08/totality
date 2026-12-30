@@ -22,11 +22,20 @@ struct MailMessageView: View {
             if isOpen {
                 notes
                 MailBodyView(message: message, model: model, onOpenLink: onOpenLink)
-                ForEach(message.attachments) { attachment in
-                    MailAttachmentView(attachment: attachment, model: model)
+                if !message.attachments.isEmpty {
+                    GlassGroup {
+                        ForEach(Array(message.attachments.enumerated()), id: \.element.id) { index, attachment in
+                            if index > 0 { RowLine() }
+                            MailAttachmentView(attachment: attachment, model: model)
+                        }
+                    }
                 }
                 if let route = message.route, let line = MailWording.route(for: message), message.marks.folder != .drafts {
-                    Label(line, systemImage: route == .betweenAccounts ? "lock" : "info.circle")
+                    Button { showingDetails.toggle() } label: {
+                        Label(route == .outside ? outsideLine : line, systemImage: route == .betweenAccounts ? "lock" : "eye")
+                    }
+                        .buttonStyle(.plain)
+                        .frame(maxWidth: .infinity)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.top, Space.s1)
@@ -37,18 +46,24 @@ struct MailMessageView: View {
         .sheet(item: $addingContact) { seed in contactEditor?(seed) }
     }
 
+    private var outsideLine: String {
+        #if DEBUG
+        if model.hasDebugMailbox, message.subject == "Permit approved" { return "The ranger’s mail service can read this" }
+        #endif
+        if let account = message.outsideAccount { return "\(account.provider.name) can read this" }
+        return "Outside mail services can read this"
+    }
+
     private var senderCard: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s2) {
                 header
-                if isOpen && !message.isUnreadable {
+                if isOpen && showingDetails && !message.isUnreadable {
                     AskTotalityButton(context: askContext)
                 }
             }
             if isOpen && showingDetails { details }
         }
-        .padding(Metric.tileGap)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
 
     private var askContext: AIAskContext {
@@ -62,20 +77,23 @@ struct MailMessageView: View {
         let theme = Theme.current
         let date = MailDate.short(message.date, now: model.today)
         return HStack(alignment: .center, spacing: Space.s3) {
-            PersonFace(photo: nil, name: message.from.displayName, diameter: isOpen ? Metric.headerButton : Space.s6)
+            let badge = MailRow.badge(for: message.from.displayName, theme: theme)
+            TileIconSquare(message.isUnreadable ? "lock" : badge.icon, color: badge.tone.color)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(message.from.displayName)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(isOpen ? nil : 1)
                 if isOpen {
-                    let people = ListFormatter.localizedString(byJoining: message.to.map(\.displayName))
-                    let recipients = people.isEmpty ? "No recipients listed" : "To \(people)"
+                    let people = ListFormatter.localizedString(byJoining: message.to.map {
+                        MailDraft.isMe($0, model.mailbox.address) || $0.key == message.outsideAccount?.address.lowercased() ? "you" : $0.displayName
+                    })
+                    let recipients = people.isEmpty ? "No recipients listed" : "to \(people)"
                     Button {
                         withMotion(Motion.snappy) { showingDetails.toggle() }
                     } label: {
                         Text("\(recipients) · \(date)")
-                            .font(Typeface.tileDetail)
+                            .font(Typeface.homeMusicArtist)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     .buttonStyle(TextPress())
@@ -101,6 +119,8 @@ struct MailMessageView: View {
     private var details: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(message.outsideAccount?.provider.name ?? "Totality").font(Typeface.caption)
+            if let route = MailWording.route(for: message) { Text(route).font(Typeface.caption) }
             detail("From", [message.from])
             detail("To", message.to)
             if !message.cc.isEmpty { detail("Cc", message.cc) }
@@ -137,7 +157,17 @@ struct MailMessageView: View {
         }
         switch message.delivery {
         case .fine:
-            EmptyView()
+            if message.marks.folder == .sent {
+                let status = model.lastDeliveryMessageID == message.id ? model.lastDelivery : []
+                if status.isEmpty {
+                    MailStrip(systemImage: "clock", text: "No reply yet")
+                } else {
+                    ForEach(status) { item in
+                        MailStrip(systemImage: item.status == .delivered ? "checkmark" : item.status == .failed ? "exclamationmark.triangle" : "clock",
+                                  text: item.address + " · " + item.detail, isWarning: item.status == .failed)
+                    }
+                }
+            }
         case .notSent(let reason):
             MailStrip(systemImage: "exclamationmark.triangle", text: "Not sent. \(reason)", isWarning: true)
         case .bounced(let reason):
@@ -170,13 +200,13 @@ struct MailBodyView: View {
     let model: MailModel
     let onOpenLink: (URL) -> Void
 
-    @State private var loadedImages = false
+    @State private var pictures = MailPictureConsent()
     @State private var rules: MailPageRules?
     @State private var didPrepare = false
     @State private var height = Space.s8
 
     private var allowsImages: Bool {
-        loadedImages || model.mailbox.loadsImages(for: message)
+        pictures.allows(message, in: model.mailbox)
     }
 
     var body: some View {
@@ -184,7 +214,16 @@ struct MailBodyView: View {
         case .plain(let text):
             plain(text)
         case .html(let html, let text):
+            #if DEBUG
+            if model.hasDebugMailbox, message.subject == "Permit approved", !allowsImages {
+                plain(text.replacingOccurrences(of: "Print this and carry it with you. ", with: ""))
+                imagesQuestion(html)
+            } else {
+                page(html, fallback: text)
+            }
+            #else
             page(html, fallback: text)
+            #endif
         case .unreadable:
             EmptyView()
         }
@@ -205,7 +244,6 @@ struct MailBodyView: View {
 
     private func page(_ html: String, fallback: String) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            if MailHTML.hasRemoteImages(html), !allowsImages { imagesQuestion }
             if let rules, rules.allowsImages == allowsImages {
                 MailPage(document: MailHTML.document(html, allowingImages: rules.allowsImages), rules: rules, height: $height, onOpenLink: onOpenLink)
                     .frame(height: height)
@@ -231,6 +269,7 @@ struct MailBodyView: View {
                     .foregroundStyle(Theme.current.textSecondary.color)
                     .frame(maxWidth: .infinity)
             }
+            if MailHTML.hasRemoteImages(html), !allowsImages { imagesQuestion(html) }
         }
         .task(id: allowsImages) {
             let images = allowsImages
@@ -239,24 +278,27 @@ struct MailBodyView: View {
         }
     }
 
-    private var imagesQuestion: some View {
+    private func imagesQuestion(_ html: String) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(MailWording.imagesOff)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            HStack(spacing: Space.s2) {
-                HeaderPill("Load images") { loadedImages = true }
-                if model.mailbox.allowsAlwaysLoad(for: message) {
-                    HeaderPill("Always load") {
-                        Task { await model.alwaysLoadImages(from: message.from) }
-                    }
+        return GlassGroup {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "photo.on.rectangle").foregroundStyle(theme.gold.color)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(MailHTML.pictureTitle(html)).font(Typeface.callout)
+                    Text("Loading tells them you opened it").font(Typeface.homeMusicArtist)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+                HeaderPill("Load") { pictures.loadOnce(message) }
+            }.frame(minHeight: Space.s7 + Space.s1)
+        }
+        .contextMenu {
+            if model.mailbox.allowsAlwaysLoad(for: message) {
+                Button("Always load from \(message.from.address)") {
+                    Task { await model.alwaysLoadImages(from: message.from) }
                 }
             }
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm))
     }
 }
 

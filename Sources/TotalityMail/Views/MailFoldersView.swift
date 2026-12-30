@@ -9,9 +9,6 @@ struct MailFoldersView: View {
     @State private var naming: FolderName?
     @State private var typed = ""
     @State private var removing: MailOwnFolder?
-    @State private var editingSignature = false
-    @State private var editingOutside = false
-    @State private var undoSendDelay: MailUndoSendDelay = MailUndoSendDelay.current()
 
     private struct FolderName: Identifiable {
         let id = UUID()
@@ -77,66 +74,10 @@ struct MailFoldersView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Button {
-                    editingSignature = true
-                } label: {
-                    Label("Signature", systemImage: "signature")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .padding(Space.s3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                HStack(spacing: Space.s3) {
-                    Label("Undo send", systemImage: "arrow.uturn.backward")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Spacer(minLength: 0)
-                    Picker("Undo send", selection: $undoSendDelay) {
-                        ForEach(MailUndoSendDelay.allCases) { option in
-                            Text(option.label).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .onChange(of: undoSendDelay) { _, next in
-                        MailUndoSendDelay.save(next)
-                    }
-                }
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                if model.outside != nil {
-                    Button {
-                        editingOutside = true
-                    } label: {
-                        Label("Outside accounts", systemImage: "person.crop.circle.badge.plus")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .padding(Space.s3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
             }
             .padding(Space.s3)
         }
         .background(Backdrop())
-        .sheet(isPresented: $editingSignature) {
-            MailSignatureView(model: model) { editingSignature = false }
-                #if os(macOS)
-                .frame(minWidth: Space.s8 * 6, minHeight: Space.s8 * 5)
-                #endif
-        }
-        .sheet(isPresented: $editingOutside) {
-            if let outside = model.outside {
-                OutsideAccountsView(model: outside) { editingOutside = false }
-                    #if os(macOS)
-                    .frame(minWidth: Space.s8 * 7, minHeight: Space.s8 * 7)
-                    #endif
-            }
-        }
         .alert(naming?.folder == nil ? "New folder" : "Rename folder", isPresented: isNaming) {
             TextField("Folder name", text: $typed)
             Button("Save") { save() }

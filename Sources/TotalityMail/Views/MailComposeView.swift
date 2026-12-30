@@ -13,6 +13,11 @@ struct MailComposeView: View {
     var includesCalendarDetails = false
     let onClose: () -> Void
 
+    #if os(iOS)
+    @State private var editor = MailTextCoordinator()
+    @State private var preview = false
+    #endif
+    @State private var showingRoute = false
     @State private var importing = false
     @State private var confirmingDiscard = false
     @State private var remindDraft: RemindMeDraft?
@@ -107,7 +112,7 @@ struct MailComposeView: View {
         HStack(spacing: Space.s2) {
             Group {
                 if composer.phase == .writing {
-                    HeaderButton("Close", systemImage: "xmark", action: onClose)
+                    HeaderButton("Back", systemImage: "chevron.left", action: onClose)
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -185,7 +190,7 @@ struct MailComposeView: View {
                 }
 
                 #if os(iOS)
-                MailBodyEditor(text: $composer.draft.body, height: Self.bodyHeight, focus: $focus)
+                MailBodyEditor(text: $composer.draft.body, height: Self.bodyHeight, focus: $focus, editor: editor, preview: $preview)
                 #else
                 WritingBox("Message", text: $composer.draft.body, height: Self.bodyHeight, isRaised: false)
                     .focused($focus, equals: .body)
@@ -215,17 +220,22 @@ struct MailComposeView: View {
                     }
                     .frame(minHeight: Metric.headerButton)
                 }
+                #if !os(iOS)
                 draftTools
+                #endif
 
-                if let note = composer.routeNote {
-                    Label(includesCalendarDetails ? "\(note.text) Calendar guests aren’t changed." : note.text,
-                          systemImage: note.isSealed ? "lock" : "info.circle")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field))
-                        .frame(maxWidth: .infinity)
+                if let note = composer.routeNote, let summary = composer.routeSummary {
+                    Button { showingRoute.toggle() } label: {
+                        let line = showingRoute ? note.text : summary
+                        Label(includesCalendarDetails ? "\(line) Calendar guests aren’t changed." : line,
+                              systemImage: note.isSealed ? "lock" : "eye")
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, Space.s2)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows how this message travels")
                 } else if includesCalendarDetails {
                     Label(calendarRoutePreview, systemImage: "info.circle")
                         .font(Typeface.caption)
@@ -240,6 +250,11 @@ struct MailComposeView: View {
         .scrollDismissesKeyboard(.interactively)
         .onAppear {
             if composer.draft.to.isEmpty { focus = .field(.to) }
+            #if os(iOS)
+            if !composer.draft.to.isEmpty && composer.draft.origin == nil && !composer.draft.body.isEmpty {
+                preview = true
+            }
+            #endif
         }
     }
 
@@ -282,9 +297,7 @@ struct MailComposeView: View {
 
     private func fieldLabel(_ title: String) -> some View {
         Text(title)
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .textCase(.uppercase)
+            .font(Typeface.homeMusicArtist)
             .foregroundStyle(Theme.current.textSecondary.color)
             .frame(width: labelWidth, alignment: .leading)
     }
@@ -304,7 +317,8 @@ struct MailComposeView: View {
                 } label: {
                     HStack(spacing: Space.s1) {
                         fromAddress
-                        Image(systemName: "chevron.up.chevron.down")
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
@@ -317,7 +331,9 @@ struct MailComposeView: View {
     }
 
     private var fromAddress: some View {
-        Text(composer.fromAddress.isEmpty ? "No sending address" : composer.fromAddress)
+        Text(composer.fromAddress.isEmpty ? "No sending address" : composer.sender == nil && !composer.senders.isEmpty
+             ? MailAddress(address: composer.fromAddress).domain : composer.fromAddress)
+            .accessibilityLabel(composer.fromAddress)
             .font(Typeface.body)
             .foregroundStyle(Theme.current.textPrimary.color)
             .lineLimit(1)
@@ -355,7 +371,7 @@ struct MailComposeView: View {
                         .frame(minWidth: Space.s8)
                         .accessibilityLabel(field.label)
                 }
-                if field == .to, !composer.showsCopies {
+                if field == .to, !composer.showsCopies, composer.draft.to.isEmpty || focus == .field(.to) {
                     Button("Cc/Bcc") { composer.showsCopies = true }
                         .font(Typeface.caption)
                         .foregroundStyle(theme.accent.color)
@@ -515,16 +531,55 @@ struct MailComposeView: View {
         }
     }
 
+    #if os(iOS)
+    private var formatBar: some View {
+        MailFormatBar(editor: editor, preview: $preview) {
+            Menu {
+                Text(composer.draftStatus)
+                Button(AttachSource.photos.title, systemImage: AttachSource.photos.systemImage) { choosingPhotos = true }
+                Button(AttachSource.files.title, systemImage: AttachSource.files.systemImage) { importing = true }
+                if composer.model.readerAttachments != nil {
+                    Button(AttachSource.reader.title, systemImage: AttachSource.reader.systemImage) { choosingReader = true }
+                }
+                if !composer.showsCopies {
+                    Button("Cc/Bcc") { composer.showsCopies = true }
+                }
+                Button("Mention", systemImage: "at") {
+                    preview = false
+                    editor.view?.becomeFirstResponder()
+                    editor.view?.insertText("@")
+                }
+                Button("Undo", systemImage: "arrow.uturn.backward") {
+                    preview = false
+                    editor.view?.undoManager?.undo()
+                }
+                Divider()
+                Button("Discard draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
+            } label: {
+                Image(systemName: "plus").font(Typeface.body)
+                    .frame(maxWidth: .infinity, minHeight: Space.s7)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Attachments and draft options")
+        }
+    }
+    #endif
+
     // MARK: Sending
 
     @ViewBuilder private var sendingBar: some View {
         let theme = Theme.current
         switch composer.phase {
         case .writing:
-            HeaderPill("Send", systemImage: "paperplane", isProminent: true, expands: true) {
-                Task { await composer.pressSend() }
+            VStack(spacing: Space.s2) {
+                #if os(iOS)
+                formatBar
+                #endif
+                HeaderPill("Send", systemImage: "paperplane", isProminent: true, expands: true) {
+                    Task { await composer.pressSend() }
+                }
+                .disabled(!composer.canSend)
             }
-            .disabled(!composer.canSend)
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s2)
         case .holding(let until):
@@ -626,12 +681,19 @@ struct MailSendOutcomeView: View {
     let onKeepWriting: () -> Void
 
     private var title: String {
+        if result.recipients.contains(where: { $0.outcome == .mayHaveSent }) { return "No reply yet" }
         if result.deliveredToEveryone { return "Sent" }
         return result.sent == nil ? "Not sent" : "Sent to some of them"
     }
 
     private var summary: String {
-        if result.deliveredToEveryone { return "Everyone it was for has it." }
+        if result.recipients.contains(where: { $0.outcome == .mayHaveSent }) {
+            return "Delivery couldn’t be confirmed. Sending again could send it twice."
+        }
+        if result.deliveredToEveryone {
+            return result.recipients.allSatisfy { $0.outcome == .delivered }
+                ? "Everyone it was for has it." : "Outside mail services haven’t confirmed delivery."
+        }
         if result.sent == nil { return "Nobody got it. It's still a draft with everything you wrote, so you can fix it and send it again." }
         return "The people it didn't reach are still on a draft, with everything you wrote."
     }
@@ -657,7 +719,7 @@ struct MailSendOutcomeView: View {
                 if result.sent != nil, !result.keptCopy {
                     MailStrip(systemImage: "iphone", text: MailWording.copyOnDevice)
                 }
-                if result.sent != nil {
+                if result.sent != nil, result.recipients.allSatisfy({ $0.outcome == .delivered }) {
                     Label(MailWording.betweenAccounts, systemImage: "lock")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)

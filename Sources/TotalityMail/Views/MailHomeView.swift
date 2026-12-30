@@ -11,6 +11,8 @@ public struct MailHomeView: View {
     private static let listWidth = Space.s8 * 5.5
 
     @Bindable private var model: MailModel
+    private let blockList: (any BlockList)?
+    @State private var showingSettings = false
     private let onClose: (() -> Void)?
     private let onOpenLink: (URL) -> Void
     private let loadArticles: (() async throws -> [ArticleInboxItem])?
@@ -32,8 +34,9 @@ public struct MailHomeView: View {
         loadArticles: (() async throws -> [ArticleInboxItem])? = nil,
         openArticle: ((UUID, String) -> Void)? = nil,
         unsubscribeArticle: ((String) async throws -> Void)? = nil,
-        onOpenAccount: (() -> Void)? = nil
+        blockList: (any BlockList)? = nil, onOpenAccount: (() -> Void)? = nil
     ) {
+        self.blockList = blockList
         self.onOpenAccount = onOpenAccount
         self.model = model
         self.onClose = onClose
@@ -79,6 +82,20 @@ public struct MailHomeView: View {
         .confirmsPermanentDelete($emptying, title: { "Permanently delete \($0.count) conversations?" },
                                  detail: { OutsideWording.deletingForever($0.flatMap(\.messages)) }) { rows in
             Task { await model.deleteTrashed(rows) }
+        }
+        #if DEBUG
+        .onChange(of: model.debugDestination, initial: true) {
+            guard let destination = model.debugDestination else { return }
+            model.debugDestination = nil
+            switch destination {
+            case .read: opened = model.conversations.first?.id
+            case .write: composing = model.sampleComposer()
+            case .settings: showingSettings = true
+            }
+        }
+        #endif
+        .sheet(isPresented: $showingSettings) {
+            MailSettingsView(model: model, shared: blockList) { showingSettings = false }
         }
         .sheet(isPresented: $showingFolders) {
             NavigationStack {
@@ -284,6 +301,7 @@ public struct MailHomeView: View {
     }
 
     @ViewBuilder private var listMenu: some View {
+        Button("Mail settings", systemImage: "gearshape") { showingSettings = true }
         Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
         if model.place != .inbox {
             Button("Inbox", systemImage: "tray") { model.place = .inbox }
@@ -379,6 +397,7 @@ public struct MailHomeView: View {
         if ready {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: Space.s1) {
+                    ToolbarIcon("Mail settings", systemImage: "gearshape") { showingSettings = true }
                     ToolbarIcon("New message", systemImage: "square.and.pencil", isEnabled: !model.isSelecting) {
                         composing = .new(in: model)
                     }

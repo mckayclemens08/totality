@@ -2206,7 +2206,7 @@ struct RootView: View {
                     guard let server = makeArticleServer() else { throw SocialError.signedOut }
                     _ = try await server.articleSubscription(handle, subscribe: false)
                 },
-                onOpenAccount: { showingAccount = true }
+                blockList: messages.blockList, onOpenAccount: { showingAccount = true }
             )
                 .id(ObjectIdentifier(mail.current))
                 .environment(\.contactEditor, suggestedContactEditor)
@@ -3690,7 +3690,7 @@ struct RootView: View {
         case .loading: mail.current.applyDebugMailboxState(.loading(nil))
         default:
             mail.current.applyDebugListPage(launch.scrollPosition)
-            if let page = launch.scrollPosition, ["search", "select", "trash"].contains(page) {
+            if let page = launch.scrollPosition, ["search", "select", "trash", "read", "write", "settings"].contains(page) {
                 DebugSampleAssets.page = nil
             }
         }

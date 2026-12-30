@@ -81,6 +81,12 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private var isPreparingSend = false
     /// What the store has, so autosave only writes a change. A new message's signature alone isn't one.
+    private var confirmedSave: MailDraft?
+    var draftStatus: String {
+        if confirmedSave == draft { return "Draft saved" }
+        if draft != lastSaved { return "Unsaved changes" }
+        return isStored ? "Draft" : "New mail"
+    }
     @ObservationIgnored private var lastSaved: MailDraft
     /// Whether the store has this draft at all. A new message hasn't until it changes or is sent.
     @ObservationIgnored private var isStored: Bool
@@ -330,6 +336,14 @@ public final class MailComposer: Identifiable {
         return (MailWording.mixedSending, false)
     }
 
+    var routeSummary: String? {
+        guard let note = routeNote else { return nil }
+        if note.isSealed { return "Sealed on your device before sending" }
+        if let sender { return "\(sender.provider.name) can read this" }
+        if note.text == MailWording.mixedSending { return "Outside copies can be read by mail services" }
+        return "Mail services can read this"
+    }
+
     // MARK: From
 
     /// The addresses it can go from: the Totality address first, then each outside account that sends.
@@ -432,7 +446,8 @@ public final class MailComposer: Identifiable {
         let saving = draft
         lastSaved = saving
         isStored = true
-        await model.save(saving)
+        let saved = await model.saveForReminder(saving)
+        if lastSaved == saving { confirmedSave = saved ? saving : nil }
     }
 
     /// Leaving the sheet. Anything half typed is kept as an address.
