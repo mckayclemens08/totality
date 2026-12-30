@@ -35,8 +35,8 @@ struct MusicPlaylistTests {
         let item = MusicShareItem(id: UUID(), title: "Harbor Lights", artist: "Tidewater & Co", source: .spotify,
                                   url: try #require(URL(string: "https://open.spotify.com/track/abc")))
         #expect(item.otherServiceLinks.map(\.source) == [.appleMusic, .youTubeMusic])
-        #expect(item.shareText.contains("https://music.apple.com/us/search?term=Harbor%20Lights%20Tidewater%20%26%20Co"))
-        #expect(item.shareText.contains("https://open.spotify.com/track/abc"))
+        #expect(item.otherServiceLinks.first?.url.absoluteString == "https://music.apple.com/us/search?term=Harbor%20Lights%20Tidewater%20%26%20Co")
+        #expect(item.shareText == "Harbor Lights — Tidewater & Co\nhttps://open.spotify.com/track/abc")
     }
 
     @Test func onlyOwnAudioHasSpeedAndAFullSpotifyIsSaid() {

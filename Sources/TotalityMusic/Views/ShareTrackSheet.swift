@@ -14,7 +14,8 @@ struct ShareTrackSheet: View {
     let item: MusicShareItem
     let onHandoff: (@escaping () -> Void) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var copied = false
+    /// Which link was last copied.
+    @State private var copied: URL?
 
     var body: some View {
         let theme = Theme.current
@@ -58,8 +59,15 @@ struct ShareTrackSheet: View {
                                 dismiss()
                             }
                         }
-                        HeaderPill(copied ? "Copied link" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc", expands: true) {
-                            copyLink()
+                        HeaderPill(copied == item.url ? "Copied link" : "Copy link",
+                                   systemImage: copied == item.url ? "checkmark" : "doc.on.doc", expands: true) {
+                            copy(item.shareText, link: item.url)
+                        }
+                        ForEach(item.otherServiceLinks, id: \.url) { other in
+                            HeaderPill(copied == other.url ? "Copied link" : "Copy link for \(other.source.displayName)",
+                                       systemImage: copied == other.url ? "checkmark" : "doc.on.doc", expands: true) {
+                                copy(other.url.absoluteString, link: other.url)
+                            }
                         }
                     }
                 }
@@ -72,9 +80,9 @@ struct ShareTrackSheet: View {
         .halfSheet()
     }
 
-    private func copyLink() {
-        let ok = Clipboard.copy(item.shareText)
-        withMotion(Motion.snappy) { copied = ok }
+    private func copy(_ text: String, link: URL) {
+        let ok = Clipboard.copy(text)
+        withMotion(Motion.snappy) { copied = ok ? link : nil }
     }
 }
 

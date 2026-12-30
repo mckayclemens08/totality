@@ -203,10 +203,8 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
         }
     }
 
-    public var shareText: String {
-        ([headline, url.absoluteString] + otherServiceLinks.map { "\($0.source.displayName): \($0.url.absoluteString)" })
-            .joined(separator: "\n")
-    }
+    /// The title and one link. Other services are offered where the song is opened, never pasted alongside.
+    public var shareText: String { "\(headline)\n\(url.absoluteString)" }
 
     public func chatRequest() -> ShareRequest {
         ShareRequest(
@@ -223,7 +221,7 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
     public func socialDraft() -> PostDraft {
         PostDraft(
             title: headline,
-            body: ([url] + otherServiceLinks.map(\.url)).map(\.absoluteString).joined(separator: "\n"),
+            body: url.absoluteString,
             source: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline))
         )
     }
