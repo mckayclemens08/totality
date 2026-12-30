@@ -75,7 +75,11 @@ struct DocLinkTests {
         #expect(await owner.answer(request, approve: false, snapshot: snapshot, in: group))
         #expect(rooms.rooms[room]?.timeline.count == before)
         rooms.me = "priya"
-        #expect(await member.docLinkState(link) == .noAccess)
+        guard case .declined(let decline) = await member.docLinkState(link) else {
+            Issue.record("A declined request reset")
+            return
+        }
+        #expect(decline.by == "mckay")
         #expect(!member.localPendingDocRequests.contains(docRoom))
     }
 
@@ -116,7 +120,10 @@ struct DocLinkTests {
         #expect(await owner.answer(requests[0], approve: false, snapshot: snap, in: try live(owner, room)))
         rooms.me = "priya"
         member.localPendingDocRequests.remove(docRoom)
-        #expect(await member.docLinkState(link) == .noAccess)
+        guard case .declined = await member.docLinkState(link) else {
+            Issue.record("A declined request reset")
+            return
+        }
 
         // Approved: Priya gets view access and the link opens.
         let historical2 = GroupDocAccessPost.request(docRoom)
@@ -134,6 +141,85 @@ struct DocLinkTests {
             return
         }
         #expect(opened.room == docRoom)
+    }
+
+    @Test func siblingFilesAreSeparatePlaces() throws {
+        let a = try #require(GroupDocLink(group: "!g:x", doc: "!d:x", file: UUID()))
+        let b = try #require(GroupDocLink(group: "!g:x", doc: "!d:x", file: UUID()))
+        let room = try #require(GroupDocLink(group: "!g:x", doc: "!d:x"))
+        #expect(Set([a.id, b.id, room.id]).count == 3)
+        #expect(GroupDocLink(a.url) == a && GroupDocLink(b.url) == b)
+        #expect(GroupDocLink(URL(string: "totality://groupdoc?group=!g:x&doc=!d:x")!) == room)
+    }
+
+    /// A no is told once: it survives a restart and lost messages, belongs to one account, and can't be asked again.
+    @Test func declinedStaysDeclined() async throws {
+        let (rooms, owner, room, docRoom) = try await setUp()
+        let link = try #require(GroupDocLink(group: room, doc: docRoom))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let account = UUID()
+        func phone() async -> GroupsModel {
+            rooms.me = "priya"
+            let model = GroupsModel(rooms: rooms, defaults: defaults, accountID: account)
+            model.docHosts = owner.docHosts
+            await model.load()
+            return model
+        }
+        let member = await phone()
+        #expect(await member.requestDocAccess(link))
+        #expect(await member.ownDocRequests(in: try live(member, room)).map(\.room) == [docRoom])
+        rooms.me = "mckay"
+        let group = try live(owner, room)
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+        let request = try #require(await owner.reviewableRequests(in: group).first)
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        #expect(await owner.answer(request, approve: false, snapshot: snapshot, in: group))
+        rooms.me = "priya"
+        guard case .declined(let first) = await member.docLinkState(link) else {
+            Issue.record("Not declined")
+            return
+        }
+        rooms.privateMessages = []
+        let restarted = await phone()
+        #expect(await restarted.docLinkState(link) == .declined(first))
+        #expect(await restarted.ownDocRequests(in: try live(restarted, room)).first?.declined == first)
+        #expect(await restarted.requestDocAccess(link) == false)
+        #expect(rooms.privateMessages.isEmpty)
+        // Another account on the same phone hasn't been told anything.
+        let other = GroupsModel(rooms: rooms, defaults: defaults, accountID: UUID())
+        other.docHosts = owner.docHosts
+        await other.load()
+        #expect(await other.docLinkState(link) == .noAccess)
+    }
+
+    /// A phone waiting on a copy shows when it asked, and one copy answers everyone once.
+    @Test func askingForAnOlderCopy() async throws {
+        let ask = #"{"v":1,"kind":"askForCopy"}"#
+        let asked = Date(timeIntervalSince1970: 1_000)
+        var events: [SharedRoomEvent] = [.post(id: "1", sender: "priya", date: asked, body: ask)]
+        var history = SharedRoomHistory(events: events, members: [], isEncrypted: true)
+        #expect(GroupsModel.askedForCopy(history, by: "priya") == asked)
+        #expect(GroupsModel.askedForCopy(history, by: "mckay") == nil)
+        events.append(.post(id: "2", sender: "mckay", date: asked, body: #"{"v":1,"kind":"snapshot"}"#))
+        history = SharedRoomHistory(events: events, members: [], isEncrypted: true)
+        #expect(GroupsModel.askedForCopy(history, by: "priya") == nil)
+
+        let (rooms, owner, room, docRoom) = try await setUp()
+        let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let snapshot = try await owner.docAccessSnapshot(doc, in: try live(owner, room))
+        let priya = try #require(snapshot.roster.first { $0.username == "priya" })
+        #expect(await owner.saveDocAccess(snapshot.setting(.edit, for: priya), for: snapshot, in: try live(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(docRoom)
+        try await rooms.post(ask, msgtype: SharedRoomMarker.groupDoc.messageType, to: docRoom)
+        rooms.me = "mckay"
+        let before = rooms.rooms[docRoom]?.timeline.count ?? 0
+        await owner.load()
+        await owner.loadDocs(in: try live(owner, room))
+        let sent = rooms.rooms[docRoom]?.timeline.count ?? 0
+        #expect(sent > before)
+        await owner.loadDocs(in: try live(owner, room))
+        #expect(rooms.rooms[docRoom]?.timeline.count == sent)
     }
 
     @Test func outsidersCantOpenLinks() async throws {

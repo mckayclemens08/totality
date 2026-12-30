@@ -34,6 +34,8 @@ struct GroupDocsView: View {
     @State private var openError: String?
     @State private var showingAccess = false
     @State private var requests: [GroupDocAccessRequest] = []
+    /// What this account asked to see and hasn't been let into.
+    @State private var ownRequests: [GroupDocOwnRequest] = []
     /// The rows chosen to be removed, while choosing. Nil otherwise.
     @State private var chosen: Set<String>?
     /// What's being asked about before it's removed.
@@ -112,6 +114,9 @@ struct GroupDocsView: View {
                     }
                 }
 
+            case .empty where !ownRequests.isEmpty:
+                EmptyView()
+
             case .empty:
                 EmptyCard("No documents yet", systemImage: "doc.text") {
                     if canCreate {
@@ -122,6 +127,7 @@ struct GroupDocsView: View {
             case .ready(let rows):
                 rowList(model.shownRows(rows, in: group))
             }
+            if path.isEmpty, chosen == nil { ForEach(ownRequests) { ownRequestRow($0) } }
         }
         .offersAdd("New document", isShown: canCreate && listState != .empty && chosen == nil && undoable == nil) { showingNew = true }
         .offersBar(barID) { bar }
@@ -147,6 +153,7 @@ struct GroupDocsView: View {
         }
         .task(id: model.privateMessageRevision) {
             requests = await model.reviewableRequests(in: group)
+            ownRequests = await model.ownDocRequests(in: group)
         }
         .onChange(of: model.documentDraft?.room, initial: true) {
             guard let draft = model.documentDraft, draft.room == group.room else { return }
@@ -196,6 +203,7 @@ struct GroupDocsView: View {
             Task {
                 await model.loadDocs(in: group)
                 requests = await model.reviewableRequests(in: group)
+                ownRequests = await model.ownDocRequests(in: group)
             }
         }) { opened in
             openedSheet(opened)
@@ -347,7 +355,8 @@ struct GroupDocsView: View {
             Button {
                 Task { await open(row) }
             } label: {
-                GroupPageRow(row.title, systemImage: row.kind.systemImage, note: row.restricted ? "Restricted" : nil)
+                GroupPageRow(row.title, systemImage: row.kind.systemImage,
+                             note: row.asked.map { "Getting this doc, asked \(GroupDocDay.text($0))" } ?? (row.restricted ? "Restricted" : nil))
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .combine)
@@ -362,6 +371,19 @@ struct GroupDocsView: View {
                 }
             }
         }
+    }
+
+    /// A doc that can't be read has no name here; its link sheet says where the request stands.
+    private func ownRequestRow(_ request: GroupDocOwnRequest) -> some View {
+        Button {
+            model.linkedDoc = GroupDocLink(group: group.room, doc: request.room)
+        } label: {
+            GroupPageRow("Restricted doc", systemImage: "lock", note: request.declined.map {
+                "@\($0.by) declined, \(GroupDocDay.text($0.date))"
+            } ?? request.asked.map { "Asked \(GroupDocDay.text($0))" } ?? "Request sent")
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Removing
@@ -719,7 +741,7 @@ struct GroupDocsView: View {
     private func host(_ doc: GroupDoc) -> (any GroupDocHosting)? { doc.docKind.flatMap { model.docHosts[$0] } }
 
     /// A folder's files share one access, so it says that's what is being changed.
-    private func accessName(_ opened: OpenedGroupDoc) -> String { isFolder(opened) ? "Folder access" : "Access" }
+    private func accessName(_ opened: OpenedGroupDoc) -> String { "Who can open it" }
 
     private func isFolder(_ opened: OpenedGroupDoc) -> Bool {
         host(opened.doc)?.files(room: opened.doc.room, replay: opened.replay) != nil
@@ -777,7 +799,8 @@ struct GroupDocsView: View {
             }
             .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
             .navigationDestination(isPresented: $showingAccess) {
-                DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc, isFolder: isFolder(opened))
+                DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc, isFolder: isFolder(opened),
+                                   folderName: opened.file.flatMap { _ in listedRows.first { $0.id == opened.id }?.preview.folder.last })
             }
         }
     }

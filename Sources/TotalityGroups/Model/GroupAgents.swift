@@ -430,6 +430,24 @@ struct AgentLocalStore {
         defaults?.set(Array(rooms).sorted(), forKey: pendingDocRequestsKey)
     }
 
+    /// Keyed by this account, then by the doc's room.
+    func declinedDocRequests() -> [String: GroupDocAccessDecline] {
+        guard let data = defaults?.data(forKey: "groups.docDeclines.\(account)") else { return [:] }
+        return (try? JSONDecoder().decode([String: GroupDocAccessDecline].self, from: data)) ?? [:]
+    }
+
+    func saveDeclinedDocRequests(_ declines: [String: GroupDocAccessDecline]) {
+        defaults?.set(try? JSONEncoder().encode(declines), forKey: "groups.docDeclines.\(account)")
+    }
+
+    func openedDocDates() -> [String: Date] {
+        defaults?.dictionary(forKey: "groups.docOpened.\(account)") as? [String: Date] ?? [:]
+    }
+
+    func saveOpenedDocDates(_ dates: [String: Date]) {
+        defaults?.set(dates, forKey: "groups.docOpened.\(account)")
+    }
+
     private var availabilityKey: String { "groups.availability.\(account)" }
 
     func availability() -> [String: AvailabilitySharing] {

@@ -28,7 +28,8 @@ public struct GroupDocLink: Hashable, Sendable, Identifiable {
         self.init(group: group, doc: doc, file: file)
     }
 
-    public var id: String { group + " " + doc }
+    /// Two files of one folder are two different places.
+    public var id: String { group + " " + doc + (file.map { " " + $0.uuidString } ?? "") }
 
     public var url: URL {
         var parts = URLComponents()
@@ -99,7 +100,23 @@ public enum GroupDocLinkState: Equatable, Sendable {
     case canOpen(GroupDoc)
     case noAccess
     case pending
+    /// A manager said no. It stays said.
+    case declined(GroupDocAccessDecline)
     case failed(String)
+}
+
+/// Who turned a request for one doc down, and when.
+public struct GroupDocAccessDecline: Codable, Equatable, Sendable {
+    public let by: String
+    public let date: Date
+}
+
+/// A request of this account's own that didn't let them in (yet). It names no title: the doc can't be read.
+public struct GroupDocOwnRequest: Equatable, Sendable, Identifiable {
+    public let room: String
+    public let asked: Date?
+    public let declined: GroupDocAccessDecline?
+    public var id: String { room }
 }
 
 /// Requests read from a group room's history.
@@ -111,6 +128,9 @@ struct GroupDocAccessLedger {
     /// Docs where this account's latest request was approved.
     var ownApproved: Set<String> = []
     var ownResolved: Set<String> = []
+    /// Docs where this account's latest request was turned down.
+    var ownDeclined: [String: GroupDocAccessDecline] = [:]
+    var ownAsked: [String: Date] = [:]
 
     /// Only the latest 500 posts are decoded, so a flood can't slow every phone in the group. An answer
     /// counts only if it names the request's doc and person, comes from Admin or above, and, where `managers`
@@ -123,7 +143,7 @@ struct GroupDocAccessLedger {
         let firstDecoded = max(0, history.events.count - 500)
         var levels: [String: Int] = [:]
         var latest: [String: GroupDocAccessRequest] = [:]
-        var answers: [GroupDocAccessRequest: Bool] = [:]
+        var answers: [GroupDocAccessRequest: (approved: Bool, by: String, date: Date)] = [:]
         let privatePosts = privateEvents.filter { if case .post = $0 { true } else { false } }
         for (index, event) in (history.events + privatePosts).enumerated() {
             switch event {
@@ -147,7 +167,7 @@ struct GroupDocAccessLedger {
                           let requester = post.requester?.lowercased(),
                           let request = latest[requester + "\n" + post.room], request.id == post.id,
                           managers[post.room].map({ $0.contains(who) }) ?? true else { continue }
-                    answers[request] = post.approved
+                    answers[request] = (post.approved == true, sender, date)
                 }
             case .unreadable:
                 continue
@@ -161,7 +181,14 @@ struct GroupDocAccessLedger {
             let mine = latest.values.filter { $0.username.lowercased() == own }
             ledger.ownPending = Set(mine.filter { answers[$0] == nil }.map(\.room))
             ledger.ownResolved = Set(mine.filter { answers[$0] != nil }.map(\.room))
-            ledger.ownApproved = Set(mine.filter { answers[$0] == true }.map(\.room))
+            ledger.ownApproved = Set(mine.filter { answers[$0]?.approved == true }.map(\.room))
+            for request in mine {
+                if let answer = answers[request] {
+                    if !answer.approved { ledger.ownDeclined[request.room] = GroupDocAccessDecline(by: answer.by, date: answer.date) }
+                } else {
+                    ledger.ownAsked[request.room] = request.date
+                }
+            }
         }
         return ledger
     }
@@ -198,7 +225,53 @@ extension GroupsModel {
             localPendingDocRequests.subtract(ledger.ownResolved)
             agentStore.savePendingDocRequests(agentStore.pendingDocRequests().subtracting(ledger.ownResolved))
         }
+        // A no is kept on this phone, so it holds when the message that said it can't be read again.
+        var declined = docDeclines
+        let openedSince = agentStore.openedDocDates()
+        for (room, decline) in ledger.ownDeclined where decline.date > openedSince[room] ?? .distantPast {
+            declined[room] = decline
+        }
+        for room in ledger.ownApproved { declined[room] = nil }
+        keep(declined)
         return ledger
+    }
+
+    private var docDeclines: [String: GroupDocAccessDecline] {
+        agentStore.declinedDocRequests().merging(localDocDeclines) { _, now in now }
+    }
+
+    private func keep(_ declines: [String: GroupDocAccessDecline]) {
+        localDocDeclines = declines
+        agentStore.saveDeclinedDocRequests(declines)
+    }
+
+    /// Forgets a no once the doc has opened, so being taken off it later doesn't bring the old answer back.
+    private func forgetDecline(_ room: String) {
+        var declined = docDeclines
+        declined[room] = nil
+        keep(declined)
+        var opened = agentStore.openedDocDates()
+        opened[room] = .now
+        agentStore.saveOpenedDocDates(opened)
+    }
+
+    /// What this account asked for and hasn't been let into, for the Docs list. Approvers' docs keep
+    /// their titles to themselves.
+    public func ownDocRequests(in shown: Group) async -> [GroupDocOwnRequest] {
+        guard ownRole(in: shown) != nil,
+              let history = try? await rooms.historyForAccessCheck(of: shown.room),
+              let live = readGroup(history, room: shown.room) else { return [] }
+        let own = await rooms.ownUsername
+        let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        let ledger = await accessLedger(history, group: live, own: own, members: members)
+        let declined = docDeclines
+        let pending = localPendingDocRequests.union(agentStore.pendingDocRequests()).union(ledger.ownPending)
+        return live.docs.compactMap { doc in
+            guard !doc.pool, doc.docKind?.isCompanion != true, rooms.membership(in: doc.room) != .joined else { return nil }
+            let no = ledger.ownPending.contains(doc.room) ? nil : declined[doc.room]
+            guard no != nil || pending.contains(doc.room) else { return nil }
+            return GroupDocOwnRequest(room: doc.room, asked: ledger.ownAsked[doc.room], declined: no)
+        }
     }
 
     public func docLinkState(_ link: GroupDocLink) async -> GroupDocLinkState {
@@ -220,6 +293,7 @@ extension GroupsModel {
             if rooms.membership(in: doc.room) == .joined {
                 do {
                     _ = try await openDocState(doc, in: live)
+                    forgetDecline(doc.room)
                     localPendingDocRequests.remove(doc.room)
                     agentStore.savePendingDocRequests(agentStore.pendingDocRequests().subtracting([doc.room]))
                     return .canOpen(doc)
@@ -227,8 +301,9 @@ extension GroupsModel {
                     // Fall through: in the room but without access counts as no access.
                 }
             }
-            if ledger.ownPending.contains(doc.room)
-                || localPendingDocRequests.contains(doc.room)
+            if ledger.ownPending.contains(doc.room) { return .pending }
+            if let decline = docDeclines[doc.room] { return .declined(decline) }
+            if localPendingDocRequests.contains(doc.room)
                 || agentStore.pendingDocRequests().contains(doc.room) { return .pending }
             return .noAccess
         } catch {
@@ -258,6 +333,8 @@ extension GroupsModel {
                 || agentStore.pendingDocRequests().contains(link.doc) {
                 return true
             }
+            // Asked once and told no: the answer stands.
+            guard docDeclines[link.doc] == nil else { return false }
             guard let owner = live.owner, let own, members.contains(own.lowercased()), owner.lowercased() != own.lowercased(),
                   live.docs.contains(where: { $0.room == link.doc && $0.restricted && !$0.pool && $0.docKind?.isCompanion != true }) else {
                 notice = "Couldn’t find an owner to send this request to."

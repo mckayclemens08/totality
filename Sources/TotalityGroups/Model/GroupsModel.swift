@@ -276,6 +276,7 @@ public final class GroupsModel {
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
     /// Restricted doc rooms this account requested access to via encrypted private message in this session.
     var localPendingDocRequests: Set<String> = []
+    var localDocDeclines: [String: GroupDocAccessDecline] = [:]
     var failedAgentRequests: [String: [UUID: [String: AgentPost]]] = [:]
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]

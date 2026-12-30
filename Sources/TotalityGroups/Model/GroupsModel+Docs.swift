@@ -140,6 +140,17 @@ extension GroupsModel {
         return waiting
     }
 
+    /// When this person's phone asked for the copy it's still waiting for.
+    static func askedForCopy(_ history: SharedRoomHistory, by own: String) -> Date? {
+        guard waitingForCopy(history).contains(own.lowercased()) else { return nil }
+        struct Kind: Decodable { var kind: String? }
+        for case .post(_, let sender, let date, let body) in history.events.reversed()
+        where sender.lowercased() == own.lowercased() && (try? JSONDecoder().decode(Kind.self, from: Data(body.utf8)))?.kind == "askForCopy" {
+            return date
+        }
+        return nil
+    }
+
     /// Someone whose phone never got the key to a doc's first posts can't read any of it. Their phone asks for
     /// a copy, and an admin's or the owner's sends one: the replay takes a copy from nobody else after a gap.
     func settleDocCopy(_ doc: GroupDoc, state: GroupDocRoomState, own: String?, in group: Group) async -> GroupDocRoomState {
@@ -1185,7 +1196,8 @@ extension GroupsModel {
                     canRetryIncomplete: row.canRetryIncomplete,
                     file: row.file,
                     folderName: row.folderName,
-                    place: row.place
+                    place: row.place,
+                    asked: row.asked
                 )
             })
         }
@@ -1458,7 +1470,8 @@ extension GroupsModel {
                 doc: doc,
                 preview: preview,
                 accessLevel: level,
-                canRetryIncomplete: canRetryIncomplete
+                canRetryIncomplete: canRetryIncomplete,
+                asked: !state.replay.isComplete || state.replay.hasUncoveredGap ? own.flatMap { Self.askedForCopy(state.replay.sanitizedHistory, by: $0) } : nil
             )]
         } catch SharedRoomError.notAllowed {
             // Restricted doc this user cannot open, or removed: never appear in list.
@@ -2022,6 +2035,8 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
     public let folderName: String?
     /// Where the file goes among the doc's others.
     public let place: Double
+    /// When this phone asked for a copy it can't read yet.
+    public let asked: Date?
 
     public init(
         doc: GroupDoc,
@@ -2031,8 +2046,10 @@ public struct GroupDocRowItem: Identifiable, Equatable, Sendable {
         canRetryIncomplete: Bool = false,
         file: UUID? = nil,
         folderName: String? = nil,
-        place: Double = 0
+        place: Double = 0,
+        asked: Date? = nil
     ) {
+        self.asked = asked
         self.file = file
         self.place = place
         self.folderName = folderName

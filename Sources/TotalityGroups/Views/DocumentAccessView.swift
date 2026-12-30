@@ -19,6 +19,15 @@ struct DocumentAccessView: View {
     @State private var retrying = false
     /// Everything saved after a retry, shown until the next change.
     @State private var finished = false
+    @State private var confirming: PendingChange?
+    /// The folder the open file is in, when it gets its access from that.
+    var folderName: String?
+
+    private struct PendingChange: Identifiable {
+        let warning: AccessWarning
+        let run: () async -> Void
+        var id: String { warning.id }
+    }
 
     enum Phase: Equatable {
         case loading
@@ -49,7 +58,10 @@ struct DocumentAccessView: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .pushedHeader(isFolder ? "Folder access" : "Doc access")
+        .pushedHeader("Who can open it")
+        .sheet(item: $confirming) { change in
+            AccessConfirmSheet(warning: change.warning) { Task { await change.run() } }
+        }
         .task(id: model.privateMessageRevision) { await load() }
         .confirmationDialog("Use the group’s access?", isPresented: $confirmingRestore, titleVisibility: .visible) {
             Button("Restore group access") { Task { await restoreGroup() } }
@@ -154,62 +166,48 @@ struct DocumentAccessView: View {
                 ForEach(requests) { request in requestRow(request, snapshot) }
             }
         }
-        AccessLabel("Roles")
-        VStack(spacing: Space.s2) {
+        VStack(spacing: 0) {
             ForEach(GroupDocAccessSnapshot.roles) { role in
-                NavigationLink {
-                    RoleAccessView(snapshot: snapshot, role: role, isFolder: isFolder, isWorking: model.isWorking) { grants in
-                        await save(grants, snapshot)
-                    }
+                let level = snapshot.access(for: role)
+                levelMenu(level, can: snapshot.canChange(role)) { next in
+                    choose(snapshot.warning(role, from: level, to: next)) { _ = await save(snapshot.setting(next, for: role), snapshot) }
                 } label: {
-                    AccessRow(
-                        title: role.pluralName,
-                        detail: snapshot.access(for: role).label + (snapshot.isGroupDefault(role) ? " · Group default" : ""),
-                        showsChevron: snapshot.canChange(role)
-                    )
+                    AccessLine(title: role.pluralName, level: level) {
+                        TileIconSquare(role == .guest ? "person" : "person.2", color: Self.tone(role))
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(!snapshot.canChange(role) || model.isWorking)
+                if role != .guest || !snapshot.customRoles.isEmpty || !snapshot.overrides.isEmpty { RowLine() }
             }
             ForEach(snapshot.customRoles) { role in
-                NavigationLink {
-                    CustomRoleAccessView(snapshot: snapshot, role: role, isFolder: isFolder, isWorking: model.isWorking) { await save($0, for: role, snapshot) }
+                let level = snapshot.access(for: role)
+                levelMenu(level, can: true) { next in
+                    choose(nil) { await save(next, for: role, snapshot) }
                 } label: {
-                    AccessRow(
-                        title: role.name,
-                        detail: snapshot.access(for: role).label + (snapshot.access(for: role) == role.docs ? " · Role default" : ""),
-                        showsChevron: true
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(model.isWorking)
-            }
-        }
-
-        AccessLabel("People")
-        if snapshot.overrides.isEmpty {
-            EmptyCard("No custom rules", systemImage: "person.2")
-        } else {
-            VStack(spacing: Space.s2) {
-                ForEach(snapshot.overrides) { member in
-                    NavigationLink {
-                        PersonAccessView(snapshot: snapshot, member: member, isWorking: model.isWorking) { grants in
-                            await save(grants, snapshot)
-                        }
-                    } label: {
-                        AccessRow(
-                            person: member,
-                            detail: member.roleName + " · " + (snapshot.override(for: member)?.label ?? ""),
-                            showsChevron: snapshot.canChange(member.role)
-                        )
+                    AccessLine(title: role.name, level: level) {
+                        TileIconSquare("person.2", color: CoverTone.tone(for: role.name).color)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!snapshot.canChange(member.role) || model.isWorking)
                 }
+                if role.id != snapshot.customRoles.last?.id || !snapshot.overrides.isEmpty { RowLine() }
+            }
+            ForEach(snapshot.overrides) { member in
+                let level = snapshot.override(for: member) ?? snapshot.roleAccess(for: member)
+                levelMenu(level, can: snapshot.canChange(member.role)) { next in
+                    choose(snapshot.warning("@\(member.username)", from: level, to: next)) { _ = await save(snapshot.setting(next, for: member), snapshot) }
+                } more: {
+                    Button("Use the group’s access", systemImage: "arrow.uturn.backward") {
+                        choose(snapshot.warning("@\(member.username)", from: level, to: snapshot.roleAccess(for: member))) {
+                            _ = await save(snapshot.removingOverride(for: member), snapshot)
+                        }
+                    }
+                } label: {
+                    AccessLine(title: "@\(member.username)", level: level) { MemberFace(member.username, opens: false) }
+                }
+                if member.id != snapshot.overrides.last?.id { RowLine() }
             }
         }
+        .itemCard()
         if !snapshot.addable.isEmpty {
-            HeaderPill("+ Add a person") { addingPerson = true }
+            HeaderPill("+ Add a person", expands: true) { addingPerson = true }
                 .disabled(model.isWorking)
                 .navigationDestination(isPresented: $addingPerson) {
                     AddPersonAccessView(snapshot: snapshot, isWorking: model.isWorking) { grants in
@@ -222,6 +220,48 @@ struct DocumentAccessView: View {
             HeaderPill("Restore group access", expands: true) { confirmingRestore = true }
                 .padding(.top, Space.s3)
                 .disabled(model.isWorking)
+        }
+        if let folderName {
+            Text("\(folderName), the folder this is in, gives members \(snapshot.access(for: .member).folderWord).")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+        }
+    }
+
+    private static func tone(_ role: GroupRole) -> Color {
+        switch role {
+        case .admin, .owner: ContentTone.purple.color
+        case .member: CoverTone.all[0].color
+        case .guest: Theme.current.textSecondary.color
+        }
+    }
+
+    /// A row that opens the four levels, the one in force ticked.
+    private func levelMenu<More: View, Label: View>(
+        _ level: GroupDocAccess, can: Bool, set: @escaping (GroupDocAccess) -> Void,
+        @ViewBuilder more: () -> More = { EmptyView() }, @ViewBuilder label: () -> Label
+    ) -> some View {
+        Menu {
+            ForEach(GroupDocAccessSnapshot.levels.reversed(), id: \.self) { option in
+                Button { if option != level { set(option) } } label: {
+                    SwiftUI.Label(option.shortLabel, systemImage: option == level ? "checkmark" : option.symbol)
+                }
+                .accessibilityAddTraits(option == level ? .isSelected : [])
+            }
+            more()
+        } label: {
+            label()
+        }
+        .buttonStyle(.plain)
+        .disabled(!can || model.isWorking)
+    }
+
+    /// Some changes are asked about first.
+    private func choose(_ warning: AccessWarning?, _ action: @escaping () async -> Void) {
+        if let warning {
+            confirming = PendingChange(warning: warning, run: action)
+        } else {
+            Task { await action() }
         }
     }
 
@@ -302,103 +342,7 @@ struct DocumentAccessView: View {
     }
 }
 
-// MARK: - Role, person and add screens
-
-/// One role's level for this doc.
-private struct RoleAccessView: View {
-    let snapshot: GroupDocAccessSnapshot
-    let role: GroupRole
-    let isFolder: Bool
-    let isWorking: Bool
-    let save: (GroupDocGrants) async -> Bool
-    @State private var level: GroupDocAccess
-    @Environment(\.dismiss) private var dismiss
-
-    init(snapshot: GroupDocAccessSnapshot, role: GroupRole, isFolder: Bool, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
-        self.isFolder = isFolder
-        self.snapshot = snapshot
-        self.role = role
-        self.isWorking = isWorking
-        self.save = save
-        _level = State(initialValue: snapshot.access(for: role))
-    }
-
-    var body: some View {
-        AccessScreen(title: role.pluralName) {
-            AccessLabel("\(role.pluralName) · \(isFolder ? "This folder" : "This doc")")
-            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save role access", warning: snapshot.warning(role, from: snapshot.access(for: role), to: level), disabled: isWorking || level == snapshot.access(for: role)) {
-                _ = await save(snapshot.setting(level, for: role)); dismiss()
-            }
-        }
-    }
-}
-
-/// One of the group's own roles in this doc.
-private struct CustomRoleAccessView: View {
-    let snapshot: GroupDocAccessSnapshot
-    let role: GroupCustomRole
-    let isFolder: Bool
-    let isWorking: Bool
-    let save: (GroupDocAccess) async -> Void
-    @State private var level: GroupDocAccess
-    @Environment(\.dismiss) private var dismiss
-
-    init(snapshot: GroupDocAccessSnapshot, role: GroupCustomRole, isFolder: Bool, isWorking: Bool, save: @escaping (GroupDocAccess) async -> Void) {
-        self.isFolder = isFolder
-        self.snapshot = snapshot
-        self.role = role
-        self.isWorking = isWorking
-        self.save = save
-        _level = State(initialValue: snapshot.access(for: role))
-    }
-
-    var body: some View {
-        AccessScreen(title: role.name) {
-            AccessLabel("\(role.name) · \(isFolder ? "This folder" : "This doc")")
-            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
-                await save(level); dismiss()
-            }
-        }
-    }
-}
-
-/// One person's personal level, with a way back to their role's level.
-private struct PersonAccessView: View {
-    let snapshot: GroupDocAccessSnapshot
-    let member: GroupMember
-    let isWorking: Bool
-    let save: (GroupDocGrants) async -> Bool
-    @State private var level: GroupDocAccess
-    @Environment(\.dismiss) private var dismiss
-
-    init(snapshot: GroupDocAccessSnapshot, member: GroupMember, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
-        self.snapshot = snapshot
-        self.member = member
-        self.isWorking = isWorking
-        self.save = save
-        _level = State(initialValue: snapshot.override(for: member) ?? snapshot.roleAccess(for: member))
-    }
-
-    var body: some View {
-        AccessScreen(title: "@\(member.username)") {
-            AccessRow(person: member, detail: member.roleName + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
-            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save", warning: snapshot.warning("@\(member.username)", from: snapshot.override(for: member) ?? snapshot.roleAccess(for: member), to: level), disabled: isWorking || level == snapshot.override(for: member)) {
-                _ = await save(snapshot.setting(level, for: member)); dismiss()
-            }
-            Text("@\(member.username) gets \(snapshot.roleAccess(for: member).label) \(member.customRole.map { "from the \($0.name) role" } ?? "as one of the \(member.role.pluralName.lowercased())") unless you choose something here.")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-            AccessButton("Use the group’s access", prominent: false,
-                         warning: snapshot.override(for: member).flatMap { snapshot.warning("@\(member.username)", from: $0, to: snapshot.roleAccess(for: member)) },
-                         disabled: isWorking) {
-                _ = await save(snapshot.removingOverride(for: member)); dismiss()
-            }
-        }
-    }
-}
+// MARK: - Adding a person
 
 /// Gives someone in the group a personal level.
 private struct AddPersonAccessView: View {
@@ -469,6 +413,55 @@ private struct AccessScreen<Content: View>: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .pushedHeader(title)
+    }
+}
+
+private struct AccessLine<Face: View>: View {
+    let title: String
+    let level: GroupDocAccess
+    @ViewBuilder let face: Face
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
+            : AnyLayout(HStackLayout(spacing: Space.s3))
+        HStack(spacing: Space.s3) {
+            face
+            layout {
+                Text(title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
+                Text(level.shortLabel).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, Space.s3)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension GroupDocAccess {
+    /// The one word a row and its menu use.
+    var shortLabel: String {
+        switch self {
+        case .edit: "Edit"
+        case .comment: "Comment"
+        case .view: "View"
+        case .noAccess: "No access"
+        }
+    }
+
+    var folderWord: String { self == .noAccess ? "no access" : shortLabel }
+
+    var symbol: String {
+        switch self {
+        case .edit: "pencil"
+        case .comment: "bubble"
+        case .view: "eye"
+        case .noAccess: "hand.raised"
+        }
     }
 }
 
