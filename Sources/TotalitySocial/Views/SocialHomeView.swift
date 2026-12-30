@@ -400,7 +400,9 @@ public struct SocialHomeView: View {
 
     private var visibleForYou: [SocialPost] { model.mixedForYou }
     private var visibleFollowing: [SocialPost] {
-        let base = friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing
+        // What you've posted that hasn't gone yet sits on top.
+        let base = model.waitingPosts.filter { !friendsOnly || $0.audience != .everyone }
+            + (friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing)
         if let room = model.activeSharedRoom {
             return base.filter { $0.room == room }
         }

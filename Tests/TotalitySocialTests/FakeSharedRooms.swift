@@ -46,6 +46,9 @@ final class FakeRooms: SharedRooms {
     var me: String
     var unavailableReason: String?
     var historyError: SharedRoomError?
+    var offline = false
+    /// Posts arrive, but the answer is lost on the way back.
+    var loseReplies = false
 
     init(server: FakeServer, me: String) {
         self.server = server
@@ -144,7 +147,9 @@ final class FakeRooms: SharedRooms {
 
     func post(_ body: String, to id: String) async throws {
         guard try room(id).joined.contains(me) else { throw SharedRoomError.notAllowed }
+        if offline { throw SharedRoomError.deliveryUnknown }
         server.rooms[id]!.events.append(.post(id: server.nextID("$e"), sender: me, date: server.tick(), body: body))
+        if loseReplies { throw SharedRoomError.deliveryUnknown }
     }
 
     func chatPartners() async -> [String] { server.chats[me] ?? [] }

@@ -116,8 +116,10 @@ extension SocialModel {
         let task = Task { [weak self] in
             let loaded = await store.load(SocialSnapshot.self, key: SocialSnapshot.key)
             let faces = await store.load([String: Data].self, key: SocialSnapshot.facesKey)
+            let outbox = await store.load(SocialOutboxFile.self, key: SocialOutboxFile.key)
             guard let self, savedTurn == turn, snapshotStore === store else { return }
             adopt(loaded, faces: faces ?? [:])
+            adopt(outbox)
         }
         restoringSaved = task
         await task.value
@@ -169,7 +171,21 @@ extension SocialModel {
         }
     }
 
-    public func signedOut() { eraseSaved() }
+    /// Signing out: what hasn't been sent goes too. The warning came first.
+    public func signedOut() {
+        let store = snapshotStore
+        let unsent = waiting
+        let writing = writingWaiting
+        eraseSaved()
+        guard let store else { return }
+        let earlier = erasingSaved
+        erasingSaved = Task {
+            await earlier?.value
+            _ = await writing?.result
+            for item in unsent { for key in item.mediaKeys { await store.remove(key: key) } }
+            await store.remove(key: SocialOutboxFile.key)
+        }
+    }
 
     /// The content is closing. Nothing more is read or written; the file stays for next time.
     public func closeSaved() {
@@ -177,6 +193,7 @@ extension SocialModel {
         snapshotStore = nil
         restoringSaved = nil
         savedRecheck?.cancel()
+        clearWaiting()
         savedCopy = nil
         savedIsRead = false
         savedNeedsSaving = false

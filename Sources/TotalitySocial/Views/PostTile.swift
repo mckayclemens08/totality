@@ -405,6 +405,7 @@ struct PostFooter: View {
             }
             .accessibilityLabel(post.liked ? "Unlike" : "Like")
             .accessibilityValue(hidden ? "" : (post.likes == 1 ? "1 like" : "\(post.likes) likes"))
+            if model.isWaiting(post.id) { WaitingMark() }
             Button(action: onComments) { count("message", post.comments) }
                 .accessibilityLabel(post.bluesky != nil ? (post.comments == 1 ? "1 reply" : "\(post.comments) replies")
                                     : post.comments == 1 ? "1 comment" : "\(post.comments) comments")

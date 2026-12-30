@@ -15,6 +15,8 @@ final class FakeSocialWorld: @unchecked Sendable {
     var groupPages: [UUID: (name: String, publishers: Set<String>)] = [:]
     var articleGroups: [UUID: UUID] = [:]
     var offline = false
+    /// The next writes arrive, but the answer is lost on the way back.
+    var loseReplies = false
     var feedRequests = 0
     var settings: [String: SocialSettings] = [:]
     var omitAccountVisibility = false
@@ -130,7 +132,12 @@ struct FakeSocial: SocialServer {
         }
     }
 
-    func post(_ id: UUID) async throws -> SocialPost? { world.lock.withLock { world.posts[id].map(view) } }
+    func post(_ id: UUID) async throws -> SocialPost? {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            return world.posts[id].map(view)
+        }
+    }
 
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID {
         // As `private.social_media_valid` does: no keys, only the author's own folder.
@@ -139,9 +146,11 @@ struct FakeSocial: SocialServer {
             throw SocialError.refused("bad media")
         }
         return try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             let id = UUID()
             world.posts[id] = .init(post: SocialPost(id: id, author: me, audience: .everyone, title: title, body: body, tags: tags,
                                                      date: world.tick(), media: media))
+            if world.loseReplies { throw SocialError.postDeliveryUnknown }
             if world.omitPublicPostReceipt { throw SocialError.missingPostReceipt }
             return id
         }
@@ -185,7 +194,8 @@ struct FakeSocial: SocialServer {
     func uploadMedia(_ data: Data, contentType: String, store: PostMedia.Store) async throws -> String {
         let most = contentType == "video/mp4" || contentType == "application/octet-stream" ? MediaLimits.most(.video) : MediaLimits.most(.photo)
         guard data.count <= most else { throw SocialError.refused("That file is too big to post.") }
-        return world.lock.withLock {
+        return try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             let path = world.id(me).uuidString.lowercased() + "/" + UUID().uuidString.lowercased()
             if store == .stories { world.storyFiles[path] = data } else { world.files[path] = data }
             return path
@@ -225,7 +235,8 @@ struct FakeSocial: SocialServer {
     }
 
     func setLiked(_ liked: Bool, post: UUID) async throws {
-        world.lock.withLock {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             if liked { world.posts[post]?.likedBy.insert(me) } else { world.posts[post]?.likedBy.remove(me) }
         }
     }
@@ -233,8 +244,10 @@ struct FakeSocial: SocialServer {
     func comments(on post: UUID) async throws -> [SocialComment] { world.lock.withLock { world.posts[post]?.comments ?? [] } }
 
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws {
-        world.lock.withLock {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
             world.posts[post]?.comments.append(SocialComment(id: UUID(), parent: parent, author: me, body: body, date: world.tick()))
+            if world.loseReplies { throw SocialError.offline }
         }
     }
 

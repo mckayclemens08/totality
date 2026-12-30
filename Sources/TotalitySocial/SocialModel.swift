@@ -47,6 +47,17 @@ public final class SocialModel {
     @ObservationIgnored var readerLooking = false
     /// Posts that are only the saved copy: to read, and nothing else.
     public internal(set) var savedOnly: Set<UUID> = []
+    // What was approved here and hasn't reached anyone yet; see SocialModel+Outbox.
+    var waiting: [WaitingSocial] = []
+    /// Words that were refused or cancelled, kept to be written again: comments by post, and one post.
+    var returnedComments: [UUID: String] = [:]
+    var returnedPost: ReturnedPost?
+    var sendingWaiting: UUID?
+    @ObservationIgnored var drainingWaiting = false
+    @ObservationIgnored var writingWaiting: Task<Void, any Error>?
+    @ObservationIgnored var waitingIsRead = false
+    @ObservationIgnored var waitingOwner: String?
+    @ObservationIgnored public var isNetworkDown: () -> Bool = { Outbox.shared.isOffline }
     public internal(set) var phase: Phase = .loading
     private var restoredHomeCopy: SocialHomeCopy?
     private var restoredPicture: CGImage?
@@ -469,6 +480,8 @@ public final class SocialModel {
                 if !readerLooking { showNewPosts() }
                 recheckSaved()
             }
+            applyWaiting()
+            if outcome == .done { await drainWaiting() }
             if !excludingShown { await removeLeftoverMedia() }
         } catch where error.isStop {
             // What was showing stays.
@@ -497,6 +510,7 @@ public final class SocialModel {
     func forgetAccount() {
         eraseSaved()
         savedOnly = []
+        clearWaiting()
         restoredHomeCopy = nil
         restoredPicture = nil
         mediaCache = [:]
@@ -715,7 +729,9 @@ public final class SocialModel {
     private var pendingPostMedia: (id: UUID, author: String, media: [PostMedia])?
 
     /// Returns the acknowledged post so the composer can open it immediately.
-    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
+    /// `mayWait` is for a press of Post: with no connection it is sealed here and sent once there is one.
+    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil,
+                    mayWait: Bool = false) async -> SocialPost? {
         publishingCount += 1
         defer { publishingCount -= 1 }
         let date = Date()
@@ -724,6 +740,9 @@ public final class SocialModel {
         if let problem = PostLimits.problem(title: cleanTitle, body: cleanBody, hasMedia: !attachments.isEmpty) {
             notice = problem
             return nil
+        }
+        if mayWait, cantSend, snapshotStore != nil {
+            return await queuePost(audience, title: cleanTitle, body: cleanBody, attachments: attachments, id: submissionID ?? UUID(), attempted: false)
         }
         guard let me else {
             notice = savedShowing ? savedRefusal : "Sign in again to post."
@@ -797,6 +816,9 @@ public final class SocialModel {
             if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
             notice = SocialError.missingPostReceipt.message
             return nil
+        } catch SocialError.offline where mayWait && snapshotStore != nil {
+            await removeMedia(uploaded)
+            return await queuePost(audience, title: cleanTitle, body: cleanBody, attachments: attachments, id: submissionID ?? UUID(), attempted: true)
         } catch {
             // Nothing half-posted stays on the server; what can't go now goes on a later load.
             await removeMedia(uploaded)
@@ -804,6 +826,40 @@ public final class SocialModel {
             return nil
         }
     }
+
+    /// Sends a post that waited: the same ID, the same audience and the same words as were approved.
+    func send(_ item: WaitingSocial, attachments: [Attachment]) async throws {
+        var media: [PostMedia] = []
+        do {
+            for attachment in attachments {
+                var bytes = attachment.data
+                var key: String?
+                if item.audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
+                let path = try await server.uploadMedia(bytes, contentType: item.audience.isEncrypted ? "application/octet-stream" : attachment.contentType)
+                media.append(PostMedia(kind: attachment.kind, path: path, size: bytes.count, width: attachment.width,
+                                       height: attachment.height, duration: attachment.duration, key: key, store: .totality))
+            }
+            if let problem = MediaLimits.problem(media, encrypted: item.audience.isEncrypted) { throw SocialError.refused(problem) }
+            let title = item.title.isEmpty ? nil : item.title
+            let tags = PostTags.find(in: item.title + " " + item.body)
+            if item.audience == .everyone {
+                _ = try await server.publish(title: title, body: item.body, tags: tags, media: media, submissionID: item.id)
+            } else {
+                guard let privatePosts else { throw SocialError.offline }
+                if item.audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
+                _ = try await privatePosts.publishWithRoom(item.audience, title: title, body: item.body, tags: tags, media: media,
+                                                           date: item.date, submissionID: item.id)
+            }
+        } catch SocialError.missingPostReceipt {
+            // The server has it. Its files stay.
+        } catch {
+            // After an unclear answer the post may be there, so its files stay.
+            if error as? SocialError != .postDeliveryUnknown, error as? SharedRoomError != .deliveryUnknown { await removeMedia(media) }
+            throw error
+        }
+    }
+
+    func rememberWaiting(_ data: Data, at path: String) { remember(data, at: path) }
 
     public func articleSubscription(_ handle: String, subscribe: Bool? = nil) async throws -> Bool {
         try await server.articleSubscription(handle, subscribe: subscribe)
@@ -881,6 +937,8 @@ public final class SocialModel {
             return data
         }
         if let found = mediaCache[item.path] { return found }
+        // A post still to be sent has its pictures here only.
+        if item.path.hasPrefix("social.outbox."), let kept = await snapshotStore?.load(Data.self, key: item.path) { return kept }
         // Thumbnails of a saved post aren't kept in memory, so the full picture loads once it's live.
         if isSavedPicture(item), let small = await savedThumbnail(item) { return small }
         do {
@@ -913,6 +971,7 @@ public final class SocialModel {
     }
 
     public func delete(_ post: SocialPost) async {
+        if isWaitingPost(post.id) { return await cancelWaiting(post.id) }
         if lookingOnly(post.id) { return }
         guard deletingPostIDs.insert(post.id).inserted else { return }
         defer { deletingPostIDs.remove(post.id) }
@@ -941,13 +1000,18 @@ public final class SocialModel {
     /// Only ever adds a like: what a double tap does. A post that's already liked stays liked.
     public func like(_ post: SocialPost) async {
         guard !post.liked, self.post(post.id)?.liked != true else { return }
-        if lookingOnly(post.id) { return }
         await toggleLike(post)
     }
 
     public func toggleLike(_ post: SocialPost) async {
+        if isWaitingPost(post.id) { return }
+        if let ref = post.bluesky {
+            if lookingOnly(post.id) { return }
+            return await toggleBlueskyLike(self.post(post.id) ?? post, ref: ref)
+        }
+        let post = self.post(post.id) ?? post
+        if mustWait(post.id) { return await queueLike(post, attempted: false) }
         if lookingOnly(post.id) { return }
-        if let ref = post.bluesky { return await toggleBlueskyLike(self.post(post.id) ?? post, ref: ref) }
         let liked = !post.liked
         update(post.id) { $0.liked = liked; $0.likes += liked ? 1 : -1 }
         do {
@@ -955,6 +1019,7 @@ public final class SocialModel {
             if liked && post.audience == .everyone { nudge(post.author) }
         } catch {
             update(post.id) { $0.liked = !liked; $0.likes += liked ? -1 : 1 }
+            if snapshotStore != nil, Self.isConnectionLoss(error) { return await queueLike(post, attempted: true) }
             notice = Self.message(error)
         }
     }
@@ -1003,8 +1068,10 @@ public final class SocialModel {
         return privatePosts?.comments(on: post) ?? []
     }
 
-    public func comment(_ text: String, on post: SocialPost, replyingTo parent: UUID?) async -> Bool {
-        if lookingOnly(post.id) { return false }
+    public func comment(_ text: String, on post: SocialPost, replyingTo parent: UUID?, mayWait: Bool = false) async -> Bool {
+        if isWaitingPost(post.id) { return false }
+        let queues = mayWait && post.bluesky == nil && mustWait(post.id)
+        if !queues, lookingOnly(post.id) { return false }
         if post.bluesky != nil {
             // A selected parent must include the original Bluesky URI and CID.
             guard parent == nil else { return false }
@@ -1015,19 +1082,24 @@ public final class SocialModel {
             notice = body.isEmpty ? "Write a comment first." : "That comment is too long."
             return false
         }
+        if queues { return await queueComment(body, on: post, replyingTo: parent, id: UUID(), attempted: false) }
         let before = self.post(post.id)?.comments ?? post.comments
+        let id = UUID()
         do {
             if post.audience == .everyone {
                 try await server.comment(body, on: post.id, replyingTo: parent)
                 nudge(post.author)
             } else {
-                try await privatePosts?.comment(body, on: post, replyingTo: parent)
+                try await privatePosts?.comment(body, on: post, replyingTo: parent, id: id)
                 try? await loadFollowing()
             }
             // Reading the room back may have counted it already.
             update(post.id) { $0.comments = max($0.comments, before + 1) }
             return true
         } catch {
+            if mayWait, snapshotStore != nil, Self.isConnectionLoss(error) {
+                return await queueComment(body, on: post, replyingTo: parent, id: id, attempted: true)
+            }
             notice = Self.message(error)
             return false
         }
@@ -1047,6 +1119,7 @@ public final class SocialModel {
     }
 
     public func post(_ id: UUID) -> SocialPost? {
+        if let mine = waitingPost(id) { return mine }
         let found = forYou.first { $0.id == id } ?? following.first { $0.id == id } ?? saved.first { $0.id == id }
             ?? blueskyPosts.first { $0.id == id } ?? blueskyFollowing.first { $0.id == id } ?? opened[id]
         return found?.bluesky == nil || blueskyOn ? found : nil
@@ -1069,6 +1142,7 @@ public final class SocialModel {
     }
 
     func postForDetail(_ id: UUID) -> SocialPost? {
+        if let mine = waitingPost(id) { return mine }
         // An alert can open a post the feeds filter out. It's read from its room each time, never copied, so a
         // change or removal there shows here.
         guard !deletedPostIDs.contains(id), let post = post(id) ?? roomPost(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
@@ -1252,7 +1326,7 @@ public final class SocialModel {
 
     private static func same(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 
-    private func nudge(_ username: String) {
+    func nudge(_ username: String) {
         guard let me, !Self.same(username, me) else { return }
         onActivity?([username.lowercased()])
     }

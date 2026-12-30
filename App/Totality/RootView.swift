@@ -692,6 +692,7 @@ struct RootView: View {
                 Task {
                     await messages.drainPosts()
                     await messages.drainFiles()
+                    await social?.drainWaiting()
                 }
             }
         }
@@ -3848,7 +3849,14 @@ struct RootView: View {
             groupModel?.snapshotStore = content.snapshots
             social?.accountID = SignedInAccount.shared.id
             social?.snapshotStore = content.snapshots
-            if let social { Task { await social.restoreSaved() } }
+            // What was approved offline goes even if Social isn't opened.
+            Task { @MainActor [store = content.snapshots, account = SignedInAccount.shared.id] in
+                if social == nil, let store, let account, await SocialModel.hasWaiting(in: store, account: account), social == nil {
+                    social = makeSocial()
+                }
+                await social?.restoreSaved()
+                await social?.drainWaiting()
+            }
             // On its own, so Groups opens whatever else is still being read.
             if let groupModel { Task { await groupModel.restoreSaved() } }
             if let store = content.snapshots, let expectedSession = contentSession {
@@ -4471,6 +4479,7 @@ struct RootView: View {
         model.accountID = SignedInAccount.shared.id
         model.snapshotStore = snapshotStore
         (messages.blockList as? AppBlockList)?.social = model
+        Outbox.shared.register(model, for: .social)
         model.onEditProfile = { profileEditor = .edit }
         model.onShareProfile = { profileEditor = .share }
         #if os(iOS)
@@ -4486,6 +4495,7 @@ struct RootView: View {
         clearContentPresentations()
         social?.forgetBlueskyAccount()
         social?.closeSaved()
+        Outbox.shared.unregister(.social)
         social = nil
         launchSetupTask?.cancel()
         launchSetupTask = nil
@@ -4745,6 +4755,7 @@ struct RootView: View {
             messages.requestedChat = nil
             clearContentPresentations()
             social?.closeSaved()
+            Outbox.shared.unregister(.social)
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil

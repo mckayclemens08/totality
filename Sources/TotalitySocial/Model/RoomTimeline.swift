@@ -521,9 +521,37 @@ public final class PrivatePosts {
         try await rooms.post(RoomMessage.like(post: post.id, on: liked).encoded, to: room)
     }
 
-    public func comment(_ body: String, on post: SocialPost, replyingTo parent: UUID?) async throws {
+    public func comment(_ body: String, on post: SocialPost, replyingTo parent: UUID?, id: UUID = UUID()) async throws {
         guard let room = post.room else { return }
-        try await rooms.post(RoomMessage.comment(id: UUID(), post: post.id, parent: parent, body: body).encoded, to: room)
+        try await rooms.post(RoomMessage.comment(id: id, post: post.id, parent: parent, body: body).encoded, to: room)
+    }
+
+    /// Whether this person may still see the room, asked of the transport. Nil when it isn't known yet.
+    func stillIn(_ room: String) async throws -> Bool? {
+        guard let me = await rooms.ownUsername else { return nil }
+        if rooms.localMembership(in: room, for: me) == false { return false }
+        guard try await rooms.historyForAccessCheck(of: room).isEncrypted else { return false }
+        return rooms.localMembership(in: room, for: me)
+    }
+
+    /// Whether your post or comment with this ID has already reached the room.
+    func reached(_ id: UUID, room: String) async throws -> Bool {
+        guard let me = await rooms.ownUsername else { return false }
+        return try await rooms.history(of: room).events.contains {
+            // Matrix event IDs begin with $, unlike a local echo's transaction ID.
+            guard case .post(let eventID, let sender, _, let body) = $0, eventID.hasPrefix("$"), sender == me else { return false }
+            switch RoomMessage(body) {
+            case .post(let found, _, _, _, _, _), .comment(let found, _, _, _): return found == id
+            default: return false
+            }
+        }
+    }
+
+    /// The same, for a post whose room isn't written down: any of your rooms for that audience.
+    func reached(_ id: UUID, audience: Audience) async throws -> Bool {
+        guard let me = await rooms.ownUsername else { return false }
+        for room in try await ownRooms(audience, me: me) where try await reached(id, room: room) { return true }
+        return false
     }
 
     public func comments(on post: SocialPost) -> [SocialComment] {

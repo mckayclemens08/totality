@@ -176,7 +176,7 @@ struct ComposeView: View {
             let submissionID = submission?.id
             Task {
                 defer { posting = false }
-                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID) {
+                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID, mayWait: true) {
                     onPublished(post)
                 }
             }
@@ -243,7 +243,11 @@ struct ComposeView: View {
     /// Fills the composer with a post another module started, like a hike (issue 240). The person still
     /// picks who sees it and presses Post; nothing is posted from the draft alone.
     private func takeDraft() async {
-        guard let draft = model.takeComposerDraft() else { return }
+        guard let draft = model.takeComposerDraft() else {
+            // Words from a post that couldn't be sent come back here.
+            if title.isEmpty, text.isEmpty, let kept = await model.takeReturnedPost() { (title, text) = (kept.title, kept.body) }
+            return
+        }
         model.notice = model.composerDraftNotice
         title = draft.title
         text = draft.body

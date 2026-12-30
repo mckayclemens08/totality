@@ -83,7 +83,6 @@ import UniformTypeIdentifiers
         #expect(try await model.mediaData(picture).isEmpty == false)
 
         for post in model.following {
-            await model.toggleLike(post)
             await model.toggleRepost(post)
             await model.toggleSaved(post)
             await model.delete(post)

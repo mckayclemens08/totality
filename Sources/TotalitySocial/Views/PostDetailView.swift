@@ -147,6 +147,7 @@ struct PostDetailView: View {
                 }
             }
             .task(id: post.comments) { await loadComments(post) }
+            .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
             .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
             .sheet(item: $reporting) { comment in
                 ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
@@ -276,6 +277,18 @@ struct PostDetailView: View {
         if let commentsProblem {
             Text(commentsProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
         }
+        ForEach(model.waitingComments(on: post.id)) { item in
+            HStack(alignment: .top, spacing: Space.s3) {
+                PersonFace(photo: model.photos[model.me ?? ""], name: model.me ?? "", diameter: Space.s5 + Space.s1)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    (Text(model.me ?? "").bold() + Text("  " + item.body))
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                    WaitingMark()
+                }
+            }
+            .padding(.leading, item.parent == nil ? 0 : Space.s6)
+        }
         ForEach(comments) { comment in
             let isRequested = model.requestedComment == comment.id
             HStack(alignment: .top, spacing: Space.s3) {
@@ -313,6 +326,7 @@ struct PostDetailView: View {
     private func commentBox(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
+            if model.isWaiting(post.id) { WaitingMark() }
             if let replyingTo {
                 HStack(spacing: Space.s2) {
                     Text("Replying to \(Handle.display(replyingTo.author))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -335,7 +349,7 @@ struct PostDetailView: View {
                             if post.bluesky != nil {
                                 posted = await model.replyOnBluesky(text, to: post, parent: parent)
                             } else {
-                                posted = await model.comment(text, on: post, replyingTo: parent?.id)
+                                posted = await model.comment(text, on: post, replyingTo: parent?.id, mayWait: true)
                             }
                             if posted {
                                 draft = ""
@@ -417,6 +431,7 @@ struct PostDetailView: View {
         }
         .hidesNavigationBar()
         .task(id: post.comments) { await loadComments(post) }
+        .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
         .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
         .sheet(isPresented: $showingComments) { commentsSheet(post) }
         .onChange(of: comments, initial: true) { _, loaded in
