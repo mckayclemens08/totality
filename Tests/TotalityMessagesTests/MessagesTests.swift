@@ -205,6 +205,13 @@ final class FakeChannel: ChatChannel, ChatChunkTransport, @unchecked Sendable {
     var failOnceEvents = false
     var failPhotoCopyFetch = false
     private(set) var photoCopyFetches: [String] = []
+    var roster: [ChatMember] = []
+    var promotion: (@Sendable (String, Bool) throws -> Void)?
+    func members() async throws -> [ChatMember] { roster }
+    func setAdmin(_ person: String, to isAdmin: Bool) async throws {
+        guard let promotion else { throw MessagesError.offline }
+        try promotion(person, isAdmin)
+    }
     var startingSetting = DisappearingState.off
     private var pinEvents: [ChannelPins.Event] = []
     private var pinObserver: (@Sendable () -> Void)?

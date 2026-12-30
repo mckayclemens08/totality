@@ -436,6 +436,7 @@ public protocol MessagesService: AnyObject, Sendable {
     func leave(_ chat: String) async throws
     /// Starts a broadcast channel: an encrypted room where only you and `admins` can post. Its ID.
     func startChannel(name: String, admins: [String]) async throws -> String
+    func startChannel(name: String, admins: [String], reactions: Bool) async throws -> String
     /// Invites people to a channel you own or help run. Refuses past `ChannelLimits.maxMembers`.
     func invite(_ usernames: [String], toChannel chat: String) async throws
     /// Backs up message keys under the secret from the recovery key, or opens the backup with it, which
@@ -639,6 +640,10 @@ public extension ChatChannel {
 }
 
 public extension MessagesService {
+    func startChannel(name: String, admins: [String], reactions: Bool) async throws -> String {
+        guard reactions else { throw MessagesError.failed("This service can’t turn reactions off.") }
+        return try await startChannel(name: name, admins: admins)
+    }
     func startChannel(name: String, admins: [String]) async throws -> String {
         throw MessagesError.failed("Channels aren't available here.")
     }

@@ -4,6 +4,38 @@ import Foundation
 import TotalityCore
 import TotalityUI
 
+enum MessagePicture: String, CaseIterable, Identifiable {
+    case newmsg, newchannel, broadcast, thread, camera, openonce, disappear, leavechat, outbox, sharecard, pcard
+    case sharedList = "shared-list"
+    var id: String { rawValue }
+
+    struct Launch {
+        private var consumed = false
+
+        mutating func take(_ page: String, sample: Bool) -> MessagePicture? {
+            guard sample, !consumed, let picture = MessagePicture(rawValue: page) else { return nil }
+            consumed = true
+            return picture
+        }
+    }
+    static let scene = "lake4"
+    static let viewerID = "sample-lake"
+    static var viewerMessage: ChatMessage {
+        ChatMessage(id: viewerID, sender: MessagesModel.sampleID("dana_w"), body: "Photo",
+                    isOwn: false, time: Date(), kind: .photo(width: 480, height: 336), viewOnce: true)
+    }
+    var room: String? {
+        switch self {
+        case .broadcast: "sample-ana-notes"
+        case .thread: "sample-thread"
+        case .leavechat: "sample-leave"
+        case .disappear: "sample-disappear"
+        case .openonce, .pcard: "sample-dana"
+        default: nil
+        }
+    }
+}
+
 extension MessagesModel {
     nonisolated static func sampleID(_ handle: String) -> String { "@\(handle):\(MailDomain.name)" }
     nonisolated static let sampleOwn = "@sample:\(MailDomain.name)"
@@ -23,7 +55,7 @@ extension MessagesModel {
             ChatSummary(id: "sample-priya", title: "Priya Nair", lastMessage: "Photos look great", lastActivity: Self.sampleTime(0, 8, 10), unread: 0, otherPerson: nil),
             ChatSummary(id: "sample-bookclub", title: "Book club", lastMessage: "Leo: Chapter 4 by Sunday", lastActivity: yesterday, unread: 0, isGroup: true),
             ChatSummary(id: "sample-sam", title: "Sam Okafor", lastMessage: "Voice message, 0:42", lastActivity: yesterday, unread: 0, otherPerson: nil),
-            ChatSummary(id: "sample-ana-notes", title: "Ana's trail notes", lastMessage: "Snowpack is up 14 inches", lastActivity: Self.sampleTime(4, 9, 0), unread: 0, isGroup: true, isChannel: true),
+            ChatSummary(id: "sample-ana-notes", title: "Ana’s trail notes", lastMessage: "Snowpack is up 14 inches", lastActivity: Self.sampleTime(4, 9, 0), unread: 0, isGroup: true, isChannel: true),
             ChatSummary(id: "sample-leo", title: "Leo Marsh", lastMessage: nil, lastActivity: Self.sampleTime(4, 9, 0), unread: 0, otherPerson: nil),
         ]
         samplePins = ["sample-priya"]
@@ -34,7 +66,7 @@ extension MessagesModel {
         if page == "search" {
             chats.append(ChatSummary(id: "sample-gear", title: "gear, Trail Crew", isGroup: true))
         }
-        people.applySample(["river_guide": "Leo Marsh", "dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
+        people.applySample(["ana_reyes": "Ana Reyes", "dana_whitfield": "Dana Whitfield", "river_guide": "Leo Marsh", "dana_w": "Dana Whitfield", "leo_marsh": "Leo Marsh", "priya_n": "Priya Nair", "sam_okafor": "Sam Okafor"])
         reach = .followers
         keys = .backedUp
         blockList = SampleBlocks()
@@ -58,9 +90,10 @@ extension MessagesModel {
     }
 
     func sampleChat(_ id: String) -> ChatModel {
-        let title = chats.first { $0.id == id }?.title ?? "Dana Whitfield"
+        let title = id == "sample-thread" ? "general" : id == "sample-leave" ? "Book club" : chats.first { $0.id == id }?.title ?? "Dana Whitfield"
         let attached = DebugSampleAssets.page == "attached"
-        let model = ChatModel(channel: SampleChannel(id: id, title: title, attached: attached), ownUserID: Self.sampleOwn)
+        let model = ChatModel(channel: SampleChannel(id: id, title: title, attached: attached), ownUserID: Self.sampleOwn, threadRoot: id == "sample-thread" ? "$root" : nil)
+        if id == "sample-thread" { model.manage(title: title) }
         let picture = DebugSampleAssets.picture("trail") ?? DebugSampleAssets.picture("pine1")
         model.sharedContent = SharedContentHooks(
             resolve: { _, _ in
@@ -139,12 +172,39 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
         ) : nil
     }
 
-    var isGroup: Bool { id == "sample-bookclub" }
+    var isGroup: Bool { ["sample-bookclub", "sample-leave", "sample-thread", "sample-ana-notes"].contains(id) }
+    var channelAccess: ChannelAccess? { id == "sample-ana-notes" ? ChannelAccess(level: ChannelPower.follower) : nil }
+    var channelMembers: Int { channelAccess == nil ? 0 : 215 }
     var otherPerson: String? { isGroup ? nil : MessagesModel.sampleID("dana_w") }
     var extraPeople: [String] { [] }
     var photo: String? { nil }
 
     func observe(messages: @escaping @Sendable ([ChatMessage]) -> Void, typing: @escaping @Sendable ([String]) -> Void) async {
+        let now = Date()
+        if id == "sample-thread" {
+            let leo = MessagesModel.sampleID("leo_marsh")
+            let lines = [("Trailhead at 7, bring layers", MessagesModel.sampleID("dana_w")),
+                         ("I can take three people", leo), ("Room for my skis?", MessagesModel.sampleOwn), ("Always", leo)]
+            messages(lines.enumerated().map { index, line in
+                let event = index == 0 ? "$root" : "$reply\(index)"
+                var message = ChatMessage(id: event, sender: line.1, body: line.0, isOwn: line.1 == MessagesModel.sampleOwn,
+                                          time: now.addingTimeInterval(Double(index - 4)), state: .sent, matrixEventID: event)
+                if index > 0 { message.threadRoot = "$root" }
+                else { message.threadActivity = ThreadActivity(count: 4, latest: now) }
+                return message
+            })
+            return
+        }
+        if channelAccess != nil {
+            let ana = MessagesModel.sampleID("ana_reyes")
+            messages([
+                ChatMessage(id: "snow", sender: ana, body: "Snowpack is up 14 inches since Tuesday. Stay off north faces until Thursday.",
+                            isOwn: false, time: now, state: .sent, reactions: [.init(key: "👍", count: 41, mine: false), .init(key: "❤️", count: 12, mine: false)], matrixEventID: "$snow"),
+                ChatMessage(id: "storm", sender: ana, body: "Photo", isOwn: false, time: now, state: .sent,
+                            kind: .photo(width: 460, height: 300), reactions: [.init(key: "🎉", count: 8, mine: false)], matrixEventID: "$storm")
+            ])
+            return
+        }
         messages(MessagesModel.sampleMessages(group: isGroup, attached: attached))
     }
     func loadPins() async throws -> ChannelPins {
@@ -153,14 +213,21 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
         return ChannelPins(events: pins, creators: [own], manageLevel: 0, canManage: true, ordinaryChat: true)
     }
     func members() async throws -> [ChatMember] {
-        [ChatMember(id: MessagesModel.sampleID("leo_marsh"), level: ChannelPower.admin),
+        if id == "sample-leave" {
+            return [ChatMember(id: MessagesModel.sampleOwn, level: ChannelPower.owner),
+                    ChatMember(id: MessagesModel.sampleID("leo_marsh"), level: 0),
+                    ChatMember(id: MessagesModel.sampleID("priya_n"), level: 0)]
+        }
+        return [ChatMember(id: MessagesModel.sampleID("leo_marsh"), level: ChannelPower.admin),
          ChatMember(id: MessagesModel.sampleID("priya_n"), level: 0),
          ChatMember(id: MessagesModel.sampleID("sam_okafor"), level: 0),
          ChatMember(id: MessagesModel.sampleID("zoe"), level: 0),
          ChatMember(id: MessagesModel.sampleOwn, level: ChannelPower.owner)]
     }
     func observeDisappearing(_ onChange: @escaping @Sendable (DisappearingState) -> Void) async {
-        onChange(DisappearingState(setting: isGroup || attached ? .off : .week, since: Date().addingTimeInterval(-3_600 * 24 * 5)))
+        // The timer sheet previews seven days locally while its chat stays off.
+        let timerOff = isGroup || attached || id == "sample-disappear"
+        onChange(DisappearingState(setting: timerOff ? .off : .week, since: Date().addingTimeInterval(-3_600 * 24 * 5)))
     }
     func loadEarlier() async {}
     func send(_ text: String, replyingTo: String?) async throws {}
@@ -169,7 +236,10 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
     func retry(_ message: String) async throws {}
     func toggleReaction(_ key: String, on message: String) async throws {}
     func delete(_ message: String) async throws {}
-    func photo(_ message: String, thumbnail: Bool) async throws -> Data { throw MessagesError.offline }
+    func photo(_ message: String, thumbnail: Bool) async throws -> Data {
+        guard message == "storm", let image = await DebugSampleAssets.picture("storm1") else { throw MessagesError.offline }
+        return image
+    }
     func video(_ message: String) async throws -> Data { throw MessagesError.offline }
     func rename(_ name: String?) async throws {}
     func setPhoto(_ photo: GroupPhoto?) async throws {}

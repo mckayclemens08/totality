@@ -2076,7 +2076,13 @@ public final class ChatModel {
         }
     }
 
+    var latestReactablePost: ChatMessage? {
+        guard channelAccess?.canReact == true else { return nil }
+        return messages.last { ChatScroll.canHeart($0) }
+    }
+
     public func toggleReaction(_ key: String, on message: ChatMessage) async {
+        guard channelAccess?.canReact != false else { notice = "Reactions are off in this channel."; return }
         do {
             notice = nil
             try await channel.toggleReaction(key, on: message.id)

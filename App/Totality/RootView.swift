@@ -136,6 +136,7 @@ struct RootView: View {
     @State private var pendingCreate: SearchCreateRequest?
     @State private var newTaskRequest: NewTaskRequest?
     @State private var messages: MessagesModel
+    @State private var messageList: SharedRoomLink?
     #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
     @State private var voiceCalls = VoiceCalls.shared
 
@@ -2236,7 +2237,30 @@ struct RootView: View {
                 wireAccountHooks()
                 showingAccount = true
             })
+                #if DEBUG
+                .sampleContactSheet { close in
+                    AnyView(ContactsModel.sampleShareCard(close: close))
+                }
+                #endif
                 .environment(\.chatPlacementDefaults, accountDefaults)
+                .sheet(isPresented: Binding(get: { messageList != nil }, set: { if !$0 { messageList = nil } })) {
+                    if let link = messageList { messageListPage(link) }
+                }
+                .onChange(of: messages.sharedContentRevision) { messageList = nil }
+                .environment(\.chatPersonDestination, { destination in
+                    switch destination {
+                    case .mail(let handle):
+                        mail.current.requestedRecipients = [MailDomain.address(for: handle)]
+                        bringUp(.mail)
+                    case .profile(let handle):
+                        if social == nil { social = makeSocial() }
+                        social?.requestedProfile = handle
+                        bringUp(.social)
+                    case .contact(let handle):
+                        contacts?.requestedCard = contacts?.live.first { $0.username == handle }?.id
+                        bringUp(.contacts)
+                    }
+                })
                 .environment(\.chatEventChoices, {
                     (calendar?.events ?? []).map {
                         ChatEventChoice(id: $0.id, title: $0.title, start: $0.start, end: $0.end, allDay: $0.isAllDay)
@@ -5328,6 +5352,59 @@ struct RootView: View {
         )
     }
 
+    @ViewBuilder private func messageListPage(_ link: SharedRoomLink) -> some View {
+        if let lists = sharedLists, let list = lists.list(link.room),
+           list.list?.id == link.item, !list.isClosed, list.isEncrypted,
+           let own = lists.own, list.member(own)?.isInvited == false {
+            let members = list.members.filter { !$0.isInvited }
+            let everyone = members.allSatisfy { $0.role.canEdit }
+            ChatListPage(title: list.displayName,
+                         detail: "\(members.count) people · " + (everyone ? "everyone can edit" : lists.canEdit(link.room) ? "you can edit" : "view and comment"),
+                         rows: messageListRows(list, lists), activity: messageListActivity(list, lists),
+                         people: members.map { lists.name(of: $0.username) }, editable: lists.canEdit(link.room) && list.isComplete,
+                         close: { messageList = nil }, fullList: {
+                messageList = nil
+                lists.requestedLinkedRoom = link.room
+                bringUp(.tasks)
+            }, toggle: { task in
+                guard lists === sharedLists, messageList == link, lists.canEdit(link.room) else { return }
+                await lists.toggle(task, in: link.room)
+            }, comment: { task, text in
+                guard lists === sharedLists, messageList == link else { return false }
+                return await lists.comment(text, on: task, in: link.room)
+            })
+            .overlay(alignment: .top) {
+                if let notice = lists.notice { StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { lists.notice = nil } }
+            }
+        } else {
+            EmptyCard("This list isn’t available", systemImage: "lock")
+                .sheetHeader("Shared list", onClose: { messageList = nil })
+        }
+    }
+
+    private func messageListRows(_ list: SharedListState, _ lists: SharedListsModel) -> [ChatListPage.Row] {
+        list.liveTasks.map { row in
+            let person = list.assignee(of: row)
+            let due = row.task.when?.start(in: .current).formatted(.dateTime.weekday(.wide))
+            let line = [person.map { lists.shortName(of: $0) }, due].compactMap { $0 }.joined(separator: " · ")
+            return ChatListPage.Row(id: row.id, title: row.task.title,
+                                    name: person == lists.own ? "" : person.map { lists.name(of: $0) } ?? "",
+                                    detail: line, done: row.task.isCompleted, photo: person.flatMap { lists.photo(of: $0) })
+        }
+    }
+
+    private func messageListActivity(_ list: SharedListState, _ lists: SharedListsModel) -> [ChatListPage.Event] {
+        var events: [(Date, String, String)] = list.comments.map { ($0.date, $0.author, lists.shortName(of: $0.author) + ": “" + $0.text + "”") }
+        for event in list.activity where event.kind == .ticked {
+            guard let title = list.tasks[event.taskID]?.task.title else { continue }
+            events.append((event.date, event.actor, lists.shortName(of: event.actor) + " finished " + title))
+        }
+        return events.sorted { $0.0 > $1.0 }.map { date, actor, text in
+            ChatListPage.Event(name: lists.name(of: actor), text: text, time: date.formatted(date: .omitted, time: .shortened),
+                               photo: lists.photo(of: actor))
+        }
+    }
+
     private func linkedRoomCard(_ link: SharedRoomLink, opening: Bool) async -> SharedCardState? {
         guard let session = contentSession, !opening || open == .messages else { return .unavailable(author: nil) }
         let membership = messages.sharedContentRevision
@@ -5344,7 +5421,9 @@ struct RootView: View {
             guard opening else { return .live(card) }
             switch link.kind {
             case .doc: docs?.requestedLinkedRoom = link.room
-            case .list: lists?.requestedLinkedRoom = link.room
+            case .list:
+                messageList = link
+                return nil
             }
             bringUp(link.kind.module)
             return nil

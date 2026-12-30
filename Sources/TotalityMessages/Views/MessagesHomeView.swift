@@ -16,6 +16,19 @@ public struct MessagesHomeView: View {
     private let onClose: (() -> Void)?
 
     @State private var opened: String?
+    #if DEBUG
+    @State private var sharingContactPicture = false
+    @State private var picture: MessagePicture?
+    @State private var pictureLaunch = MessagePicture.Launch()
+    private var shareSample: ((@escaping () -> Void) -> AnyView)?
+
+    public func sampleContactSheet(_ make: @escaping (@escaping () -> Void) -> AnyView) -> Self {
+        var copy = self
+        copy.shareSample = make
+        return copy
+    }
+    #endif
+    @State private var showingQueue = false
     @State private var composing = false
     @State private var searching = false
     @State private var searchStart = ""
@@ -74,12 +87,20 @@ public struct MessagesHomeView: View {
                 // Messages draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
+                .navigationDestination(isPresented: $showingQueue) {
+                    MessageOutbox(outbox: .shared, close: { showingQueue = false })
+                }
                 .navigationDestination(isPresented: $showingRequests) {
                     MessageRequestsView(model: model, highlighted: highlightedRequestID)
                 }
                 .navigationDestination(isPresented: $searching) {
                     MessageSearchView(model: model, query: searchStart) { opened = $0 }
                 }
+                #if DEBUG
+                .navigationDestination(item: $picture) { target in
+                    MessageSampleDestination(page: target) { picture = nil }
+                }
+                #endif
                 .navigationDestination(item: $opened) { id in
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
                 }
@@ -201,6 +222,9 @@ public struct MessagesHomeView: View {
         .task { await model.connect() }
         .onAppear(perform: openRequested)
         #if DEBUG
+        .sheet(isPresented: $sharingContactPicture) {
+            shareSample?({ sharingContactPicture = false })
+        }
         .task(id: model.phase == .ready) {
             guard model.phase == .ready, model.skipsAutomaticLoad else { return }
             // Let the list finish its opening transition before a sheet captures its backdrop.
@@ -231,6 +255,21 @@ public struct MessagesHomeView: View {
     private func openSamplePage() {
         guard model.skipsAutomaticLoad, let page = DebugSampleAssets.page else { return }
         DebugSampleAssets.page = nil
+        if let target = pictureLaunch.take(page, sample: model.isPicture) {
+            switch target {
+            case .newmsg: composing = true
+            case .newchannel: makingChannel = true
+            case .camera:
+                pendingCameraRecipients = ["sample-dana"]
+                if let data = DebugSampleAssets.picture(MessagePicture.scene) { composePayload = .photo(data: data) }
+            case .sharecard: sharingContactPicture = true
+            case .outbox, .sharedList: picture = target
+            case .broadcast, .thread, .disappear, .leavechat, .pcard, .openonce:
+                DebugSampleAssets.page = page
+                opened = target.room
+            }
+            return
+        }
         switch page {
         case "requests": showingRequests = true
         case "search":
@@ -544,6 +583,12 @@ public struct MessagesHomeView: View {
     private func startCapture(to recipients: [String]) {
         pendingCameraRecipients = recipients
         pendingCameraPeople = model.people(in: recipients)
+        #if DEBUG && targetEnvironment(simulator)
+        if model.isPicture, let data = DebugSampleAssets.picture(MessagePicture.scene) {
+            composePayload = .photo(data: data)
+            return
+        }
+        #endif
         #if os(iOS)
         if CameraPicker.isAvailable {
             showingCamera = true
@@ -558,10 +603,16 @@ public struct MessagesHomeView: View {
             AskTotalityMenuButton(context: AIAskContext(module: .messages))
             Divider()
             #if os(iOS)
-            if CameraPicker.isAvailable && model.chats.contains(where: { !$0.isChannel }) {
+            if (CameraPicker.isAvailable || model.isPicture) && model.chats.contains(where: { !$0.isChannel }) {
                 Button("Camera", systemImage: "camera") { startCapture(to: []) }
             }
             #endif
+            Button("Waiting to send", systemImage: "clock") {
+                #if DEBUG
+                if model.isPicture { picture = .outbox; return }
+                #endif
+                showingQueue = true
+            }
             Button("Message settings", systemImage: "gearshape") { showingSettings = true }
         }
     }

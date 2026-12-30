@@ -21,8 +21,9 @@ struct ChatInfoView: View {
     @State private var confirmingLeave = false
     @State private var reporting = false
     @State private var reported = false
+    @State private var person: ChatMember?
     @State private var removingMember: ChatMember?
-    @State private var pendingSetting: Disappearing?
+    @State private var showingTimer = false
     @State private var problem: String?
 
     private var isChannel: Bool { chat.channelAccess != nil }
@@ -81,16 +82,11 @@ struct ChatInfoView: View {
         .sheet(isPresented: $adding, onDismiss: { Task { await reload() } }) {
             InviteToChannelView(model: messages, chat: chat.chatID, members: members.isEmpty ? chat.channelMembers : members.count, invited: invitedPeople.count, isGroup: !isChannel) { adding = false }
         }
-        .confirmationDialog(
-            isChannel ? "Leave this channel?" : "Leave this group?", isPresented: $confirmingLeave, titleVisibility: .visible
-        ) {
-            Button("Leave", role: .destructive) {
-                Task { if await messages.leave(chat.chatID) { onLeft() } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text([permissions.leaveWarning, "It goes from your list, and you won't get new messages from it unless someone adds you again."]
-                .compactMap { $0 }.joined(separator: " "))
+        .sheet(item: $person, onDismiss: { Task { await reload() } }) { member in
+            ChatPersonCard(id: member.id, messages: messages, chat: chat, onBlocked: {})
+        }
+        .sheet(isPresented: $confirmingLeave) {
+            LeaveChatSheet(chat: chat, messages: messages, onLeft: onLeft)
         }
         .sheet(isPresented: $reporting) {
             UnifiedReportSheet(
@@ -102,16 +98,7 @@ struct ChatInfoView: View {
                 onClose: { reporting = false }
             )
         }
-        .confirmationDialog(
-            "Disappearing messages: \(pendingSetting?.label.lowercased() ?? "")?",
-            isPresented: Binding(get: { pendingSetting != nil }, set: { if !$0 { pendingSetting = nil } }),
-            titleVisibility: .visible, presenting: pendingSetting
-        ) { setting in
-            Button("Turn on for everyone here") { Task { await chat.setDisappearing(setting) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { setting in
-            Text("\(setting.explanation) Everyone in this chat sees that you turned it on. It can't stop a screenshot or another camera.")
-        }
+        .sheet(isPresented: $showingTimer) { DisappearingSheet(chat: chat, messages: messages) }
         .confirmationDialog(
             removingMember.map { "Remove \(displayName($0.id)) from this group?" } ?? "",
             isPresented: Binding(get: { removingMember != nil }, set: { if !$0 { removingMember = nil } }),
@@ -179,7 +166,7 @@ struct ChatInfoView: View {
     /// What's sealed and who can see what, said where people look for it.
     private var protection: some View {
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text(isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted)
+            Text(chat.channelAccess?.canReact == false ? "Posts are end-to-end encrypted. Reactions are off for followers." : isChannel ? ChatInfoLabels.channelEncrypted : ChatInfoLabels.groupEncrypted)
             Text(isChannel ? ChannelLabels.nameNotEncrypted : "The name and photo aren't end-to-end encrypted.")
             Text(isChannel ? ChannelLabels.followersVisible : ChatInfoLabels.groupMembersVisible)
         }
@@ -222,15 +209,9 @@ struct ChatInfoView: View {
 
     private var settingsCard: some View {
         GlassGroup {
-            Menu {
-                ForEach(Disappearing.allCases) { setting in
-                    Button { choose(setting) } label: {
-                        if setting == chat.disappearing { Label(setting.label, systemImage: "checkmark") } else { Text(setting.label) }
-                    }
-                }
-            } label: {
-                SettingsRow("Disappearing messages", value: chat.disappearing.label, hasChevron: false)
-            }
+            Button { showingTimer = true } label: {
+                SettingsRow("Disappearing messages", value: chat.disappearing.label)
+            }.buttonStyle(SoftPress())
             RowLine()
             SwitchRow("Mute notifications", isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
                 Task { await messages.setMuted(chat.chatID, on) }
@@ -241,21 +222,17 @@ struct ChatInfoView: View {
         }
     }
 
-    private func choose(_ setting: Disappearing) {
-        if setting == .off {
-            Task { await chat.setDisappearing(.off) }
-        } else if setting != chat.disappearing {
-            pendingSetting = setting
-        }
-    }
-
     private func row(_ member: ChatMember) -> some View {
         let theme = Theme.current
         let own = member.id == ownID
         let name = own ? "You" : displayName(member.id)
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name)
-            Text(name).font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
+            Button { person = member } label: {
+                HStack(spacing: Space.s3) {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: member.id)?.photo, name: name)
+                    Text(name).font(Typeface.tileRow.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
+                }
+            }.buttonStyle(SoftPress()).disabled(own || member.invited)
                 .accessibilityHint("@\(MessagesUsername.display(member.id))")
             Spacer(minLength: Space.s2)
             if member.isOwner || member.isAdmin || member.invited {

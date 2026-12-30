@@ -140,7 +140,8 @@ struct ChatView: View {
     @State private var taskDraft: TaskDraft?
     @State private var confirmingBlock = false
     /// A disappearing setting waiting for the person to confirm it.
-    @State private var pendingSetting: Disappearing?
+    @State private var showingTimer = false
+    @State private var channelDetails = false
     @State private var confirmingLeave = false
     @State private var editingGroup = false
     @State private var invitingToChannel = false
@@ -190,6 +191,10 @@ struct ChatView: View {
         guard model.chatID.hasPrefix("sample-"), let page = DebugSampleAssets.page else { return }
         DebugSampleAssets.page = nil
         switch page {
+        case "disappear": showingTimer = true
+        case "leavechat": confirmingLeave = true
+        case "pcard": showingPerson = ShownPerson(id: MessagesModel.sampleID("dana_whitfield"))
+        case "openonce": viewingOnce = MessagePicture.viewerMessage
         case "chatinfo": showingInfo = true
         case "attach": showingPhotos = true
         case "pins": showingPins = true
@@ -201,6 +206,15 @@ struct ChatView: View {
         }
     }
     #endif
+
+    private func oncePreview(_ message: ChatMessage) -> Data? {
+        #if DEBUG
+        if messages.isPicture, message.viewOnce, case .photo = message.kind {
+            return DebugSampleAssets.picture(MessagePicture.scene) ?? Data()
+        }
+        #endif
+        return nil
+    }
 
     private func mediaViewer(_ message: ChatMessage) -> some View {
         ChatMediaViewer(start: message, model: model, name: { $0.isOwn ? "You" : messages.people.name(ofMatrixID: $0.sender) }) { viewing = nil }
@@ -217,9 +231,7 @@ struct ChatView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: keepsEncryptionVisible ? Space.s1 : Metric.tileBleed) {
-                    if let access = model.channelAccess {
-                        ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
-                    } else if model.threadRoot == nil && !keepsEncryptionVisible {
+                    if model.channelAccess == nil && model.threadRoot == nil && !keepsEncryptionVisible {
                         EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
                     if !model.extraPeople.isEmpty {
@@ -257,7 +269,7 @@ struct ChatView: View {
                         let previous = index > history.startIndex ? history[index - 1] : nil
                         let next = index + 1 < history.endIndex ? history[index + 1] : nil
                         VStack(spacing: Metric.tileBleed) {
-                            if ChatTranscript.startsDay(message, after: previous, calendar: calendar) {
+                            if (index > 0 || (model.channelAccess == nil && model.threadRoot == nil)), ChatTranscript.startsDay(message, after: previous, calendar: calendar) {
                                 dayHeading(message.time, calendar: calendar)
                             }
                             bubble(
@@ -266,6 +278,12 @@ struct ChatView: View {
                                 joinsNext: ChatTranscript.sameRun(message, next, calendar: calendar),
                                 showsSeen: model.showsReceipts && message.seen && !history[(index + 1)...].contains { $0.isOwn && $0.seen }
                             )
+                            if let root = model.threadRoot, message.matrixEventID == root {
+                                let count = message.threadActivity?.count ?? max(0, history.count - 1)
+                                Text(count == 1 ? "1 reply" : "\(count) replies")
+                                    .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                                    .frame(maxWidth: .infinity).padding(.vertical, Space.s2)
+                            }
                             if model.isManaged, model.threadRoot == nil, let root = message.matrixEventID,
                                let activity = message.threadActivity, activity.count > 0 {
                                 Button { threadSheet = ThreadDestination(root: root) } label: {
@@ -434,10 +452,14 @@ struct ChatView: View {
         VStack(spacing: 0) {
             Group {
                 if model.threadRoot != nil {
-                    ModuleHeader("Thread", backTitle: "Close", onBack: {
-                        messages.onManualNavigation?()
-                        onGone()
-                    })
+                    PageBarTitle("Thread", detail: model.title)
+                        .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                        .overlay(alignment: .leading) {
+                            HeaderButton("Close", systemImage: "chevron.left") {
+                                messages.onManualNavigation?()
+                                onGone()
+                            }
+                        }
                 } else {
                     chatHeader
                 }
@@ -512,7 +534,10 @@ struct ChatView: View {
             if let root = model.threadRoot, model.messages.contains(where: { $0.matrixEventID == root && $0.kind == .deleted }) {
                 EmptyView()
             } else if let access = model.channelAccess, !access.canPost {
-                ChannelFollowerBar(owner: model.channelOwner) { messageOwner() }
+                ChannelFollowerBar { emoji in
+                    guard let post = model.latestReactablePost else { return }
+                    Task { await model.toggleReaction(emoji, on: post) }
+                }.disabled(!access.canReact || model.latestReactablePost == nil)
             } else if model.isReadOnly {
                 Label(ChannelLabels.readOnly, systemImage: "eye")
                     .font(Typeface.callout)
@@ -554,14 +579,14 @@ struct ChatView: View {
                 messages.requestedWriting = nil
                 writing = true
             }
-            await model.start()
+            await model.start(markingRead: !messages.isPicture)
             #if DEBUG
             openSamplePage()
             #endif
         }
         #if DEBUG
         // A sample chat shows a message that waits for a connection.
-        .transformEnvironment(\.isOffline) { if model.chatID.hasPrefix("sample-") { $0 = true } }
+        .transformEnvironment(\.isOffline) { if model.chatID == "sample-dana" { $0 = true } }
         #endif
         .task(id: otherSenders) {
             // Group members' names and photos; the one other person in a chat is fetched by the list.
@@ -637,7 +662,8 @@ struct ChatView: View {
                 onReplyCamera: {
                     startOnceCapture()
                 },
-                onClose: { viewingOnce = nil }
+                onClose: { viewingOnce = nil },
+                previewData: oncePreview(message)
             )
         }
         #else
@@ -656,7 +682,8 @@ struct ChatView: View {
                 onReplyCamera: {
                     startOnceCapture()
                 },
-                onClose: { viewingOnce = nil }
+                onClose: { viewingOnce = nil },
+                previewData: oncePreview(message)
             )
             .frame(minWidth: 420, minHeight: 620)
         }
@@ -801,17 +828,13 @@ struct ChatView: View {
 
     var body: some View {
         conversation
-        .confirmationDialog(
-            "Disappearing messages: \(pendingSetting?.label.lowercased() ?? "")?",
-            isPresented: Binding(get: { pendingSetting != nil }, set: { if !$0 { pendingSetting = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingSetting
-        ) { setting in
-            Button("Turn on for everyone here") { Task { await model.setDisappearing(setting) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { setting in
-            Text("\(setting.explanation) Everyone in this chat sees that you turned it on. It can't stop a screenshot or another camera.")
+        .sheet(isPresented: $channelDetails) {
+            if let access = model.channelAccess {
+                ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
+                    .padding(Space.s4).sheetHeader("Channel details", onClose: { channelDetails = false }).halfSheet()
+            }
         }
+        .sheet(isPresented: $showingTimer) { DisappearingSheet(chat: model, messages: messages) }
         .confirmationDialog(
             "Block \(model.otherPerson.map(MessagesUsername.display) ?? "them")?",
             isPresented: $confirmingBlock, titleVisibility: .visible
@@ -824,16 +847,8 @@ struct ChatView: View {
         } message: {
             Text("You stop being friends, this chat closes, and nothing from them reaches you in Social, Messages or Mail. They aren't told. You can unblock them from Messages' menu.")
         }
-        .confirmationDialog(
-            model.isGroup ? "Leave this group?" : "Leave this chat?",
-            isPresented: $confirmingLeave, titleVisibility: .visible
-        ) {
-            Button("Leave", role: .destructive) {
-                Task { if await messages.leave(model.chatID) { onGone() } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("It goes from your list, and you won't get new messages from it unless someone adds you again.")
+        .sheet(isPresented: $confirmingLeave) {
+            LeaveChatSheet(chat: model, messages: messages, onLeft: onGone)
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCamera) {
@@ -916,7 +931,7 @@ struct ChatView: View {
         return Bubble(
             message: message,
             model: model,
-            showsSender: !message.isOwn && !joinsPrevious && (model.isGroup || message.sender != model.otherPerson),
+            showsSender: model.channelAccess == nil && !message.isOwn && !joinsPrevious && (model.isGroup || message.sender != model.otherPerson),
             senderName: people.name(ofMatrixID: message.sender),
             senderPhoto: model.isGroup ? people.profile(ofMatrixID: message.sender)?.photo : nil,
             onOpenSender: opensSender ? { showingPerson = ShownPerson(id: message.sender) } : nil,
@@ -984,16 +999,7 @@ struct ChatView: View {
     }
 
     private func personSheet(_ shown: ShownPerson) -> some View {
-        // From the header it's this chat; from a group it's a chat with just them.
-        let isThisChat = shown.id == model.otherPerson && !model.isGroup
-        return PersonSheet(matrixID: shown.id, people: messages.people, onMessage: isThisChat ? nil : {
-            showingPerson = nil
-            Task {
-                if let chat = await messages.startChat(with: MessagesUsername.display(shown.id)) {
-                    messages.requestedChat = chat
-                }
-            }
-        })
+        ChatPersonCard(id: shown.id, messages: messages, chat: model, onBlocked: onGone)
     }
 
     /// The group members whose names and photos are needed.
@@ -1074,7 +1080,7 @@ struct ChatView: View {
     }
 
     private var chatName: some View {
-        PageBarTitle(chatTitle, detail: model.disappearing == .off ? nil
+        PageBarTitle(chatTitle, detail: model.channelAccess != nil ? ChannelLabels.followers(model.channelFollowers) : model.disappearing == .off ? nil
             : model.disappearing == .afterViewing ? "Messages disappear once read" : "Messages disappear \(model.disappearing.timeWords)")
     }
 
@@ -1083,14 +1089,10 @@ struct ChatView: View {
             if model.threadRoot == nil && model.channelAccess == nil {
                 Button("Open-once photo or video", systemImage: "timer") { showingOncePhotos = true }
             }
-            Section("Disappearing messages") {
-                disappearingChoices(model.disappearing) { setting in
-                    if setting == .off {
-                        Task { await model.setDisappearing(.off) }
-                    } else if setting != model.disappearing {
-                        pendingSetting = setting
-                    }
-                }
+            Button("Disappearing messages", systemImage: "timer") { showingTimer = true }
+            if model.channelAccess != nil {
+                if model.channelOwner != nil { Button("Message owner privately") { messageOwner() } }
+                Button("Channel details") { channelDetails = true }
             }
             if let person = model.otherPerson {
                 Button("Report \(MessagesUsername.display(person))", systemImage: "flag") {
@@ -1123,6 +1125,12 @@ struct ChatView: View {
     }
 
     private func startOnceCapture() {
+        #if DEBUG && targetEnvironment(simulator)
+        if messages.isPicture, let data = DebugSampleAssets.picture(MessagePicture.scene) {
+            composeOnce = .photo(data: data)
+            return
+        }
+        #endif
         #if os(iOS)
         if CameraPicker.isAvailable {
             showingCameraForCompose = true
@@ -1343,6 +1351,7 @@ struct ChatView: View {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo,
+            promptText: model.threadRoot == nil ? "Message" : "Reply",
             onAdd: { showingPhotos = true },
             hasAttachments: offersAttachmentReview,
             onQuickCamera: model.delivery.items.isEmpty && model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
@@ -1520,6 +1529,7 @@ struct ChatComposer: View {
     @Binding var draft: String
     var writing: FocusState<Bool>.Binding
     let busy: Bool
+    var promptText = "Message"
     /// Opens the Add sheet, with photos, the camera, files and the Reader.
     let onAdd: () -> Void
     let hasAttachments: Bool
@@ -1538,7 +1548,7 @@ struct ChatComposer: View {
                 .disabled(busy)
                 .accessibilityLabel(busy ? "Sending a photo or video" : "Add photos, videos or files")
         } field: {
-            TextField("Message", text: $draft, prompt: placeholder("Message"), axis: .vertical)
+            TextField(promptText, text: $draft, prompt: placeholder(promptText), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Typeface.tileRow)
                 .foregroundStyle(theme.textPrimary.color)
@@ -1646,15 +1656,6 @@ struct ComposerBar<Attach: View, Field: View>: View {
             .frame(width: Space.s7, height: Space.s7)
             .neumorphic(.raised, in: Circle())
             .contentShape(Circle())
-    }
-}
-
-@ViewBuilder private func disappearingChoices(_ setting: Disappearing, choose: @escaping @MainActor (Disappearing) -> Void) -> some View {
-    ForEach(Disappearing.allCases) { option in
-        Button { choose(option) } label: {
-            if option == setting { Label(option.label, systemImage: "checkmark") }
-            else { Text(option.label) }
-        }
     }
 }
 
@@ -1790,7 +1791,7 @@ struct Bubble: View {
             OnceNoticeRow(message: message, kind: noticeKind, actorName: actor, targetName: targetName)
         } else {
         VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
-            if showsSender {
+            if showsSender && !(model.threadRoot != nil && quotesInside) {
                 let name = senderName.isEmpty ? MessagesUsername.display(message.sender) : senderName
                 let label = HStack(spacing: Space.s1) {
                     if onOpenSender != nil {
@@ -1962,6 +1963,12 @@ struct Bubble: View {
             let edited = Text(message.isEdited && message.decrypted ? "  edited" : "").font(Typeface.micro)
                 .foregroundStyle(isAccent ? theme.accentOn.color : theme.textSecondary.color)
             let text = VStack(alignment: .leading, spacing: Space.s1) {
+                if showsSender, model.threadRoot != nil, quotesInside {
+                    Button { onOpenSender?() } label: {
+                        Text(senderName.split(separator: " ").first.map(String.init) ?? MessagesUsername.display(message.sender))
+                            .font(Typeface.caption.weight(.semibold)).foregroundStyle(ink)
+                    }.buttonStyle(.plain)
+                }
                 if let reply = message.replyTo, quotesInside { QuotedReply(reply: reply, isOnAccent: isAccent) }
                 Text("\(words)\(edited)")
                     .italic(!message.decrypted)
@@ -1991,7 +1998,7 @@ struct Bubble: View {
     }
 
     @ViewBuilder private var reactionChoices: some View {
-        if message.kind != .deleted && message.decrypted && message.state == .sent {
+        if model.channelAccess?.canReact != false && message.kind != .deleted && message.decrypted && message.state == .sent {
             ControlGroup {
                 ForEach(QuickReactions.all, id: \.self) { key in
                     Button(key) { Task { await model.toggleReaction(key, on: message) } }
@@ -2155,64 +2162,6 @@ private struct Reactions: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(reaction.key), \(reaction.count)\(reaction.mine ? ", including you" : "")")
             }
-        }
-    }
-}
-
-/// Starts a conversation by username.
-struct NewMessageView: View {
-    let model: MessagesModel
-    let onDone: (String?) -> Void
-    @State private var username = ""
-    @State private var working = false
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                UsernameField(people: model.people, text: $username, autofocus: true, onSubmit: start)
-                Text("If you haven't talked before, they'll see a request to accept first.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                RequestOffer(model: model)
-                if let notice = model.notice {
-                    Text(notice)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.danger.color)
-                }
-                Spacer()
-            }
-            .padding(Space.s4)
-            .background(Backdrop())
-            .sheetHeader("New message", close: "Cancel", onClose: { onDone(nil) }) {
-                if working {
-                    ProgressView()
-                } else {
-                    HeaderPill("Chat", isProminent: true, action: start)
-                        .disabled(username.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-        }
-        .tint(theme.accent.color)
-        .onAppear {
-            model.notice = nil
-            model.needsRequest = nil
-            model.sentRequestTo = nil
-        }
-        .onChange(of: username) {
-            model.needsRequest = nil
-            model.sentRequestTo = nil
-        }
-    }
-
-    private func start() {
-        guard !working else { return }
-        working = true
-        Task {
-            let chat = await model.startChat(with: username)
-            working = false
-            if let chat { onDone(chat) }
         }
     }
 }
@@ -2433,6 +2382,6 @@ extension ChatMessage {
 }
 
 extension ChatModel {
-    var transcriptAlignment: Alignment { threadRoot == nil ? .bottom : .top }
+    var transcriptAlignment: Alignment { channelAccess == nil ? .bottom : .top }
     var offersVoiceCall: Bool { !isGroup && otherPerson != nil && extraPeople.isEmpty }
 }

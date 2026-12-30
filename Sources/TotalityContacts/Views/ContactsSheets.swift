@@ -261,6 +261,18 @@ struct ContactsSettingsSheet: View {
 
 #if DEBUG
 extension ContactsModel {
+    public static func sampleShareCard(close: @escaping () -> Void) -> some View {
+        let sample = ContactsModel(vault: nil, device: nil)
+        sample.applyDebugSample()
+        return sample.sampleCardContent(close: close)
+    }
+
+    @ViewBuilder private func sampleCardContent(close: @escaping () -> Void) -> some View {
+        if let leo = cards.first(where: { $0.username == "leo_marsh" }) {
+            ShareCardSheet(model: self, card: leo, onDone: close)
+        }
+    }
+
     public func sampleSettings(close: @escaping () -> Void) -> some View {
         ContactsSettingsSheet(model: self, onImport: close, onDone: close)
     }
@@ -558,6 +570,8 @@ struct LinkSheet: View {
 struct ShareCardSheet: View {
     let model: ContactsModel
     let onDone: () -> Void
+    @State private var next = false
+    @State private var details = false
     private let share: ContactShare
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var selected: Set<ContactShareField>
@@ -576,23 +590,53 @@ struct ShareCardSheet: View {
     }
 
     var body: some View {
-        ContactsSheet(title: "Share card", cancel: "Done", onCancel: onDone, action: { EmptyView() }) {
-            RowsCard {
-                ForEach(share.rows) { row in field(row) }
+        VStack(alignment: .leading, spacing: Space.s4) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if next {
+                        Text(text).font(Typeface.body)
+                        destinations
+                        ExportWarning("vCard")
+                        if saving { ProgressView("Saving to Reader…") }
+                        if saved { Label("Saved to Reader", systemImage: "checkmark").font(Typeface.caption) }
+                        if let problem { Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color) }
+                    } else {
+                        GlassGroup {
+                            ForEach(share.mainRows) { row in
+                                if row.id != share.mainRows.first?.id { RowLine() }
+                                SwitchRow(share.switchTitle(row), isOn: Binding(get: { selected.contains(row.id) }, set: { value in
+                                    if value { selected.insert(row.id) } else { selected.remove(row.id) }
+                                    saved = false
+                                }))
+                            }
+                        }
+                        Text(selected.contains(.notes) ? "Your private notes are included." : "Your notes are never included unless you select them in More.")
+                            .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                        if details {
+                            GlassGroup {
+                                ForEach(share.rows.filter { !share.mainRows.map(\.id).contains($0.id) }) { row in field(row) }
+                            }
+                        }
+                        if text.isEmpty { Text("Choose at least one field.").font(Typeface.caption) }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            destinations
-            ExportWarning("vCard")
-            if text.isEmpty {
-                Text("Choose at least one field.").font(Typeface.caption)
-            }
-            if saving { ProgressView("Saving to Reader…") }
-            if saved {
-                Label("Saved to Reader", systemImage: "checkmark").font(Typeface.caption)
-            }
-            if let problem {
-                Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+            if !next {
+                HeaderPill("Next", isProminent: true, expands: true) { next = true }.disabled(text.isEmpty)
             }
         }
+        .padding(Space.s4)
+        .sheetHeader("Share \(share.card.shortName)’s card", onClose: {
+            if next { next = false } else { onDone() }
+        }) {
+            if !next {
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    Button("Name, labels and private notes") { details.toggle() }
+                }
+            }
+        }
+        .presentationDetents([.fraction(0.53), .large])
+        .presentationDragIndicator(.visible)
         .chatShareSheet(item: $messagesDraft, asDraft: true)
         .savesFile(isPresented: $exporting, exporting ? SavedFile(share.vCard(selected: selected)) : nil,
                    named: share.filename(selected: selected), type: .vCard)
