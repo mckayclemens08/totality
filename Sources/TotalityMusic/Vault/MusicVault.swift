@@ -216,6 +216,11 @@ public actor MusicVault {
     private static let keptSuffix = ".kept-audio"
     private func keptName(_ id: UUID) -> String { id.uuidString.lowercased() + Self.keptSuffix }
 
+    /// Signing out takes every kept song with it; they come down again from the server.
+    public static func removeAllKeptAudio(in store: any BlobStore) {
+        for name in (try? store.names()) ?? [] where name.hasSuffix(keptSuffix) { try? store.delete(name) }
+    }
+
     public func hasKeptAudio(for id: UUID) -> Bool { (try? store.exists(keptName(id))) == true }
 
     public func keptTrackIDs() -> Set<UUID> {

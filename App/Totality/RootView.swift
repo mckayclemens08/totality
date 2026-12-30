@@ -4758,6 +4758,7 @@ struct RootView: View {
                 GroupInviteKeychainStore(store: KeychainKeyStore(service: "app.totality.group-invites")).clearAll(account: id)
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
+                ContentSetup.removeKeptSongs(for: previous)
             }
             let departingOwner = NotificationHub.shared.owner ?? followedAccount
             #if os(iOS)

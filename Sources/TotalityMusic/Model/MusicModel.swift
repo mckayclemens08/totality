@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import ImageIO
 import UniformTypeIdentifiers
 import Observation
@@ -36,6 +37,12 @@ public final class MusicModel {
     /// The songs a download couldn't get, for Retry.
     public private(set) var failedDownloads: [UUID] = []
     /// The video the queue moved on to, which starts without a tap.
+    /// Songs waiting for a yes because Low Data Mode is on.
+    public private(set) var lowDataDownload: [MusicTrack]?
+    @ObservationIgnored var isLowDataMode: @Sendable () async -> Bool = {
+        for await path in NWPathMonitor() { return path.isConstrained }
+        return false
+    }
     public private(set) var youTubeAutoplayID: UUID?
     /// Bumped by a disconnect, so a read that was already on its way adds nothing back.
     @ObservationIgnored private var connectionEpoch: [MusicSourceKind: Int] = [:]
@@ -319,6 +326,7 @@ public final class MusicModel {
         guard catalogRead == read else { return }
         catalog = loaded
         keptTrackIDs = await vault.keptTrackIDs()
+        await dropRemovedDownloads()
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         // Each is marked removed, so saving doesn't merge it back in from the copy on disk.
         if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await vault.saveCatalog(catalog) }
@@ -389,6 +397,7 @@ public final class MusicModel {
         coverThumbRevision = 0
         catalog = MusicCatalog()
         keptTrackIDs = []
+        lowDataDownload = nil
         failedDownloads = []
         await vault.close()
         phase = .idle
@@ -868,11 +877,20 @@ public final class MusicModel {
     // MARK: Downloads
 
     /// Seals server songs on this iPhone. Ones already kept are skipped, so calling it again is the retry.
-    public func keep(_ tracks: [MusicTrack]) async {
+    public func dismissLowDataDownload() { lowDataDownload = nil }
+
+    /// In Low Data Mode nothing comes down until the person says so (`anyway`).
+    public func keep(_ tracks: [MusicTrack], anyway: Bool = false) async {
+        lowDataDownload = nil
         guard downloadProgress == nil else { return }
         let wanted = tracks.filter { $0.source == .openSubsonic && !keptTrackIDs.contains($0.id) }
         failedDownloads = []
         guard !wanted.isEmpty else { return }
+        if !anyway, await isLowDataMode() {
+            lowDataDownload = wanted
+            return
+        }
+        guard downloadProgress == nil, !closed else { return }
         defer { downloadProgress = nil }
         for (done, track) in wanted.enumerated() {
             guard !closed, !Task.isCancelled else { return }
@@ -895,6 +913,15 @@ public final class MusicModel {
     public func albumTracks(of track: MusicTrack) -> [MusicTrack] {
         guard !track.album.isEmpty else { return [track] }
         return catalog.tracks.filter { $0.source == track.source && $0.serverID == track.serverID && $0.album == track.album }
+    }
+
+    /// A server or song removed on another device takes its kept copy here with it. Only ones marked removed:
+    /// a catalog that failed to open must not cost every download.
+    func dropRemovedDownloads() async {
+        for id in keptTrackIDs where catalog.removedTrackDates[id] != nil && !catalog.tracks.contains(where: { $0.id == id }) {
+            await vault.removeKeptAudio(for: id)
+            keptTrackIDs.remove(id)
+        }
     }
 
     public func removeDownloads(_ tracks: [MusicTrack]) async {

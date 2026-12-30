@@ -223,6 +223,13 @@ public struct MusicHomeView: View {
                     Task { await model.createPlaylist(name: name) }
                 }
             }
+            .alert("Low Data Mode is on", isPresented: Binding(
+                get: { model.lowDataDownload != nil },
+                set: { if !$0 { model.dismissLowDataDownload() } }
+            ), presenting: model.lowDataDownload) { waiting in
+                Button("Download") { Task { await model.keep(waiting, anyway: true) } }
+                Button("Cancel", role: .cancel) { model.dismissLowDataDownload() }
+            }
             .alert("Music", isPresented: Binding(
                 get: { !showingNowPlaying && model.notice != nil },
                 set: { if !$0 && !showingNowPlaying { model.notice = nil } }

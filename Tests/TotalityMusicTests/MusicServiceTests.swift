@@ -98,6 +98,7 @@ struct MusicServiceTests {
             return reply(url, ["subsonic-response": ["status": "ok"]])
         }
         let model = MusicModel(vault: vault, subsonic: client)
+        model.isLowDataMode = { false }
         await model.load()
         await model.addOpenSubsonicServer(name: "Home", baseURL: "https://music.example", username: "u", password: "p")
         #expect(model.catalog.tracks.count == 2000)
@@ -112,6 +113,52 @@ struct MusicServiceTests {
         await model.removeDownloads(model.albumTracks(of: first))
         #expect(model.keptTrackIDs.isEmpty)
         #expect(await vault.hasKeptAudio(for: first.id) == false)
+    }
+
+    private func serverClient() -> OpenSubsonicClient {
+        OpenSubsonicClient(keyStore: ServiceKeyStore()) { url in
+            if url.lastPathComponent == "download.view" { return reply(url, Data(repeating: 7, count: 64), type: "audio/mpeg") }
+            if url.lastPathComponent == "search3.view" {
+                return reply(url, value("songOffset", in: url).flatMap(Int.init) ?? 0 == 0 ? songs(0..<2) : songs(0..<0))
+            }
+            return reply(url, ["subsonic-response": ["status": "ok"]])
+        }
+    }
+
+    private func keptSongs(lowData: Bool) async throws -> (MusicModel, MusicMemoryStore) {
+        let store = MusicMemoryStore()
+        let model = MusicModel(vault: MusicVault(store: store, rootKey: try ContentRootKey.generate()), subsonic: serverClient())
+        model.isLowDataMode = { lowData }
+        await model.load()
+        await model.addOpenSubsonicServer(name: "Home", baseURL: "https://music.example", username: "u", password: "p")
+        await model.keep(model.catalog.tracks)
+        return (model, store)
+    }
+
+    @Test func lowDataModeAsksBeforeDownloading() async throws {
+        let (model, _) = try await keptSongs(lowData: true)
+        #expect(model.keptTrackIDs.isEmpty)
+        let waiting = try #require(model.lowDataDownload)
+        #expect(waiting.count == 2)
+        await model.keep(waiting, anyway: true)
+        #expect(model.keptTrackIDs.count == 2)
+        #expect(model.lowDataDownload == nil)
+    }
+
+    @Test func removingAServerDeletesItsKeptSongs() async throws {
+        let (model, store) = try await keptSongs(lowData: false)
+        #expect(model.keptTrackIDs.count == 2)
+        await model.removeOpenSubsonicServer(try #require(model.catalog.servers.first))
+        #expect(model.keptTrackIDs.isEmpty)
+        #expect(try store.names().allSatisfy { !$0.hasSuffix(".kept-audio") })
+    }
+
+    @Test func signingOutDeletesKeptSongsAndNothingElse() async throws {
+        let (_, store) = try await keptSongs(lowData: false)
+        let others = try store.names().filter { !$0.hasSuffix(".kept-audio") }.sorted()
+        #expect(try store.names().count == others.count + 2)
+        MusicVault.removeAllKeptAudio(in: store)
+        #expect(try store.names().sorted() == others)
     }
 
     @Test func playNextAndAddToQueueKeepOrderAndALateVideoEndMovesNothing() async throws {
