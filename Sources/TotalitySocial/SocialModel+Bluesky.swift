@@ -22,12 +22,13 @@ extension SocialModel {
 
     /// For you with Bluesky mixed in, or Following with your Bluesky follows, when Bluesky is on.
     var mixedForYou: [SocialPost] {
-        guard blueskyOn, tag == nil else { return forYou }
+        // Mixing into the saved feed would move the reader.
+        guard blueskyOn, tag == nil, !holdsNewPosts else { return forYou }
         return BlueskyRules.mix(forYou, blueskyPosts.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
     }
 
     var mixedFollowing: [SocialPost] {
-        guard blueskyOn, !blueskyFollowing.isEmpty else { return following }
+        guard blueskyOn, !blueskyFollowing.isEmpty, !holdsNewPosts else { return following }
         return (following + blueskyFollowing.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
             .sorted { $0.feedDate > $1.feedDate }
     }

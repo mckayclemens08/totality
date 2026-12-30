@@ -141,6 +141,7 @@ public struct SocialHomeView: View {
             model.requestedStories = nil
             openStories(author)
         }
+        .onAppear { model.readingFeed() }
         .task { if model.phase == .loading { await model.load() } }
         .onDisappear { Task { await model.flushShown() } }
         .onChange(of: model.homeRequest, initial: true) { _, request in

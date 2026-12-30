@@ -3846,6 +3846,9 @@ struct RootView: View {
             groupModel?.transcript = content.registry.groupTranscript
             snapshotStore = content.snapshots
             groupModel?.snapshotStore = content.snapshots
+            social?.accountID = SignedInAccount.shared.id
+            social?.snapshotStore = content.snapshots
+            if let social { Task { await social.restoreSaved() } }
             // On its own, so Groups opens whatever else is still being read.
             if let groupModel { Task { await groupModel.restoreSaved() } }
             if let store = content.snapshots, let expectedSession = contentSession {
@@ -4465,6 +4468,8 @@ struct RootView: View {
             stageShare(request, from: .social)
         }
         model.blockList = messages.blockList
+        model.accountID = SignedInAccount.shared.id
+        model.snapshotStore = snapshotStore
         (messages.blockList as? AppBlockList)?.social = model
         model.onEditProfile = { profileEditor = .edit }
         model.onShareProfile = { profileEditor = .share }
@@ -4480,6 +4485,7 @@ struct RootView: View {
         defer { closingContent = false }
         clearContentPresentations()
         social?.forgetBlueskyAccount()
+        social?.closeSaved()
         social = nil
         launchSetupTask?.cancel()
         launchSetupTask = nil
@@ -4721,6 +4727,7 @@ struct RootView: View {
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)
+                social?.signedOut()
                 GroupInviteKeychainStore(store: KeychainKeyStore(service: "app.totality.group-invites")).clearAll(account: id)
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
@@ -4737,6 +4744,7 @@ struct RootView: View {
             mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
+            social?.closeSaved()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             messages.openGroupCommand = nil
