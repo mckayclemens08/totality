@@ -753,12 +753,18 @@ struct OnceComposeSheet: View {
     }
 
     private var recipientLabel: String {
-        let names = recipients.compactMap { id in
-            eligibleChats.first(where: { $0.id == id }).map { messages.people.title(of: $0) }
+        Self.sendLabel(recipients.map { id in
+            eligibleChats.first(where: { $0.id == id }).map { (messages.people.title(of: $0), $0.isGroup) }
+        })
+    }
+
+    /// A person goes by first name and a group by its whole name. `nil` is a chat the list doesn't have.
+    nonisolated static func sendLabel(_ chats: [(name: String, isGroup: Bool)?]) -> String {
+        let names = chats.compactMap { $0 }.map { chat in
+            chat.isGroup ? chat.name : chat.name.split(separator: " ").first.map(String.init) ?? chat.name
         }
-        if names.isEmpty { return "Choose recipient" }
-        if names.count == 1 { return names[0] }
-        return "\(names[0]) +\(names.count - 1)"
+        guard !chats.isEmpty, let first = names.first else { return "Choose who" }
+        return "Send to " + (names.count == 1 ? first : "\(first) +\(names.count - 1)")
     }
 
     var body: some View {
@@ -932,7 +938,7 @@ struct OnceComposeSheet: View {
                     if recipients.isEmpty { pickingRecipients = true }
                     else { Task { await sendNow() } }
                 } label: {
-                    Text(recipients.isEmpty ? "Choose who" : "Send to " + (messages.isPicture ? "Dana" : recipientLabel))
+                    Text(recipientLabel)
                         .lineLimit(2).padding(.horizontal, Space.s4).frame(minHeight: Space.s7)
                         .foregroundStyle(PhotoOverlay.backdrop.color).background(PhotoOverlay.ink.color, in: Capsule())
                 }

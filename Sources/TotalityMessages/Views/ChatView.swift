@@ -230,7 +230,7 @@ struct ChatView: View {
         let calendar = Calendar.current
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: keepsEncryptionVisible ? Space.s1 : Metric.tileBleed) {
+                LazyVStack(spacing: Metric.tileGap) {
                     if model.channelAccess == nil && model.threadRoot == nil && !keepsEncryptionVisible {
                         EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
@@ -268,14 +268,17 @@ struct ChatView: View {
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, message in
                         let previous = index > history.startIndex ? history[index - 1] : nil
                         let next = index + 1 < history.endIndex ? history[index + 1] : nil
+                        let callsBetween = previous.map { !ChatTranscript.calls(chatCalls[model.chatID] ?? [], after: $0, before: message).isEmpty } ?? false
+                        let grouped = !callsBetween && ChatTranscript.groups(previous, message, calendar: calendar)
                         VStack(spacing: Metric.tileBleed) {
                             if (index > 0 || (model.channelAccess == nil && model.threadRoot == nil)), ChatTranscript.startsDay(message, after: previous, calendar: calendar) {
                                 dayHeading(message.time, calendar: calendar)
                             }
                             bubble(
                                 message,
-                                joinsPrevious: ChatTranscript.sameRun(previous, message, calendar: calendar),
-                                joinsNext: ChatTranscript.sameRun(message, next, calendar: calendar),
+                                sameSender: ChatTranscript.sameRun(previous, message, calendar: calendar),
+                                joinsPrevious: ChatTranscript.groups(previous, message, calendar: calendar),
+                                joinsNext: ChatTranscript.groups(message, next, calendar: calendar),
                                 showsSeen: model.showsReceipts && message.seen && !history[(index + 1)...].contains { $0.isOwn && $0.seen }
                             )
                             if let root = model.threadRoot, message.matrixEventID == root {
@@ -294,6 +297,8 @@ struct ChatView: View {
                             }
                             callRows(after: message, before: next)
                         }
+                        // The stack leaves the even gap; grouped words take most of it back.
+                        .padding(.top, ChatTranscript.gap(grouped: grouped) - Metric.tileGap)
                         .id(message.id)
                     }
                     if let groupInvites, !model.isGroup, model.threadRoot == nil, let person = model.otherPerson.flatMap(MessagesPeople.handle(of:)) {
@@ -314,7 +319,9 @@ struct ChatView: View {
                         .onDisappear { atBottom = false }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.vertical, keepsEncryptionVisible ? Space.s1 : Space.s3)
+                // Room under the fade, so the first message is whole when scrolled to the top.
+                .padding(.top, keepsEncryptionVisible ? Space.s5 : Space.s3)
+                .padding(.bottom, keepsEncryptionVisible ? Space.s1 : Space.s3)
                 .frame(minHeight: minHeight, alignment: model.transcriptAlignment)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                     guard let settlesUntil, settlesUntil > .now else { return }
@@ -504,7 +511,7 @@ struct ChatView: View {
                 transcript(minHeight: viewport.size.height)
             }
             // Older messages soften out as they reach the header, rather than being cut off.
-            .topEdgeFade(keepsEncryptionVisible ? Space.s1 : Space.s5)
+            .topEdgeFade(Space.s5)
             if let failure = model.sendFailure {
                 HStack(spacing: Space.s2) {
                     Banner(text: "Not sent. " + failure)
@@ -616,12 +623,12 @@ struct ChatView: View {
         }
         .overlay(alignment: .bottom) {
             if showingVoiceRecorder {
-                PhotoOverlay.topFade.color.ignoresSafeArea()
-                    .accessibilityHidden(true)
-                VoiceRecordSheet(recorder: voiceRecorder, startsAutomatically: false, dragX: voiceOffset,
-                                 onSend: sendVoice, onKeep: model.keepRecording, onCancel: cancelVoice)
-                    .frame(maxHeight: Space.s8 * 6)
-                    .accessibilityAddTraits(.isModal)
+                BottomDock {
+                    VoiceRecordSheet(recorder: voiceRecorder, startsAutomatically: false, dragX: voiceOffset,
+                                     onSend: sendVoice, onKeep: model.keepRecording, onCancel: cancelVoice)
+                        .frame(maxHeight: VoiceRecordSheet.panelHeight)
+                        .accessibilityAddTraits(.isModal)
+                }
             }
         }
         .onAppear { VoicePlaybackController.shared.show(model.chatID) }
@@ -925,13 +932,13 @@ struct ChatView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func bubble(_ message: ChatMessage, joinsPrevious: Bool, joinsNext: Bool, showsSeen: Bool) -> some View {
+    private func bubble(_ message: ChatMessage, sameSender: Bool, joinsPrevious: Bool, joinsNext: Bool, showsSeen: Bool) -> some View {
         let people = messages.people
         let opensSender = model.isGroup && MessagesPeople.handle(of: message.sender) != nil
         return Bubble(
             message: message,
             model: model,
-            showsSender: model.channelAccess == nil && !message.isOwn && !joinsPrevious && (model.isGroup || message.sender != model.otherPerson),
+            showsSender: model.channelAccess == nil && !message.isOwn && !sameSender && (model.isGroup || message.sender != model.otherPerson),
             senderName: people.name(ofMatrixID: message.sender),
             senderPhoto: model.isGroup ? people.profile(ofMatrixID: message.sender)?.photo : nil,
             onOpenSender: opensSender ? { showingPerson = ShownPerson(id: message.sender) } : nil,
@@ -1025,14 +1032,12 @@ struct ChatView: View {
     }
 
     private var chatHeader: some View {
-        // The name sits in the middle of the screen however many buttons are beside it.
-        HStack(spacing: Space.s2) {
+        ChatHeaderRow {
             HeaderButton(model.isManaged ? "Back to group" : "Back to Messages", systemImage: "chevron.left", action: onGone)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        } title: {
             chatIdentity
-                .layoutPriority(1)
+        } actions: {
             HStack(spacing: Space.s2) { chatActions }
-                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -1660,6 +1665,34 @@ struct ComposerBar<Attach: View, Field: View>: View {
 }
 
 /// Said once at the top of every chat, because it's literally true: the server only relays ciphertext.
+/// The name sits in the middle of the room left between Back and the buttons.
+struct ChatHeaderRow<Back: View, Title: View, Actions: View>: View {
+    @ViewBuilder let back: Back
+    @ViewBuilder let title: Title
+    @ViewBuilder let actions: Actions
+
+    var body: some View {
+        HStack(spacing: Space.s2) {
+            back
+            title.frame(maxWidth: .infinity)
+            actions
+        }
+    }
+}
+
+/// Dims the screen and holds a panel against its bottom edge.
+struct BottomDock<Panel: View>: View {
+    @ViewBuilder let panel: Panel
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            PhotoOverlay.topFade.color.ignoresSafeArea()
+                .accessibilityHidden(true)
+            panel
+        }
+    }
+}
+
 private struct EncryptionNote: View {
     let isGroup: Bool
 

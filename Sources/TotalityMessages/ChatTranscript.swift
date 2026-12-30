@@ -1,4 +1,5 @@
 import Foundation
+import TotalityUI
 import TotalityCore
 
 enum ChatTranscript {
@@ -22,6 +23,16 @@ enum ChatTranscript {
         return first.sender == second.sender && first.isOwn == second.isOwn
             && !startsDay(second, after: first, calendar: calendar)
     }
+
+    /// Only plain words sent one after another sit close together. Everything else gets the same even gap.
+    nonisolated static func groups(_ first: ChatMessage?, _ second: ChatMessage?, calendar: Calendar) -> Bool {
+        guard let first, let second, sameRun(first, second, calendar: calendar) else { return false }
+        return [first, second].allSatisfy {
+            $0.kind == .text && $0.attachmentName == nil && !$0.viewOnce && SharedContentLink.parse($0.body) == nil
+        }
+    }
+
+    nonisolated static func gap(grouped: Bool) -> CGFloat { grouped ? Space.s1 : Metric.tileGap }
 }
 
 /// Matrix sync omits room_id for events already scoped to a room. Check any explicit

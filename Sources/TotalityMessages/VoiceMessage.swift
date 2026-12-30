@@ -546,6 +546,9 @@ public struct VoiceRecordSheet: View {
         UnevenRoundedRectangle(topLeadingRadius: Radius.lg, topTrailingRadius: Radius.lg)
     }
 
+    /// Above the home indicator, which the panel's background also covers.
+    static var panelHeight: CGFloat { Space.s8 * 5 + Space.s4 }
+
     @Bindable var recorder: VoiceRecorder
     let onSend: (URL, TimeInterval, [Double]) -> Void
     let onCancel: () -> Void
@@ -572,7 +575,7 @@ public struct VoiceRecordSheet: View {
 
     public var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s5) {
+        VStack(spacing: 0) {
             HStack {
                 HeaderButton("Cancel recording", systemImage: "xmark") {
                     recorder.cancel()
@@ -586,7 +589,7 @@ public struct VoiceRecordSheet: View {
                 }
             }
             .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s3)
+            .padding(.top, Space.s4)
 
             Spacer(minLength: Space.s2)
 
@@ -615,11 +618,13 @@ public struct VoiceRecordSheet: View {
                 )
                 .frame(height: Space.s5)
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s5)
                 .offset(x: min(0, dragX))
 
                 Text(recorder.isLocked ? "Recording locked" : "Slide left to cancel, lift to send")
                     .font(Typeface.caption)
                     .foregroundStyle(VoiceMessageMath.shouldCancel(horizontalTranslation: dragX) ? theme.danger.color : theme.textSecondary.color)
+                    .padding(.top, Space.s6)
             }
 
             Spacer(minLength: Space.s2)
@@ -641,7 +646,7 @@ public struct VoiceRecordSheet: View {
                 .disabled(!recorder.isRecording || recorder.elapsed < 0.4)
             }
             .padding(.horizontal, Space.s4)
-            .padding(.bottom, Space.s5)
+            .padding(.bottom, Space.s1)
         }
         .overlay(alignment: .top) {
             Capsule()

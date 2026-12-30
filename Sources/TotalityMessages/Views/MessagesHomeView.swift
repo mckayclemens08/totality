@@ -42,7 +42,8 @@ public struct MessagesHomeView: View {
     @State private var pendingCameraRecipients: [String] = []
     /// Who they were when the camera opened.
     @State private var pendingCameraPeople: [String: String] = [:]
-    @State private var composePayload: OnceComposePayload?
+    /// The media with who it's for, so the sheet can't open holding an older choice.
+    @State private var capture: OnceCapture?
     @State private var showingOnceLibrary = false
     @State private var makingGroup = false
     @State private var makingChannel = false
@@ -126,8 +127,8 @@ public struct MessagesHomeView: View {
             CameraPicker(longestVideo: VideoPrep.onceLongest, place: VideoFiles.take) { result in
                 showingCamera = false
                 switch result {
-                case .photo(let data): composePayload = .photo(data: data)
-                case .video(let url): composePayload = .video(url: url)
+                case .photo(let data): compose(.photo(data: data))
+                case .video(let url): compose(.video(url: url))
                 case nil: pendingCameraRecipients = []
                 }
             }
@@ -137,22 +138,22 @@ public struct MessagesHomeView: View {
         .photoChooser(isPresented: $showingOnceLibrary, kinds: .photosAndVideos) { media in
             switch media.first {
             case .photo(let data, _)?:
-                composePayload = .photo(data: data)
+                compose(.photo(data: data))
             case .video(let url)?:
-                composePayload = .video(url: url)
+                compose(.video(url: url))
             case nil:
                 pendingCameraRecipients = []
             }
         }
         #if os(iOS)
-        .fullScreenCover(item: $composePayload) { payload in
+        .fullScreenCover(item: $capture) { capture in
             OnceComposeSheet(
-                payload: payload,
+                payload: capture.payload,
                 messages: model,
-                recipients: pendingCameraRecipients,
-                people: pendingCameraPeople,
+                recipients: capture.recipients,
+                people: capture.people,
                 onSent: { sentChats in
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
                         model.onManualNavigation?()
@@ -160,20 +161,20 @@ public struct MessagesHomeView: View {
                     }
                 },
                 onCancel: {
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                 }
             )
         }
         #else
-        .sheet(item: $composePayload) { payload in
+        .sheet(item: $capture) { capture in
             OnceComposeSheet(
-                payload: payload,
+                payload: capture.payload,
                 messages: model,
-                recipients: pendingCameraRecipients,
-                people: pendingCameraPeople,
+                recipients: capture.recipients,
+                people: capture.people,
                 onSent: { sentChats in
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                     if sentChats.count == 1, let first = sentChats.first {
                         model.onManualNavigation?()
@@ -181,7 +182,7 @@ public struct MessagesHomeView: View {
                     }
                 },
                 onCancel: {
-                    composePayload = nil
+                    self.capture = nil
                     pendingCameraRecipients = []
                 }
             )
@@ -260,7 +261,7 @@ public struct MessagesHomeView: View {
             case .newchannel: makingChannel = true
             case .camera:
                 pendingCameraRecipients = ["sample-dana"]
-                if let data = DebugSampleAssets.picture(MessagePicture.scene) { composePayload = .photo(data: data) }
+                if let data = DebugSampleAssets.picture(MessagePicture.scene) { compose(.photo(data: data)) }
             case .sharecard: sharingContactPicture = true
             case .outbox, .sharedList: model.sampleDestination = target
             case .broadcast, .thread, .disappear, .leavechat, .pcard, .openonce:
@@ -579,12 +580,16 @@ public struct MessagesHomeView: View {
         .padding(.bottom, Space.s1)
     }
 
+    private func compose(_ payload: OnceComposePayload) {
+        capture = OnceCapture(payload: payload, recipients: pendingCameraRecipients, people: pendingCameraPeople)
+    }
+
     private func startCapture(to recipients: [String]) {
         pendingCameraRecipients = recipients
         pendingCameraPeople = model.people(in: recipients)
         #if DEBUG && targetEnvironment(simulator)
         if model.isPicture, let data = DebugSampleAssets.picture(MessagePicture.scene) {
-            composePayload = .photo(data: data)
+            compose(.photo(data: data))
             return
         }
         #endif
@@ -881,4 +886,11 @@ extension MessagesModel {
         #endif
         return arranged
     }
+}
+
+struct OnceCapture: Identifiable {
+    let payload: OnceComposePayload
+    let recipients: [String]
+    let people: [String: String]
+    var id: OnceComposePayload.ID { payload.id }
 }
