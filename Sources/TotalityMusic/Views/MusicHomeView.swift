@@ -838,7 +838,7 @@ public struct MusicHomeView: View {
     private func uploadsAndServersContent(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("Your own files")
-            Text("Encrypted on this iPhone before they’re saved. Turn on sync to play them on your other devices (up to 2 GB each, 20 GB total).")
+            Text("Encrypted on this iPhone before they’re saved. Turn on sync to play them on your other devices (up to 2 GB each).")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
