@@ -234,7 +234,7 @@ public struct PhotosHomeView: View {
         if selection?.toggle(item.id) == false { model.notice = "Select up to \(PhotoSelection.limit) at a time." }
     }
 
-    @ViewBuilder private func grid(_ scope: PhotosModel.Scope, @ViewBuilder footer: @escaping () -> some View) -> some View {
+    private func grid<Footer: View>(_ scope: PhotosModel.Scope, @ViewBuilder footer: @escaping () -> Footer) -> some View {
         PhotoGrid(
             model: model, scope: scope,
             onOpen: { selection == nil ? open($0, in: scope) : pick($0) },
