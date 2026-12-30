@@ -19,6 +19,7 @@ public struct PhotosHomeView: View {
     @State private var showingSync = false
     @State private var showingGoogle = false
     @State private var showingPicker = false
+    @State private var query = ""
     @State private var choosingSource = false
     @State private var chosenSource: AddPhotosSheet.Source?
     @State private var usingCamera = false
@@ -238,6 +239,7 @@ public struct PhotosHomeView: View {
             }
             }
             if ready && selection == nil {
+                if !isLibraryEmpty { SearchBox("Captions, albums", text: $query) }
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }
                 addingRow
@@ -313,6 +315,9 @@ public struct PhotosHomeView: View {
             }
             .contentMargins(Space.s4, for: .scrollContent)
             .topScrollFade()
+        case .ready where !query.trimmingCharacters(in: .whitespaces).isEmpty && selection == nil:
+            // The viewer pages through the whole library, so a result opens among its neighbours.
+            PhotoSearchResultsView(model: model, query: query, onOpen: { open($0, in: .library) }) { path.append(.album($0)) }
         case .ready where tab == .albums:
             AlbumsScreen(model: model) { path.append($0) }
         case .ready where tab == .videos || tab == .favourites:

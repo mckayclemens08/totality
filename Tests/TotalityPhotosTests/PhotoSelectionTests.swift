@@ -48,3 +48,19 @@ import Testing
         #expect(model.items.count == 2)
     }
 }
+
+@Suite struct PhotoSearchMatchTests {
+    @MainActor @Test func captionsAndAlbumNamesMatchAndDeletedPhotosDoNot() async throws {
+        let (library, _) = try newLibrary(account: UUID().uuidString.lowercased(), key: .generate(), store: FakeStore(), rows: FakeRows())
+        _ = try await library.add(samplePhoto(width: 300, height: 200))
+        let model = PhotosModel(library: library)
+        await model.load()
+        _ = await model.makeAlbum(named: "Snow days")
+        await model.setCaption(try #require(model.items.first), to: "Snow at the pass")
+        #expect(model.matches("snow").captions.count == 1)
+        #expect(model.matches("snow").albums.map(\.name) == ["Snow days"])
+        #expect(model.matches("  ").captions.isEmpty)
+        await model.moveToRecentlyDeleted(try #require(model.items.first))
+        #expect(model.matches("snow").captions.isEmpty)
+    }
+}

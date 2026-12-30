@@ -106,7 +106,7 @@ struct AlbumCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: Radius.md))
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
                 Text(title).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                Text(items.count == 1 ? "1 photo" : "\(items.count) photos").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Text("\(items.count)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
         .buttonStyle(.plain)
