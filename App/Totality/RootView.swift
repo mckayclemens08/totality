@@ -225,7 +225,7 @@ struct RootView: View {
         guard let request = requestedDebugLaunch else { return nil }
         let savedMessages = request.screen == "messages" && (request.state == .failed || request.state == .offline)
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
-        let mailFixture = request.module == .mail && [.empty, .loading, .failed].contains(request.state)
+        let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         guard savedMessages || callsFixture || mailFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
@@ -3685,7 +3685,8 @@ struct RootView: View {
         guard launch.module == .mail else { mail.current.applyDebugSample(); return }
         switch requestedDebugLaunch?.state {
         case .empty: mail.current.applyDebugMailboxState(.ready)
-        case .failed: mail.current.applyDebugMailboxState(.failed)
+        case .failed: mail.current.applyDebugSavedInbox(failed: true)
+        case .offline: mail.current.applyDebugSavedInbox(failed: false)
         case .loading: mail.current.applyDebugMailboxState(.loading(nil))
         default:
             mail.current.applyDebugListPage(launch.scrollPosition)

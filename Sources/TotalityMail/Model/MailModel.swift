@@ -110,6 +110,13 @@ public final class MailModel {
     private(set) var reconnecting: UUID?
 
     #if DEBUG
+    public func applyDebugSavedInbox(failed: Bool) {
+        guard !hasDebugMailbox else { return }
+        applyDebugSample()
+        checkFailed = failed
+        isOffline = !failed
+    }
+
     var debugToday: Date?
     var hasDebugMailbox = false
     var openedDebugList = false
@@ -471,7 +478,11 @@ public final class MailModel {
 
     func retryMailbox() async {
         #if DEBUG
-        if hasDebugMailbox, phase == .failed { phase = .ready; return }
+        if hasDebugMailbox {
+            if phase == .failed { phase = .ready }
+            checkFailed = false
+            return
+        }
         #endif
         await refresh()
     }

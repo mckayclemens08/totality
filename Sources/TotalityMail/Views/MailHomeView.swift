@@ -223,12 +223,23 @@ public struct MailHomeView: View {
     }
 
     private func list(isWide: Bool) -> some View {
-        MailListView(model: model, opened: opened, onOpen: { opened = $0.id }, onWrite: { composing = $0 },
-                     articles: articles, openArticle: openArticle, onRefreshArticles: refreshArticles,
-                     unsubscribeArticle: unsubscribe)
-            .task(id: model.place == .inbox) { if model.place == .inbox { await refreshArticles() } }
+        let searchAction: (() -> Void)?
+        if isWide {
+            searchAction = nil
+        } else {
+            searchAction = { startSearch() }
+        }
+        let mailList = MailListView(
+            model: model, opened: opened, onOpen: { opened = $0.id }, onWrite: { composing = $0 },
+            articles: articles, openArticle: openArticle, onRefreshArticles: refreshArticles,
+            unsubscribeArticle: unsubscribe, onSearch: searchAction
+        )
+        return mailList
+            .task(id: model.place == .inbox) {
+                if model.place == .inbox { _ = await refreshArticles() }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
-                // The phone header already includes search.
+                // On phones the list places search below the refresh notice.
                 if isWide {
                     SearchBox("Search mail", text: $model.query)
                         .padding(.horizontal, Space.s4)
@@ -276,6 +287,9 @@ public struct MailHomeView: View {
         Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
         if model.place != .inbox {
             Button("Inbox", systemImage: "tray") { model.place = .inbox }
+        }
+        if model.place == .inbox && !model.showsMailTools && articles.isEmpty {
+            Button("Search mail", systemImage: "magnifyingglass", action: startSearch)
         }
         if !model.conversations.isEmpty {
             Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
@@ -329,7 +343,6 @@ public struct MailHomeView: View {
                         HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                     }
                 }
-                if model.phase == .ready { SearchBoxButton("Search mail", action: startSearch) }
             }
         }
         .foregroundStyle(Theme.current.textPrimary.color)

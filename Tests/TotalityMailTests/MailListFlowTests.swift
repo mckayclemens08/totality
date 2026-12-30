@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalityMail
 
 @MainActor
@@ -111,6 +112,35 @@ struct MailListFlowTests {
         #expect(model.mailbox.conversation(sale.id, in: .inbox) != nil)
         await model.deleteTrashed(model.conversations)
         #expect(model.conversations.isEmpty)
+    }
+
+    @Test func savedInboxKeepsSearchAndRepairDuringRefreshProblems() async {
+        for failed in [true, false] {
+            let model = MailModel(store: SampleMailStore(now: Date(), pause: .zero))
+            model.applyDebugSavedInbox(failed: failed)
+            await model.refresh()
+            let notes = MailMailboxNotes(model: model, refresher: Refresher())
+            #expect(model.phase == .ready && model.showsMailTools)
+            #expect(model.checkFailed == failed)
+            #expect(model.isOffline == !failed)
+            #expect(notes.showsRepair && notes.failures.isEmpty && !notes.showsOffline)
+            let ids = model.conversations.map(\.id)
+            #expect(ids.count == 5)
+            if failed {
+                await model.retryMailbox()
+                model.applyDebugSavedInbox(failed: true)
+                #expect(!model.checkFailed && notes.showsRepair)
+                #expect(model.conversations.map(\.id) == ids)
+            }
+        }
+    }
+
+    @Test func firstInboxHasNoSearchOrFilters() {
+        let model = MailModel(store: SampleMailStore(now: Date(), pause: .zero))
+        model.applyDebugMailboxState(.ready)
+        #expect(!model.showsMailTools)
+        #expect(MailWording.empty(model.place).title == "Your inbox is empty")
+        #expect(MailWording.empty(model.place).detail == nil)
     }
 
     @Test func debugMailboxStatesSurviveAutomaticRefresh() async {
