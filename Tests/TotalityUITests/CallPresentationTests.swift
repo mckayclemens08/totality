@@ -3,6 +3,17 @@ import Testing
 @testable import TotalityUI
 
 struct CallPresentationTests {
+    @Test func recentsSharingHintDoesNotAddASubtitle() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("App/Totality/VoiceCalls.swift"), encoding: .utf8)
+        let start = try #require(source.range(of: "SwitchRow(\"Show in the Phone app’s Recents\""))
+        let row = try #require(source[start.upperBound...].components(separatedBy: ".onChange").first)
+        #expect(!row.contains("detail:"))
+        #expect(row.contains(".accessibilityHint("))
+        #expect(row.contains("iCloud"))
+    }
+
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
     private let name = "Dana Whitfield"
 

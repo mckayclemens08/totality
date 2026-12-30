@@ -1245,8 +1245,8 @@ struct VoiceCallsHome: View {
                 .onChange(of: isSample ? sampleRings : callSettings.ringsLikePhone) { _, _ in Haptics.play(.toggle) }
             Divider()
             SwitchRow("Show in the Phone app’s Recents",
-                      detail: "Your Totality history syncs sealed between your devices. Turning this on also shares calls with the Phone app and iCloud.",
                       isOn: isSample ? $sampleRecents : $callSettings.showsInRecents)
+                .accessibilityHint("Turning this on shares calls with the Phone app. Recents can sync through iCloud.")
                 .onChange(of: isSample ? sampleRecents : callSettings.showsInRecents) { _, _ in Haptics.play(.toggle) }
         }
         .padding(.horizontal, Space.s4)
