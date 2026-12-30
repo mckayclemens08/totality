@@ -2,6 +2,12 @@ import Foundation
 import TotalityCore
 
 extension MessagesModel: AlertOpening {
+    /// The notification belongs to Messages, but the saved record lives in Calls.
+    public func targetsCallHistory(_ target: NotificationTarget) -> Bool {
+        target.module == .messages && target.kind == "call" &&
+            target.call.flatMap { UUID(uuidString: $0) } != nil
+    }
+
     nonisolated public var module: ModuleID { .messages }
 
     /// Single alert opener for Messages (HOME-18, AlertRouter).
@@ -14,6 +20,15 @@ extension MessagesModel: AlertOpening {
         guard !room.isEmpty else { return .gone("This message is no longer available.") }
         if removedRooms.contains(room) {
             return .gone("This conversation is no longer available.")
+        }
+        if targetsCallHistory(target), let call = target.call {
+            guard callHistoryLookup?(room, call) == true, let openCallHistory else { return .notHere }
+            requestedChat = nil
+            requestedRequestID = nil
+            searchTarget = nil
+            openAtFirstUnreadChat = nil
+            openCallHistory(call)
+            return .opened
         }
         if target.kind == "request"
             || messageRequests.contains(where: { $0.id == room || $0.username == room })
@@ -35,13 +50,6 @@ extension MessagesModel: AlertOpening {
         guard known else { return .notHere }
 
         if let call = target.call, !call.isEmpty {
-            if callHistoryLookup?(call) == true, let openCallHistory {
-                requestedChat = nil
-                searchTarget = nil
-                openAtFirstUnreadChat = nil
-                openCallHistory(call)
-                return .opened
-            }
             guard hasLoadedEvent(room: room, event: call) else { return .notHere }
             searchTarget = (room: room, event: call, thread: nil)
             openAtFirstUnreadChat = nil

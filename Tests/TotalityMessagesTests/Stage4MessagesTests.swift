@@ -108,6 +108,9 @@ struct Stage4MessagesTests {
         #expect(IceGatherPolicy.shouldSendSDP(isComplete: true, hasSDP: true, elapsed: 0.2))
         #expect(IceGatherPolicy.shouldSendSDP(isComplete: false, hasSDP: true, elapsed: 2.0))
         #expect(!IceGatherPolicy.shouldSendSDP(isComplete: true, hasSDP: false, elapsed: 3.0))
+        #expect(IceGatherPolicy.nextPoll(after: .milliseconds(1200)) == .milliseconds(100))
+        #expect(IceGatherPolicy.nextPoll(after: .milliseconds(1983)) == .milliseconds(17))
+        #expect(IceGatherPolicy.nextPoll(after: .seconds(2)) == nil)
     }
 
     @Test("MSG-06 scheduled delete hides chat immediately and Undo restores it")
@@ -135,7 +138,7 @@ struct Stage4MessagesTests {
         model.chats = [ChatSummary(id: "!dm:usetotality.com", title: "Sam Okafor", otherPerson: "@sam:usetotality.com")]
         let callID = UUID().uuidString
         var openedCall: String?
-        model.callHistoryLookup = { $0 == callID }
+        model.callHistoryLookup = { $0 == "!dm:usetotality.com" && $1 == callID }
         model.openCallHistory = { openedCall = $0 }
 
         let target = NotificationTarget(module: .messages, kind: "call", item: "!dm:usetotality.com", call: callID)
@@ -143,6 +146,52 @@ struct Stage4MessagesTests {
         #expect(result == .opened)
         #expect(openedCall == callID)
         #expect(model.requestedChat == nil)
+    }
+
+    @MainActor @Test func missedCallWaitsForMatchingHistoryWithoutMessagesConnection() async {
+        let model = MessagesModel(account: { "test_account1" }, connector: nil)
+        let router = AlertRouter()
+        router.register(model)
+        router.activate(owner: "test_account1")
+        let id = UUID()
+        let target = MessagesPushWords.missedCall(from: "Sam Okafor", room: "!dm", call: id, date: Date()).target
+        var selected: String?
+        var presentations: [String] = []
+        model.openCallHistory = { selected = $0 }
+        model.callHistoryLookup = { room, call in room == "!other" && UUID(uuidString: call) == id }
+        router.onPresent = { destination in
+            if model.targetsCallHistory(destination) { presentations.append(selected ?? "waiting") }
+        }
+        router.request(target)
+        let initial = await router.resolveNow()
+        #expect(initial == .notHere)
+        #expect(selected == nil)
+        model.callHistoryLookup = { room, call in room == "!dm" && UUID(uuidString: call) == id }
+        await router.retry(module: .messages)
+        #expect(router.current == nil)
+        #expect(presentations == ["waiting", id.uuidString.lowercased()])
+        #expect(model.requestedChat == nil)
+    }
+
+    @Test func burstOfRoutesSurvivesBothWireFormats() throws {
+        let id = UUID()
+        for size in [10, 1900] {
+            let routes = (0..<71).map { index in
+                VoiceCandidate(candidate: "candidate:\(index) " + String(repeating: "a", count: size),
+                               sdpMid: "audio", sdpMLineIndex: 0)
+            }
+            var received: [VoiceCandidate] = []
+            for packet in VoiceCandidatesPacket.batches(callID: id, routes: routes) {
+                let json = try packet.encodedJSON()
+                #expect(VoiceCandidatesPacket.decode(json: json) == packet)
+                let signal = VoiceSignal(id: id, kind: .candidates, sdp: nil, candidates: packet.candidates)
+                let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
+                let decoded = try #require(VoiceSignal(type: VoiceSignal.messageType, payload: payload))
+                #expect(decoded.id == id)
+                received.append(contentsOf: try #require(decoded.candidates))
+            }
+            #expect(received == routes)
+        }
     }
 }
 

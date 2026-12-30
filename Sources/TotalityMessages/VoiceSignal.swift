@@ -12,6 +12,11 @@ public struct VoiceCandidate: Codable, Sendable, Equatable {
         self.sdpMid = sdpMid
         self.sdpMLineIndex = sdpMLineIndex
     }
+
+    fileprivate var isValidRoute: Bool {
+        sdpMLineIndex >= 0 && candidate.hasPrefix("candidate:") &&
+            candidate.utf8.count <= 2048 && !candidate.contains(where: { $0.isNewline })
+    }
 }
 
 /// Matrix `m.call.candidates` payload carrying late ICE candidates after the initial 2-second ring window.
@@ -35,6 +40,27 @@ public struct VoiceCandidatesPacket: Codable, Sendable, Equatable {
 
     public var callUUID: UUID? { UUID(uuidString: callId) }
 
+    /// A burst collected before the offer can exceed both the route count and wire size limits.
+    public static func batches(callID: UUID, routes: [VoiceCandidate]) -> [VoiceCandidatesPacket] {
+        var packets: [VoiceCandidatesPacket] = []
+        var batch: [VoiceCandidate] = []
+        let encoder = JSONEncoder()
+        guard let envelope = try? encoder.encode(VoiceCandidatesPacket(callId: callID, candidates: [])).count else { return [] }
+        var bytes = envelope
+        for route in routes where route.isValidRoute {
+            guard let size = try? encoder.encode(route).count, envelope + size < 16_000 else { continue }
+            if batch.count == 32 || bytes + size + (batch.isEmpty ? 0 : 1) >= 16_000 {
+                packets.append(VoiceCandidatesPacket(callId: callID, candidates: batch))
+                batch = []
+                bytes = envelope
+            }
+            bytes += size + (batch.isEmpty ? 0 : 1)
+            batch.append(route)
+        }
+        if !batch.isEmpty { packets.append(VoiceCandidatesPacket(callId: callID, candidates: batch)) }
+        return packets
+    }
+
     /// Encodes the Matrix `m.call.candidates` event body as JSON.
     public func encodedJSON() throws -> String {
         String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
@@ -56,6 +82,11 @@ public enum IceGatherPolicy {
     /// Maximum time to wait for initial candidates before sending the SDP offer/answer.
     public static let initialWait: TimeInterval = 2.0
     public static let pollStepMilliseconds: Int = 100
+    public static func nextPoll(after elapsed: Duration) -> Duration? {
+        let remaining = Duration.seconds(initialWait) - elapsed
+        guard remaining > .zero else { return nil }
+        return min(.milliseconds(pollStepMilliseconds), remaining)
+    }
     public static var maxPollIterations: Int {
         Int((initialWait * 1000.0) / Double(pollStepMilliseconds))
     }
@@ -103,8 +134,7 @@ public struct VoiceSignal: Codable, Sendable, Equatable {
               let signal = try? JSONDecoder().decode(VoiceSignal.self, from: Data(payload.utf8)) else { return nil }
         if signal.kind == .candidates {
             guard signal.sdp == nil, let routes = signal.candidates, (1...32).contains(routes.count),
-                  routes.allSatisfy({ $0.sdpMLineIndex >= 0 && $0.candidate.hasPrefix("candidate:") &&
-                      $0.candidate.utf8.count <= 2048 && !$0.candidate.contains(where: { $0.isNewline }) }) else { return nil }
+                  routes.allSatisfy({ $0.isValidRoute }) else { return nil }
         }
         self = signal
     }

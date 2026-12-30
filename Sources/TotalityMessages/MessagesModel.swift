@@ -125,7 +125,7 @@ public final class MessagesModel {
     /// Leaves a group's channel for the group it belongs to. The app sets it, so Messages never imports Groups.
     @ObservationIgnored public var backToGroup: ((String) -> Void)?
     /// Looks up and opens an exact call-history entry in Calls/People for missed-call alerts (Stage 1/4 carry).
-    @ObservationIgnored public var callHistoryLookup: ((String) -> Bool)?
+    @ObservationIgnored public var callHistoryLookup: ((_ room: String, _ call: String) -> Bool)?
     @ObservationIgnored public var openCallHistory: ((String) -> Void)?
     /// Cancels any active alert request on user-initiated navigation inside Messages (back, opening another chat).
     @ObservationIgnored public var onManualNavigation: (() -> Void)?

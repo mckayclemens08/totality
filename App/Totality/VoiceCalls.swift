@@ -43,6 +43,8 @@ final class VoiceCalls {
     @ObservationIgnored private var setupStarted = ContinuousClock.now
     @ObservationIgnored private var localDescriptionReady = false
     @ObservationIgnored private var pendingLocalCandidates: [VoiceCandidate] = []
+    @ObservationIgnored private var flushingCall: UUID?
+    @ObservationIgnored private var relay: (call: UUID, answer: Task<[RelayConfig], Never>)?
     @ObservationIgnored private var pendingRemoteCandidates: [UUID: [VoiceCandidate]] = [:]
     @ObservationIgnored private var remoteDescriptionSetFor: UUID?
     @ObservationIgnored private var activeRoom: Room?
@@ -208,6 +210,7 @@ final class VoiceCalls {
             return
         }
         self.call?.chat = chat
+        askForRelay(id, service: opened)
         if chat.title != call.chat.title { ringer.rename(id, to: chat) }
         // A watcher from before the push may have dropped the invitation, so it's read again from the start.
         watchers.removeValue(forKey: chat.id)?.subscription.cancel()
@@ -312,6 +315,7 @@ final class VoiceCalls {
         let id = UUID()
         call = Call(id: id, chat: chat, offer: nil, phase: .dialing, outgoing: true)
         notice = nil
+        askForRelay(id, service: service)
         expire(id, after: .seconds(45))
         // Before anything else, so another call in the Phone app is asked about first.
         if usesCallKit, await !ringer.start(id, to: chat) {
@@ -326,8 +330,8 @@ final class VoiceCalls {
         hold(service)
         do {
             let room = try await eligibleRoom(chat, service: service)
-            activeRoom = room
             try requireCurrent(id)
+            activeRoom = room
             let peer = try await makePeer(id, service: service)
             let offer = try await localDescription(peer, offer: true, id: id)
             if fromCalendar { _ = try await eligibleRoom(chat, service: service) }
@@ -335,6 +339,7 @@ final class VoiceCalls {
             // Marked before it goes: one that might have reached them still has to be ended.
             self.call?.invited = true
             try await send(.init(id: id, kind: .invite, sdp: offer), to: room, whileCurrent: whileCurrent)
+            try requireCurrent(id)
             localDescriptionReady = true
             Task { await flushLocalCandidates(for: id, to: room) }
             Task {
@@ -370,13 +375,16 @@ final class VoiceCalls {
         hold(service)
         do {
             let room = try await eligibleRoom(call.chat, service: service)
+            try requireCurrent(call.id)
             activeRoom = room
             let peer = try await makePeer(call.id, service: service)
             try await peer.setRemoteDescription(RTCSessionDescription(type: .offer, sdp: offer))
+            try requireCurrent(call.id)
             remoteDescriptionSetFor = call.id
             await drainRemoteCandidates(for: call.id, on: peer)
             let answer = try await localDescription(peer, offer: false, id: call.id)
             try await send(.init(id: call.id, kind: .answer, sdp: answer), to: room)
+            try requireCurrent(call.id)
             localDescriptionReady = true
             Task { await flushLocalCandidates(for: call.id, to: room) }
             monitorPeer(call.id)
@@ -492,6 +500,7 @@ final class VoiceCalls {
             notice = nil
             call = Call(id: signal.id, chat: chat, offer: offer, phase: .incoming)
             hold(service)
+            askForRelay(signal.id, service: service)
             if usesCallKit { ringer.report(signal.id, from: chat) } else { AudioServicesPlayAlertSound(kSystemSoundID_Vibrate) }
             expire(signal.id, after: .seconds(min(45, max(1, 45 + timestamp.timeIntervalSinceNow))))
         case .answer:
@@ -501,8 +510,10 @@ final class VoiceCalls {
             expire(signal.id, after: .seconds(30))
             do {
                 try await peer.setRemoteDescription(RTCSessionDescription(type: .answer, sdp: answer))
+                try requireCurrent(signal.id)
                 remoteDescriptionSetFor = signal.id
                 await drainRemoteCandidates(for: signal.id, on: peer)
+                try requireCurrent(signal.id)
                 monitorPeer(signal.id)
             } catch { failed(signal.id) }
         case .end, .decline:
@@ -539,7 +550,7 @@ final class VoiceCalls {
 
     private func send(_ signal: VoiceSignal, to room: Room, whileCurrent: @MainActor () async -> Bool = { true }) async throws {
         guard await room.isEncrypted(), await whileCurrent() else { throw CallFailure.unavailable }
-        if signal.kind == .invite || signal.kind == .answer { try requireCurrent(signal.id) }
+        if signal.kind == .invite || signal.kind == .answer || signal.kind == .candidates { try requireCurrent(signal.id) }
         let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
         let json = try QuietNote.content(type: VoiceSignal.messageType, payload: payload, words: signal.kind.words)
         _ = try await room.sendRaw(eventType: "m.room.message", content: json)
@@ -552,7 +563,7 @@ final class VoiceCalls {
         }
         try requireCurrent(id)
         setupStarted = .now
-        let servers = await relayServers(service)
+        let servers = await relayServers(id, service: service)
         try requireCurrent(id)
         let audio = AVAudioSession.sharedInstance()
         let configuration = RTCConfiguration()
@@ -591,15 +602,21 @@ final class VoiceCalls {
     /// encrypted `QuietNote` channel so `VoiceTimelineListener` delivers authenticated trickle routes live.
     /// Phones on older versions ignore unknown candidate packets and connect using the initial SDP.
     private func flushLocalCandidates(for id: UUID, to room: Room) async {
-        guard call?.id == id, !pendingLocalCandidates.isEmpty else { return }
-        let batch = Array(pendingLocalCandidates.prefix(32))
-        pendingLocalCandidates.removeFirst(batch.count)
-        guard await room.isEncrypted() else { return }
-        let packet = VoiceCandidatesPacket(callId: id, candidates: batch)
-        if let json = try? packet.encodedJSON() {
-            _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
+        guard call?.id == id, flushingCall == nil else { return }
+        flushingCall = id
+        defer { if flushingCall == id { flushingCall = nil } }
+        while call?.id == id, !pendingLocalCandidates.isEmpty {
+            let packets = VoiceCandidatesPacket.batches(callID: id, routes: pendingLocalCandidates)
+            pendingLocalCandidates.removeAll()
+            for packet in packets {
+                guard call?.id == id else { return }
+                try? await send(.init(id: id, kind: .candidates, sdp: nil, candidates: packet.candidates), to: room)
+                guard call?.id == id, await room.isEncrypted(), call?.id == id else { return }
+                if let json = try? packet.encodedJSON() {
+                    _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
+                }
+            }
         }
-        try? await send(.init(id: id, kind: .candidates, sdp: nil, candidates: batch), to: room)
     }
 
     /// Buffers or applies incoming remote `m.call.candidates` routes.
@@ -614,87 +631,36 @@ final class VoiceCalls {
     private func drainRemoteCandidates(for id: UUID, on peer: RTCPeerConnection) async {
         guard let list = pendingRemoteCandidates.removeValue(forKey: id), !list.isEmpty else { return }
         for item in list {
+            guard call?.id == id, self.peer === peer else { return }
             let candidate = RTCIceCandidate(sdp: item.candidate, sdpMLineIndex: item.sdpMLineIndex, sdpMid: item.sdpMid)
             try? await peer.add(candidate)
         }
     }
 
-    /// Races our Cloudflare TURN edge endpoint and Matrix's turnServer concurrently within 1.2s total
-    /// so setup never blocks ringing behind sequential 4-second timeouts (D4 / CALL-01).
-    private func relayServers(_ service: MatrixMessagesService) async -> [RTCIceServer] {
-        let edgeEndpoint = turnEndpoint
-        let edgeTokenProvider = turnAuthToken
-        let matrixEndpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer")
-        let matrixToken = (try? service.client.session())?.accessToken
+    /// The relay this call may need. Asked for as soon as there's a call, not once it's answered, so the server has
+    /// the whole of the ringing to reply in and nobody waits for it.
+    private func askForRelay(_ id: UUID, service: MatrixMessagesService) {
+        guard relay?.call != id else { return }
+        relay?.answer.cancel()
+        relay = (id, Task { await self.findRelay(service) })
+    }
 
-        // A cancelled task group still waits for a slow token provider. Bound the
-        // caller independently and discard late replies.
-        struct RelayConfig: Sendable {
-            let urls: [String]
-            let username: String?
-            let credential: String?
-        }
+    /// What has come back so far, or nothing after 1.2 seconds: a call doesn't wait for a slow relay to ring (CALL-01).
+    private func relayServers(_ id: UUID, service: MatrixMessagesService) async -> [RTCIceServer] {
+        askForRelay(id, service: service)
+        guard let answer = relay?.answer else { return [] }
         let (stream, sink) = AsyncStream<[RelayConfig]>.makeStream()
         let timeout = Task {
             do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
             sink.finish()
         }
-        let lookup = Task {
-            await withTaskGroup(of: [RelayConfig].self) { group in
-                if let endpoint = edgeEndpoint, let provider = edgeTokenProvider {
-                    group.addTask {
-                        guard let token = await provider(), !Task.isCancelled else { return [] }
-                        struct EdgeRelay: Decodable {
-                            struct Entry: Decodable {
-                                let urls: [String]
-                                let username: String?
-                                let credential: String?
-                            }
-                            let iceServers: [Entry]
-                        }
-                        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.2)
-                        request.httpMethod = "POST"
-                        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                        guard let (data, response) = try? await URLSession.shared.data(for: request),
-                              (response as? HTTPURLResponse)?.statusCode == 200,
-                              let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) else { return [] }
-                        return parsed.iceServers.compactMap { entry -> RelayConfig? in
-                            let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-                            guard !urls.isEmpty else { return nil }
-                            return RelayConfig(urls: urls, username: entry.username, credential: entry.credential)
-                        }
-                    }
-                }
-                if let endpoint = matrixEndpoint, let token = matrixToken {
-                    group.addTask {
-                        struct Relay: Decodable {
-                            let uris: [String]
-                            let username: String
-                            let password: String
-                        }
-                        var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 1.2)
-                        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                        guard let (data, response) = try? await URLSession.shared.data(for: request),
-                              (response as? HTTPURLResponse)?.statusCode == 200,
-                              let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return [] }
-                        let urls = relay.uris.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-                        guard !urls.isEmpty else { return [] }
-                        return [RelayConfig(urls: urls, username: relay.username, credential: relay.password)]
-                    }
-                }
-                for await candidate in group {
-                    if !candidate.isEmpty {
-                        sink.yield(candidate)
-                        group.cancelAll()
-                        break
-                    }
-                }
-            }
+        Task {
+            sink.yield(await answer.value)
             sink.finish()
         }
-        defer { timeout.cancel(); lookup.cancel(); sink.finish() }
-        for await result in stream {
-            return result.map { config in
+        defer { timeout.cancel(); sink.finish() }
+        for await found in stream {
+            return found.map { config in
                 if let username = config.username, let credential = config.credential {
                     return RTCIceServer(urlStrings: config.urls, username: username, credential: credential)
                 }
@@ -702,6 +668,68 @@ final class VoiceCalls {
             }
         }
         return []
+    }
+
+    private struct RelayConfig: Sendable {
+        let urls: [String]
+        let username: String?
+        let credential: String?
+    }
+
+    /// Our own relay and the one the message server may name, both at once. The first with an address wins.
+    private func findRelay(_ service: MatrixMessagesService) async -> [RelayConfig] {
+        let edgeEndpoint = turnEndpoint
+        let edgeTokenProvider = turnAuthToken
+        let matrixEndpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer")
+        let matrixToken = (try? service.client.session())?.accessToken
+        return await withTaskGroup(of: [RelayConfig].self) { group in
+            if let endpoint = edgeEndpoint, let provider = edgeTokenProvider {
+                group.addTask {
+                    guard let token = await provider(), !Task.isCancelled else { return [] }
+                    struct EdgeRelay: Decodable {
+                        struct Entry: Decodable {
+                            let urls: [String]
+                            let username: String?
+                            let credential: String?
+                        }
+                        let iceServers: [Entry]
+                    }
+                    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    request.httpMethod = "POST"
+                    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                    guard let (data, response) = try? await URLSession.shared.data(for: request),
+                          (response as? HTTPURLResponse)?.statusCode == 200,
+                          let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) else { return [] }
+                    return parsed.iceServers.compactMap { entry -> RelayConfig? in
+                        let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+                        guard !urls.isEmpty else { return nil }
+                        return RelayConfig(urls: urls, username: entry.username, credential: entry.credential)
+                    }
+                }
+            }
+            if let endpoint = matrixEndpoint, let token = matrixToken {
+                group.addTask {
+                    struct Relay: Decodable {
+                        let uris: [String]
+                        let username: String
+                        let password: String
+                    }
+                    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+                    guard let (data, response) = try? await URLSession.shared.data(for: request),
+                          (response as? HTTPURLResponse)?.statusCode == 200,
+                          let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return [] }
+                    let urls = relay.uris.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+                    guard !urls.isEmpty else { return [] }
+                    return [RelayConfig(urls: urls, username: relay.username, credential: relay.password)]
+                }
+            }
+            for await candidate in group where !candidate.isEmpty {
+                group.cancelAll()
+                return candidate
+            }
+            return []
+        }
     }
 
     /// Sends the SDP once ICE completes OR after 2 seconds (`IceGatherPolicy.initialWait`),
@@ -717,7 +745,6 @@ final class VoiceCalls {
         try requireCurrent(id)
         try await peer.setLocalDescription(description)
         let start = setupStarted
-        let step = Duration.milliseconds(IceGatherPolicy.pollStepMilliseconds)
         while true {
             try requireCurrent(id)
             let elapsed = start.duration(to: .now)
@@ -727,8 +754,8 @@ final class VoiceCalls {
                IceGatherPolicy.shouldSendSDP(isComplete: peer.iceGatheringState == .complete, hasSDP: true, elapsed: elapsedSeconds) {
                 return sdp
             }
-            if elapsedSeconds >= IceGatherPolicy.initialWait + 1.0 { break }
-            try await Task.sleep(for: step)
+            guard let delay = IceGatherPolicy.nextPoll(after: elapsed) else { break }
+            try await Task.sleep(for: delay)
         }
         throw CallFailure.unavailable
     }
@@ -821,6 +848,9 @@ final class VoiceCalls {
         isOnHold = false
         localDescriptionReady = false
         pendingLocalCandidates.removeAll()
+        flushingCall = nil
+        relay?.answer.cancel()
+        relay = nil
         pendingRemoteCandidates.removeAll()
         remoteDescriptionSetFor = nil
         activeRoom = nil

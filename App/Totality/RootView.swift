@@ -647,14 +647,13 @@ struct RootView: View {
             contacts.canCall = voiceService != nil
             contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
             contacts.onSeeAllCalls = { bringUp(.calls) }
-            messages.callHistoryLookup = { [weak contacts] callID in
-                guard let uuid = UUID(uuidString: callID), let contacts else { return false }
-                return contacts.calls.contains(where: { $0.id == uuid })
+            messages.callHistoryLookup = { [weak contacts] room, callID in
+                guard owner == SignedInAccount.shared.id, let uuid = UUID(uuidString: callID), let contacts else { return false }
+                return contacts.calls.contains(where: { $0.id == uuid && $0.room == room })
             }
             messages.openCallHistory = { callID in
                 guard let uuid = UUID(uuidString: callID) else { return }
                 voiceCalls.highlightedCallID = uuid
-                bringUp(.calls, fromAlert: true)
             }
             if let config = AccountSetup.config, let tokenProvider = AccountSetup.searchToken {
                 voiceCalls.configureRelay(endpoint: config.url.appending(path: "functions/v1/turn-credentials")) {
@@ -662,6 +661,13 @@ struct RootView: View {
                 }
             }
             voiceCalls.keepCalls(for: owner) { [weak contacts] call in await contacts?.record(call) ?? false }
+            if let target = AlertRouter.shared.current?.target, messages.targetsCallHistory(target) {
+                await AlertRouter.shared.retry(module: .messages)
+            }
+        }
+        .onChange(of: contacts?.calls) {
+            guard let target = AlertRouter.shared.current?.target, messages.targetsCallHistory(target) else { return }
+            Task { await AlertRouter.shared.retry(module: .messages) }
         }
         #endif
         .onChange(of: Outbox.shared.isOffline) { _, offline in
@@ -3430,6 +3436,13 @@ struct RootView: View {
         }
         router.onPresent = { target in
             guard contentSession == session else { return }
+            #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
+            if messages.targetsCallHistory(target) {
+                if AlertRouter.shared.current?.state == .arriving { voiceCalls.highlightedCallID = nil }
+                bringUp(.calls, fromAlert: true)
+                return
+            }
+            #endif
             if target.module == .groups {
                 if groups == nil { groups = makeGroups() }
                 if let groups {
