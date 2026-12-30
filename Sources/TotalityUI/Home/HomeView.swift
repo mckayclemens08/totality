@@ -225,7 +225,7 @@ public struct HomeView: View {
                                 stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
                                 startPoint: .top, endPoint: .bottom
                             )
-                            .frame(height: Self.topBarHeight + Space.s4)
+                            .frame(height: hidesGroupBar ? Space.s4 : Self.topBarHeight + Space.s4)
                             Color.black
                         }
                         .ignoresSafeArea(edges: .bottom)

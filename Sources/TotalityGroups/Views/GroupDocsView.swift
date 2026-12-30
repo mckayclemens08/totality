@@ -518,7 +518,12 @@ struct GroupDocsView: View {
             return inside.allSatisfy(GroupsModel.canRemove) ? inside : []
         }
         let all = Set(rows.map(\.id))
-        return GroupDocsHeader("\(chosen?.count ?? 0) selected", backTitle: "Cancel", back: { chosen = nil }) {
+        // What's ticked on this page: a folder is one, however many files it holds.
+        let ticked = shown.folders.filter { folder in
+            let ids = listedRows.filter { $0.preview.folder.starts(with: folder.path) }.map(\.id)
+            return !ids.isEmpty && ids.allSatisfy { chosen?.contains($0) == true }
+        }.count + shown.docs.filter { chosen?.contains($0.id) == true }.count
+        return GroupDocsHeader("\(ticked) selected", backTitle: "Cancel", back: { chosen = nil }) {
             HeaderButton("Select all", systemImage: "checkmark") { chosen = chosen == all ? [] : all }
         }
     }
@@ -794,7 +799,7 @@ struct GroupDocsView: View {
         model.debugDocsPage = nil
         switch page {
         case "gfolder", "m-gdoc": path = ["Uintas trip"]
-        case "gselect": chosen = Set(listedRows.prefix(3).map(\.id))
+        case "gselect": chosen = Set(listedRows.filter { $0.title != "Garden plan" && $0.title != "Packing" }.map(\.id))
         case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
         case "wiki", "m-wiki": wikiPage = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
         case "gadd": model.addingTo = group.room

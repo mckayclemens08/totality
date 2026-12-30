@@ -4047,6 +4047,10 @@ struct RootView: View {
             }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             groups = groupModel
+            #if DEBUG
+            // Made after the screenshot's state was applied, when that state isn't the sample.
+            if let debugLaunch, debugLaunch.module == .groups { applyDebugState(debugLaunch) }
+            #endif
             groupModel?.documentEditor = content.registry.documentEditor
             // Database rules draft posts for a group's text channels; each one is posted only once approved.
             DatabaseAutomationHooks.shared.channels = { [weak groupModel] docRoom in

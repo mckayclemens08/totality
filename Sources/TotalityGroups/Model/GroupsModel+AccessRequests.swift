@@ -373,6 +373,9 @@ extension GroupsModel {
     /// Open requests for one doc, for the people who manage it. Requests from someone who already has
     /// access, or who left the group, are left out.
     public func accessRequests(for snapshot: GroupDocAccessSnapshot, in shown: Group) async throws -> [GroupDocAccessRequest] {
+        #if DEBUG
+        if debugDocs { return [] }
+        #endif
         let history = try await rooms.historyForAccessCheck(of: shown.room)
         let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
         let inDoc = try await rooms.freshMembers(of: snapshot.doc.room)
