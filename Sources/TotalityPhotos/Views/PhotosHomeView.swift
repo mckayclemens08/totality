@@ -156,7 +156,12 @@ public struct PhotosHomeView: View {
         }
         #endif
         .photosPicker(isPresented: $showingPicker, selection: $picked, maxSelectionCount: PhotoSelection.limit, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
-        .task { await model.load() }
+        .task {
+            await model.load()
+            #if DEBUG
+            openDebugRoute()
+            #endif
+        }
         .sheet(isPresented: $showingGoogle) { GoogleImportSheet(model: model) }
         #if os(iOS)
         .sheet(isPresented: $showingSync) { SyncSheet(model: model) }
@@ -166,6 +171,33 @@ public struct PhotosHomeView: View {
         .onChange(of: model.requestedItem, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
     }
+
+    #if DEBUG
+    private func openDebugRoute() {
+        let library = model.items(in: .library)
+        switch model.debugRoute {
+        case "select", "toalbum":
+            var picked = PhotoSelection()
+            for item in library.prefix(3) { picked.toggle(item.id) }
+            selection = picked
+            choosingAlbum = model.debugRoute == "toalbum"
+        case "search": query = "snow"
+        case "albums": tab = .albums
+        case "album":
+            tab = .albums
+            if let album = model.albums.first { path = [.album(album.id)] }
+        case "trash":
+            tab = .albums
+            path = [.recentlyDeleted]
+        case "viewer": if let first = library.first { viewing = Viewing(scope: .library, start: first.id) }
+        case "add": choosingSource = true
+        #if os(iOS)
+        case "sync": showingSync = true
+        #endif
+        default: break
+        }
+    }
+    #endif
 
     /// A photo picked on the home tile opens in the viewer, over the library.
     private func openRequested() {

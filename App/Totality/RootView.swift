@@ -3771,6 +3771,7 @@ struct RootView: View {
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
+            if launch.module == .photos { photos.applyDebugRoute(launch.scrollPosition) }
             if launch.module == .contacts {
                 contacts?.applyPeopleFixture(state: requestedDebugLaunch?.state.rawValue ?? "sample",
                                              page: launch.scrollPosition)

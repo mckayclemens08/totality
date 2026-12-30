@@ -94,6 +94,10 @@ public final class PhotosModel {
     }
     /// Photos per row in the library. Pinching changes it.
     public var columns = PhotosModel.defaultColumns
+    #if DEBUG
+    /// The screen a sample picture opens on, from `-at`.
+    var debugRoute: String?
+    #endif
 
     #if os(macOS)
     public static let defaultColumns = 6
@@ -659,7 +663,7 @@ public final class PhotosModel {
         return image
     }
 
-    private func keep(_ image: CGImage, for id: UUID) {
+    func keep(_ image: CGImage, for id: UUID) {
         if thumbnails[id] == nil { thumbnailOrder.append(id) }
         thumbnails[id] = image
         while thumbnailOrder.count > Self.thumbnailsKept {
