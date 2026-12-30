@@ -32,6 +32,34 @@ struct SavedGroup: Codable, Equatable, Sendable {
         var customRole: GroupCustomRole?
     }
 
+    /// One row of the Docs list: enough to show it, never what's inside.
+    struct Doc: Codable, Equatable, Sendable {
+        var room: String
+        var kind: GroupDocKind?
+        var restricted: Bool
+        var order: Int
+        var docID: UUID?
+        var title: String
+        var folder: [String]
+        var file: UUID?
+        var folderName: String?
+        var place: Double
+
+        init(_ row: GroupDocRowItem) {
+            (room, kind, restricted, order, docID) = (row.doc.room, row.doc.docKind, row.doc.restricted, row.doc.order, row.doc.docID)
+            (title, folder, file, folderName, place) = (row.title, row.preview.folder, row.file, row.folderName, row.place)
+        }
+
+        /// With no access level, so nothing on the row offers to change anything.
+        var row: GroupDocRowItem {
+            GroupDocRowItem(
+                doc: GroupDoc(room: room, docKind: kind, restricted: restricted, order: order, docID: docID),
+                preview: GroupDocPreview(docID: docID, title: title, isComplete: true, isClosed: false, hasUnreadable: false, folder: folder),
+                accessLevel: 0, file: file, folderName: folderName, place: place
+            )
+        }
+    }
+
     var room: String
     var name: String
     var template: GroupTemplate
@@ -48,6 +76,8 @@ struct SavedGroup: Codable, Equatable, Sendable {
     var forums: [String: [Forum.Item]] = [:]
     var wikis: [String: [Wiki.Page]] = [:]
     var calendar: [GroupCalendar.Item]?
+    /// Only docs this person could open.
+    var docs: [Doc]?
     /// Calendar answers an admin's catch-up copy carried. They aren't part of the item's own coding.
     var reported: [UUID: [String: RSVP]] = [:]
 
@@ -85,6 +115,21 @@ struct SavedGroup: Codable, Equatable, Sendable {
 
 extension GroupsModel {
     // MARK: Showing
+
+    /// The Docs tab: what was read, or the saved list while it can't be read.
+    func shownDocsState(of group: Group) -> GroupDocsListState {
+        let state = docsLoadState[group.room]
+        if let state, state.isRead { return state }
+        if isSaved(group) || isNetworkDown() || rooms.unavailableReason != nil, let docs = savedGroups[group.room]?.docs {
+            return docs.isEmpty ? .empty : .ready(docs.map(\.row))
+        }
+        return state ?? .loading
+    }
+
+    /// Whether opening a doc can't be tried. Nothing inside one is kept here.
+    func docNeedsInternet(in group: Group) -> Bool {
+        isSaved(group) || isNetworkDown() || rooms.unavailableReason != nil
+    }
 
     /// A group as it was last shown, until its room is read again. For showing only.
     public func savedGroup(_ room: String) -> Group? {
@@ -173,21 +218,28 @@ extension GroupsModel {
         let mine = loaded.flatMap { $0.account == inviteAccountID?.uuidString ? $0 : nil }
         var found: [String: SavedGroup] = [:]
         for group in mine?.groups ?? [] where rooms.membership(in: group.room) != .left {
-            found[group.room] = group.keeping {
-                SavedGroup.reads($0.kind, as: group.ownRole) && rooms.membership(in: $0.room) != .left
-            }
+            found[group.room] = stillOpen(group.keeping { SavedGroup.reads($0.kind, as: group.ownRole) })
         }
         savedGroups = found
         adoptNames(mine?.names ?? [:])
         // What went while the app was closed goes from the file too, not only from here.
         if let mine, Set(found.values.map(\.room)) != Set(mine.groups.map(\.room))
-            || mine.groups.contains(where: { $0.channels.count != found[$0.room]?.channels.count }) {
+            || mine.groups.contains(where: {
+                $0.channels.count != found[$0.room]?.channels.count || $0.docs?.count != found[$0.room]?.docs?.count
+            }) {
             savedLostAccess = true
             saveSaved()
         }
     }
 
     // MARK: Keeping
+
+    /// Without the channels and docs this person has been taken out of.
+    private func stillOpen(_ saved: SavedGroup) -> SavedGroup {
+        var copy = saved.keeping { rooms.membership(in: $0.room) != .left }
+        copy.docs = saved.docs?.filter { rooms.membership(in: $0.room) != .left }
+        return copy
+    }
 
     /// Signing out takes the saved copy too, after any save already on its way.
     func eraseSaved() {
@@ -213,17 +265,17 @@ extension GroupsModel {
         for group in groups {
             let earlier = savedGroups[group.room]
             if stale.contains(group.room) {
-                next[group.room] = earlier?.keeping { rooms.membership(in: $0.room) != .left }
+                next[group.room] = earlier.map(stillOpen)
             } else if let role = ownRole(in: group) {
                 next[group.room] = copy(of: group, as: role, earlier: earlier)
             }
         }
         for room in unresolvedRooms where next[room] == nil && !groups.contains(where: { $0.room == room }) {
-            next[room] = savedGroups[room]?.keeping { rooms.membership(in: $0.room) != .left }
+            next[room] = savedGroups[room].map(stillOpen)
         }
         guard next != savedGroups else { return }
-        let had = Set(savedGroups.values.flatMap { [$0.room] + $0.channels.map(\.room) })
-        if !had.isSubset(of: next.values.flatMap { [$0.room] + $0.channels.map(\.room) }) { savedLostAccess = true }
+        func rooms(_ group: SavedGroup) -> [String] { [group.room] + group.channels.map(\.room) + (group.docs ?? []).map(\.room) }
+        if !Set(savedGroups.values.flatMap(rooms)).isSubset(of: next.values.flatMap(rooms)) { savedLostAccess = true }
         savedGroups = next
         saveSaved()
     }
@@ -242,6 +294,7 @@ extension GroupsModel {
             members: group.members.map { .init(username: $0.username, role: $0.role, isInvited: $0.isInvited, customRole: $0.customRole) },
             unread: [:]
         )
+        copy.docs = savedDocs(of: group, earlier: earlier?.docs)
         for channel in open {
             copy.unread[channel.room] = unread[channel.room] ?? earlier?.unread[channel.room]
             switch channel.kind {
@@ -263,6 +316,22 @@ extension GroupsModel {
             }
         }
         return copy
+    }
+
+    /// The Docs list as it was just read, or as it was before, without any doc this person can't open now.
+    private func savedDocs(of group: Group, earlier: [SavedGroup.Doc]?) -> [SavedGroup.Doc]? {
+        let read: [SavedGroup.Doc]? = switch docsLoadState[group.room] {
+        case .ready(let rows): rows.filter { $0.problem == nil && !$0.canRetryIncomplete }.map(SavedGroup.Doc.init)
+        case .empty: []
+        default: earlier
+        }
+        guard let read else { return nil }
+        let listed = Set(group.docs.map(\.room)), removed = group.removedRooms
+        let custom = customRole(in: group)
+        return read.filter {
+            (listed.contains($0.room) || group.listingIncomplete) && !removed.contains($0.room)
+                && rooms.membership(in: $0.room) != .left && custom?.access(toDoc: $0.room) != .noAccess
+        }
     }
 
     /// One save at a time, always of the latest, so an older copy never lands after a newer one.

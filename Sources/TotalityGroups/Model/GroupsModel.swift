@@ -305,7 +305,10 @@ public final class GroupsModel {
     @ObservationIgnored public var documents: (any ContentProvider)?
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
     @ObservationIgnored public var docHosts: [GroupDocKind: any GroupDocHosting] = [:]
-    public var docsLoadState: [String: GroupDocsListState] = [:]
+    public var docsLoadState: [String: GroupDocsListState] = [:] {
+        // Only over groups that have been read, or a failed load offline would empty the saved copy.
+        didSet { if phase == .ready { updateSaved() } }
+    }
     public var docUploadState: [String: GroupDocUploadState] = [:]
     /// A folder on its way into each group's Docs, by the group's room.
     var folderUploads: [String: GroupFolderUpload] = [:] {

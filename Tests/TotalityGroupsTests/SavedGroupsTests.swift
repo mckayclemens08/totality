@@ -257,4 +257,56 @@ import TotalityCore
 extension SavedGroupsTests {
     func read(_ account: UUID) async throws -> (room: String, topic: UUID, page: UUID) { try await samReadsAGroup(account) }
     func reopen(_ account: UUID) -> GroupsModel { open(account) }
+
+    @Test func theDocsListOpensOfflineAndLosesWhatIsTakenAway() async throws {
+        let account = UUID()
+        let (room, _, _) = try await samReadsAGroup(account)
+        let model = open(account)
+        await model.load()
+        func row(_ doc: String, _ title: String, problem: String? = nil) -> GroupDocRowItem {
+            GroupDocRowItem(doc: GroupDoc(room: doc, docKind: .reader, restricted: true, order: 1),
+                            preview: GroupDocPreview(docID: UUID(), title: title, isComplete: true, isClosed: false,
+                                                     hasUnreadable: false, folder: ["Plans"]),
+                            accessLevel: 100, problem: problem)
+        }
+        // The group lists both docs, and Sam is in their rooms.
+        for doc in ["!kept", "!taken"] {
+            rooms.rooms[doc] = .init(kind: .doc, creator: "ana", levels: [:], joined: ["ana", "sam"], invited: [], timeline: [])
+        }
+        model.groups = model.groups.map {
+            var copy = $0
+            if copy.room == room {
+                copy.docs = [GroupDoc(room: "!kept", order: 0), GroupDoc(room: "!taken", order: 1)]
+            }
+            return copy
+        }
+        model.docsLoadState[room] = .ready([row("!kept", "Rope log"), row("!taken", "Budget"), row("!kept", "Broken", problem: "No")])
+        await model.savingSaved?.value
+        await model.closeCalendar()
+
+        rooms.unavailableReason = "Offline"
+        for _ in 0..<2 {
+            let offline = open(account)
+            await offline.restoreSaved()
+            let saved = try #require(offline.savedGroup(room))
+            await offline.loadDocs(in: saved)
+            guard case .ready(let rows) = offline.shownDocsState(of: saved) else { Issue.record("No saved list"); return }
+            #expect(rows.map(\.title) == ["Rope log", "Budget"])
+            #expect(rows.allSatisfy { $0.restricted && $0.preview.folder == ["Plans"] && !GroupsModel.canRemove($0) })
+            #expect(offline.docNeedsInternet(in: saved))
+            await offline.closeCalendar()
+        }
+
+        // Taken out of one while the app was closed: it goes from the file at once.
+        rooms.rooms["!taken"]?.joined.remove("sam")
+        let next = open(account)
+        await next.restoreSaved()
+        #expect(next.savedGroups[room]?.docs?.map(\.title) == ["Rope log"])
+        await next.savingSaved?.value
+        let file = await store(account).load(GroupsSnapshot.self, key: GroupsSnapshot.key)
+        #expect(file?.groups.first?.docs?.map(\.title) == ["Rope log"])
+        let other = open(UUID())
+        await other.restoreSaved()
+        #expect(other.savedGroup(room) == nil)
+    }
 }

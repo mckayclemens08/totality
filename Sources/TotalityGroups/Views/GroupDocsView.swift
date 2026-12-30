@@ -72,7 +72,7 @@ struct GroupDocsView: View {
     }
 
     private var listState: GroupDocsListState {
-        model.docsLoadState[group.room] ?? .loading
+        model.shownDocsState(of: group)
     }
 
     var body: some View {
@@ -815,6 +815,11 @@ struct GroupDocsView: View {
     }
 
     private func open(_ row: GroupDocRowItem) async {
+        let needsInternet = "This document needs the internet."
+        guard !model.docNeedsInternet(in: group) else {
+            openError = needsInternet
+            return
+        }
         do {
             openError = nil
             let live = try await model.openDocState(row.doc, in: group)
@@ -825,7 +830,7 @@ struct GroupDocsView: View {
                 file: row.file
             )
         } catch {
-            openError = GroupsModel.describe(error)
+            openError = model.docNeedsInternet(in: group) ? needsInternet : GroupsModel.describe(error)
         }
     }
 
