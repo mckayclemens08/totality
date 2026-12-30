@@ -206,16 +206,20 @@ struct ChatView: View {
         ChatMediaViewer(start: message, model: model, name: { $0.isOwn ? "You" : messages.people.name(ofMatrixID: $0.sender) }) { viewing = nil }
     }
 
+    var keepsEncryptionVisible: Bool {
+        model.channelAccess == nil && model.threadRoot == nil && !model.pins.isEmpty
+    }
+
     private func transcript(minHeight: CGFloat) -> some View {
         let theme = Theme.current
         let history = model.messages
         let calendar = Calendar.current
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: Metric.tileBleed) {
+                LazyVStack(spacing: keepsEncryptionVisible ? Space.s1 : Metric.tileBleed) {
                     if let access = model.channelAccess {
                         ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
-                    } else if model.threadRoot == nil {
+                    } else if model.threadRoot == nil && !keepsEncryptionVisible {
                         EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
                     if !model.extraPeople.isEmpty {
@@ -292,7 +296,7 @@ struct ChatView: View {
                         .onDisappear { atBottom = false }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s3)
+                .padding(.vertical, keepsEncryptionVisible ? Space.s1 : Space.s3)
                 .frame(minHeight: minHeight, alignment: model.transcriptAlignment)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                     guard let settlesUntil, settlesUntil > .now else { return }
@@ -466,6 +470,9 @@ struct ChatView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             }
+            if keepsEncryptionVisible {
+                EncryptionNote(isGroup: model.isGroup && !model.isManaged)
+            }
             if appointmentMessageID != nil {
                 appointmentSourceCard
                     .padding(.horizontal, Space.s4)
@@ -475,7 +482,7 @@ struct ChatView: View {
                 transcript(minHeight: viewport.size.height)
             }
             // Older messages soften out as they reach the header, rather than being cut off.
-            .topEdgeFade()
+            .topEdgeFade(keepsEncryptionVisible ? Space.s1 : Space.s5)
             if let failure = model.sendFailure {
                 HStack(spacing: Space.s2) {
                     Banner(text: "Not sent. " + failure)
@@ -584,10 +591,12 @@ struct ChatView: View {
         }
         .overlay(alignment: .bottom) {
             if showingVoiceRecorder {
+                PhotoOverlay.topFade.color.ignoresSafeArea()
+                    .accessibilityHidden(true)
                 VoiceRecordSheet(recorder: voiceRecorder, startsAutomatically: false, dragX: voiceOffset,
                                  onSend: sendVoice, onKeep: model.keepRecording, onCancel: cancelVoice)
                     .frame(maxHeight: Space.s8 * 6)
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.card))
+                    .accessibilityAddTraits(.isModal)
             }
         }
         .onAppear { VoicePlaybackController.shared.show(model.chatID) }
@@ -1325,13 +1334,18 @@ struct ChatView: View {
         return rows
     }
 
+    var offersAttachmentReview: Bool {
+        model.delivery.active == nil && !model.delivery.sendableItems.isEmpty &&
+            !(model.isManaged && ChannelCommand.parse(model.draft) != nil)
+    }
+
     private var composerInput: ChatComposer {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo,
             onAdd: { showingPhotos = true },
-            hasAttachments: !model.delivery.sendableItems.isEmpty && !(model.isManaged && ChannelCommand.parse(model.draft) != nil),
-            onQuickCamera: model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
+            hasAttachments: offersAttachmentReview,
+            onQuickCamera: model.delivery.items.isEmpty && model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: requestSend,
             onDraftChanged: {
                 // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
@@ -1794,7 +1808,7 @@ struct Bubble: View {
                     label
                 }
             }
-            if message.state == .sending, isOffline {
+            if showsOfflineHint {
                 Label("Sends when you’re online", systemImage: "clock")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
@@ -1860,14 +1874,16 @@ struct Bubble: View {
                     Task { await model.toggleReaction(key, on: message) }
                 }
             }
-            HStack(spacing: Space.s1) {
-                // Words say it beside themselves.
-                if message.isEdited, !quotesInside {
-                    Text(hasStatus ? "Edited ·" : "Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+            if hasStatus || (message.isEdited && !quotesInside) {
+                HStack(spacing: Space.s1) {
+                    // Words say it beside themselves.
+                    if message.isEdited, !quotesInside {
+                        Text(hasStatus ? "Edited ·" : "Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+                    }
+                    status
                 }
-                status
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             }
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
         .padding(message.isOwn ? .leading : .trailing, Space.s8)
         .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
@@ -1953,7 +1969,7 @@ struct Bubble: View {
                     .tint(ink)
             }
                 .padding(.horizontal, Space.s4)
-                .padding(.vertical, Metric.tileItemGap)
+                .padding(.vertical, Space.s2)
             if isAccent {
                 text.background(theme.accent.color, in: textShape)
             } else {
@@ -2039,6 +2055,14 @@ struct Bubble: View {
         if message.canDelete {
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
         }
+    }
+
+    private var showsOfflineHint: Bool {
+        #if DEBUG
+        // The picture demonstrates both states. A real pending message never carries a receipt.
+        if message.sampleOfflineHint { return true }
+        #endif
+        return message.state == .sending && isOffline
     }
 
     /// Whether `status` shows anything beside "Edited".

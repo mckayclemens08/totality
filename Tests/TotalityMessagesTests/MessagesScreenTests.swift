@@ -52,6 +52,8 @@ import TotalityUI
         let regular = try height(.large)
         let large = try height(.accessibility5)
         #expect(large > regular * 2)
+        #expect(MessagesHomeView.navigationClearance(.accessibility5) == Metric.tabBar)
+        #expect(MessagesHomeView.navigationClearance(.large) == 0)
     }
 
     @Test func searchLoadsChannelAndRechecksAccess() async throws {
@@ -93,6 +95,11 @@ import TotalityUI
         #expect(card.thumbnail != nil)
         #endif
         let view = ChatView(model: chat, messages: model, onGone: {})
+        #expect(view.keepsEncryptionVisible)
+        let last = try #require(chat.messages.last)
+        #expect(last.body == "On my way soon" && last.state == .sent)
+        #expect(last.seen && last.readAt == last.time && last.sampleOfflineHint)
+        #expect(chat.messages.dropLast().allSatisfy { !$0.seen })
         #expect(view.attachRows.map(\.id) == ["Camera", "Files", "Reader", "Task list", "Event"])
     }
 
@@ -126,7 +133,29 @@ import TotalityUI
         #expect(reopened.sendableItems.isEmpty)
     }
 
+    @Test func uploadShowsProgressAndRetryWithoutDuplicateFailure() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = ComposerStore(directory: directory, storeKey: Data(UUID().uuidString.utf8))
+        defer { try? store.revoke() }
+        let delivery = ComposerDelivery(store: store)
+        let chat = ChatModel(channel: FakeChannel(), delivery: delivery)
+        defer { chat.close() }
+        let view = ChatView(model: chat, messages: sample(), onGone: {})
+        let pictures = [Data([1]), Data([2]), Data([3])]
+        delivery.applySample(pictures)
+        #expect(delivery.progress == 0.64 && delivery.items.last?.failure != nil)
+        #expect(!view.offersAttachmentReview)
+        #expect(ComposerStrip(model: chat, busy: true).failureDetail == nil)
+        let restored = ChatModel(channel: FakeChannel(), delivery: ComposerDelivery(store: store))
+        defer { restored.close() }
+        #expect(ChatView(model: restored, messages: sample(), onGone: {}).offersAttachmentReview)
+    }
+
     @Test func recordingAndReportPresentation() {
+        let shape = VoiceRecordSheet.panelShape.path(in: CGRect(x: 0, y: 0, width: 390, height: 384))
+        #expect(!shape.contains(CGPoint(x: 1, y: 1)))
+        #expect(!shape.contains(CGPoint(x: 389, y: 1)))
+        #expect(shape.contains(CGPoint(x: 1, y: 383)))
         let recorder = VoiceRecorder(permission: { false })
         defer { recorder.cancel() }
         recorder.applySample()

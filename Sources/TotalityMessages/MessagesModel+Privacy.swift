@@ -5,6 +5,9 @@ import Foundation
 extension MessagesModel {
     /// Your setting, requests waiting for you, and who accepted yours. Quietly keeps what it had offline.
     public func loadPrivacy() async {
+        #if DEBUG
+        if skipsAutomaticLoad { return }
+        #endif
         guard let privacy, phase == .ready else { return }
         let mine = generation
         async let reach = try? privacy.myReach()
@@ -12,6 +15,10 @@ extension MessagesModel {
         async let accepted = try? privacy.accepted()
         let (r, i, a) = await (reach, incoming, accepted)
         guard mine == generation else { return }
+        #if DEBUG
+        // Sample mode can start while the signed-in account's refresh is in flight.
+        if skipsAutomaticLoad { return }
+        #endif
         if let r { self.reach = r }
         if let i { messageRequests = i }
         if let a {
@@ -21,6 +28,12 @@ extension MessagesModel {
     }
 
     public func setReach(_ reach: MessageReach) async {
+        #if DEBUG
+        if skipsAutomaticLoad {
+            self.reach = reach
+            return
+        }
+        #endif
         guard let privacy else { return }
         let before = self.reach
         self.reach = reach

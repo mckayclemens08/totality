@@ -227,6 +227,11 @@ struct ChosenMovie: Transferable {
 
 /// The Photos library as a grid, with "From iPhone" at the top.
 struct PhotoChooserSheet: View {
+    static var selectedSource: some View {
+        PillFace(title: "Totality", systemImage: nil, isProminent: true)
+            .accessibilityAddTraits(.isSelected)
+    }
+
     let library: (any PhotoChoosing)?
     let kinds: ChooserKinds
     let limit: Int
@@ -277,7 +282,7 @@ struct PhotoChooserSheet: View {
                     }
                     HStack(spacing: Space.s2) {
                         // This library is what's on the screen, and the iPhone's opens over it.
-                        if library != nil { GlassChip("Totality", isSelected: true) }
+                        if library != nil { Self.selectedSource }
                         HeaderPill("iPhone") { fromIPhone = true }.disabled(working)
                         Spacer(minLength: 0)
                         if inGrid.count < shown.count { HeaderPill("All photos") { showsAll = true } }

@@ -5,6 +5,12 @@ import TotalityUI
 /// Messages' first screen: requests, then conversations newest first, a search box, and New message.
 /// Nothing else competes for space.
 public struct MessagesHomeView: View {
+    @Environment(\.dynamicTypeSize) private var listTypeSize
+
+    static func navigationClearance(_ size: DynamicTypeSize) -> CGFloat {
+        size.isAccessibilitySize ? Metric.tabBar : 0
+    }
+
     @Environment(\.isOffline) private var isOffline
     @Bindable private var model: MessagesModel
     private let onClose: (() -> Void)?
@@ -494,7 +500,9 @@ public struct MessagesHomeView: View {
 
             }
             .listStyle(.plain)
-            .contentMargins(.bottom, Metric.tabBar, for: .scrollContent)
+            .contentMargins(.bottom, Metric.tabBar - Self.navigationClearance(listTypeSize), for: .scrollContent)
+            .clipped()
+            .padding(.bottom, Self.navigationClearance(listTypeSize))
             .scrollContentBackground(.hidden)
             .topScrollFade()
             .environment(\.defaultMinListRowHeight, 0)

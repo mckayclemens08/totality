@@ -151,6 +151,9 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
     public var attachmentName: String?
+    #if DEBUG
+    var sampleOfflineHint = false
+    #endif
     public var encryptionFailed = false
     public var threadRoot: String?
     public var threadActivity: ThreadActivity?

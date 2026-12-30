@@ -56,6 +56,11 @@ struct ComposerStrip: View {
     let busy: Bool
     private var delivery: ComposerDelivery { model.delivery }
 
+    // During upload each failed tile already has its retry label and accessible reason.
+    var failureDetail: String? {
+        delivery.active == nil ? delivery.items.compactMap(\.failure).first : nil
+    }
+
     var body: some View {
         if let error = delivery.storageError { Banner(text: error) }
         if !delivery.items.isEmpty {
@@ -80,7 +85,7 @@ struct ComposerStrip: View {
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
-            if let reason = delivery.items.compactMap(\.failure).first {
+            if let reason = failureDetail {
                 Text(reason).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Space.s5)

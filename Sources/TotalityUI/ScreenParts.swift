@@ -92,7 +92,7 @@ public struct HeaderPill: View {
 }
 
 /// How a pill looks, shared by the button and the share pill.
-private struct PillFace: View {
+struct PillFace: View {
     let title: String
     let systemImage: String?
     var isProminent = false

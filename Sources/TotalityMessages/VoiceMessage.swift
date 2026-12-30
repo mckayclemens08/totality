@@ -542,6 +542,10 @@ public final class VoiceRecorder {
 /// Recording sheet matching `voice-light.jpg` (timer, waveform, slide-to-cancel hint, Cancel & Send).
 /// Closing it deletes the recording. Leaving the app keeps a locked one in the chat, unsent.
 public struct VoiceRecordSheet: View {
+    static var panelShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: Radius.lg, topTrailingRadius: Radius.lg)
+    }
+
     @Bindable var recorder: VoiceRecorder
     let onSend: (URL, TimeInterval, [Double]) -> Void
     let onCancel: () -> Void
@@ -639,7 +643,18 @@ public struct VoiceRecordSheet: View {
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s5)
         }
-        .background(Backdrop())
+        .overlay(alignment: .top) {
+            Capsule()
+                .fill(theme.textTertiary.color)
+                .frame(width: Space.s6 + Space.s1, height: Space.s1)
+                .padding(.top, Space.s2)
+                .accessibilityHidden(true)
+        }
+        .background {
+            Backdrop()
+                .clipShape(Self.panelShape)
+                .ignoresSafeArea(edges: .bottom)
+        }
         .task {
             if startsAutomatically { await recorder.start() }
         }

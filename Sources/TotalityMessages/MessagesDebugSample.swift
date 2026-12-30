@@ -92,22 +92,24 @@ extension MessagesModel {
         var voice = message("m4", "", at: sampleTime(0, 8, 44))
         let wave = (0..<40).map { 0.2 + 0.75 * abs(sin(Double($0) * 0.8) * cos(Double($0) * 0.31)) }
         voice.attachmentName = VoiceAttachmentMeta.makeFilename(duration: 42, waveform: wave)
-        var read = message("m2", "Yes! Leo’s driving. I’ll bring the map", own: true, at: sampleTime(0, 8, 41), seen: true,
-                           reply: ReplyPreview(sender: dana, text: "Are we still on for Saturday?"))
-        read.readAt = sampleTime(0, 8, 54)
+        let reply = message("m2", "Yes! Leo’s driving. I’ll bring the map", own: true, at: sampleTime(0, 8, 41),
+                            reply: ReplyPreview(sender: dana, text: "Are we still on for Saturday?"))
+        var read = message("m7", "On my way soon", own: true, at: sampleTime(0, 8, 54), seen: true)
+        read.readAt = read.time
+        read.sampleOfflineHint = true
         var document = message("p2", "Uintas route notes", at: Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 12)) ?? sampleTime(13, 10, 0))
         document.attachmentName = "Uintas route notes.pdf"
         return [
             document,
             message("p1", "Gate code 4417, trailhead at 7", at: sampleTime(3, 9, 0)),
             message("m1", "Are we still on for Saturday?", at: sampleTime(0, 8, 40)),
-            read,
+            reply,
             message("m3", "totality://share/hiking/hike/6f1e6f0a-6d57-4a53-9a55-0d7d1f1f2a11?by=leo_marsh", at: sampleTime(0, 8, 43),
                     reactions: [ChatReaction(key: "❤️", count: 2, mine: true)]),
             voice,
             message("m5", "Trailhead at 7, bring layers", at: sampleTime(0, 8, 52), edited: true),
             message("m6", "Photo", at: sampleTime(0, 8, 53), kind: .photo(width: 1200, height: 840), once: true),
-            message("m7", "On my way soon", own: true, at: sampleTime(0, 8, 55), state: .sending),
+            read,
         ]
     }
 }

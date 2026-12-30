@@ -1806,6 +1806,21 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     return (model, service)
 }
 
+#if DEBUG
+@MainActor
+@Test func sampleSettingsStayLocalWhenPrivacyServiceIsConnected() async {
+    let privacy = FakePrivacy()
+    let model = MessagesModel(account: { nil }, connector: nil)
+    model.privacy = privacy
+    model.applyDebugSample(page: "settings")
+    await model.loadPrivacy()
+    #expect(model.reach == .followers)
+    await model.setReach(.friends)
+    #expect(model.reach == .friends)
+    #expect(privacy.reachValue == .anyone && privacy.actions.isEmpty)
+}
+#endif
+
 @MainActor
 @Test func someoneWhoseSettingLeavesYouOutIsOfferedARequestNotAChat() async {
     let privacy = FakePrivacy()
