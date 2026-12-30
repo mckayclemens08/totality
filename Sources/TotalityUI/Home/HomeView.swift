@@ -351,7 +351,7 @@ public enum MainNavTab: Sendable, Equatable {
 public struct MainNavBar: View {
     public static let height = Metric.headerButton + Space.s3 * 2
 
-    public let current: MainNavTab
+    public let current: MainNavTab?
     public let onHome: () -> Void
     public let onSearch: () -> Void
     public let onWeb: (() -> Void)?
@@ -360,7 +360,7 @@ public struct MainNavBar: View {
     public var isFrosted = true
 
     public init(
-        current: MainNavTab = .home,
+        current: MainNavTab? = .home,
         onHome: @escaping () -> Void,
         onSearch: @escaping () -> Void,
         onWeb: (() -> Void)? = nil,

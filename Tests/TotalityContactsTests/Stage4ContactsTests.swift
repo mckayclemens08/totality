@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import SwiftUI
+import TotalityUI
 import TotalityCore
 @testable import TotalityContacts
 
@@ -362,3 +364,86 @@ extension Stage4ContactsTests {
         #expect(model.offersManualCheck)
     }
 }
+
+#if DEBUG
+extension Stage4ContactsTests {
+    @MainActor @Test func peopleReserveNavigationHeightWithoutSelectingHome() throws {
+        let (model, _) = try makeModel()
+        model.applyPeopleFixture(state: "sample", page: nil)
+        let sam = try #require(model.listGroups.everyone.last)
+        let row = ContactRow(card: sam, summary: ("Climbers", false)).frame(width: 360)
+        let bar = MainNavBar(current: nil, onHome: {}, onSearch: {})
+        var selected: MainNavTab? = .home
+        @MainActor func record(_ tab: MainNavTab?) -> MainNavBar {
+            selected = tab
+            return bar
+        }
+        let screen = ContactsHomeView.withNavigation(row) { record($0) }
+        #expect(selected == nil)
+        let rendered = try #require(ImageRenderer(content: screen).cgImage)
+        let person = try #require(ImageRenderer(content: row).cgImage)
+        let navigation = try #require(ImageRenderer(content: bar).cgImage)
+        #expect(rendered.height >= person.height + navigation.height - 1)
+    }
+
+    @MainActor @Test func peopleAccessibilityBannersGrowForAllTheirText() throws {
+        let (model, _) = try makeModel()
+        model.applyPeopleFixture(state: "sample", page: nil)
+        let next = try #require(model.upcoming.first)
+        let duplicate = try #require(model.duplicatePairs.first)
+        @MainActor func height(_ view: some View) throws -> Int {
+            let renderer = ImageRenderer(content: view.frame(width: 340)
+                .lineLimit(1).dynamicTypeSize(.accessibility5))
+            return try #require(renderer.cgImage).height
+        }
+        let birthday = BirthdayBanner(upcoming: next, detail: model.birthdayLine(next))
+        let short = BirthdayBanner(upcoming: next, detail: "Sun")
+        let fullHeight = try height(birthday)
+        let shortHeight = try height(short)
+        #expect(fullHeight >= shortHeight)
+        let multiline = BirthdayBanner(upcoming: next, detail: "Sunday,\nhe’s 31")
+        let multilineHeight = try height(multiline)
+        #expect(multilineHeight > shortHeight)
+        let notice = DuplicateBanner(name: duplicate.keep.shownName, merge: {})
+        let noticeHeight = try height(notice)
+        let buttonHeight = try height(HeaderPill("Merge", action: {}))
+        let textHeight = try height(Text("\(duplicate.keep.shownName) is here twice")
+            .font(Typeface.callout.weight(.semibold)).lineLimit(nil).fixedSize(horizontal: false, vertical: true))
+        #expect(noticeHeight >= buttonHeight + textHeight)
+    }
+
+    @MainActor @Test func peopleSettingsStaysOnHomeWhileContactsLoad() throws {
+        let (model, _) = try makeModel()
+        var presentations = 0
+        @MainActor func route(_ page: String, _ contacts: ContactsModel?) -> Bool {
+            ContactsModel.routeSampleSettings(page: page, model: contacts) { presentations += 1 }
+        }
+        #expect(!route("person", nil))
+        #expect(!route("edit", nil))
+        #expect(route("settings", nil))
+        #expect(presentations == 0)
+        model.applyPeopleFixture(state: "sample", page: "settings")
+        #expect(route("settings", model))
+        #expect(route("settings", model))
+        #expect(presentations == 1)
+        #expect(model.takePeoplePage() == nil)
+    }
+
+    @MainActor @Test func peopleSettingsSwitchHasContrastingThumb() throws {
+        let (model, _) = try makeModel()
+        model.applyPeopleFixture(state: "sample", page: "settings")
+        let sheet = ContactsSettingsSheet(model: model, onImport: {}, onDone: {})
+        let renderer = ImageRenderer(content: sheet.syncToggle.frame(width: 360)
+            .background(Theme.current.bg.color))
+        let image = try #require(renderer.cgImage)
+        let context = try #require(CGContext(data: nil, width: image.width, height: image.height,
+            bitsPerComponent: 8, bytesPerRow: image.width, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
+        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let end = (image.height / 2 + 1) * image.width
+        // Sample the track and the center of the on thumb, away from antialiased edges.
+        #expect(abs(Int(pixels[end - 40]) - Int(pixels[end - 15])) > 120)
+    }
+}
+#endif

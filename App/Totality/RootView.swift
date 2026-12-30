@@ -1318,6 +1318,7 @@ struct RootView: View {
                     }
                     .background(Theme.current.bg.color.ignoresSafeArea())
                 }
+                .opacity(openModule == .contacts && contacts?.showsContactsSettings == true ? 0 : 1)
                 .id(openModule)
                 .zIndex(2)
             }
@@ -1515,56 +1516,65 @@ struct RootView: View {
     }
 
     /// Persistent 5-icon main navigation bar on top-level module screens (HOME-15).
-    /// Uses `safeAreaInset` below the mini player so content and composers never sit underneath the bar.
+    @ViewBuilder
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
-        let current: MainNavTab = switch module {
-        case .web: .web
-        case .ai: .ask
-        default: .home
-        }
-        return content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer && (module != .messages || messages.showsListNavigation)
-                && (module != .mail || mail.current.showsInboxControls) {
-                MainNavBar(
-                    current: current,
-                    onHome: {
-                        AlertRouter.shared.navigateManually()
-                        open = nil
-                        coverIsUp = false
-                    },
-                    onSearch: {
-                        AlertRouter.shared.navigateManually()
-                        prepareContent()
-                        if searchModel == nil, let registry {
-                            searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
-                        }
-                        showingAccount = false
-                        open = nil
-                        coverIsUp = false
-                        showingSearch = true
-                    },
-                    onWeb: {
-                        AlertRouter.shared.navigateManually()
-                        prepareContent()
-                        bringUp(.web)
-                    },
-                    onAsk: {
-                        AlertRouter.shared.navigateManually()
-                        guard contentSession != nil else { return }
-                        if reader == nil { prepareContent() }
-                        askTarget = AskTotalityTarget(context: nil, summarizes: false)
-                    },
-                    onAccount: {
-                        AlertRouter.shared.navigateManually()
-                        wireAccountHooks()
-                        showingSearch = false
-                        open = nil
-                        coverIsUp = false
-                        showingAccount = true
-                    }
-                )
-                .padding(.vertical, Space.s2)
+        if module == .contacts {
+            ContactsHomeView.withNavigation(content) { current in
+                moduleNavigation(module, current: current)
             }
+        } else {
+            let current: MainNavTab = switch module {
+            case .web: .web
+            case .ai: .ask
+            default: .home
+            }
+            content.safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module, current: current) }
+        }
+    }
+
+    @ViewBuilder
+    private func moduleNavigation(_ module: ModuleID, current: MainNavTab?) -> some View {
+        if showsMiniPlayer && (module != .messages || messages.showsListNavigation)
+            && (module != .mail || mail.current.showsInboxControls) {
+            MainNavBar(
+                current: current,
+                onHome: {
+                    AlertRouter.shared.navigateManually()
+                    open = nil
+                    coverIsUp = false
+                },
+                onSearch: {
+                    AlertRouter.shared.navigateManually()
+                    prepareContent()
+                    if searchModel == nil, let registry {
+                        searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                    }
+                    showingAccount = false
+                    open = nil
+                    coverIsUp = false
+                    showingSearch = true
+                },
+                onWeb: {
+                    AlertRouter.shared.navigateManually()
+                    prepareContent()
+                    bringUp(.web)
+                },
+                onAsk: {
+                    AlertRouter.shared.navigateManually()
+                    guard contentSession != nil else { return }
+                    if reader == nil { prepareContent() }
+                    askTarget = AskTotalityTarget(context: nil, summarizes: false)
+                },
+                onAccount: {
+                    AlertRouter.shared.navigateManually()
+                    wireAccountHooks()
+                    showingSearch = false
+                    open = nil
+                    coverIsUp = false
+                    showingAccount = true
+                }
+            )
+            .padding(.vertical, Space.s2)
         }
     }
 
@@ -2391,7 +2401,7 @@ struct RootView: View {
             }
             #endif
             #if DEBUG
-            .sheet(isPresented: $showingContactsSettingsDebug) {
+            .sheet(isPresented: gate($showingContactsSettingsDebug)) {
                 contacts?.sampleSettings { showingContactsSettingsDebug = false }
             }
             .sheet(isPresented: $showingNotificationsDebug) {
@@ -3615,10 +3625,10 @@ struct RootView: View {
             ai?.debugOpenModel = true
             return false
         }
-        if target.module == .contacts, requestedDebugLaunch?.state == .sample,
-           debugLaunch?.scrollPosition == "settings", let contacts {
-            if contacts.takeSettingsPage() { showingContactsSettingsDebug = true }
-            return true
+        if target.module == .contacts, requestedDebugLaunch?.state == .sample {
+            return ContactsModel.routeSampleSettings(page: debugLaunch?.scrollPosition, model: contacts) {
+                showingContactsSettingsDebug = true
+            }
         }
         guard let id = target.id, !id.isEmpty else { return false }
         switch target.module {

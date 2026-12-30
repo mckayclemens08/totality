@@ -19,7 +19,6 @@ public struct ContactsHomeView: View {
     @State private var showsDeleted = false
     @Environment(\.isOffline) private var isOffline
     @State private var importAfterSettings = false
-    @State private var showsSettings = false
     @State private var importing: [DeviceContact]?
     @State private var showsPicker = false
 
@@ -28,11 +27,25 @@ public struct ContactsHomeView: View {
         self.onClose = onClose
     }
 
+    /// People isn't a tab. Reserve the bar's actual height outside the List, which otherwise
+    /// scrolls rows behind a floating safe-area inset.
+    public static func withNavigation<Content: View, Bar: View>(
+        _ content: Content, @ViewBuilder bar: (MainNavTab?) -> Bar
+    ) -> some View {
+        VStack(spacing: 0) {
+            content.clipped()
+            bar(nil)
+        }
+        .background(Backdrop())
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             header
+                .background(Backdrop())
             if !model.refreshFailed && !isOffline { RefreshStatusLine(model.refresher) }
             content
+                .clipped()
         }
         .background(Backdrop())
         .overlay(alignment: .bottom) {
@@ -50,7 +63,7 @@ public struct ContactsHomeView: View {
             switch model.takePeoplePage() {
             case .person(let card): opened = card
             case .edit(let card): editing = ContactEditing(card: card)
-            case .settings: showsSettings = true
+            case .settings: model.showsContactsSettings = true
             case nil: break
             }
             #endif
@@ -81,7 +94,7 @@ public struct ContactsHomeView: View {
         .sheet(isPresented: $showsDeleted) {
             RecentlyDeletedSheet(model: model) { showsDeleted = false }
         }
-        .sheet(isPresented: $showsSettings, onDismiss: {
+        .sheet(isPresented: $model.showsContactsSettings, onDismiss: {
             if importAfterSettings {
                 importAfterSettings = false
                 Task { await chooseFromPhone() }
@@ -89,8 +102,8 @@ public struct ContactsHomeView: View {
         }) {
             ContactsSettingsSheet(model: model, onImport: {
                 importAfterSettings = true
-                showsSettings = false
-            }) { showsSettings = false }
+                model.showsContactsSettings = false
+            }) { model.showsContactsSettings = false }
         }
         .sheet(item: Binding(get: { importing.map(ImportChoice.init) }, set: { if $0 == nil { importing = nil } })) { choice in
             ImportSheet(model: model, contacts: choice.contacts) { importing = nil }
@@ -112,6 +125,9 @@ public struct ContactsHomeView: View {
         return HStack(spacing: Space.s2) {
             Text("People")
                 .font(Typeface.display)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .padding(.vertical, Space.s1)
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
@@ -125,7 +141,7 @@ public struct ContactsHomeView: View {
                         Button("Calls", systemImage: "phone", action: seeAll)
                     }
                     Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
-                    Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    Button("Contacts settings", systemImage: "slider.horizontal.3") { model.showsContactsSettings = true }
                     Menu("About your contacts", systemImage: "lock") {
                         PrivacyLine()
                         Text("You pick which contacts Totality can see. They’re encrypted on this iPhone before they sync.")
@@ -200,7 +216,7 @@ public struct ContactsHomeView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, Space.s8 * 2, for: .scrollContent)
+        .contentMargins(.bottom, Space.s4, for: .scrollContent)
         .environment(\.defaultMinListRowHeight, 0)
     }
 
@@ -217,23 +233,9 @@ public struct ContactsHomeView: View {
                 .buttonStyle(SoftPress())
         }
         if model.label == nil, let duplicate = model.duplicatePairs.first {
-            HStack(spacing: Space.s3) {
-                Image(systemName: "person.2")
-                    .foregroundStyle(theme.gold.color)
-                    .accessibilityHidden(true)
-                Text("\(duplicate.keep.shownName) is here twice")
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                HeaderPill("Merge") {
-                    mergingPair = SuggestedMerge(keep: duplicate.keep, other: duplicate.other)
-                }
+            DuplicateBanner(name: duplicate.keep.shownName) {
+                mergingPair = SuggestedMerge(keep: duplicate.keep, other: duplicate.other)
             }
-            .padding(.vertical, Space.s3)
-            .padding(.horizontal, Space.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         }
         if !model.labels.isEmpty || !model.favourites.isEmpty || model.label != nil {
             LabelPills(labels: model.labels, hasFavorites: !model.favourites.isEmpty, selection: $model.label)

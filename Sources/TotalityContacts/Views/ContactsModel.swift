@@ -18,6 +18,9 @@ public final class ContactsModel {
         public var total: Int
     }
 
+    // The shell reveals Home while the sheet is up, keeping the list and its import flow alive.
+    public var showsContactsSettings = false
+
     static let twoWayKey = "contacts.twoWaySync"
     /// The most addresses one message takes, as Mail agreed in issue 37.
     public static let mailLimit = 10
@@ -218,6 +221,14 @@ public final class ContactsModel {
 
     enum SamplePage: Equatable {
         case person(ContactCard), edit(ContactCard), settings
+    }
+
+    /// Reserve this launch for Home even before content setup supplies the address book.
+    /// The next routing pass presents the sheet once, without mounting People underneath.
+    public static func routeSampleSettings(page: String?, model: ContactsModel?, present: () -> Void) -> Bool {
+        guard page == "settings" else { return false }
+        if model?.takeSettingsPage() == true { present() }
+        return true
     }
 
     public func takeSettingsPage() -> Bool {

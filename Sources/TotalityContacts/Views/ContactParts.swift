@@ -56,6 +56,32 @@ struct SectionLetter: View {
     }
 }
 
+struct DuplicateBanner: View {
+    let name: String
+    let merge: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        SideBySide(alignment: .center, spacing: Space.s2) {
+            Image(systemName: "person.2")
+                .foregroundStyle(theme.gold.color)
+                .accessibilityHidden(true)
+            Text("\(name) is here twice")
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HeaderPill("Merge", action: merge)
+                .fixedSize()
+        }
+        .padding(.vertical, Space.s3)
+        .padding(.horizontal, Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+}
+
 /// Opens the next birthday’s card.
 struct BirthdayBanner: View {
     let upcoming: Birthdays.Upcoming
@@ -63,7 +89,7 @@ struct BirthdayBanner: View {
 
     var body: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s3) {
+        SideBySide(alignment: .center) {
             Text("🎂")
                 .font(Typeface.title)
                 .foregroundStyle(theme.accent.color)
@@ -76,7 +102,9 @@ struct BirthdayBanner: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
-            Spacer(minLength: 0)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right").font(Typeface.caption).accessibilityHidden(true)
         }
         .padding(.horizontal, Space.s4)
@@ -88,6 +116,7 @@ struct BirthdayBanner: View {
 
 /// Favorites, then each label. The chosen one is the group that Mail all writes to.
 struct LabelPills: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let labels: [String]
     let hasFavorites: Bool
     @Binding var selection: String?
@@ -103,7 +132,7 @@ struct LabelPills: View {
                 }
             }
         }
-        .scrollClipDisabled()
+        .scrollClipDisabled(!typeSize.isAccessibilitySize)
     }
 }
 

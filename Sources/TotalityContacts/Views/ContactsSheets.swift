@@ -148,6 +148,19 @@ struct ContactsSettingsSheet: View {
     @State private var chosen: Set<UUID> = []
     @State private var isChecking = false
 
+    var syncToggle: some View {
+        let theme = Theme.current
+        return Toggle(isOn: $model.settingsSync) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("Keep both the same").font(Typeface.callout.weight(.semibold))
+                Text("Changes go both ways").font(Typeface.homeMusicArtist)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .toggleStyle(GlassToggleStyle())
+        .accessibilityHint("Edits sync both ways for cards copied from this iPhone. Notes, labels and username links stay in Totality.")
+    }
+
     var body: some View {
         let theme = Theme.current
         ContactsSheet(title: "iPhone Contacts", cancel: "Close", onCancel: onDone) {
@@ -161,18 +174,10 @@ struct ContactsSettingsSheet: View {
                 .disabled(chosen.isEmpty)
             }
         } content: {
-            Toggle(isOn: $model.settingsSync) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Keep both the same").font(Typeface.callout.weight(.semibold))
-                    Text("Changes go both ways").font(Typeface.homeMusicArtist)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .accessibilityHint("Edits sync both ways for cards copied from this iPhone. Notes, labels and username links stay in Totality.")
-            .tint(theme.accent.color)
-            .itemCard()
-            .onChange(of: model.settingsSync) { _, _ in updates = nil; chosen = [] }
-            .disabled(!model.canConfigureSync && !model.settingsSync)
+            syncToggle
+                .itemCard()
+                .onChange(of: model.settingsSync) { _, _ in updates = nil; chosen = [] }
+                .disabled(!model.canConfigureSync && !model.settingsSync)
 
             Button(action: onImport) {
                 HStack {
