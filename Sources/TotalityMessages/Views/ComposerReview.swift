@@ -66,14 +66,14 @@ struct ComposerStrip: View {
                             AttachmentLabel(item: item, store: delivery.store, status: status(item), failed: item.failure != nil)
                                 .frame(maxWidth: Metric.tabItemWidth + Space.s8 * 2, alignment: .leading)
                             if delivery.active == item.id {
-                                chipButton("Cancel \(item.name)", "xmark") { delivery.cancel() }
+                                chipButton("Cancel \(item.displayName)", "xmark") { delivery.cancel() }
                             } else {
                                 if item.failure != nil, !item.mayHaveSent {
-                                    chipButton("Try \(item.name) again", "arrow.clockwise") {
+                                    chipButton("Try \(item.displayName) again", "arrow.clockwise") {
                                         Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
                                     }.disabled(busy)
                                 }
-                                chipButton("Remove \(item.name)", "xmark") { delivery.discard(item.id) }.disabled(busy)
+                                chipButton("Remove \(item.displayName)", "xmark") { delivery.discard(item.id) }.disabled(busy)
                             }
                         }
                         .font(Typeface.callout)
@@ -101,10 +101,11 @@ struct ComposerStrip: View {
     }
 
     private func status(_ item: DraftAttachment) -> String? {
+        if item.waiting != nil || delivery.active == item.id, model.outbox?.isOnline == false { return "Sends when you’re online" }
         if delivery.active == item.id {
             return delivery.progress.map { "Uploading, \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Uploading…"
         }
-        return item.failure
+        return item.waiting == nil ? item.failure : "Waiting to send"
     }
 }
 
@@ -133,7 +134,7 @@ private struct AttachmentLabel: View {
             .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(verbatim: item.name).font(Typeface.callout).lineLimit(1).truncationMode(.middle)
+                Text(verbatim: item.displayName).font(Typeface.callout).lineLimit(1).truncationMode(.middle)
                 Text(status ?? ByteCountFormatter.string(fromByteCount: Int64(item.byteCount), countStyle: .file))
                     .font(Typeface.caption).monospacedDigit()
                     .foregroundStyle((failed ? theme.danger : theme.textSecondary).color)
@@ -152,8 +153,20 @@ private struct AttachmentLabel: View {
         switch item.kind {
         case .photo: "photo"
         case .video: "video"
-        case .file: "doc"
+        case .file: item.isVoice ? "waveform" : "doc"
         }
+    }
+}
+
+extension DraftAttachment {
+    var isVoice: Bool {
+        guard case .file("audio/mp4") = kind else { return false }
+        return VoiceAttachmentMeta.parse(name) != nil
+    }
+
+    var displayName: String {
+        guard isVoice, let meta = VoiceAttachmentMeta.parse(name) else { return name }
+        return "Voice message, " + VoiceMessageMath.format(meta.duration)
     }
 }
 

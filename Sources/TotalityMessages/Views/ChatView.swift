@@ -552,12 +552,16 @@ struct ChatView: View {
         .overlay(alignment: .bottom) {
             if showingVoiceRecorder {
                 VoiceRecordSheet(recorder: voiceRecorder, startsAutomatically: false, dragX: voiceOffset,
-                                 onSend: sendVoice, onCancel: cancelVoice)
+                                 onSend: sendVoice, onKeep: model.keepRecording, onCancel: cancelVoice)
                     .frame(maxHeight: Space.s8 * 6)
                     .clipShape(RoundedRectangle(cornerRadius: Radius.card))
             }
         }
-        .onDisappear { cancelVoice() }
+        .onAppear { VoicePlaybackController.shared.show(model.chatID) }
+        .onDisappear {
+            cancelVoice()
+            VoicePlaybackController.shared.hide(model.chatID)
+        }
         .sheet(item: $showingPerson) { personSheet($0) }
         .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos, limit: 10, oneAtATime: true) { media in
             importing = true
@@ -1901,6 +1905,7 @@ struct Bubble: View {
                let meta = message.attachmentName.flatMap(VoiceAttachmentMeta.parse) {
                 VoiceMessageBubble(
                     id: message.matrixEventID ?? message.id,
+                    room: model.chatID,
                     title: senderName.isEmpty ? model.title : senderName,
                     duration: meta.duration,
                     waveform: meta.waveform,

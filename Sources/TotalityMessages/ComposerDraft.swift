@@ -173,12 +173,23 @@ struct DraftAttachment: Identifiable, Codable, Sendable {
     var failure: String?
     var mayHaveSent = false
     var needsKeys = false
+    /// Set while it waits for a connection, and goes by itself. It was never handed over, so it can't go twice.
+    var waiting: Waiting?
+
+    struct Waiting: Codable, Sendable, Equatable {
+        let reply: String?
+        let disappearing: Bool
+    }
 }
 
 @MainActor @Observable
 final class ComposerDelivery {
     private(set) var items: [DraftAttachment] = []
-    var sendableItems: [DraftAttachment] { items.filter { !$0.mayHaveSent } }
+    var sendableItems: [DraftAttachment] { items.filter { !$0.mayHaveSent && $0.waiting == nil } }
+    var waitingItems: [DraftAttachment] { items.filter { !$0.mayHaveSent && $0.waiting != nil } }
+    /// Tells Messages what waits here, so it goes with the chat closed too.
+    @ObservationIgnored var changed: (@MainActor ([DraftAttachment]) -> Void)?
+    @ObservationIgnored var sendsInParts = ResumableUploadPlan.sendsInParts
     private(set) var active: UUID?
     private(set) var progress: Double?
     private(set) var cancellation = UUID()
@@ -198,6 +209,32 @@ final class ComposerDelivery {
     private func save() {
         do { try store?.write(items.isEmpty ? nil : JSONEncoder().encode(items), as: "index") }
         catch { storageError = "Couldn’t save the attachment draft." }
+        changed?(waitingItems)
+    }
+
+    /// Keeps these, sealed, until there's a connection.
+    func wait(_ ids: [UUID], reply: String?, disappearing: Bool) {
+        for index in items.indices where ids.contains(items[index].id) && !items[index].mayHaveSent && items[index].id != active {
+            items[index].waiting = .init(reply: reply, disappearing: disappearing)
+            items[index].failure = nil
+        }
+        save()
+    }
+
+    /// It can't go as things are. It stays here to be tried again or removed.
+    func stopWaiting(_ id: UUID, because reason: String) {
+        guard active != id, let index = items.firstIndex(where: { $0.id == id }) else { return }
+        items[index].waiting = nil
+        items[index].failure = reason
+        save()
+    }
+
+    /// Returns once nothing is on its way.
+    func settled() async {
+        while active != nil {
+            _ = await task?.result
+            await Task.yield()
+        }
     }
 
     @discardableResult
@@ -245,7 +282,7 @@ final class ComposerDelivery {
         items[index].failure = nil
         active = id
         progress = nil
-        let attempt = Task {
+        let attempt = Task { [weak self] in
             try Task.checkCancellation()
             let upload: ComposerUpload
             var temporary: [URL] = []
@@ -266,11 +303,11 @@ final class ComposerDelivery {
                     try store.payload(id)
                 }.value
                 try Task.checkCancellation()
-                if data.count > ResumableUploadPlan.defaultChunkSize,
+                if self?.sendsInParts == true, data.count > ResumableUploadPlan.defaultChunkSize,
                    !(mime == "audio/mp4" && VoiceAttachmentMeta.parse(item.name) != nil),
                    let transport = channel as? any ChatChunkTransport {
                     let manifest = try await ChatFileManifest.prepare(data, id: id, store: store,
-                                                                     transport: transport) { [weak self] fraction in
+                                                                     transport: transport) { fraction in
                         Task { @MainActor in
                             if self?.active == id { self?.progress = fraction * 0.99 }
                         }
@@ -281,17 +318,18 @@ final class ComposerDelivery {
                 }
             }
             try Task.checkCancellation()
+            guard let self else { throw CancellationError() }
             // Reopening while the SDK owns the send must never enable a duplicate.
-            guard let current = items.firstIndex(where: { $0.id == id }) else { throw CancellationError() }
-            items[current].mayHaveSent = true
-            items[current].failure = "May have sent"
-            try store.write(JSONEncoder().encode(items), as: "index")
+            guard let current = self.items.firstIndex(where: { $0.id == id }) else { throw CancellationError() }
+            self.items[current].mayHaveSent = true
+            self.items[current].failure = "May have sent"
+            try store.write(JSONEncoder().encode(self.items), as: "index")
             try Task.checkCancellation()
             let base: Double
             if case .manifest = upload { base = 0.99 } else { base = 0 }
-            try await channel.upload(upload, replyingTo: reply) { [weak self] fraction in
+            try await channel.upload(upload, replyingTo: reply) { fraction in
                 Task { @MainActor in
-                    if self?.active == id { self?.progress = base + (1 - base) * fraction }
+                    if self.active == id { self.progress = base + (1 - base) * fraction }
                 }
             }
         }
@@ -305,9 +343,14 @@ final class ComposerDelivery {
             return true
         case .failure(let error):
             if let i = items.firstIndex(where: { $0.id == id }) {
+                items[i].waiting = nil
                 if error as? MessagesError == .deliveryUnknown {
                     items[i].mayHaveSent = true
                     items[i].failure = "May have sent"
+                } else if error as? MessagesError == .offline, !attempt.isCancelled {
+                    // It never reached the chat's own queue, so it's safe to send again.
+                    items[i].mayHaveSent = false
+                    items[i].waiting = .init(reply: reply, disappearing: disappearing)
                 } else {
                     items[i].needsKeys = error as? MessagesError == .missingKeys
                     items[i].mayHaveSent = false

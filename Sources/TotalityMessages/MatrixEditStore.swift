@@ -95,6 +95,20 @@ public final class MatrixEditStore: @unchecked Sendable {
         }
     }
 
+    /// The words of a message found by the search kept on this iPhone, when no timeline has the event, as offline.
+    /// The same rules hold: a deleted message or an edit's own event has no words, and only an edit that was seen
+    /// arriving here is believed.
+    public func resolveSaved(_ target: Target, body: String, sender: String, isEdited: Bool) -> String? {
+        guard !wasEdit(target) else { return nil }
+        let original: [String: Any] = [
+            "type": "m.room.message", "event_id": target.event, "sender": sender, "content": ["msgtype": "m.text", "body": body],
+        ]
+        guard let json = try? JSONSerialization.data(withJSONObject: original),
+              let found = resolve(target, original: String(decoding: json, as: UTF8.self), sender: sender),
+              found.edited || !isEdited else { return nil }
+        return found.text
+    }
+
     public func remove(_ target: Target, own: Bool, expired: Bool = false) {
         let inserted = lock.withLock {
             guard state.removed.insert(target).inserted else { return false }

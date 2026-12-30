@@ -152,6 +152,7 @@ extension MessagesAccountSwitchTwoUserTests {
             return "mxc://usetotality.com/notes"
         }
         let model = ChatModel(channel: channel)
+        model.delivery.sendsInParts = true
         defer { model.close() }
         let bytes = Data(repeating: 17, count: ResumableUploadPlan.defaultChunkSize + 1)
         let id = try #require(model.delivery.add(name: "Notes.pdf", data: bytes, kind: .file("application/pdf")))

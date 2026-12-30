@@ -2,6 +2,9 @@ import AVFoundation
 import Foundation
 import Observation
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import TotalityCore
 import TotalityUI
 
@@ -80,6 +83,19 @@ public enum VoiceMessageMath {
     }
 }
 
+/// What plays a voice message. Tests have their own, so they make no sound.
+@MainActor
+protocol VoicePlayer: AnyObject {
+    var currentTime: TimeInterval { get set }
+    var duration: TimeInterval { get }
+    var rate: Float { get set }
+    func play() -> Bool
+    func pause()
+    func stop()
+}
+
+extension AVAudioPlayer: VoicePlayer {}
+
 /// Shared voice-message playback controller so audio keeps playing after leaving a chat or channel (D2).
 @MainActor
 @Observable
@@ -88,15 +104,83 @@ public final class VoicePlaybackController: NSObject {
 
     public private(set) var activeID: String?
     public private(set) var activeTitle: String?
+    /// The chat or channel the message that's playing is in.
+    public private(set) var activeRoom: String?
+    /// Chats on screen now. A message playing in one of them has its own controls there.
+    private var shownRooms: [String] = []
     @ObservationIgnored private var pendingPlayback: UUID?
+    /// The app's one transport: a voice message pauses music and Listen, they pause it, and the same small player shows.
+    @ObservationIgnored public weak var audioFocus: AudioTransportCoordinator? {
+        didSet {
+            guard oldValue !== audioFocus else { return }
+            oldValue?.releaseFocus(for: .messages)
+            audioFocus?.registerPauseHandler(for: .messages) { [weak self] in self?.pause() }
+            audioFocus?.register(.togglePlayPause, for: .messages) { [weak self] in self?.toggleCurrent() }
+            audioFocus?.register(.stop, for: .messages) { [weak self] in self?.stop() }
+        }
+    }
     public private(set) var isPlaying = false
     public private(set) var currentTime: TimeInterval = 0
     public private(set) var duration: TimeInterval = 0
     public private(set) var speed: VoicePlaybackSpeed = .one
     public private(set) var waveform: [Double] = VoiceMessageMath.resample([])
 
-    @ObservationIgnored private var player: AVAudioPlayer?
+    @ObservationIgnored private var player: (any VoicePlayer)?
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private let open: @MainActor (Data, VoicePlaybackController) throws -> any VoicePlayer
+
+    override convenience init() { self.init(open: Self.openPlayer) }
+
+    init(open: @escaping @MainActor (Data, VoicePlaybackController) throws -> any VoicePlayer) {
+        self.open = open
+        super.init()
+    }
+
+    private static func openPlayer(_ data: Data, for controller: VoicePlaybackController) throws -> any VoicePlayer {
+        #if os(iOS)
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        let audio = try AVAudioPlayer(data: data)
+        audio.enableRate = true
+        audio.delegate = controller
+        audio.prepareToPlay()
+        return audio
+    }
+
+    /// False when it's playing somewhere other than the chat on screen, so the small player is needed.
+    public var hasControlsOnScreen: Bool { activeRoom.map(shownRooms.contains) ?? false }
+
+    func show(_ room: String) { shownRooms.append(room) }
+    func hide(_ room: String) { if let index = shownRooms.lastIndex(of: room) { shownRooms.remove(at: index) } }
+
+    private func summary() -> NowPlayingSummary? {
+        guard let activeTitle else { return nil }
+        return NowPlayingSummary(
+            module: .messages, title: activeTitle, subtitle: "Voice message", badge: .uploaded, isPlaying: isPlaying,
+            progress: duration > 0 ? min(1, currentTime / duration) : 0
+        )
+    }
+
+    private func pause() {
+        guard isPlaying else { return }
+        player?.pause()
+        isPlaying = false
+        stopTicker()
+        if let summary = summary() { audioFocus?.updateSummary(summary) }
+    }
+
+    /// Whatever else is playing pauses first.
+    private func start() -> Bool {
+        guard let player else { return false }
+        audioFocus?.claimFocus(for: .messages)
+        player.rate = speed.rawValue
+        isPlaying = player.play()
+        guard isPlaying else { return false }
+        if let summary = summary() { audioFocus?.updateSummary(summary) }
+        startTicker()
+        return true
+    }
 
     func beginPlayback() -> UUID {
         let request = UUID()
@@ -108,40 +192,22 @@ public final class VoicePlaybackController: NSObject {
 
     func toggleCurrent() {
         pendingPlayback = nil
-        guard let player else { return }
-        if isPlaying {
-            player.pause()
-            isPlaying = false
-            stopTicker()
-        } else {
-            player.rate = speed.rawValue
-            isPlaying = player.play()
-            if isPlaying { startTicker() }
-        }
+        if isPlaying { pause() } else if player != nil, !start() { stop() }
     }
 
-    func play(_ data: Data, request: UUID, id: String, title: String, waveform: [Double]) {
+    func play(_ data: Data, request: UUID, id: String, room: String, title: String, waveform: [Double]) {
         guard accepts(request), !Task.isCancelled else { return }
         stop()
         do {
-            #if os(iOS)
-            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-            try AVAudioSession.sharedInstance().setActive(true)
-            #endif
-            let audio = try AVAudioPlayer(data: data)
-            audio.enableRate = true
-            audio.rate = speed.rawValue
-            audio.delegate = self
-            audio.prepareToPlay()
+            let audio = try open(data, self)
             player = audio
             activeID = id
+            activeRoom = room
             activeTitle = title
             duration = audio.duration
             currentTime = 0
             self.waveform = VoiceMessageMath.resample(waveform)
-            guard audio.play() else { stop(); return }
-            isPlaying = true
-            startTicker()
+            if !start() { stop() }
         } catch {
             stop()
         }
@@ -164,18 +230,33 @@ public final class VoicePlaybackController: NSObject {
         player?.stop()
         player = nil
         activeID = nil
+        activeRoom = nil
         activeTitle = nil
         pendingPlayback = nil
         isPlaying = false
         currentTime = 0
         duration = 0
+        audioFocus?.releaseFocus(for: .messages)
+    }
+
+    /// It can be played again where it is. The small player goes, and whatever paused for it can start again.
+    func finished() {
+        player?.currentTime = 0
+        currentTime = 0
+        isPlaying = false
+        stopTicker()
+        audioFocus?.releaseFocus(for: .messages)
     }
 
     private func startTicker() {
         stopTicker()
         ticker = Task { @MainActor [weak self] in
+            var ticks = 0
             while !Task.isCancelled, let self, let player = self.player, self.isPlaying {
                 self.currentTime = player.currentTime
+                ticks += 1
+                // The small player's bar moves twice a second; the whole app redraws with it.
+                if ticks % 5 == 0, let summary = self.summary() { self.audioFocus?.updateSummary(summary) }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
@@ -192,10 +273,7 @@ extension VoicePlaybackController: AVAudioPlayerDelegate {
         let finished = ObjectIdentifier(player)
         Task { @MainActor in
             guard let current = self.player, ObjectIdentifier(current) == finished else { return }
-            current.currentTime = 0
-            self.currentTime = 0
-            self.isPlaying = false
-            self.stopTicker()
+            self.finished()
         }
     }
 }
@@ -244,25 +322,51 @@ public enum VoiceAttachmentMeta {
     }
 }
 
+/// The microphone, as the recorder uses it. Tests have their own.
+@MainActor
+protocol VoiceMicrophone: AnyObject {
+    var currentTime: TimeInterval { get }
+    var isRecording: Bool { get }
+    func record(forDuration duration: TimeInterval) -> Bool
+    func stop()
+    func updateMeters()
+    func averagePower(forChannel channel: Int) -> Float
+}
+
+extension AVAudioRecorder: VoiceMicrophone {}
+
 /// On-device AAC recorder for voice messages (`voice-light.jpg`, D2 / GAP-02).
 @MainActor
 @Observable
 public final class VoiceRecorder {
-    public private(set) var isRecording = false
+    public private(set) var isRecording = false {
+        didSet { if isRecording != oldValue { keepAwake(isRecording) } }
+    }
     public private(set) var isLocked = false
     public private(set) var elapsed: TimeInterval = 0
     public private(set) var samples: [Double] = []
     public private(set) var permissionDenied = false
     public private(set) var failed: String?
 
-    @ObservationIgnored private var recorder: AVAudioRecorder?
+    @ObservationIgnored private var recorder: (any VoiceMicrophone)?
     @ObservationIgnored private var outputURL: URL?
     @ObservationIgnored private var meterTask: Task<Void, Never>?
     @ObservationIgnored private var startGeneration = 0
 
     @ObservationIgnored private let permission: @MainActor () async -> Bool
 
+    /// The screen going dark would end a recording nobody is touching the phone for.
+    @ObservationIgnored private let keepAwake: @MainActor (Bool) -> Void
+
+    @ObservationIgnored private let microphone: @MainActor (URL) throws -> any VoiceMicrophone
+
     public init() {
+        microphone = Self.openMicrophone
+        keepAwake = { on in
+            #if os(iOS)
+            UIApplication.shared.isIdleTimerDisabled = on
+            #endif
+        }
         permission = {
             #if os(iOS)
             await AVAudioApplication.requestRecordPermission()
@@ -272,7 +376,12 @@ public final class VoiceRecorder {
         }
     }
 
-    init(permission: @escaping @MainActor () async -> Bool) { self.permission = permission }
+    init(permission: @escaping @MainActor () async -> Bool, keepAwake: @escaping @MainActor (Bool) -> Void = { _ in },
+         microphone: @escaping @MainActor (URL) throws -> any VoiceMicrophone = VoiceRecorder.openMicrophone) {
+        self.microphone = microphone
+        self.permission = permission
+        self.keepAwake = keepAwake
+    }
 
     public func start() async {
         guard !isRecording, !Task.isCancelled else { return }
@@ -288,20 +397,8 @@ public final class VoiceRecorder {
         }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("voice-\(UUID().uuidString).m4a")
-        let settings: [String: Any] = [
-            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
-            AVSampleRateKey: 24_000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
-        ]
         do {
-            #if os(iOS)
-            try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
-            try AVAudioSession.sharedInstance().setActive(true)
-            #endif
-            guard mine == startGeneration, !Task.isCancelled else { return }
-            let audio = try AVAudioRecorder(url: url, settings: settings)
-            audio.isMeteringEnabled = true
+            let audio = try microphone(url)
             guard audio.record(forDuration: VoiceMessageMath.maxDurationSeconds) else {
                 try? FileManager.default.removeItem(at: url)
                 failed = "Couldn't start recording."
@@ -317,6 +414,21 @@ public final class VoiceRecorder {
             try? FileManager.default.removeItem(at: url)
             failed = "Couldn't start recording."
         }
+    }
+
+    private static func openMicrophone(_ url: URL) throws -> any VoiceMicrophone {
+        #if os(iOS)
+        try AVAudioSession.sharedInstance().setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try AVAudioSession.sharedInstance().setActive(true)
+        #endif
+        let audio = try AVAudioRecorder(url: url, settings: [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 24_000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
+        ])
+        audio.isMeteringEnabled = true
+        return audio
     }
 
     enum Release {
@@ -338,6 +450,14 @@ public final class VoiceRecorder {
         }
         cancel()
         return .dismiss
+    }
+
+    /// Totality left the screen. A locked recording ends there and is handed back to keep, unsent. One that was
+    /// only held goes, as it does when the finger slides away.
+    func leaveScreen() -> (url: URL, duration: TimeInterval, waveform: [Double])? {
+        let recording = isLocked ? finish() : nil
+        if recording == nil { cancel() }
+        return recording
     }
 
     public func lock() {
@@ -390,6 +510,7 @@ public final class VoiceRecorder {
                 recorder.updateMeters()
                 guard recorder.isRecording else {
                     self.elapsed = max(self.elapsed, recorder.currentTime)
+                    self.keepAwake(false)
                     break
                 }
                 self.elapsed = recorder.currentTime
@@ -410,11 +531,12 @@ public final class VoiceRecorder {
 }
 
 /// Recording sheet matching `voice-light.jpg` (timer, waveform, slide-to-cancel hint, Cancel & Send).
-/// Always cancels and deletes unfinished recordings on dismissal or backgrounding (D2).
+/// Closing it deletes the recording. Leaving the app keeps a locked one in the chat, unsent.
 public struct VoiceRecordSheet: View {
     @Bindable var recorder: VoiceRecorder
     let onSend: (URL, TimeInterval, [Double]) -> Void
     let onCancel: () -> Void
+    let onKeep: (URL, TimeInterval, [Double]) -> Void
     var dragX: CGFloat = 0
     var startsAutomatically = true
     @State private var didSend = false
@@ -424,12 +546,14 @@ public struct VoiceRecordSheet: View {
         recorder: VoiceRecorder,
         startsAutomatically: Bool = true, dragX: CGFloat = 0,
         onSend: @escaping (URL, TimeInterval, [Double]) -> Void,
+        onKeep: @escaping (URL, TimeInterval, [Double]) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.recorder = recorder
         self.startsAutomatically = startsAutomatically
         self.dragX = dragX
         self.onSend = onSend
+        self.onKeep = onKeep
         self.onCancel = onCancel
     }
 
@@ -511,75 +635,12 @@ public struct VoiceRecordSheet: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background, !didSend {
-                recorder.cancel()
+                if let kept = recorder.leaveScreen() { onKeep(kept.url, kept.duration, kept.waveform) }
                 onCancel()
             }
         }
         .onDisappear {
             if !didSend { recorder.cancel() }
-        }
-    }
-}
-
-/// Compact mini-player shown above the bottom bar while a voice message plays outside its chat (D2).
-public struct VoiceMiniPlayerBar: View {
-    @Bindable private var playback = VoicePlaybackController.shared
-
-    public init() {}
-
-    public var body: some View {
-        let theme = Theme.current
-        if playback.activeID != nil, let title = playback.activeTitle {
-            HStack(spacing: Space.s2) {
-                Button {
-                    playback.toggleCurrent()
-                } label: {
-                    Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .frame(width: Space.s7, height: Space.s7)
-                }
-                .buttonStyle(TextPress())
-                .accessibilityLabel(playback.isPlaying ? "Pause voice message" : "Play voice message")
-
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text(title)
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    ProgressView(value: playback.duration > 0 ? playback.currentTime / playback.duration : 0)
-                        .tint(theme.accent.color)
-                }
-
-                Button {
-                    playback.cycleSpeed()
-                    Haptics.play(.toggle)
-                } label: {
-                    Text(playback.speed.label)
-                        .font(Typeface.micro.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .padding(.horizontal, Space.s2)
-                        .padding(.vertical, Space.s1)
-                        .background(theme.highlight.color, in: Capsule())
-                }
-                .buttonStyle(TextPress())
-
-                Button {
-                    playback.stop()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(width: Space.s7, height: Space.s7)
-                }
-                .buttonStyle(TextPress())
-                .accessibilityLabel("Stop voice message")
-            }
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .padding(.horizontal, Space.s4)
-            .padding(.bottom, Space.s2)
         }
     }
 }
@@ -635,6 +696,7 @@ public struct VoiceWaveformView: View {
 /// Voice message bubble matching `chat-light.jpg` (Play/Pause, waveform, duration, `1×` / `1.5×` / `2×`).
 public struct VoiceMessageBubble: View {
     let id: String
+    let room: String
     let title: String
     let duration: TimeInterval
     let waveform: [Double]
@@ -653,6 +715,7 @@ public struct VoiceMessageBubble: View {
 
     public init(
         id: String,
+        room: String,
         title: String,
         duration: TimeInterval,
         waveform: [Double] = [],
@@ -660,6 +723,7 @@ public struct VoiceMessageBubble: View {
         resolveAudio: @escaping @MainActor () async -> Data?
     ) {
         self.id = id
+        self.room = room
         self.title = title
         self.duration = duration
         self.waveform = waveform
@@ -681,7 +745,7 @@ public struct VoiceMessageBubble: View {
                     Task { @MainActor in
                         defer { loading = false }
                         guard playback.accepts(request), let bytes = await resolveAudio() else { return }
-                        playback.play(bytes, request: request, id: id, title: title, waveform: waveform)
+                        playback.play(bytes, request: request, id: id, room: room, title: title, waveform: waveform)
                     }
                 }
             } label: {

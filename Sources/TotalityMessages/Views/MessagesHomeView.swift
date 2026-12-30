@@ -21,10 +21,7 @@ public struct MessagesHomeView: View {
     @State private var showingRequests = false
     @State private var searchDepth = 1
     @State private var searchRetry = 0
-    @State private var searchingWords = false
-    @State private var searchFailed = false
-    @State private var hasMoreWords = false
-    @State private var wordResults: [MessageSearchResult] = []
+    @State private var words = MessageWordSearch()
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
     @State private var pendingCameraRecipients: [String] = []
@@ -75,7 +72,6 @@ public struct MessagesHomeView: View {
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
                 }
         }
-        .safeAreaInset(edge: .bottom) { VoiceMiniPlayerBar() }
         .tint(theme.accent.color)
         .onHomeShortcut(.newMessage, ready: model.phase == .ready) { composing = true }
         .onHomeShortcut(.searchMessages, ready: model.phase == .ready) { searchFocused = true }
@@ -194,30 +190,17 @@ public struct MessagesHomeView: View {
             highlightedRequestID = id
         }
         .onChange(of: query) { searchDepth = 1 }
-        .task(id: [query, String(model.alertRevision), String(model.pendingDeletedChats.count), String(searchDepth), String(searchRetry)]) {
-            wordResults = []
-            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            searchingWords = true
-            searchFailed = false
-            hasMoreWords = false
-            let found = await model.searchPage(trimmed, through: searchDepth)
-            guard !Task.isCancelled else { return }
-            searchingWords = false
-            searchFailed = found.failed
-            hasMoreWords = found.hasMore
-            wordResults = found.results
-            if await found.waitForChange(), !Task.isCancelled {
-                wordResults = []
-                searchRetry += 1
-            }
-        }
+        .task(id: wordRequest) { await words.run(wordRequest, in: model) }
         .onChange(of: opened, initial: true) { model.openedChat = opened }
         .task(id: model.notice) {
             guard model.notice != nil else { return }
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { model.notice = nil }
         }
+    }
+
+    private var wordRequest: MessageWordSearch.Request {
+        .init(words: query, depth: searchDepth, again: searchRetry, chats: query.isEmpty ? [] : model.searchedChats)
     }
 
     @ViewBuilder private var content: some View {
@@ -469,12 +452,12 @@ public struct MessagesHomeView: View {
                         .listRowInsets(EdgeInsets(top: 0, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                    ForEach(Array(wordResults.enumerated()), id: \.element.id) { index, hit in
+                    ForEach(Array(words.results.enumerated()), id: \.element.id) { index, hit in
                         Button {
                             if let room = model.openSearchHit(hit) {
                                 opened = room
                             } else {
-                                wordResults.removeAll { $0.id == hit.id }
+                                words.remove(hit)
                                 searchRetry += 1
                             }
                         } label: {
@@ -489,7 +472,7 @@ public struct MessagesHomeView: View {
                                         .font(Typeface.tileDetail)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
-                                Text("\(hit.senderName): \(hit.snippet)")
+                                Text("\(model.senderName(of: hit)): \(hit.snippet)")
                                     .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
                                     .lineLimit(2)
@@ -498,18 +481,18 @@ public struct MessagesHomeView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .glassGroupRow(GlassGroupPosition(index: index, count: wordResults.count))
+                        .glassGroupRow(GlassGroupPosition(index: index, count: words.results.count))
                     }
-                    if searchingWords {
+                    if words.searching {
                         ProgressView("Searching messages")
                             .listRowBackground(Color.clear)
-                    } else if searchFailed {
+                    } else if words.failed {
                         HeaderPill("Try searching again", systemImage: "arrow.clockwise") { searchRetry += 1 }
                             .listRowBackground(Color.clear)
-                    } else if hasMoreWords {
+                    } else if words.hasMore {
                         HeaderPill("More results", systemImage: "chevron.down") { searchDepth += 1 }
                             .listRowBackground(Color.clear)
-                    } else if wordResults.isEmpty && chats.isEmpty {
+                    } else if words.results.isEmpty && chats.isEmpty {
                         Text(MessageSearchCopy.noMatches)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)

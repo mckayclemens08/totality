@@ -30,8 +30,6 @@ public final class MessagesModel {
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
     #endif
-    /// Per-account encrypted message-word index (D3 / GAP-03). Wiped on sign-out.
-    public let wordIndex = MessageWordIndex()
     /// Chat IDs currently waiting out the 5-second Undo delete window (MSG-06).
     public private(set) var pendingDeletedChats: Set<String> = []
     @ObservationIgnored private var pendingDeleteTasks: [String: Task<Void, Never>] = [:]
@@ -62,8 +60,16 @@ public final class MessagesModel {
         return hit.roomID
     }
 
+    /// Who wrote a match, as the chat itself names them.
+    func senderName(of hit: MessageSearchResult) -> String {
+        hit.senderName == userID ? "You" : people.name(ofMatrixID: hit.senderName)
+    }
+
+    /// The chats a search looks in. A message arriving in one of them doesn't change it.
+    var searchedChats: Set<String> { Set(filtered("").map(\.id)).subtracting(removedRooms) }
+
     func visibleMatches(_ hits: [MessageSearchResult], now: Date = Date()) -> [MessageSearchResult] {
-        let allowed = Set(filtered("").map(\.id)).subtracting(removedRooms)
+        let allowed = searchedChats
         var seen = Set<String>()
         return hits.filter { hit in
             allowed.contains(hit.roomID) && (hit.expiresAt ?? .distantFuture) > now && seen.insert(hit.id).inserted
@@ -87,7 +93,6 @@ public final class MessagesModel {
             if let latest = self.chats.first(where: { $0.id == chat.id })?.lastActivity,
                latest > cutoff { return }
             ChatPlacement.setDeleted(chat.id, true, defaults, at: cutoff)
-            await self.wordIndex.removeRoom(chat.id)
             self.alertRevision += 1
         }
     }
@@ -139,6 +144,13 @@ public final class MessagesModel {
     /// The saved message on its way out now, which can't be cancelled any more.
     var sendingPost: UUID?
     var drainingPosts = false
+    /// Files kept for a connection, in every chat, open or not.
+    var waitingFiles: [WaitingFile] = []
+    var drainingFiles = false
+    /// How long before a file that couldn't go is tried again while Totality still seems to be online.
+    var fileRetryDelay = Duration.seconds(15)
+    /// One for each chat or thread, so a file on its way is known to every screen showing the chat.
+    var deliveries: [String: LiveDelivery] = [:]
     var parkedOutbox: [String: [OutboxItem]] = [:]
     public internal(set) var chats: [ChatSummary] = [] {
         didSet { if chats != oldValue { alertRevision += 1 } }
@@ -358,7 +370,10 @@ public final class MessagesModel {
             }
             self.service = service
             // A queue that can't be read must not keep Messages from opening.
-            if let store = service.composerStore { localPosts = readPosts(from: store) }
+            if let store = service.composerStore { 
+                localPosts = readPosts(from: store)
+                waitingFiles = Self.readFiles(from: store)
+            }
             muteStore = MutedChats(account: service.account, defaults: defaults)
             mutedChats = muteStore?.all ?? []
             shareReadAndTyping = MessagesPreferences.shareReadAndTyping(defaults, user: service.userID)
@@ -370,6 +385,7 @@ public final class MessagesModel {
                     if self.connection != state { self.sharedContentRevision = UUID() }
                     self.connection = state
                     await self.drainPosts()
+                    await self.drainFiles()
                 }
             }
             service.observeSharedRoomMembership { [weak self] in
@@ -397,6 +413,7 @@ public final class MessagesModel {
                 phase = .ready
                 await settleKeys()
                 await drainPosts()
+                Task { await drainFiles() }
                 await sendEarlierMutes()
                 await loadPrivacy()
             }
@@ -517,7 +534,6 @@ public final class MessagesModel {
             pendingDeletedChats.removeAll()
             undoDeleteChatInfo = nil
             VoicePlaybackController.shared.stop()
-            await wordIndex.wipe()
         }
         sendingMutes = []
         keys = .checking
@@ -540,6 +556,10 @@ public final class MessagesModel {
         parkedOutbox = [:]
         localPosts = []
         drainingPosts = false
+        deliveries.values.forEach { $0.delivery?.changed = nil; $0.delivery?.cancel() }
+        deliveries = [:]
+        waitingFiles = []
+        drainingFiles = false
         if let service {
             self.service = nil
             do { try service.composerStore?.revoke() }
@@ -564,10 +584,26 @@ public final class MessagesModel {
     }
 
     /// Social and Mail follow. If they can't be reached, they catch up when the app next connects.
-    private func extendBlock(_ person: String, by account: String) async {
+    @discardableResult
+    private func extendBlock(_ person: String, by account: String) async -> Bool {
         do { try await blockList?.extendFromMessages(MessagesUsername.display(person).lowercased(), by: account) } catch {
             notice = "Blocked. Social isn't connected, so it follows when it is."
+            return false
         }
+        return true
+    }
+
+    enum BlockResult { case everywhere, messagesOnly, failed(String) }
+
+    /// The one way a person is blocked from Messages: their Matrix account first, then Social and Mail.
+    func makeBlock(person: String, leaving chat: String?) async -> BlockResult {
+        guard let service else { return .failed("Messages is still connecting. Try again in a moment.") }
+        do {
+            try await service.block(person: person, leaving: chat)
+        } catch {
+            return .failed(Self.describe(error))
+        }
+        return await extendBlock(person, by: service.account) ? .everywhere : .messagesOnly
     }
 
     private enum ChatStart {
@@ -785,16 +821,10 @@ public final class MessagesModel {
 
     /// Only ever called after the person confirmed it. Leaves the chat with them too.
     public func block(person: String, leaving chat: String?) async -> Bool {
-        guard let service else { return false }
-        do {
-            notice = nil
-            try await service.block(person: person, leaving: chat)
-            await extendBlock(person, by: service.account)
-            return true
-        } catch {
-            notice = Self.describe(error)
-            return false
-        }
+        notice = nil
+        guard case .failed(let reason) = await makeBlock(person: person, leaving: chat) else { return true }
+        notice = reason
+        return false
     }
 
     public func loadBlocked() async {
@@ -892,7 +922,8 @@ public final class MessagesModel {
             channel.close()
             throw MessagesError.notSignedIn
         }
-        let model = ChatModel(channel: channel, ownUserID: service.userID, defaults: defaults)
+        let model = ChatModel(channel: channel, ownUserID: service.userID, defaults: defaults,
+                              delivery: delivery(room: chat, thread: nil, title: channel.title))
         follow(model)
         model.outbox = self
         model.settleBeforeRetry = { [weak self] in
@@ -1314,7 +1345,8 @@ public final class ChatModel {
 
     func openThread(_ root: String) async throws -> ChatModel {
         let focused = try await channel.openThread(root: root)
-        let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root)
+        let shared = connectionGeneration == outbox?.generation ? outbox?.delivery(room: chatID, thread: root, title: title) : nil
+        let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root, delivery: shared)
         model.sharedContent = sharedContent
         model.outbox = outbox
         model.settleBeforeRetry = settleBeforeRetry
@@ -1433,31 +1465,62 @@ public final class ChatModel {
     @ObservationIgnored var onClosing: (@MainActor () -> Void)?
 
     func sendRecording(_ url: URL, duration: TimeInterval, waveform: [Double], reply: String?) async {
+        guard !chatClosed, channel.channelAccess?.canPost != false else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard let id = seal(url, duration: duration, waveform: waveform) else { return }
+        await sendAttachments([id], reply: reply)
+    }
+
+    /// Keeps a recording here unsent, sealed like any attachment, to send or remove later.
+    func keepRecording(_ url: URL, duration: TimeInterval, waveform: [Double]) {
+        _ = seal(url, duration: duration, waveform: waveform)
+    }
+
+    private func seal(_ url: URL, duration: TimeInterval, waveform: [Double]) -> UUID? {
         defer { try? FileManager.default.removeItem(at: url) }
-        guard !chatClosed, channel.channelAccess?.canPost != false else { return }
         let name = VoiceAttachmentMeta.makeFilename(duration: duration, waveform: waveform)
         guard let data = try? Data(contentsOf: url), !data.isEmpty,
               let id = delivery.add(name: name, data: data, kind: .file("audio/mp4")) else {
             notice = "Couldn’t save the voice message."
-            return
+            return nil
         }
-        await sendAttachments([id], reply: reply)
+        return id
     }
 
     func sendAttachments(_ ids: [UUID], reply: String?) async {
         let batch = delivery.cancellation
-        for id in ids {
-            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation,
-                  let item = delivery.sendableItems.first(where: { $0.id == id }) else { return }
+        for (index, id) in ids.enumerated() {
+            guard !Task.isCancelled, batch == delivery.cancellation,
+                  let item = delivery.items.first(where: { $0.id == id && !$0.mayHaveSent }) else { return }
+            // No connection, or the chat was closed before its turn: the rest goes by itself.
+            if let outbox, outbox.generation == connectionGeneration, chatClosed || !outbox.isOnline {
+                delivery.wait(Array(ids[index...]), reply: event(for: reply), disappearing: disappearing != .off)
+                if replyingTo?.id == reply { replyingTo = nil }
+                Task { await outbox.drainFiles() }
+                return
+            }
             if item.needsKeys {
                 guard await settleBeforeRetry() else { return }
             }
-            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation, channel.channelAccess?.canPost != false,
-                  await delivery.deliver(id, channel: channel, reply: reply, disappearing: disappearing != .off)
-            else { return }
+            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation, channel.channelAccess?.canPost != false else { return }
+            guard await delivery.deliver(id, channel: channel, reply: reply, disappearing: disappearing != .off) else {
+                if delivery.waitingItems.contains(where: { $0.id == id }) {
+                    delivery.wait(Array(ids[index...]), reply: event(for: reply), disappearing: disappearing != .off)
+                    if let outbox { Task { await outbox.drainFiles() } }
+                }
+                return
+            }
             if replyingTo?.id == reply { replyingTo = nil }
         }
     }
+
+    /// The event a reply answers, which another look at this chat knows it by too.
+    private func event(for reply: String?) -> String? {
+        reply.map { id in messages.first { $0.id == id }?.matrixEventID ?? id }
+    }
+
     public var notice: String?
     /// The message the next one answers, shown above the box until it's sent or cancelled.
     public var replyingTo: ChatMessage?
@@ -1552,10 +1615,11 @@ public final class ChatModel {
     private var typingSent = false
     private let defaults: UserDefaults
 
-    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil) {
+    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil,
+         delivery: ComposerDelivery? = nil) {
         let storage = channel.composerStore?.scoped(room: channel.id, thread: threadRoot)
         draftStore = storage
-        delivery = ComposerDelivery(store: storage)
+        self.delivery = delivery ?? ComposerDelivery(store: storage)
         self.threadRoot = threadRoot
         self.channel = channel
         self.ownUserID = ownUserID
@@ -1928,7 +1992,7 @@ public final class ChatModel {
             let prepared = prepare(text)
             guard ChannelCommand.parse(prepared) == nil,
                   ComposerSlashCommand.parse(prepared) == nil else { return false }
-            if let outbox, outbox.connection == .offline || Outbox.shared.isOffline {
+            if let outbox, !outbox.isOnline {
                 guard outbox.generation == connectionGeneration else { throw MessagesError.notSignedIn }
                 try outbox.savePosts(outbox.localPosts + [LocalPost(room: chatID, thread: threadRoot, title: title,
                                                                     text: prepared, draft: original, reply: reply.map { $0.eventID ?? $0.id })])
@@ -2228,7 +2292,9 @@ public final class ChatModel {
         timelineChanged = nil
         onClosing?()
         onClosing = nil
-        delivery.cancel()
+        // A file on its way finishes without the chat on screen. Signing out stops it.
+        let sending = outbox != nil && delivery.active != nil
+        if !sending { delivery.cancel() }
         pinTask?.cancel()
         chatClosed = true
         clock?.cancel()
@@ -2246,7 +2312,14 @@ public final class ChatModel {
         photos.removeAll()
         let wasTyping = typingSent
         typingSent = false
-        channel.close()
+        if sending {
+            Task { [channel, delivery] in
+                await delivery.settled()
+                channel.close()
+            }
+        } else {
+            channel.close()
+        }
         if wasTyping { Task { [channel] in await channel.setTyping(false) } }
     }
 }

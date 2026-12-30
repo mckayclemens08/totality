@@ -341,6 +341,9 @@ public enum MessagesUsername {
         return name.wholeMatch(of: /[a-z0-9_]{3,24}/) != nil ? name : nil
     }
 
+    /// A username's Matrix ID on Totality's server.
+    public static func matrixID(_ username: String) -> String { "@\(username.lowercased()):usetotality.com" }
+
     /// `@name:usetotality.com` shown as `name`. Anything else is shown as it is.
     public static func display(_ matrixID: String) -> String {
         guard matrixID.hasPrefix("@"), let colon = matrixID.firstIndex(of: ":") else { return matrixID }

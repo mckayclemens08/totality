@@ -33,7 +33,7 @@ struct ComposerTests {
         let reopened = ChatModel(channel: channel)
         #expect(reopened.draft == chat.draft)
         #expect(try store.scoped(room: channel.id, thread: nil).payload(file.id) == content)
-        #expect(reopened.delivery.items.first?.failure == MessagesError.offline.message)
+        #expect(reopened.delivery.waitingItems.map(\.id) == [file.id])
         #expect(ChatModel(channel: channel, threadRoot: "$proofs").draft.isEmpty)
         #expect(try store.scoped(room: "!studio", thread: nil).read("text") == nil)
         let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
@@ -215,6 +215,7 @@ extension ComposerTests {
         channel.chunkAction = { try await media.put($0) }
         channel.uploadAction = { try await media.receive($0) }
         let chat = ChatModel(channel: channel)
+        chat.delivery.sendsInParts = true
         let chunk = ResumableUploadPlan.defaultChunkSize
         let bytes = Data(repeating: 42, count: chunk) + Data(repeating: 13, count: chunk + 7)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -224,7 +225,7 @@ extension ComposerTests {
         try FileManager.default.removeItem(at: source)
         let id = try #require(chat.delivery.items.first?.id)
         await chat.sendAttachments([id], reply: nil)
-        #expect(chat.delivery.sendableItems.first?.id == id)
+        #expect(chat.delivery.waitingItems.first?.id == id)
         #expect(await media.sent == nil)
         let store = try #require(channel.composerStore).scoped(room: channel.id, thread: nil)
         let checkpoint = id.uuidString + ChatFileManifest.suffix
@@ -233,6 +234,7 @@ extension ComposerTests {
 
         let reopened = ChatModel(channel: channel)
         defer { reopened.close() }
+        reopened.delivery.sendsInParts = true
         await reopened.sendAttachments([id], reply: nil)
         #expect(reopened.delivery.items.isEmpty)
         #expect(try store.read(checkpoint) == nil)
@@ -306,5 +308,172 @@ extension ComposerTests {
         }
         #expect(received == replacement)
         #expect(await media.attempts == 4)
+    }
+}
+
+/// What reached the chat, whichever screen or launch sent it.
+private actor Arrivals {
+    private(set) var tries = 0
+    private(set) var names: [String] = []
+    private var isDown: Bool
+    init(down: Bool = false) { isDown = down }
+    func down(_ down: Bool) { isDown = down }
+    func take(_ upload: ComposerUpload) throws {
+        tries += 1
+        if isDown { throw MessagesError.offline }
+        guard case .file(_, let name, _) = upload else { throw MessagesError.failed("Expected a whole file.") }
+        names.append(name)
+    }
+}
+
+extension ComposerTests {
+    private func connected(_ arrivals: Arrivals, store: ComposerStore, _ connection: Connection = .online) async -> (MessagesModel, FakeService) {
+        let service = FakeService(account: "studio", user: "studio", chats: [])
+        service.composerStore = store
+        service.initialConnection = connection
+        service.onOpen = { $0.uploadAction = { try await arrivals.take($0) } }
+        let messages = MessagesModel(account: { "studio" }, connector: { _ in service })
+        messages.fileRetryDelay = .milliseconds(5)
+        await messages.connect()
+        for _ in 0..<2000 where messages.connection != connection { await Task.yield() }
+        return (messages, service)
+    }
+
+    private func until(_ done: () async -> Bool) async {
+        for _ in 0..<2000 {
+            if await done() { return }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    /// Item 8: versions people have now can't read a file sent in parts, so none is sent that way yet.
+    @Test func aLargeFileGoesWholeForNow() async throws {
+        #expect(!ResumableUploadPlan.sendsInParts)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        channel.chunkAction = { _ in Issue.record("Sent in parts"); throw MessagesError.offline }
+        let arrivals = Arrivals()
+        channel.uploadAction = { try await arrivals.take($0) }
+        let chat = ChatModel(channel: channel)
+        let bytes = Data(repeating: 7, count: ResumableUploadPlan.defaultChunkSize * 2)
+        let id = try #require(chat.delivery.add(name: "Field notes.pdf", data: bytes, kind: .file("application/pdf")))
+        await chat.sendAttachments([id], reply: nil)
+        #expect(await arrivals.names == ["Field notes.pdf"])
+        #expect(chat.delivery.items.isEmpty)
+    }
+
+    @Test func filesPickedOfflineGoOnceByThemselvesAfterTheChatCloses() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arrivals = Arrivals()
+        let store = try #require(storedChannel().composerStore)
+        let (messages, service) = await connected(arrivals, store: store, .offline)
+        let chat = try await messages.open("!chat")
+        let files = try [proof(chat, "Paper stock.txt"), proof(chat)]
+        await chat.sendAttachments(files.map(\.id), reply: "$cover")
+        #expect(await arrivals.tries == 0)
+        #expect(chat.delivery.waitingItems.map(\.id) == files.map(\.id))
+        // A later message doesn't pick them up a second time.
+        #expect(chat.delivery.sendableItems.isEmpty)
+        #expect(messages.outboxItems.map(\.title) == ["Paper stock.txt", "Cover B.txt"])
+        chat.close()
+
+        for _ in 0..<3 { service.connectionBecame(.online) }
+        await until { messages.waitingFiles.isEmpty }
+        #expect(await arrivals.names == ["Paper stock.txt", "Cover B.txt"])
+        service.connectionBecame(.offline)
+        service.connectionBecame(.online)
+        await messages.drainFiles()
+        #expect(await arrivals.tries == 2)
+        #expect(try await messages.open("!chat").delivery.items.isEmpty)
+        #expect(messages.outboxItems.isEmpty)
+    }
+
+    @Test func aFileWaitingWhenTheAppStopsGoesAfterTheNextLaunch() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arrivals = Arrivals()
+        let key = Data(UUID().uuidString.utf8)
+        let (before, _) = await connected(arrivals, store: ComposerStore(directory: folder, storeKey: key), .offline)
+        let chat = try await before.open("!chat")
+        await chat.sendAttachments([try proof(chat).id], reply: nil)
+        // Its name and chat aren't readable on disk.
+        let list = try Data(contentsOf: folder.appendingPathComponent("waiting-files"))
+        #expect(list.range(of: Data("Cover B".utf8)) == nil && list.range(of: Data("!chat".utf8)) == nil)
+
+        let (after, _) = await connected(arrivals, store: ComposerStore(directory: folder, storeKey: key))
+        await until { after.waitingFiles.isEmpty }
+        #expect(await arrivals.names == ["Cover B.txt"])
+    }
+
+    @Test func aFileThatLostItsSignalTriesAgainAndARemovedOneNever() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arrivals = Arrivals(down: true)
+        let store = try #require(storedChannel().composerStore)
+        let (messages, _) = await connected(arrivals, store: store)
+        let chat = try await messages.open("!chat")
+        let files = try [proof(chat, "Paper stock.txt"), proof(chat)]
+        await chat.sendAttachments(files.map(\.id), reply: nil)
+        #expect(chat.delivery.waitingItems.count == 2)
+        await until { await arrivals.tries > 2 }
+        await chat.delivery.settled()
+        chat.delivery.discard(files[1].id)
+        #expect(messages.waitingFiles.map(\.id) == [files[0].id])
+        await arrivals.down(false)
+        await until { messages.waitingFiles.isEmpty }
+        #expect(await arrivals.names == ["Paper stock.txt"])
+        // The open chat shows it went.
+        #expect(chat.delivery.items.isEmpty)
+    }
+
+    /// Once the chat's own queue has it, that queue sends it again. Closing the chat mid-way doesn't start a second.
+    @Test func closingTheChatLetsAFileFinishOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arrivals = Arrivals()
+        let store = try #require(storedChannel().composerStore)
+        let (messages, service) = await connected(arrivals, store: store)
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (signal, back) = AsyncStream<Void>.makeStream()
+        service.onOpen = {
+            $0.uploadAction = { upload in
+                start.yield(())
+                for await _ in signal { break }
+                try await arrivals.take(upload)
+            }
+        }
+        let chat = try await messages.open("!chat")
+        let file = try proof(chat)
+        let sending = Task { await chat.sendAttachments([file.id], reply: nil) }
+        for await _ in started { break }
+        chat.close()
+        let reopened = try await messages.open("!chat")
+        #expect(reopened.delivery.active == file.id)
+        #expect(reopened.delivery.sendableItems.isEmpty)
+        service.connectionBecame(.offline)
+        service.connectionBecame(.online)
+        await messages.drainFiles()
+        back.yield(())
+        await sending.value
+        #expect(await arrivals.names == ["Cover B.txt"])
+        #expect(reopened.delivery.items.isEmpty)
+    }
+
+    /// Item 9: what a locked recording becomes when Totality leaves the screen.
+    @Test func aKeptRecordingWaitsUnsentInItsChat() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let arrivals = Arrivals()
+        let store = try #require(storedChannel().composerStore)
+        let (messages, _) = await connected(arrivals, store: store)
+        let chat = try await messages.open("!chat")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID().uuidString).m4a")
+        try content.write(to: url)
+        chat.keepRecording(url, duration: 42, waveform: [0.2, 0.9])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        chat.close()
+        await messages.drainFiles()
+        #expect(await arrivals.tries == 0)
+        let reopened = try await messages.open("!chat")
+        let kept = try #require(reopened.delivery.sendableItems.first)
+        #expect(kept.isVoice && kept.displayName == "Voice message, 0:42")
+        await reopened.sendAttachments([kept.id], reply: nil)
+        #expect(await arrivals.names == [kept.name])
     }
 }

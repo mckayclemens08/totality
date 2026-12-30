@@ -30,8 +30,6 @@ final class AppBlockList: BlockList {
         return service
     }
 
-    private static func matrixID(_ name: String) -> String { "@\(name.lowercased()):usetotality.com" }
-
     func names() async throws -> [String] {
         let account = SignedInAccount.shared.id
         let service = try chats()
@@ -49,7 +47,7 @@ final class AppBlockList: BlockList {
         try check(id, nil)
         guard let service = try chats() else { return }
         guard MessagesUsername.display(service.userID).lowercased() == account.lowercased() else { throw SocialError.signedOut }
-        try await service.block(person: Self.matrixID(name), leaving: nil)
+        try await service.block(person: MessagesUsername.matrixID(name), leaving: nil)
         await messages?.loadBlocked()
     }
 
@@ -115,8 +113,8 @@ final class AppBlockList: BlockList {
         try check(account, service)
         try await server.setBlocked(false, username: name)
         try check(account, service)
-        if let service, try await service.blocked().contains(Self.matrixID(name)) {
-            try await service.unblock(Self.matrixID(name))
+        if let service, try await service.blocked().contains(MessagesUsername.matrixID(name)) {
+            try await service.unblock(MessagesUsername.matrixID(name))
         }
         try check(account, service)
         await liftMail(name, account)
@@ -133,9 +131,9 @@ final class AppBlockList: BlockList {
             guard let account = SignedInAccount.shared.id, let server = try? server(), let service = try? chats(),
                   let blocked = try? await server.blockedPeople().keys, (try? check(account, service)) != nil,
                   let known = try? await service.blocked(), (try? check(account, service)) != nil else { return }
-            for name in blocked where !known.contains(Self.matrixID(name)) {
+            for name in blocked where !known.contains(MessagesUsername.matrixID(name)) {
                 guard !Task.isCancelled, (try? check(account, service)) != nil else { return }
-                try? await service.block(person: Self.matrixID(name), leaving: nil)
+                try? await service.block(person: MessagesUsername.matrixID(name), leaving: nil)
             }
             let inMessages = known.map { MessagesUsername.display($0).lowercased() }
             for name in inMessages where !blocked.contains(name) {

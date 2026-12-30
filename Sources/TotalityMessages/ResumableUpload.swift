@@ -8,6 +8,9 @@ import TotalityCore
 public struct ResumableUploadPlan: Codable, Equatable, Sendable {
     public static let defaultChunkSize = 1_048_576 // 1 MB
     public static let maxFileBytes = 100 * 1_048_576 // 100 MB (MSG-07)
+    /// Off while anyone still has a version that can't read a file sent in parts. This one reads both, and sends
+    /// every file whole.
+    public static let sendsInParts = false
 
     public let uploadID: UUID
     public let totalBytes: Int

@@ -1,7 +1,7 @@
 import Foundation
 
-/// A single ICE network route sent via Matrix `m.call.candidates` (trickle ICE, D4 / GAP-04).
-/// Older phones ignore `m.call.candidates` and keep connecting via the candidates in the initial SDP.
+/// One network route a call may connect over. Routes found after the first two seconds follow the invitation or
+/// answer in their own signal (D4 / GAP-04).
 public struct VoiceCandidate: Codable, Sendable, Equatable {
     public let candidate: String
     public let sdpMid: String?
@@ -19,61 +19,25 @@ public struct VoiceCandidate: Codable, Sendable, Equatable {
     }
 }
 
-/// Matrix `m.call.candidates` payload carrying late ICE candidates after the initial 2-second ring window.
-public struct VoiceCandidatesPacket: Codable, Sendable, Equatable {
-    public static let matrixEventType = "m.call.candidates"
-    public let callId: String
-    public let version: Int
-    public let candidates: [VoiceCandidate]
+/// Routes that came before their call was ready for them. Anyone in the chat can send them, so both the calls
+/// remembered and the routes for each are limited.
+public struct WaitingRoutes: Sendable {
+    public static let mostCalls = 4
+    public static let mostRoutes = 128
+    private var waiting: [(call: UUID, routes: [VoiceCandidate])] = []
 
-    enum CodingKeys: String, CodingKey {
-        case callId = "call_id"
-        case version
-        case candidates
+    public init() {}
+
+    public mutating func add(_ routes: [VoiceCandidate], for call: UUID) {
+        var held = take(call)
+        held += routes.prefix(max(0, Self.mostRoutes - held.count))
+        waiting.append((call, held))
+        if waiting.count > Self.mostCalls { waiting.removeFirst() }
     }
 
-    public init(callId: UUID, candidates: [VoiceCandidate]) {
-        self.callId = callId.uuidString
-        self.version = 1
-        self.candidates = candidates
-    }
-
-    public var callUUID: UUID? { UUID(uuidString: callId) }
-
-    /// A burst collected before the offer can exceed both the route count and wire size limits.
-    public static func batches(callID: UUID, routes: [VoiceCandidate]) -> [VoiceCandidatesPacket] {
-        var packets: [VoiceCandidatesPacket] = []
-        var batch: [VoiceCandidate] = []
-        let encoder = JSONEncoder()
-        guard let envelope = try? encoder.encode(VoiceCandidatesPacket(callId: callID, candidates: [])).count else { return [] }
-        var bytes = envelope
-        for route in routes where route.isValidRoute {
-            guard let size = try? encoder.encode(route).count, envelope + size < 16_000 else { continue }
-            if batch.count == 32 || bytes + size + (batch.isEmpty ? 0 : 1) >= 16_000 {
-                packets.append(VoiceCandidatesPacket(callId: callID, candidates: batch))
-                batch = []
-                bytes = envelope
-            }
-            bytes += size + (batch.isEmpty ? 0 : 1)
-            batch.append(route)
-        }
-        if !batch.isEmpty { packets.append(VoiceCandidatesPacket(callId: callID, candidates: batch)) }
-        return packets
-    }
-
-    /// Encodes the Matrix `m.call.candidates` event body as JSON.
-    public func encodedJSON() throws -> String {
-        String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
-    }
-
-    /// Decodes a validated `m.call.candidates` JSON body, rejecting oversized or empty packets.
-    public static func decode(json: String) -> VoiceCandidatesPacket? {
-        guard json.utf8.count < 16_000,
-              let packet = try? JSONDecoder().decode(VoiceCandidatesPacket.self, from: Data(json.utf8)),
-              packet.callUUID != nil,
-              !packet.candidates.isEmpty,
-              packet.candidates.count <= 32 else { return nil }
-        return packet
+    public mutating func take(_ call: UUID) -> [VoiceCandidate] {
+        guard let index = waiting.firstIndex(where: { $0.call == call }) else { return [] }
+        return waiting.remove(at: index).routes
     }
 }
 
@@ -99,11 +63,11 @@ public enum IceGatherPolicy {
 }
 
 /// One step of a voice call, sent through the encrypted chat as a hidden note (`QuietNote`): the invitation, the
-/// answer, or the end of it.
+/// answer, routes found late, or the end of it.
 public struct VoiceSignal: Codable, Sendable, Equatable {
     public static let messageType = "app.totality.voice.v1"
     public enum Kind: String, Codable, Sendable {
-        case invite, answer, end, decline, candidates
+        case invite, answer, end, decline
 
         /// What the chat list and an alert say for it.
         public var words: String {
@@ -112,29 +76,69 @@ public struct VoiceSignal: Codable, Sendable, Equatable {
             case .answer: "Voice call answered"
             case .end: "Voice call ended"
             case .decline: "Voice call declined"
-            case .candidates: "Voice call routes"
             }
         }
     }
     public let id: UUID
     public let kind: Kind
     public let sdp: String?
-    public let candidates: [VoiceCandidate]?
+    private let candidates: [VoiceCandidate]?
 
-    public init(id: UUID, kind: Kind, sdp: String?, candidates: [VoiceCandidate]? = nil) {
+    public init(id: UUID, kind: Kind, sdp: String?) {
         self.id = id
         self.kind = kind
         self.sdp = sdp
-        self.candidates = candidates
+        candidates = nil
+    }
+
+    /// Later routes go as an answer with no description. Versions from before routes were sent on their own ignore
+    /// one of those: their call code wants a description, and their alerts are silent for every answer. A kind of its
+    /// own, or an event of Matrix's own, would make their phones sound for each batch.
+    private init(id: UUID, routes: [VoiceCandidate]) {
+        self.id = id
+        kind = .answer
+        sdp = nil
+        candidates = routes
+    }
+
+    /// The routes this signal carries, or nil when it's a step of the call.
+    public var routes: [VoiceCandidate]? { candidates }
+
+    static let mostRoutes = 32
+    /// Well under the 24,000 bytes every version reads. One over that would show as a message.
+    static let mostBytes = 16_000
+
+    /// As many signals as the routes need. A burst can pass both limits. A route no phone would take is left out.
+    public static func carrying(_ routes: [VoiceCandidate], call id: UUID) -> [VoiceSignal] {
+        let encoder = JSONEncoder()
+        guard let envelope = try? encoder.encode(VoiceSignal(id: id, routes: [])).count else { return [] }
+        var signals: [VoiceSignal] = [], batch: [VoiceCandidate] = [], bytes = envelope
+        for route in routes where route.isValidRoute {
+            guard let size = try? encoder.encode(route).count + 1, envelope + size < mostBytes else { continue }
+            if batch.count == mostRoutes || bytes + size >= mostBytes {
+                signals.append(VoiceSignal(id: id, routes: batch))
+                batch = []
+                bytes = envelope
+            }
+            bytes += size
+            batch.append(route)
+        }
+        if !batch.isEmpty { signals.append(VoiceSignal(id: id, routes: batch)) }
+        return signals
+    }
+
+    /// The hidden note this signal is sent as.
+    public func note() throws -> String {
+        try QuietNote.content(type: Self.messageType, payload: String(decoding: JSONEncoder().encode(self), as: UTF8.self), words: kind.words)
     }
 
     /// The signal in a hidden note, or nil when the note is something else.
     public init?(type: String, payload: String) {
         guard type == Self.messageType, payload.utf8.count < 24_000,
               let signal = try? JSONDecoder().decode(VoiceSignal.self, from: Data(payload.utf8)) else { return nil }
-        if signal.kind == .candidates {
-            guard signal.sdp == nil, let routes = signal.candidates, (1...32).contains(routes.count),
-                  routes.allSatisfy({ $0.isValidRoute }) else { return nil }
+        if let routes = signal.candidates {
+            guard signal.kind == .answer, signal.sdp == nil, (1...Self.mostRoutes).contains(routes.count),
+                  routes.allSatisfy(\.isValidRoute) else { return nil }
         }
         self = signal
     }

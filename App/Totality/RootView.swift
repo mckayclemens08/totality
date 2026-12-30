@@ -671,7 +671,12 @@ struct RootView: View {
         }
         #endif
         .onChange(of: Outbox.shared.isOffline) { _, offline in
-            if !offline { Task { await messages.drainPosts() } }
+            if !offline {
+                Task {
+                    await messages.drainPosts()
+                    await messages.drainFiles()
+                }
+            }
         }
         // Every minute while Totality is in front, the modules fetch what's new, so opening one never waits.
         .task(id: scenePhase) {
@@ -891,7 +896,7 @@ struct RootView: View {
                 prepareContent()
                 bringUp(.contacts)
                 if let contacts {
-                    Task { _ = await contacts.importVCards(from: url) }
+                    contacts.readFile(url)
                 }
                 return
             }
@@ -1354,7 +1359,7 @@ struct RootView: View {
 
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer, let summary = audioFocus.summary, (summary.source?.module ?? summary.module) != module {
+            if showsMiniPlayer, let summary = audioFocus.summary, needsMiniPlayer(summary, inside: module) {
                 ReaderMiniPlayer(transport: audioFocus) { summary in
                     openPlayingItem(summary)
                 }
@@ -1371,8 +1376,25 @@ struct RootView: View {
         }
     }
 
+    /// A module shows its own playback. A voice message does only in its chat, so it's needed everywhere else.
+    private func needsMiniPlayer(_ summary: NowPlayingSummary, inside module: ModuleID?) -> Bool {
+        if summary.module == .messages { return !VoicePlaybackController.shared.hasControlsOnScreen }
+        return (summary.source?.module ?? summary.module) != module
+    }
+
     private func openPlayingItem(_ summary: NowPlayingSummary) {
         guard let session = contentSession else { return }
+        if summary.module == .messages {
+            guard let room = VoicePlaybackController.shared.activeRoom else { return }
+            Task {
+                let place = await messages.connectedService?.place(of: room) ?? .chat
+                guard contentSession == session, VoicePlaybackController.shared.activeRoom == room else { return }
+                if place == .groupChannel { return openRoom(room, place) }
+                messages.requestedChat = room
+                openFromMiniPlayer(.messages)
+            }
+            return
+        }
         if let source = summary.source, source.module == .social {
             let presenter = open
             Task {
@@ -3729,6 +3751,7 @@ struct RootView: View {
         }
         do {
             let groupModel = makeGroups()
+            VoicePlaybackController.shared.audioFocus = audioFocus
             let content = try ContentSetup.makeModels(
                 groupEvents: groupModel, groupTranscript: groupModel?.transcriptSource,
                 syncedBlocks: { [weak groupModel] in groupModel },

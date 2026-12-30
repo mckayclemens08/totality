@@ -525,3 +525,17 @@ public enum PhotoOverlay {
     /// The soft drop shadow that keeps text readable on pale photos.
     public static let textShadow = ColorToken(0x000000, opacity: 0.30)
 }
+
+/// The call screen: the same dark ground in light and dark, so a call looks like a call wherever it comes in.
+public enum CallTone {
+    public static let top = ColorToken(0x363B45)
+    public static let bottom = ColorToken(0x17171C)
+    public static let ink = ColorToken(0xFFFFFF)
+    public static let secondaryInk = ColorToken(0xFFFFFF, opacity: 0.78)
+    /// A round control, off and on.
+    public static let control = ColorToken(0xFFFFFF, opacity: 0.18)
+    public static let controlOn = ColorToken(0xFFFFFF)
+    public static let controlOnInk = ColorToken(0x111111)
+    public static let answer = ColorToken(0x2E7D4F)
+    public static let end = ColorToken(0xC4372D)
+}

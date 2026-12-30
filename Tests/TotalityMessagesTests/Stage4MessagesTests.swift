@@ -50,59 +50,8 @@ struct Stage4MessagesTests {
         #expect(bars.allSatisfy { $0 >= 0.12 && $0 <= 1.0 })
     }
 
-    @Test("D3 message word index searches offline, persists encrypted, and wipes on sign-out")
-    func encryptedWordIndex() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("msg-index-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let file = dir.appendingPathComponent("index.sealed")
-        let key = try ObjectKey(bytes: Data((0..<32).map { UInt8($0) }))
-        let index = MessageWordIndex(fileURL: file, cipherKey: key)
-
-        await index.index(
-            roomID: "!room:usetotality.com",
-            roomTitle: "Dana Whitfield",
-            eventID: "$ev1",
-            senderName: "Dana",
-            text: "Trailhead gate code is 4417 on Saturday",
-            timestamp: Date(timeIntervalSince1970: 1_700_000_000)
-        )
-        await index.save()
-
-        // Sealed on disk — plaintext words must never appear in the file.
-        let disk = try Data(contentsOf: file)
-        #expect(!disk.isEmpty)
-        #expect(String(data: disk, encoding: .utf8)?.contains("4417") != true)
-
-        // Reloading with the same key finds the message immediately.
-        let reloaded = MessageWordIndex(fileURL: file, cipherKey: key)
-        let hits = await reloaded.search("4417 saturday")
-        #expect(hits.count == 1)
-        #expect(hits[0].eventID == "$ev1")
-        #expect(hits[0].roomID == "!room:usetotality.com")
-
-        // Wipe removes memory + disk file.
-        await reloaded.wipe()
-        #expect(await reloaded.count == 0)
-        #expect(!FileManager.default.fileExists(atPath: file.path))
-    }
-
-    @Test("D4 trickle ICE packet round-trips and enforces 2-second initial gather cap")
-    func trickleIceAndCap() throws {
-        let callID = UUID()
-        let packet = VoiceCandidatesPacket(
-            callId: callID,
-            candidates: [VoiceCandidate(candidate: "candidate:1 1 UDP 2122252543 10.0.0.2 50000 typ host", sdpMid: "0", sdpMLineIndex: 0)]
-        )
-        let json = try packet.encodedJSON()
-        let decoded = VoiceCandidatesPacket.decode(json: json)
-        #expect(decoded == packet)
-        #expect(decoded?.callUUID == callID)
-
-        // Malformed/empty packets rejected cleanly.
-        #expect(VoiceCandidatesPacket.decode(json: "{}") == nil)
-
+    @Test("CALL-01 the invitation waits two seconds at most")
+    func gatherCap() {
         // 2-second cap behavior: don't wait past initialWait if an SDP exists.
         #expect(!IceGatherPolicy.shouldSendSDP(isComplete: false, hasSDP: true, elapsed: 0.5))
         #expect(IceGatherPolicy.shouldSendSDP(isComplete: true, hasSDP: true, elapsed: 0.2))
@@ -173,7 +122,7 @@ struct Stage4MessagesTests {
         #expect(model.requestedChat == nil)
     }
 
-    @Test func burstOfRoutesSurvivesBothWireFormats() throws {
+    @Test func aBurstOfRoutesArrivesWholeAndInSmallNotes() throws {
         let id = UUID()
         for size in [10, 1900] {
             let routes = (0..<71).map { index in
@@ -181,18 +130,114 @@ struct Stage4MessagesTests {
                                sdpMid: "audio", sdpMLineIndex: 0)
             }
             var received: [VoiceCandidate] = []
-            for packet in VoiceCandidatesPacket.batches(callID: id, routes: routes) {
-                let json = try packet.encodedJSON()
-                #expect(VoiceCandidatesPacket.decode(json: json) == packet)
-                let signal = VoiceSignal(id: id, kind: .candidates, sdp: nil, candidates: packet.candidates)
-                let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
-                let decoded = try #require(VoiceSignal(type: VoiceSignal.messageType, payload: payload))
+            for signal in VoiceSignal.carrying(routes + [VoiceCandidate(candidate: "junk", sdpMid: nil, sdpMLineIndex: 0)], call: id) {
+                let (format, payload) = try SentNote(signal).formatted
+                #expect(payload.utf8.count < 24_000)
+                let decoded = try #require(VoiceSignal(type: format, payload: payload))
                 #expect(decoded.id == id)
-                received.append(contentsOf: try #require(decoded.candidates))
+                received += try #require(decoded.routes)
             }
             #expect(received == routes)
         }
     }
+
+    /// Item 6: later routes must ring nothing and end nothing on a phone with the version people have today. The two
+    /// halves below are that version's own code, from `VoiceSignal`, `NotificationService` and `VoiceCalls` as released.
+    @Test func laterRoutesAreSilentOnTheReleasedVersion() throws {
+        struct Released: Decodable {
+            enum Kind: String, Decodable { case invite, answer, end, decline }
+            let id: UUID
+            let kind: Kind
+            let sdp: String?
+            init?(type: String, payload: String) {
+                guard type == "app.totality.voice.v1", payload.utf8.count < 24_000,
+                      let signal = try? JSONDecoder().decode(Released.self, from: Data(payload.utf8)) else { return nil }
+                self = signal
+            }
+        }
+        let route = VoiceCandidate(candidate: "candidate:1 1 UDP 2122252543 10.0.0.2 50000 typ host", sdpMid: "0", sdpMLineIndex: 0)
+        let signals = VoiceSignal.carrying(Array(repeating: route, count: 40), call: UUID())
+        #expect(signals.count == 2)
+        for signal in signals {
+            let sent = try SentNote(signal)
+            #expect(sent.msgtype == "m.notice")
+            let (format, payload) = sent.formatted
+            // Its alerts: anything it reads that isn't an invitation is shown without a sound.
+            let read = try #require(Released(type: format, payload: payload))
+            #expect(read.kind != .invite)
+            // Its calls: an answer without a description is passed over, and nothing ends or declines.
+            #expect(read.kind == .answer && read.sdp == nil)
+        }
+        // A step of a call is still a step, with no routes in it.
+        let answer = try SentNote(VoiceSignal(id: UUID(), kind: .answer, sdp: "v=0")).formatted
+        #expect(VoiceSignal(type: answer.type, payload: answer.payload)?.routes == nil)
+        // Routes hidden in another step aren't taken.
+        let odd = #"{"id":"\#(UUID().uuidString)","kind":"end","candidates":[{"candidate":"candidate:1","sdpMLineIndex":0}]}"#
+        #expect(VoiceSignal(type: VoiceSignal.messageType, payload: odd) == nil)
+    }
+
+    @Test func waitingRoutesAreLimited() {
+        func route(_ n: Int) -> VoiceCandidate { VoiceCandidate(candidate: "candidate:\(n)", sdpMid: nil, sdpMLineIndex: 0) }
+        var waiting = WaitingRoutes()
+        let real = UUID()
+        for n in 0..<300 { waiting.add([route(n)], for: real) }
+        for _ in 0..<(WaitingRoutes.mostCalls - 1) { waiting.add([route(0)], for: UUID()) }
+        #expect(waiting.take(real) == (0..<WaitingRoutes.mostRoutes).map(route))
+        #expect(waiting.take(real).isEmpty)
+        waiting.add([route(1)], for: real)
+        for _ in 0..<WaitingRoutes.mostCalls { waiting.add([route(0)], for: UUID()) }
+        #expect(waiting.take(real).isEmpty)
+    }
+
+    @MainActor @Test func aRelayPassIsAskedForEarlyAndUsedAgain() async {
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let passes = RelayPasses(now: { clock })
+        let asked = Counter()
+        let relay = CallRelay(urls: ["turn:relay.example"], username: "u", credential: "c")
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        let expires = clock.addingTimeInterval(7200)
+        // Ringing asks. Answering before the reply waits only its limit, and calls without a relay.
+        passes.ask(for: "test_account2") {
+            await asked.add()
+            for await _ in gate { break }
+            return .init(relays: [relay], expires: expires)
+        }
+        #expect(await passes.relays(for: "test_account2", within: .milliseconds(20)).isEmpty)
+        #expect(await passes.relays(for: "test_account1", within: .milliseconds(20)).isEmpty)
+        // The late reply is kept, for this call or the next.
+        open.yield(())
+        #expect(await passes.relays(for: "test_account2", within: .seconds(30)) == [relay])
+        for _ in 0..<1000 where await passes.relays(for: "test_account2", within: .zero).isEmpty { await Task.yield() }
+        clock.addTimeInterval(7200 - RelayPasses.leastLeft)
+        passes.ask(for: "test_account2") { await asked.add(); return nil }
+        #expect(await passes.relays(for: "test_account2", within: .zero) == [relay])
+        #expect(await asked.count == 1)
+        // Shortly before it runs out, it's asked for again.
+        clock.addTimeInterval(1)
+        #expect(await passes.relays(for: "test_account2", within: .zero).isEmpty)
+        let fresh = CallRelay(urls: ["turn:relay2.example"], username: "u", credential: "c")
+        let later = clock.addingTimeInterval(7200)
+        passes.ask(for: "test_account2") { await asked.add(); return .init(relays: [fresh], expires: later) }
+        #expect(await passes.relays(for: "test_account2", within: .seconds(30)) == [fresh])
+        #expect(await asked.count == 2)
+        // It goes with the account.
+        passes.forget()
+        #expect(await passes.relays(for: "test_account2", within: .zero).isEmpty)
+    }
+}
+
+private actor Counter {
+    private(set) var count = 0
+    func add() { count += 1 }
+}
+
+/// A signal exactly as it's handed to the chat.
+private struct SentNote: Decodable {
+    let msgtype: String
+    let format: String
+    let formatted_body: String
+    init(_ signal: VoiceSignal) throws { self = try JSONDecoder().decode(Self.self, from: Data(signal.note().utf8)) }
+    var formatted: (type: String, payload: String) { (format, formatted_body) }
 }
 
 extension Stage4MessagesTests {
@@ -382,15 +427,21 @@ extension Stage4MessagesTests {
         #expect(metadata.waveform.first != metadata.waveform.last)
     }
 
-    @Test func authenticatedNoteCandidatePayload() throws {
-        let route = VoiceCandidate(candidate: "candidate:1 1 UDP 1 192.0.2.1 5000 typ host", sdpMid: "0", sdpMLineIndex: 0)
-        func decode(_ count: Int) throws -> VoiceSignal? {
-            let signal = VoiceSignal(id: UUID(), kind: .candidates, sdp: nil, candidates: Array(repeating: route, count: count))
-            return VoiceSignal(type: VoiceSignal.messageType, payload: String(decoding: try JSONEncoder().encode(signal), as: UTF8.self))
+    /// Only this app's own shape and size of routes is taken from a chat.
+    @Test func routesFromTheChatAreChecked() throws {
+        func decode(_ count: Int, sdp: String? = nil, candidate: String = "candidate:1 1 UDP 1 192.0.2.1 5000 typ host") throws -> VoiceSignal? {
+            var raw: [String: Any] = ["id": UUID().uuidString, "kind": "answer", "candidates": Array(
+                repeating: ["candidate": candidate, "sdpMid": "0", "sdpMLineIndex": 0] as [String: Any], count: count)]
+            raw["sdp"] = sdp
+            return VoiceSignal(type: VoiceSignal.messageType, payload: String(decoding: try JSONSerialization.data(withJSONObject: raw), as: UTF8.self))
         }
-        #expect(try decode(1)?.candidates == [route])
+        #expect(try decode(1)?.routes?.count == 1)
+        #expect(try decode(32)?.routes?.count == 32)
         #expect(try decode(33) == nil)
         #expect(try decode(0) == nil)
+        #expect(try decode(1, sdp: "v=0") == nil)
+        #expect(try decode(1, candidate: "nonsense") == nil)
+        #expect(try decode(1, candidate: "candidate:1\r\na=x") == nil)
     }
 }
 
@@ -497,5 +548,125 @@ extension Stage4MessagesTests {
         player.stop()
         #expect(!player.accepts(next))
         #expect(player.activeID == nil)
+    }
+}
+
+extension Stage4MessagesTests {
+    @MainActor @Test func leavingTheAppKeepsOnlyALockedRecordingAndTheScreenStaysOnMeanwhile() async throws {
+        var awake: [Bool] = []
+        let recorder = VoiceRecorder(permission: { true }, keepAwake: { awake.append($0) }, microphone: { try PretendMicrophone($0) })
+        await recorder.start()
+        #expect(recorder.isRecording && awake == [true])
+        recorder.lock()
+        let kept = try #require(recorder.leaveScreen())
+        #expect(awake == [true, false])
+        #expect(!recorder.isRecording && !recorder.isLocked)
+        #expect(kept.duration == 12)
+        #expect(try Data(contentsOf: kept.url) == PretendMicrophone.sound)
+        try FileManager.default.removeItem(at: kept.url)
+
+        // Held, not locked: it goes, and leaves no file.
+        var file: URL?
+        let held = VoiceRecorder(permission: { true }, keepAwake: { awake.append($0) }, microphone: { file = $0; return try PretendMicrophone($0) })
+        await held.start()
+        #expect(held.leaveScreen() == nil)
+        #expect(awake == [true, false, true, false])
+        #expect(!FileManager.default.fileExists(atPath: try #require(file).path))
+    }
+}
+
+@MainActor private final class PretendMicrophone: VoiceMicrophone {
+    static let sound = Data("twelve seconds".utf8)
+    let currentTime: TimeInterval = 12
+    private(set) var isRecording = false
+    init(_ url: URL) throws { try Self.sound.write(to: url) }
+    func record(forDuration duration: TimeInterval) -> Bool { isRecording = true; return true }
+    func stop() { isRecording = false }
+    func updateMeters() {}
+    func averagePower(forChannel channel: Int) -> Float { -20 }
+}
+
+@MainActor private final class SilentPlayer: VoicePlayer {
+    var currentTime: TimeInterval = 0
+    let duration: TimeInterval = 20
+    var rate: Float = 1
+    var plays = true
+    private(set) var isPlaying = false
+    func play() -> Bool { isPlaying = plays; return plays }
+    func pause() { isPlaying = false }
+    func stop() { isPlaying = false }
+}
+
+extension Stage4MessagesTests {
+    /// Item 11: one thing plays at a time, and the small player is the app's one.
+    @MainActor @Test func aVoiceMessagePausesMusicAndUsesTheSharedPlayer() {
+        let focus = AudioTransportCoordinator()
+        var musicPaused = 0
+        focus.registerPauseHandler(for: .player) { musicPaused += 1 }
+        let music = NowPlayingSummary(module: .player, title: "Harbor", badge: .uploaded, isPlaying: true)
+        focus.claimFocus(for: .player, summary: music)
+        let sound = SilentPlayer()
+        let voice = VoicePlaybackController(open: { _, _ in sound })
+        voice.audioFocus = focus
+        voice.play(Data([1]), request: voice.beginPlayback(), id: "$voice", room: "!dana", title: "Dana", waveform: [])
+        #expect(musicPaused == 1 && sound.isPlaying && voice.activeRoom == "!dana")
+        #expect(focus.summary?.module == .messages && focus.summary?.title == "Dana" && focus.summary?.isPlaying == true)
+
+        // Its own chat has the controls; anywhere else the small player does.
+        #expect(!voice.hasControlsOnScreen)
+        voice.show("!dana")
+        #expect(voice.hasControlsOnScreen)
+        voice.hide("!dana")
+        #expect(!voice.hasControlsOnScreen)
+
+        focus.perform(.togglePlayPause)
+        #expect(!sound.isPlaying && focus.summary?.isPlaying == false)
+        focus.perform(.togglePlayPause)
+        #expect(sound.isPlaying)
+        // Music started again pauses the voice message.
+        focus.claimFocus(for: .player, summary: music)
+        #expect(!sound.isPlaying && !voice.isPlaying && focus.summary?.module == .player)
+
+        voice.toggleCurrent()
+        #expect(focus.summary?.module == .messages && musicPaused == 2)
+        focus.perform(.stop)
+        #expect(focus.summary == nil && voice.activeID == nil)
+
+        // One that can't play leaves nothing behind.
+        sound.plays = false
+        voice.play(Data([1]), request: voice.beginPlayback(), id: "$voice", room: "!dana", title: "Dana", waveform: [])
+        #expect(voice.activeID == nil && focus.activeModule == nil)
+    }
+
+    /// Item 15: matches stay up while the search looks again, and name people rather than addresses.
+    @MainActor @Test func searchResultsStayWhileAnotherChatChanges() async throws {
+        let room = ChatSummary(id: "!dana", title: "Dana Whitfield")
+        let service = FakeService(account: "test_account1", user: "test_account1", chats: [room])
+        let model = MessagesModel(account: { "test_account1" }, connector: { _ in service })
+        await model.connect()
+        for _ in 0..<100 where model.chats.isEmpty { await Task.yield() }
+        let hit = MessageSearchResult(roomID: room.id, roomTitle: room.title, eventID: "$camp",
+                                      senderName: "@dana_w:example.com", snippet: "camp stove", timestamp: Date())
+        let (changes, changed) = AsyncStream<Void>.makeStream()
+        service.searchPages[1] = MessageSearchPage(results: [hit], watch: MessageSearchWatch(changes: changes, cancel: {}))
+        let search = MessageWordSearch()
+        let ask = MessageWordSearch.Request(words: "stove", depth: 1, again: 0, chats: model.searchedChats)
+        let first = Task { await search.run(ask, in: model) }
+        for _ in 0..<200 where search.results.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(search.results.map(\.id) == [hit.id])
+        #expect(!model.senderName(of: hit).contains("@") && !model.senderName(of: hit).contains(":"))
+
+        // A chat changing doesn't start the search over, and looking again leaves what's there.
+        #expect(model.searchedChats == ask.chats)
+        changed.yield()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(search.results.map(\.id) == [hit.id])
+        first.cancel()
+
+        // New words clear the old matches at once.
+        service.searchPages[1] = MessageSearchPage()
+        await search.run(.init(words: "tent", depth: 1, again: 0, chats: ask.chats), in: model)
+        #expect(search.results.isEmpty)
+        await model.disconnect()
     }
 }

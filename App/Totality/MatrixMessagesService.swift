@@ -1075,15 +1075,27 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         do { try await room(chat).leave() } catch { throw Self.translate(error) }
     }
 
-    private func indexedEvent(in room: Room, id: String) async throws -> EventTimelineItem {
+    /// What a search hit says now. The saved timeline knows best. Past what it holds, the hit's own words are enough,
+    /// so a search works with no connection. Only an edit that never reached this iPhone has to be fetched.
+    private func words(of hit: MatrixRustSDK.MessageSearchResult, in room: Room, id: String) async throws -> (text: String, sender: String, time: Date)? {
+        func read(_ event: EventTimelineItem) -> (text: String, sender: String, time: Date)? {
+            guard case .msgLike(let like) = event.content, case .message(let content) = like.kind, Self.isText(content.msgType),
+                  let text = MatrixChat.validatedEdit(event, room: id, edits: edits)?.text else { return nil }
+            return (text, event.sender, Self.date(event.timestamp))
+        }
         if let live = try? await room.timeline(),
-           let event = try? await live.getEventTimelineItemByEventId(eventId: id) { return event }
+           let event = try? await live.getEventTimelineItemByEventId(eventId: hit.eventId) { return read(event) }
         try Task.checkCancellation()
+        guard case .msgLike(let like) = hit.content, case .message(let content) = like.kind, Self.isText(content.msgType) else { return nil }
+        if let text = edits.resolveSaved(.init(id, hit.eventId), body: content.body, sender: hit.sender, isEdited: content.isEdited) {
+            return (text, hit.sender, Self.date(hit.timestamp))
+        }
+        guard content.isEdited, !edits.isRemoved(.init(id, hit.eventId)), lock.withLock({ isOnline }) else { return nil }
         let focused = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
-            focus: .event(eventId: id, numContextEvents: 0, threadMode: .automatic(hideThreadedEvents: false)),
+            focus: .event(eventId: hit.eventId, numContextEvents: 0, threadMode: .automatic(hideThreadedEvents: false)),
             filter: .all, internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
         ))
-        return try await focused.getEventTimelineItemByEventId(eventId: id)
+        return try await read(focused.getEventTimelineItemByEventId(eventId: hit.eventId))
     }
 
     func searchMessageContent(_ query: String) async -> [TotalityMessages.MessageSearchResult] {
@@ -1123,12 +1135,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             guard let room = try? room(id), room.membership() == .joined,
                   await room.isEncrypted(), await place(of: id) == .chat,
                   let states = try? await room.stateEvents(eventType: .roomRetention),
-                  let event = try? await indexedEvent(in: room, id: hit.eventId),
-                  case .msgLike(let like) = event.content, case .message(let content) = like.kind,
-                  Self.isText(content.msgType),
-                  let body = MatrixChat.validatedEdit(event, room: id, edits: edits)?.text,
+                  let (body, sender, time) = try? await words(of: hit, in: room, id: id),
                   !terms.isEmpty, terms.allSatisfy({ SearchText.find($0, in: body) != nil }) else { continue }
-            let time = Self.date(event.timestamp)
             var expiry: Date?
             if let retention = states.first(where: { $0.stateKey.isEmpty }),
                retention.timestamp.map({ Date(timeIntervalSince1970: Double($0) / 1000) <= time }) ?? true {
@@ -1140,7 +1148,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             }
             guard room.membership() == .joined, (expiry ?? .distantFuture) > Date() else { continue }
             matches.append(.init(roomID: id, roomTitle: room.displayName() ?? "Chat", eventID: hit.eventId,
-                                 senderName: event.sender, snippet: body, timestamp: time, expiresAt: expiry))
+                                 senderName: sender, snippet: body, timestamp: time, expiresAt: expiry))
         }
         let remaining = Set(listener.snapshot.compactMap { row -> String? in
             guard case let .message(room, hit) = row else { return nil }
@@ -2450,6 +2458,10 @@ final class MatrixChat: ChatChannel, ChatChunkTransport, @unchecked Sendable {
                 for try await state in stream {
                     switch state {
                     case .sent: return
+                    case .sendingFailed(_, let recoverable) where recoverable:
+                        // The signal dropped. The queue keeps it and sends it again under the same ID when it's
+                        // back, so it can't arrive twice, even when only the server's answer was lost.
+                        progress(0)
                     case .sendingFailed(let error, _):
                         if Self.encryptionFailure(error) { throw MessagesError.missingKeys }
                         throw MessagesError.failed("Attachment not sent.")

@@ -39,7 +39,14 @@ final class FakeService: MessagesService, @unchecked Sendable {
         onChange(now)
     }
 
-    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) { onChange(initialConnection) }
+    private var onConnection: (@Sendable (Connection) -> Void)?
+    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) {
+        lock.withLock { onConnection = onChange }
+        onChange(initialConnection)
+    }
+    func connectionBecame(_ state: Connection) { lock.withLock { onConnection }?(state) }
+    /// Shapes each chat as it's opened.
+    var onOpen: (@Sendable (FakeChannel) -> Void)?
 
     func accept(_ chat: String) async throws {
         record("accept \(chat)")
@@ -78,6 +85,7 @@ final class FakeService: MessagesService, @unchecked Sendable {
     func openChat(_ chat: String) async throws -> any ChatChannel {
         let channel = FakeChannel()
         channel.composerStore = composerStore
+        onOpen?(channel)
         lock.withLock { openedChannels.append(channel) }
         return channel
     }
@@ -95,7 +103,9 @@ final class FakeService: MessagesService, @unchecked Sendable {
         return "!group"
     }
 
+    var refuseBlock = false
     func block(person: String, leaving chat: String?) async throws {
+        if refuseBlock { throw MessagesError.offline }
         record("block \(person) \(chat ?? "-")")
         lock.withLock { blockedList.append(person) }
         if let chat { update { $0.removeAll { $0.id == chat } } }
@@ -1764,7 +1774,11 @@ private final class FakePrivacy: MessagePrivacyService, @unchecked Sendable {
     }
     func sendRequest(to username: String) async throws { record("ask \(username)") }
     func incoming() async throws -> [MessageRequest] { waiting }
-    func answer(_ username: String, accept: Bool) async throws { record("\(accept ? "accept" : "decline") \(username)") }
+    var failAnswer = false
+    func answer(_ username: String, accept: Bool) async throws {
+        if failAnswer { throw MessagesError.offline }
+        record("\(accept ? "accept" : "decline") \(username)")
+    }
     func accepted() async throws -> [String] { acceptedNames }
 }
 
@@ -1889,6 +1903,56 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     await model.decline(model.messageRequests[0])
     #expect(privacy.actions == ["accept ana_ruiz", "decline mckay_test"])
     #expect(model.messageRequests.isEmpty)
+}
+
+/// Block on a request reaches Messages, Social and Mail before the request goes, and a failure anywhere keeps it.
+@MainActor
+@Test func blockingARequestBlocksThePersonEverywhereOrKeepsTheRequest() async {
+    final class List: BlockList {
+        var extended: [String] = []
+        var fails = false
+        func names() -> [String] { [] }
+        func block(_ name: String, by account: String) { Issue.record("That's the path from Social.") }
+        func extendFromMessages(_ name: String, by account: String) throws {
+            #expect(account == mckay)
+            if fails { throw MessagesError.offline }
+            extended.append(name)
+        }
+        func unblock(_ name: String) {}
+    }
+    let privacy = FakePrivacy()
+    privacy.waiting = [MessageRequest(username: "ana_ruiz", sent: nil)]
+    let (model, service) = await privacyModel(privacy)
+    let list = List()
+    model.blockList = list
+    let request = model.messageRequests[0]
+
+    service.refuseBlock = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+    #expect(list.extended.isEmpty && privacy.actions.isEmpty)
+
+    service.refuseBlock = false
+    list.fails = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+    #expect(privacy.actions.isEmpty)
+
+    list.fails = false
+    privacy.failAnswer = true
+    await model.block(request)
+    #expect(model.messageRequests == [request])
+    #expect(model.notice != nil)
+
+    privacy.failAnswer = false
+    await model.block(request)
+    #expect(model.messageRequests.isEmpty)
+    #expect(model.notice == nil)
+    #expect(service.blockedList.contains("@ana_ruiz:usetotality.com"))
+    #expect(list.extended.last == "ana_ruiz")
+    #expect(privacy.actions == ["decline ana_ruiz"])
 }
 
 @MainActor

@@ -117,4 +117,27 @@ import Testing
         #expect(ChatTranscript.refreshQuotes(visible, all: all).last?.replyTo == nil)
         #expect(DisappearingRule.due(all, state: state, now: later) == [source])
     }
+
+    /// Item 7: with no connection and no saved timeline, a hit's own words still pass the same checks.
+    @Test func aSavedHitIsCheckedWithoutItsTimeline() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = try MatrixEditStore(file: file, storeKey: Data(repeating: 7, count: 32))
+        let gate = MatrixEditStore.Target("!room", "$gate")
+        func words(_ target: MatrixEditStore.Target, edited: Bool = false, sender: String = "@ana") -> String? {
+            store.resolveSaved(target, body: "Gate code is 4417", sender: sender, isEdited: edited)
+        }
+        #expect(words(gate) == "Gate code is 4417")
+        // Said to be edited, by an edit that never arrived here: not believed.
+        #expect(words(gate, edited: true) == nil)
+        let edit = #"{"event_id":"$rev","origin_server_ts":10,"sender":"@ana","type":"m.room.message","content":{"msgtype":"m.text","m.relates_to":{"rel_type":"m.replace","event_id":"$gate"},"m.new_content":{"msgtype":"m.text","body":"Gate code is 9020"}}}"#
+        store.record(edit, room: "!room", own: false)
+        #expect(words(gate) == "Gate code is 9020")
+        #expect(words(gate, edited: true) == "Gate code is 9020")
+        #expect(words(gate, sender: "@sam") == "Gate code is 4417")
+        // The edit's own event isn't a message, and a deleted or expired message has no words.
+        #expect(words(.init("!room", "$rev")) == nil)
+        store.remove(gate, own: false, expired: true)
+        #expect(words(gate) == nil)
+    }
 }

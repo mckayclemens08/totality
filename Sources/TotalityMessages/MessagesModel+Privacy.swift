@@ -73,18 +73,25 @@ extension MessagesModel {
         }
     }
 
-    /// Blocks the sender of a request across Messages, Social and Mail, and removes the request (MSG-25 / GAP-53).
+    /// Blocks the sender of a request in Messages, Social and Mail, then removes the request (MSG-25 / GAP-53).
+    /// A block that didn't reach everywhere keeps the request here, so Block can be pressed again.
     public func block(_ request: MessageRequest) async {
         guard let privacy else { return }
+        notice = nil
+        switch await makeBlock(person: MessagesUsername.matrixID(request.username), leaving: nil) {
+        case .everywhere: break
+        case .messagesOnly:
+            notice = "Blocked in Messages. Social and Mail couldn't be reached, so try again."
+            return
+        case .failed(let reason):
+            notice = reason
+            return
+        }
         do {
-            notice = nil
             try await privacy.answer(request.username, accept: false)
-            if let list = blockList, let account = await currentAccountForShare() {
-                try? await list.block(request.username.lowercased(), by: account)
-            }
             messageRequests.removeAll { $0 == request }
         } catch {
-            notice = Self.describe(error)
+            notice = "Blocked, but their request couldn't be deleted. Try again."
         }
     }
 

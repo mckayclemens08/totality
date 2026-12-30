@@ -44,8 +44,8 @@ final class VoiceCalls {
     @ObservationIgnored private var localDescriptionReady = false
     @ObservationIgnored private var pendingLocalCandidates: [VoiceCandidate] = []
     @ObservationIgnored private var flushingCall: UUID?
-    @ObservationIgnored private var relay: (call: UUID, answer: Task<[RelayConfig], Never>)?
-    @ObservationIgnored private var pendingRemoteCandidates: [UUID: [VoiceCandidate]] = [:]
+    @ObservationIgnored private let relayPasses = RelayPasses()
+    @ObservationIgnored private var waitingRoutes = WaitingRoutes()
     @ObservationIgnored private var remoteDescriptionSetFor: UUID?
     @ObservationIgnored private var activeRoom: Room?
     /// Highlighted call UUID when opened from a missed-call alert (Stage 1/4 carry).
@@ -95,7 +95,10 @@ final class VoiceCalls {
     /// a call that rang before Messages opened.
     func watch(_ next: MatrixMessagesService?, chats: [ChatSummary], blocked: [String] = [], leaving: Bool = false) async {
         if next == nil, !leaving, call != nil { return }
-        if leaving { reset() }
+        if leaving {
+            reset()
+            relayPasses.forget()
+        }
         if service !== next {
             // Messages has taken over the connection a pushed call is still waiting for.
             if service != nil || next == nil || call?.pushed != true { reset() }
@@ -210,7 +213,7 @@ final class VoiceCalls {
             return
         }
         self.call?.chat = chat
-        askForRelay(id, service: opened)
+        askForRelay(opened)
         if chat.title != call.chat.title { ringer.rename(id, to: chat) }
         // A watcher from before the push may have dropped the invitation, so it's read again from the start.
         watchers.removeValue(forKey: chat.id)?.subscription.cancel()
@@ -306,6 +309,7 @@ final class VoiceCalls {
         _ chat: ChatSummary, fromCalendar: Bool = false, whileCurrent: @MainActor () async -> Bool = { true }
     ) async -> Bool {
         guard call == nil, let asked = service else { return false }
+        askForRelay(asked)
         // iOS may stop to ask first. Nothing is ringing yet, so no clock runs and no call shows while it does.
         guard await AVAudioApplication.requestRecordPermission() else {
             notice = Self.needsMicrophone
@@ -315,7 +319,6 @@ final class VoiceCalls {
         let id = UUID()
         call = Call(id: id, chat: chat, offer: nil, phase: .dialing, outgoing: true)
         notice = nil
-        askForRelay(id, service: service)
         expire(id, after: .seconds(45))
         // Before anything else, so another call in the Phone app is asked about first.
         if usesCallKit, await !ringer.start(id, to: chat) {
@@ -471,7 +474,7 @@ final class VoiceCalls {
         let timestamp = event.timestamp
         guard isWanted(chat.id), abs(timestamp.timeIntervalSinceNow) < 60 else { return }
         if event.isOwn {
-            guard signal.kind == .answer || signal.kind == .decline else { return }
+            guard signal.kind == .answer || signal.kind == .decline, signal.routes == nil else { return }
             seen[signal.id] = Date()
             if call?.id == signal.id, call?.chat.id == chat.id, call?.phase == .incoming {
                 end(signal.id, signal.kind == .answer ? .answeredElsewhere : .declinedElsewhere, log: false)
@@ -481,6 +484,14 @@ final class VoiceCalls {
         guard (try? await eligibleRoom(chat, service: service)) != nil, self.service === service,
               isWanted(chat.id) else { return }
         seen = seen.filter { $0.value.timeIntervalSinceNow > -120 }
+        if let routes = signal.routes {
+            guard finished[signal.id] == nil else { return }
+            waitingRoutes.add(routes, for: signal.id)
+            if call?.id == signal.id, call?.chat.id == chat.id, remoteDescriptionSetFor == signal.id, let peer {
+                await drainRemoteCandidates(for: signal.id, on: peer)
+            }
+            return
+        }
         switch signal.kind {
         case .invite:
             guard let offer = signal.sdp, validAudio(offer) else { return }
@@ -500,7 +511,7 @@ final class VoiceCalls {
             notice = nil
             call = Call(id: signal.id, chat: chat, offer: offer, phase: .incoming)
             hold(service)
-            askForRelay(signal.id, service: service)
+            askForRelay(service)
             if usesCallKit { ringer.report(signal.id, from: chat) } else { AudioServicesPlayAlertSound(kSystemSoundID_Vibrate) }
             expire(signal.id, after: .seconds(min(45, max(1, 45 + timestamp.timeIntervalSinceNow))))
         case .answer:
@@ -525,9 +536,6 @@ final class VoiceCalls {
             }
             notice = signal.kind == .decline ? "Call declined." : "Call ended."
             end(signal.id, .remoteEnded)
-        case .candidates:
-            guard call?.chat.id == chat.id, let list = signal.candidates, !list.isEmpty else { return }
-            await receiveCandidates(VoiceCandidatesPacket(callId: signal.id, candidates: list))
         }
     }
 
@@ -550,10 +558,8 @@ final class VoiceCalls {
 
     private func send(_ signal: VoiceSignal, to room: Room, whileCurrent: @MainActor () async -> Bool = { true }) async throws {
         guard await room.isEncrypted(), await whileCurrent() else { throw CallFailure.unavailable }
-        if signal.kind == .invite || signal.kind == .answer || signal.kind == .candidates { try requireCurrent(signal.id) }
-        let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
-        let json = try QuietNote.content(type: VoiceSignal.messageType, payload: payload, words: signal.kind.words)
-        _ = try await room.sendRaw(eventType: "m.room.message", content: json)
+        if signal.kind == .invite || signal.kind == .answer { try requireCurrent(signal.id) }
+        _ = try await room.sendRaw(eventType: "m.room.message", content: try signal.note())
     }
 
     private func makePeer(_ id: UUID, service: MatrixMessagesService) async throws -> RTCPeerConnection {
@@ -563,7 +569,7 @@ final class VoiceCalls {
         }
         try requireCurrent(id)
         setupStarted = .now
-        let servers = await relayServers(id, service: service)
+        let servers = await relayServers(service)
         try requireCurrent(id)
         let audio = AVAudioSession.sharedInstance()
         let configuration = RTCConfiguration()
@@ -598,94 +604,71 @@ final class VoiceCalls {
         }
     }
 
-    /// Sends gathered late ICE candidates via Matrix's own `m.call.candidates` event AND the
-    /// encrypted `QuietNote` channel so `VoiceTimelineListener` delivers authenticated trickle routes live.
-    /// Phones on older versions ignore unknown candidate packets and connect using the initial SDP.
+    /// Sends routes found since the invitation or answer went, in the chat's own encrypted hidden notes. Each note is
+    /// a push to the other phone, so routes found close together go as one.
     private func flushLocalCandidates(for id: UUID, to room: Room) async {
         guard call?.id == id, flushingCall == nil else { return }
         flushingCall = id
         defer { if flushingCall == id { flushingCall = nil } }
+        try? await Task.sleep(for: .milliseconds(200))
         while call?.id == id, !pendingLocalCandidates.isEmpty {
-            let packets = VoiceCandidatesPacket.batches(callID: id, routes: pendingLocalCandidates)
+            let signals = VoiceSignal.carrying(pendingLocalCandidates, call: id)
             pendingLocalCandidates.removeAll()
-            for packet in packets {
+            for signal in signals {
                 guard call?.id == id else { return }
-                try? await send(.init(id: id, kind: .candidates, sdp: nil, candidates: packet.candidates), to: room)
-                guard call?.id == id, await room.isEncrypted(), call?.id == id else { return }
-                if let json = try? packet.encodedJSON() {
-                    _ = try? await room.sendRaw(eventType: VoiceCandidatesPacket.matrixEventType, content: json)
-                }
+                try? await send(signal, to: room)
             }
         }
     }
 
-    /// Buffers or applies incoming remote `m.call.candidates` routes.
-    func receiveCandidates(_ packet: VoiceCandidatesPacket) async {
-        guard let id = packet.callUUID, call?.id == id else { return }
-        pendingRemoteCandidates[id, default: []].append(contentsOf: packet.candidates)
-        if remoteDescriptionSetFor == id, let peer {
-            await drainRemoteCandidates(for: id, on: peer)
-        }
-    }
-
     private func drainRemoteCandidates(for id: UUID, on peer: RTCPeerConnection) async {
-        guard let list = pendingRemoteCandidates.removeValue(forKey: id), !list.isEmpty else { return }
-        for item in list {
+        for item in waitingRoutes.take(id) {
             guard call?.id == id, self.peer === peer else { return }
             let candidate = RTCIceCandidate(sdp: item.candidate, sdpMLineIndex: item.sdpMLineIndex, sdpMid: item.sdpMid)
             try? await peer.add(candidate)
         }
     }
 
-    /// The relay this call may need. Asked for as soon as there's a call, not once it's answered, so the server has
-    /// the whole of the ringing to reply in and nobody waits for it.
-    private func askForRelay(_ id: UUID, service: MatrixMessagesService) {
-        guard relay?.call != id else { return }
-        relay?.answer.cancel()
-        relay = (id, Task { await self.findRelay(service) })
+    /// Asked for on the tap that dials, or as soon as a call rings, not once it's answered.
+    private func askForRelay(_ service: MatrixMessagesService) {
+        relayPasses.ask(for: service.account) { [turnEndpoint, turnAuthToken] in
+            await Self.findRelay(service, endpoint: turnEndpoint, token: turnAuthToken)
+        }
     }
 
-    /// What has come back so far, or nothing after 1.2 seconds: a call doesn't wait for a slow relay to ring (CALL-01).
-    private func relayServers(_ id: UUID, service: MatrixMessagesService) async -> [RTCIceServer] {
-        askForRelay(id, service: service)
-        guard let answer = relay?.answer else { return [] }
-        let (stream, sink) = AsyncStream<[RelayConfig]>.makeStream()
-        let timeout = Task {
-            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
-            sink.finish()
-        }
-        Task {
-            sink.yield(await answer.value)
-            sink.finish()
-        }
-        defer { timeout.cancel(); sink.finish() }
-        for await found in stream {
-            return found.map { config in
-                if let username = config.username, let credential = config.credential {
-                    return RTCIceServer(urlStrings: config.urls, username: username, credential: credential)
-                }
-                return RTCIceServer(urlStrings: config.urls)
+    /// What has come back so far, or nothing after 1.2 seconds, so the invitation still goes within two (CALL-01).
+    /// Only one side of a call needs a relay, and the one being called has had the ringing to get it.
+    private func relayServers(_ service: MatrixMessagesService) async -> [RTCIceServer] {
+        askForRelay(service)
+        return await relayPasses.relays(for: service.account, within: .milliseconds(1200)).map { relay in
+            if let username = relay.username, let credential = relay.credential {
+                return RTCIceServer(urlStrings: relay.urls, username: username, credential: credential)
             }
+            return RTCIceServer(urlStrings: relay.urls)
         }
-        return []
     }
 
-    private struct RelayConfig: Sendable {
-        let urls: [String]
-        let username: String?
-        let credential: String?
-    }
+    /// Never caches a reply on disk: it holds a pass.
+    private nonisolated static let relaySession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 20
+        return URLSession(configuration: configuration)
+    }()
 
     /// Our own relay and the one the message server may name, both at once. The first with an address wins.
-    private func findRelay(_ service: MatrixMessagesService) async -> [RelayConfig] {
-        let edgeEndpoint = turnEndpoint
-        let edgeTokenProvider = turnAuthToken
+    private static func findRelay(
+        _ service: MatrixMessagesService, endpoint: URL?, token: (@Sendable () async -> String?)?
+    ) async -> RelayPasses.Pass? {
         let matrixEndpoint = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/voip/turnServer")
         let matrixToken = (try? service.client.session())?.accessToken
-        return await withTaskGroup(of: [RelayConfig].self) { group in
-            if let endpoint = edgeEndpoint, let provider = edgeTokenProvider {
+        @Sendable func usable(_ urls: [String]) -> [String] {
+            urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
+        }
+        return await withTaskGroup(of: RelayPasses.Pass?.self) { group in
+            if let endpoint, let token {
                 group.addTask {
-                    guard let token = await provider(), !Task.isCancelled else { return [] }
+                    guard let token = await token(), !Task.isCancelled else { return nil }
                     struct EdgeRelay: Decodable {
                         struct Entry: Decodable {
                             let urls: [String]
@@ -693,47 +676,54 @@ final class VoiceCalls {
                             let credential: String?
                         }
                         let iceServers: [Entry]
+                        let ttl: Double?
                     }
-                    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                    let asked = Date()
+                    var request = URLRequest(url: endpoint)
                     request.httpMethod = "POST"
                     request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                    guard let (data, response) = try? await URLSession.shared.data(for: request),
+                    guard let (data, response) = try? await relaySession.data(for: request),
                           (response as? HTTPURLResponse)?.statusCode == 200,
-                          let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) else { return [] }
-                    return parsed.iceServers.compactMap { entry -> RelayConfig? in
-                        let urls = entry.urls.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-                        guard !urls.isEmpty else { return nil }
-                        return RelayConfig(urls: urls, username: entry.username, credential: entry.credential)
+                          let parsed = try? JSONDecoder().decode(EdgeRelay.self, from: data) else { return nil }
+                    let relays = parsed.iceServers.compactMap { entry -> CallRelay? in
+                        let urls = usable(entry.urls)
+                        return urls.isEmpty ? nil : CallRelay(urls: urls, username: entry.username, credential: entry.credential)
                     }
+                    return RelayPasses.Pass(relays: relays, expires: asked.addingTimeInterval(parsed.ttl ?? 600))
                 }
             }
-            if let endpoint = matrixEndpoint, let token = matrixToken {
+            if let matrixEndpoint, let matrixToken {
                 group.addTask {
                     struct Relay: Decodable {
                         let uris: [String]
                         let username: String
                         let password: String
+                        let ttl: Double?
                     }
-                    var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-                    request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-                    guard let (data, response) = try? await URLSession.shared.data(for: request),
+                    let asked = Date()
+                    var request = URLRequest(url: matrixEndpoint)
+                    request.setValue("Bearer " + matrixToken, forHTTPHeaderField: "Authorization")
+                    guard let (data, response) = try? await relaySession.data(for: request),
                           (response as? HTTPURLResponse)?.statusCode == 200,
-                          let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return [] }
-                    let urls = relay.uris.filter { $0.hasPrefix("turn:") || $0.hasPrefix("turns:") || $0.hasPrefix("stun:") }
-                    guard !urls.isEmpty else { return [] }
-                    return [RelayConfig(urls: urls, username: relay.username, credential: relay.password)]
+                          let relay = try? JSONDecoder().decode(Relay.self, from: data) else { return nil }
+                    let urls = usable(relay.uris)
+                    return RelayPasses.Pass(
+                        relays: urls.isEmpty ? [] : [CallRelay(urls: urls, username: relay.username, credential: relay.password)],
+                        expires: asked.addingTimeInterval(relay.ttl ?? 600)
+                    )
                 }
             }
-            for await candidate in group where !candidate.isEmpty {
+            for await found in group {
+                guard let found, !found.relays.isEmpty else { continue }
                 group.cancelAll()
-                return candidate
+                return found
             }
-            return []
+            return nil
         }
     }
 
     /// Sends the SDP once ICE completes OR after 2 seconds (`IceGatherPolicy.initialWait`),
-    /// whichever comes first, then trickles later routes via `m.call.candidates`.
+    /// whichever comes first. Routes found later follow in their own signal.
     private func localDescription(_ peer: RTCPeerConnection, offer: Bool, id: UUID) async throws -> String {
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let description: RTCSessionDescription
@@ -837,6 +827,7 @@ final class VoiceCalls {
         monitor?.cancel()
         if let call {
             finished[call.id] = Date()
+            _ = waitingRoutes.take(call.id)
             // Closed or locked, nobody is looking, and an old notice would be waiting when Totality next opens.
             if UIApplication.shared.applicationState == .background { notice = nil }
             ringer.ended(call.id, why)
@@ -849,9 +840,6 @@ final class VoiceCalls {
         localDescriptionReady = false
         pendingLocalCandidates.removeAll()
         flushingCall = nil
-        relay?.answer.cancel()
-        relay = nil
-        pendingRemoteCandidates.removeAll()
         remoteDescriptionSetFor = nil
         activeRoom = nil
         peerDelegate = nil
@@ -1241,7 +1229,7 @@ private struct VoiceCallSheet: View {
         if let call = calls.call {
             ZStack {
                 LinearGradient(
-                    colors: [Color(red: 0.21, green: 0.23, blue: 0.27), Color(red: 0.09, green: 0.09, blue: 0.11)],
+                    colors: [CallTone.top.color, CallTone.bottom.color],
                     startPoint: .top, endPoint: .bottom
                 )
                 .ignoresSafeArea()
@@ -1252,7 +1240,7 @@ private struct VoiceCallSheet: View {
                     VStack(spacing: Space.s2) {
                         Text(call.chat.title)
                             .font(Typeface.display)
-                            .foregroundStyle(.white)
+                            .foregroundStyle(CallTone.ink.color)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
                         if let connectedAt = call.connectedAt, call.phase == .connected {
@@ -1260,16 +1248,16 @@ private struct VoiceCallSheet: View {
                                 let seconds = max(0, Int(ctx.date.timeIntervalSince(connectedAt)))
                                 Text(String(format: "Connected · %d:%02d", seconds / 60, seconds % 60))
                                     .font(Typeface.callout.monospacedDigit())
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(CallTone.secondaryInk.color)
                             }
                         } else {
                             Text(call.phase.rawValue)
                                 .font(Typeface.callout)
-                                .foregroundStyle(.white.opacity(0.75))
+                                .foregroundStyle(CallTone.secondaryInk.color)
                         }
                     }
                     if let notice = calls.notice {
-                        Text(notice).font(Typeface.callout).foregroundStyle(.white.opacity(0.85))
+                        Text(notice).font(Typeface.callout).foregroundStyle(CallTone.secondaryInk.color)
                     }
                     Spacer()
                     VStack(spacing: Space.s4) {
@@ -1302,9 +1290,8 @@ private struct VoiceCallSheet: View {
 
     private func callControl(_ title: String, symbol: String, selected: Bool = false,
                              destructive: Bool = false, positive: Bool = false, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        let fill: Color = destructive ? theme.danger.color : positive ? Color.green : (selected ? .white : .white.opacity(0.18))
-        let fg: Color = selected ? .black : .white
+        let fill: Color = (destructive ? CallTone.end : positive ? CallTone.answer : selected ? CallTone.controlOn : CallTone.control).color
+        let fg = (selected ? CallTone.controlOnInk : CallTone.ink).color
         return Button(role: destructive ? .destructive : nil, action: action) {
             VStack(spacing: Space.s2) {
                 Image(systemName: symbol)
@@ -1316,7 +1303,7 @@ private struct VoiceCallSheet: View {
                     .accessibilityHidden(true)
                 Text(title)
                     .font(Typeface.caption.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
+                    .foregroundStyle(CallTone.secondaryInk.color)
                     .fixedSize()
             }
         }
