@@ -107,6 +107,9 @@ extension GroupsModel {
         }
         wikis[channels[1].room] = Wiki(saved: pages)
 
+        invites = []
+        confirmedInvites = []
+        verifiedLinkInvites = [:]
         debugDocs = true
         debugDocsPage = page
         switch state {

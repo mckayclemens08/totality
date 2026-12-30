@@ -1990,8 +1990,7 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if target.module == .groups, let page = debugLaunch.scrollPosition {
-                                groups?.applyDebugDocs(state: debugLaunch.state.rawValue, page: page)
+                            if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
                             } else if !routeDebugContentTarget(target) {
                                 open = target.module
@@ -3753,6 +3752,12 @@ struct RootView: View {
 
     /// Feeds a `-show NAME -as STATE` launch flag straight into the real model (no overlays).
     private func applyDebugState(_ launch: DebugScreenLaunch) {
+        // After the sample below, every time it's applied.
+        defer {
+            if launch.module == .groups, let page = launch.scrollPosition {
+                groups?.applyDebugDocs(state: launch.state.rawValue, page: page)
+            }
+        }
         if launch.state == .sample, let facesPath = launch.facesPath {
             DebugSampleAssets.facesFolder = URL(fileURLWithPath: facesPath)
         }
