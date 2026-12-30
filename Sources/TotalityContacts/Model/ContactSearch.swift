@@ -65,6 +65,7 @@ public enum ContactMerge {
         card.photo = keep.photo ?? other.photo
         card.birthday = keep.birthday ?? other.birthday
         card.username = keep.username ?? other.username
+        card.preferredPhone = keep.preferredPhone ?? (keep.phoneNumbers.isEmpty ? other.preferredPhone : nil)
         card.origin = keep.origin ?? other.origin
         card.isFavourite = keep.isFavourite || other.isFavourite
         card.favouriteOrder = keep.isFavourite ? keep.favouriteOrder : other.favouriteOrder

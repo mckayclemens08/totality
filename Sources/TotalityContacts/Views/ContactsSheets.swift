@@ -302,6 +302,75 @@ struct ImportSheet: View {
     }
 }
 
+/// What a contact file would add, before any of it is.
+struct ContactFileSheet: View {
+    let model: ContactsModel
+    @State private var left: Set<UUID> = []
+    @State private var adding = false
+
+    var body: some View {
+        let theme = Theme.current
+        let picked = Set(model.fileCards.map(\.id)).subtracting(left)
+        ContactsSheet(title: model.fileCards.count == 1 ? "Add contact" : "Add contacts", cancel: "Cancel", onCancel: model.dropFileCards) {
+            HeaderPill(model.fileCards.count == 1 ? "Add" : "Add \(picked.count)", isProminent: true) {
+                adding = true
+                Task {
+                    await model.addFileCards(picked)
+                    adding = false
+                }
+            }
+            .disabled(picked.isEmpty || adding)
+        } content: {
+            if let notice = model.notice { NoticeLine(text: notice) { model.notice = nil } }
+            RowsCard {
+                ForEach(model.fileCards) { card in
+                    Button {
+                        if left.contains(card.id) { left.remove(card.id) } else { left.insert(card.id) }
+                    } label: {
+                        HStack(alignment: .top, spacing: Space.s3) {
+                            Image(systemName: left.contains(card.id) ? "circle" : "checkmark.circle.fill")
+                                .foregroundStyle((left.contains(card.id) ? theme.textSecondary : theme.accent).color)
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(card.name)
+                                    .font(Typeface.body.weight(.semibold))
+                                    .foregroundStyle(theme.textPrimary.color)
+                                ForEach(card.fileLines, id: \.self) { line in
+                                    Text(line)
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            .multilineTextAlignment(.leading)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, Space.s2)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityAddTraits(left.contains(card.id) ? [] : .isSelected)
+                }
+            }
+        }
+        .interactiveDismissDisabled(adding)
+    }
+}
+
+extension ContactCard {
+    /// Everything a file says about someone, one line each.
+    var fileLines: [String] {
+        var lines = company.isEmpty || company == name ? [] : [company]
+        lines += phones.map { "\($0.label) · \($0.value)" } + emails.map { "\($0.label) · \($0.value)" }
+        lines += addresses.map { "\($0.label) · \($0.oneLine)" }
+        if let birthday {
+            let day = DateComponents(calendar: .current, year: birthday.year ?? 2000, month: birthday.month, day: birthday.day).date
+            let style = Date.FormatStyle.dateTime.month(.wide).day()
+            if let day { lines.append("Birthday · " + day.formatted(birthday.year == nil ? style : style.year())) }
+        }
+        if !notes.isEmpty { lines.append(notes) }
+        return lines
+    }
+}
+
 // MARK: Merge
 
 struct MergeSheet: View {

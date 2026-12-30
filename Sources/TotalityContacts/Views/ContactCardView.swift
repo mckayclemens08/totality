@@ -176,7 +176,7 @@ struct ContactCardView: View {
                             if phones.count > 1 {
                                 ForEach(phones, id: \.self) { number in
                                     Button(number == phone ? "\(number) (default)" : number, systemImage: "phone") {
-                                        model.rememberPhone(number, for: card)
+                                        Task { await model.rememberPhone(number, for: card) }
                                         open("tel", number)
                                     }
                                 }

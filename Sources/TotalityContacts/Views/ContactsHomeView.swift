@@ -7,7 +7,6 @@ public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
     @State private var opened: ContactCard?
-    @State private var undoDeleted: ContactCard?
     @State private var mergingPair: SuggestedMerge?
 
     private struct SuggestedMerge: Identifiable {
@@ -34,6 +33,14 @@ public struct ContactsHomeView: View {
             content
         }
         .background(Backdrop())
+        .overlay(alignment: .bottom) {
+            if let gone = model.justDeleted {
+                UndoBar("Deleted \(gone.card.shownName)", until: gone.until) { Task { await model.undoDelete() } }
+                    .padding(Space.s4)
+                    .transition(.opacity)
+            }
+        }
+        .motion(Motion.snappy, value: model.justDeleted)
         .edgeSwipeBack(onClose)
         .onHomeShortcut(.addPerson, ready: model.phase == .ready) { editing = ContactEditing(card: nil) }
         .task {
@@ -69,6 +76,9 @@ public struct ContactsHomeView: View {
         }
         .sheet(item: Binding(get: { importing.map(ImportChoice.init) }, set: { if $0 == nil { importing = nil } })) { choice in
             ImportSheet(model: model, contacts: choice.contacts) { importing = nil }
+        }
+        .sheet(isPresented: Binding(get: { !model.fileCards.isEmpty }, set: { if !$0 { model.dropFileCards() } })) {
+            ContactFileSheet(model: model)
         }
         .devicePicker(isPresented: $showsPicker) { Task { await chooseFromPhone(afterPicker: true) } }
     }
@@ -174,21 +184,6 @@ public struct ContactsHomeView: View {
     private var listOverview: some View {
         let theme = Theme.current
         SearchBoxButton { showsSearch = true }
-        if let undo = undoDeleted {
-            HStack(spacing: Space.s3) {
-                Text("Deleted \(undo.shownName)")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: 0)
-                HeaderPill("Undo", isProminent: true) {
-                    let restoreCard = undo
-                    undoDeleted = nil
-                    Task { await model.restore(restoreCard) }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .itemCard()
-        }
         if model.label == nil, let next = model.upcoming.first, next.daysAway <= 14 {
             Button { opened = next.card } label: { BirthdayBanner(upcoming: next, calendar: model.calendar) }
                 .buttonStyle(SoftPress())
@@ -276,7 +271,6 @@ public struct ContactsHomeView: View {
                 Task {
                     guard let current = model.card(card.id), !current.isDeleted else { return }
                     await model.delete(current)
-                    undoDeleted = current
                 }
             }
             .tint(theme.danger.color)
@@ -293,10 +287,7 @@ public struct ContactsHomeView: View {
         }
         Button("Edit", systemImage: "pencil") { editing = ContactEditing(card: card) }
         Button("Delete", systemImage: "trash", role: .destructive) {
-            Task {
-                await model.delete(card)
-                undoDeleted = card
-            }
+            Task { await model.delete(card) }
         }
     }
 

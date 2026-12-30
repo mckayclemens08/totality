@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import TotalityCore
+import TotalityUI
 
 /// Contacts' state: the sealed cards, opened on this device, and the work of importing from and syncing
 /// with iPhone Contacts. Opening reads from the sealed store, so it's quick (issue 205, section 7).
@@ -30,6 +31,8 @@ public final class ContactsModel {
     public private(set) var deviceAccess: DeviceAccess
     /// A short line about what just happened or went wrong, shown once.
     public var notice: String?
+    /// The last card deleted, while Undo shows.
+    private(set) var justDeleted: JustDeleted?
     /// The label chosen above the list, which is also the group Mail all writes to.
     public var label: String?
     /// A card asked for from search, a ref or the Calendar, opened next time the screen shows.
@@ -64,37 +67,47 @@ public final class ContactsModel {
     @ObservationIgnored public var onCallBack: ((CallRecord) -> Void)?
     @ObservationIgnored public var onSeeAllCalls: (() -> Void)?
 
-    /// Imports contacts from a `.vcf` file opened from Files/Share (IOS-07).
-    @discardableResult
-    public func importVCards(from url: URL) async -> Int {
+    /// The people in a contact file someone opened, shown first. None is added until Add (IOS-07).
+    public internal(set) var fileCards: [ContactCard] = []
+
+    /// Reads a `.vcf` file opened from Files or the share sheet.
+    public func readFile(_ url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: url) else {
             notice = "Couldn't read that contact card."
-            return 0
+            return
         }
-        let parsed = VCard.parse(data)
-        guard !parsed.isEmpty else {
-            notice = "No contacts were found in that file."
-            return 0
-        }
-        var added = 0
-        for card in parsed {
-            if await save(card, over: nil) != nil { added += 1 }
-        }
-        notice = added == 0 ? "Couldn't save those contacts." : (added == 1 ? "Added \(parsed[0].shownName)." : "Added \(added) contacts.")
-        return added
+        fileCards = VCard.parse(data).map { $0.tidied() }
+        if fileCards.isEmpty { notice = "No contacts were found in that file." }
     }
 
-    /// Remembered default phone number when a contact has multiple numbers (PPL-08 / GAP-31).
+    func dropFileCards() { fileCards = [] }
+
+    /// Adds the ones picked. Any that couldn't be saved stay on the sheet.
+    func addFileCards(_ picked: Set<UUID>) async {
+        var added = 0
+        for card in fileCards where picked.contains(card.id) {
+            guard await save(card, over: nil) != nil else { return }
+            added += 1
+            fileCards.removeAll { $0.id == card.id }
+        }
+        fileCards = []
+        notice = added == 1 ? "Added 1 contact." : "Added \(added) contacts."
+    }
+
+    /// The number a call goes to when a card has several (PPL-08 / GAP-31).
     public func preferredPhone(for card: ContactCard) -> String? {
-        let saved = defaults.string(forKey: "contacts.preferredPhone.\(card.id.uuidString)")
-        if let saved, card.phoneNumbers.contains(saved) { return saved }
+        if let saved = card.preferredPhone, card.phoneNumbers.contains(saved) { return saved }
         return card.phoneNumbers.first
     }
 
-    public func rememberPhone(_ number: String, for card: ContactCard) {
-        defaults.set(number, forKey: "contacts.preferredPhone.\(card.id.uuidString)")
+    /// Kept in the card itself, so it's sealed and goes when the card does.
+    public func rememberPhone(_ number: String, for card: ContactCard) async {
+        guard preferredPhone(for: card) != number, let current = cards.first(where: { $0.id == card.id }) else { return }
+        var changed = current
+        changed.preferredPhone = number
+        _ = await save(changed, over: current)
     }
 
     /// Likely duplicate contact pairs sharing a phone number (7+ digits), email, or full name (PPL-07).
@@ -367,7 +380,25 @@ public final class ContactsModel {
         var changed = card
         changed.deletedAt = now
         changed.isFavourite = false
-        if await save(changed, over: card) != nil { notice = "\(card.shownName) is in Recently deleted for 30 days." }
+        guard await save(changed, over: card) != nil else { return }
+        let gone = JustDeleted(card: card, until: Date().addingTimeInterval(NoticeDuration.undo))
+        justDeleted = gone
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(NoticeDuration.undo))
+            if self?.justDeleted == gone { self?.justDeleted = nil }
+        }
+    }
+
+    struct JustDeleted: Equatable {
+        let card: ContactCard
+        let until: Date
+    }
+
+    /// Puts back what was just deleted, a favorite included.
+    func undoDelete() async {
+        guard let gone = justDeleted else { return }
+        justDeleted = nil
+        await restore(gone.card)
     }
 
     public func restore(_ card: ContactCard) async {
