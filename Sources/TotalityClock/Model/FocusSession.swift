@@ -4,7 +4,7 @@ import Foundation
 struct FocusSession: Codable, Equatable {
     enum Phase: String, Codable { case focus, rest }
     enum Status: String, Codable { case ready, running, paused }
-    enum Action { case start, pause, resume, restart }
+    enum Action { case start, pause, resume, restart, stop }
 
     static let focusMinutes = 25
     static let breakSeconds: TimeInterval = 5 * 60
@@ -48,6 +48,8 @@ struct FocusSession: Codable, Equatable {
         case .resume where session.status == .paused:
             session.endsAt = now.addingTimeInterval(session.pausedSeconds)
             session.status = .running
+        case .stop:
+            session = Self(number: session.number)
         default:
             break
         }

@@ -118,12 +118,15 @@ public struct ClockItems: Codable, Equatable, Sendable {
     public var stopwatch: Stopwatch
     /// Removed cities and presets, by ID, with when.
     public var removed: [UUID: Date]
+    /// When the person last put the cities in an order of their own. Until then they go by their time.
+    public var citiesOrderedAt: Date?
 
-    public init(cities: [WorldCity] = [], presets: [TimerPreset] = [], stopwatch: Stopwatch = Stopwatch(), removed: [UUID: Date] = [:]) {
+    public init(cities: [WorldCity] = [], presets: [TimerPreset] = [], stopwatch: Stopwatch = Stopwatch(), removed: [UUID: Date] = [:], citiesOrderedAt: Date? = nil) {
         self.cities = cities
         self.presets = presets
         self.stopwatch = stopwatch
         self.removed = removed
+        self.citiesOrderedAt = citiesOrderedAt
     }
 
     /// A new person's presets, as the mockup draws them.
@@ -137,6 +140,17 @@ public struct ClockItems: Codable, Equatable, Sendable {
 
     public var shownCities: [WorldCity] {
         cities.filter { isKept($0.id, $0.updatedAt) }.sorted { ($0.order, $0.id.uuidString) < ($1.order, $1.id.uuidString) }
+    }
+
+    /// The home city first, then the others: by their time, or in the person's own order once they've made one.
+    public func listedCities(home: TimeZone, at now: Date) -> [WorldCity] {
+        var rest = shownCities
+        let first = rest.firstIndex { $0.timeZoneID == home.identifier }.map { rest.remove(at: $0) }
+        if citiesOrderedAt == nil {
+            func offset(_ city: WorldCity) -> Int { city.timeZone?.secondsFromGMT(for: now) ?? 0 }
+            rest.sort { (offset($0), $0.name) < (offset($1), $1.name) }
+        }
+        return (first.map { [$0] } ?? []) + rest
     }
 
     public var shownPresets: [TimerPreset] {
@@ -159,7 +173,8 @@ extension ClockItems: MergedRecord {
             cities: LaterWins.merge(one.cities, other.cities, updated: \.updatedAt),
             presets: LaterWins.merge(one.presets, other.presets, updated: \.updatedAt),
             stopwatch: LaterWins.pick(one.stopwatch, other.stopwatch, updated: \.updatedAt),
-            removed: one.removed.merging(other.removed, uniquingKeysWith: { max($0, $1) })
+            removed: one.removed.merging(other.removed, uniquingKeysWith: { max($0, $1) }),
+            citiesOrderedAt: [one.citiesOrderedAt, other.citiesOrderedAt].compactMap { $0 }.max()
         )
     }
 }

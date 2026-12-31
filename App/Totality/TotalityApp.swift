@@ -38,6 +38,7 @@ struct TotalityApp: App {
     #endif
 
     init() {
+        FocusControls.install()
         AppLaunchClock.markStart()
         AppTiming.shared.begin("launch")
         #if os(iOS)

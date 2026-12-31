@@ -11,7 +11,8 @@ public struct WeatherHomeView: View {
     @State private var showsPlaces = false
     @State private var showsSettings = false
     @State private var bottomInset: CGFloat = 0
-    @State private var showsMap = false
+    @State private var showsUnits = false
+    @State private var openMetric: MetricChoice?
     @State private var openDay: DayChoice?
     @State private var openAlert: WeatherAlert?
     @Environment(\.openURL) private var openURL
@@ -39,9 +40,12 @@ public struct WeatherHomeView: View {
         .edgeSwipeBack(onClose)
         .onHomeShortcut(.addPlace, ready: model.phase == .ready) { showsPlaces = true }
         .task {
-            if model.phase == .loading { await model.load() }
+            if model.phase == .loading, model.debugState != "loading" { await model.load() }
             guard !Task.isCancelled else { return }
             openRequests()
+            #if DEBUG
+            openDebugPage()
+            #endif
             await model.useAutomaticLocation()
         }
         .onDisappear { model.endPresentation() }
@@ -60,8 +64,11 @@ public struct WeatherHomeView: View {
         .sheet(isPresented: $showsSettings) {
             WeatherSettingsSheet(model: model) { showsSettings = false }
         }
-        .sheet(isPresented: $showsMap) {
-            PlacesMapSheet(model: model) { showsMap = false }
+        .sheet(isPresented: $showsUnits) {
+            UnitsSheet(model: model) { showsUnits = false }
+        }
+        .sheet(item: $openMetric) { choice in
+            MetricSheet(choice: choice, units: model.units) { openMetric = nil }
         }
         .sheet(item: $openDay) { choice in
             DaySheet(day: choice.day, forecast: choice.forecast, place: choice.place, units: model.units) { openDay = nil }
@@ -70,6 +77,21 @@ public struct WeatherHomeView: View {
             AlertSheet(alert: alert) { openAlert = nil }
         }
     }
+
+    #if DEBUG
+    private func openDebugPage() {
+        guard let page = model.debugPage, let shown = model.current, let forecast = model.forecast(for: shown) else { return }
+        model.debugPage = nil
+        switch page {
+        case "places": showsPlaces = true
+        case "units": showsUnits = true
+        case "wx-alert": showsSettings = true
+        case "alertwx": openAlert = forecast.alerts.first
+        case "wday": openDay = forecast.days.dropFirst().first.map { DayChoice(day: $0, forecast: forecast, place: shown.name) }
+        default: break
+        }
+    }
+    #endif
 
     private func openRequests() {
         model.openRequested()
@@ -89,8 +111,9 @@ public struct WeatherHomeView: View {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Divider()
-                    Button("Map", systemImage: "map") { showsMap = true }
-                    Button("Weather settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    Button("Places", systemImage: "mappin") { showsPlaces = true }
+                    Button("Units", systemImage: "gearshape") { showsUnits = true }
+                    Button("Alert me", systemImage: "bell") { showsSettings = true }
                 }
                 HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
             } else {
@@ -137,7 +160,7 @@ public struct WeatherHomeView: View {
                     page(shown)
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s4)
-                        .padding(.bottom, bottomInset + (model.shown.count > 1 ? Space.s7 : Space.s5))
+                        .padding(.bottom, bottomInset + Space.s5)
                 }
                 .topScrollFade()
                 .refreshable { await model.pull() }
@@ -145,34 +168,12 @@ public struct WeatherHomeView: View {
             }
         }
         #if os(iOS)
-        // The system's dots sit in their own tinted strip and nearly vanish on the page, so they're drawn
-        // here, on glass, with room under the last row. A paged view stops at the home indicator, cutting
-        // the page off in a line, so it runs to the bottom edge and leaves that room itself.
+        // The dots are drawn on the sky card. A paged view stops at the home indicator, cutting the page off
+        // in a line, so it runs to the bottom edge and leaves that room itself.
         .tabViewStyle(.page(indexDisplayMode: .never))
         .ignoresSafeArea(.container, edges: .bottom)
-        .overlay(alignment: .bottom) {
-            if model.shown.count > 1 { pageDots }
-        }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         #endif
-    }
-
-    private var pageDots: some View {
-        let theme = Theme.current
-        let current = model.current?.key
-        return HStack(spacing: Space.s2) {
-            ForEach(model.shown) { shown in
-                Circle()
-                    .fill(shown.key == current ? theme.accent.color : theme.textTertiary.color)
-                    .frame(width: Space.s2, height: Space.s2)
-            }
-        }
-        .padding(.horizontal, Space.s3)
-        .frame(minHeight: Space.s5)
-        .neumorphic(.subtle, in: Capsule())
-        .padding(.bottom, Space.s1)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Place \((model.shown.firstIndex { $0.key == current } ?? 0) + 1) of \(model.shown.count)")
     }
 
     @ViewBuilder
@@ -183,7 +184,7 @@ public struct WeatherHomeView: View {
         let problem = shown.isHere || model.problemLine != WeatherModel.noLocationLine ? model.problemLine : nil
         let locationIsOff = shown.isHere && model.locationAccess == .denied
         VStack(alignment: .leading, spacing: Space.s4) {
-            if let problem {
+            if let problem, forecast == nil {
                 let icon = problem.hasPrefix("You're offline") ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath"
                 StateBanner(problem, systemImage: icon)
             }
@@ -192,7 +193,7 @@ public struct WeatherHomeView: View {
             }
             // The hero card names the place when a forecast is available.
             if let forecast {
-                forecastBody(forecast, place: shown.name, isHere: shown.isHere, date: date)
+                forecastBody(forecast, shown: shown, problem: problem, date: date)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     if shown.isHere, shown.name != "Current location" {
@@ -213,100 +214,72 @@ public struct WeatherHomeView: View {
     }
 
     @ViewBuilder
-    private func forecastBody(_ forecast: Forecast, place: String, isHere: Bool, date: Date) -> some View {
-        let theme = Theme.current
+    private func forecastBody(_ forecast: Forecast, shown: WeatherModel.Shown, problem: String?, date: Date) -> some View {
         let units = model.units
         let today = forecast.today(at: date)
-        // The canvas's hero card (2026-12-02): the place as a pill, the temperature large and light, then
-        // the sky and the day's range.
-        VStack(spacing: Space.s2) {
-            Label {
-                Text(place)
-            } icon: {
-                if isHere { Image(systemName: "location.fill") }
-            }
-            .font(Typeface.micro)
-            .foregroundStyle(theme.textPrimary.color)
-            .lineLimit(1)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s1)
-            .frame(minHeight: Space.s5 + Space.s1)
-            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-            .accessibilityAddTraits(.isHeader)
-            Text(units.temp(forecast.now.temperature))
-                .font(Typeface.heroNumber)
-                .monospacedDigit()
-                .tracking(-Space.s1)
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-            Label(forecast.now.condition.name, systemImage: forecast.now.condition.systemImage(isDaylight: forecast.now.isDaylight))
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-            if let today {
-                Text("H \(units.temp(today.high))  L \(units.temp(today.low)) · Feels like \(units.temp(forecast.now.feelsLike))")
-                    .font(Typeface.caption)
-                    .monospacedDigit()
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .padding(.vertical, Space.s5)
-        .padding(.horizontal, Space.s4)
-        .frame(maxWidth: .infinity)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-        .accessibilityElement(children: .combine)
-
-        NextHourCard(summary: NextHour.summary(of: forecast, at: date, units: units))
+        WeatherHero(
+            forecast: forecast, place: shown.name, isHere: shown.isHere, units: units, now: date,
+            status: problem ?? Self.oldLine(forecast, at: date),
+            page: model.shown.firstIndex { $0.key == shown.key } ?? 0, pages: model.shown.count
+        )
 
         ForEach(forecast.activeAlerts(at: date)) { alert in
             AlertCard(alert: alert) { openAlert = alert }
         }
 
-        let quarters = forecast.minutes.filter { $0.start.addingTimeInterval(15 * 60) > date }
-        if quarters.contains(where: { $0.precipitation > 0 }) {
-            MinuteRainBars(minutes: Array(quarters.prefix(8)), zone: forecast.zone)
+        let bars = forecast.rainBars(at: date)
+        if !bars.isEmpty {
+            RainCard(bars: bars, isSnow: NextHour.summary(of: forecast, at: date, units: units).isSnow)
         }
 
-        HourlyStrip(hours: forecast.hoursForStrip(at: date), zone: forecast.zone, units: units, now: date)
-
         let days = forecast.days(from: date)
-        let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)
-        ForecastCard("10 days") {
-            ForEach(days) { day in
-                Button {
-                    openDay = DayChoice(day: day, forecast: forecast, place: place)
-                } label: {
-                    DayRow(day: day, name: WeatherClock.day(day.date, in: forecast.zone, today: date), range: range, units: units)
+        if !days.isEmpty {
+            let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)
+            GlassGroup {
+                VStack(spacing: 0) {
+                    ForEach(days) { day in
+                        Button {
+                            openDay = DayChoice(day: day, forecast: forecast, place: shown.name)
+                        } label: {
+                            DayRow(day: day, name: WeatherClock.day(day.date, in: forecast.zone, today: date), range: range, units: units)
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityHint("Shows the day's hours")
+                        if day.id != days.last?.id { Divider() }
+                    }
                 }
-                .buttonStyle(SoftPress())
-                .accessibilityHint("Shows the day's hours")
             }
         }
 
-        details(forecast, today: today)
+        details(forecast, today: today, at: date)
 
         footer(forecast)
     }
 
-    private func details(_ forecast: Forecast, today: Forecast.Day?) -> some View {
-        let units = model.units
-        let now = forecast.now
-        let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s3), count: typeSize.isAccessibilitySize ? 1 : 3)
+    /// A forecast over an hour old says when it's from.
+    static func oldLine(_ forecast: Forecast, at date: Date) -> String? {
+        guard date.timeIntervalSince(forecast.fetchedAt) > 3600 else { return nil }
+        let time = WeatherClock.time(forecast.fetchedAt, in: forecast.zone)
+        let sameDay = forecast.calendar.isDate(forecast.fetchedAt, inSameDayAs: date)
+        return "From \(sameDay ? time : "\(WeatherClock.day(forecast.fetchedAt, in: forecast.zone, today: date)) \(time)")"
+    }
+
+    private func details(_ forecast: Forecast, today: Forecast.Day?, at date: Date) -> some View {
+        let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s3, alignment: .top), count: typeSize.isAccessibilitySize ? 1 : 2)
         return LazyVGrid(columns: columns, spacing: Space.s3) {
-            DetailCard("Wind", units.wind(now.windSpeed, from: now.windDirection))
-            DetailCard("Humidity", "\(Int(now.humidity.rounded()))%")
-            if let sunset = today?.sunset {
-                DetailCard("Sunset", WeatherClock.time(sunset, in: forecast.zone))
-            }
-            if let uv = now.uvIndex ?? today?.uvMax {
-                DetailCard("UV index", "\(Int(uv.rounded()))", detail: Self.uvWords(uv))
-            }
-            if let air = forecast.air, let index = air.usIndex {
-                DetailCard("Air quality", "\(index)", detail: air.category)
-            }
-            if let pollen = forecast.air?.topPollen {
-                DetailCard("Pollen", pollen.level, detail: pollen.name)
+            ForEach(WeatherMetric.allCases) { metric in
+                if let reading = metric.reading(forecast, today: today, units: model.units, at: date) {
+                    let card = DetailCard(metric.title, reading.value, detail: reading.detail, systemImage: metric.systemImage)
+                    if metric.opens(forecast, at: date) {
+                        Button {
+                            openMetric = MetricChoice(metric: metric, forecast: forecast, date: date)
+                        } label: { card }
+                        .buttonStyle(SoftPress())
+                        .accessibilityHint("Shows the coming days")
+                    } else {
+                        card
+                    }
+                }
             }
         }
     }
@@ -327,9 +300,10 @@ public struct WeatherHomeView: View {
             Label(model.privacyLine, systemImage: "lock")
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
+            Text(forecast.source == "Apple Weather" ? "\u{F8FF} Weather. Open-Meteo steps in when it’s down." : "Weather data by \(forecast.source)")
+                .font(Typeface.micro)
+                .foregroundStyle(theme.textSecondary.color)
             HStack(spacing: Space.s1) {
-                Text(forecast.source == "Apple Weather" ? "\u{F8FF} Weather" : "Weather data by \(forecast.source)")
-                Text("·")
                 Button("Data sources") {
                     let url = forecast.source == OpenMeteoSource.sourceName
                         ? OpenMeteoSource().attributionURL
