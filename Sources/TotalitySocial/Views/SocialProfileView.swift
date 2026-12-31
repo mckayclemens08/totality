@@ -615,6 +615,7 @@ struct PeopleSearchView: View {
     @State private var results: [SocialProfile] = []
     /// The query the shown results answer, so "No one matches" never shows while a newer search is still running.
     @State private var answered = ""
+    @State private var groups: [PublicGroupCard] = []
 
     private var wanted: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var people: [SocialProfile] { wanted.isEmpty ? model.suggestedPeople : model.knownFirst(results) }
@@ -641,6 +642,26 @@ struct PeopleSearchView: View {
                     ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
                 } else if !wanted.isEmpty && people.isEmpty {
                     EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
+                }
+                if !groups.isEmpty {
+                    SectionLabel("Public groups")
+                    GlassGroup {
+                        ForEach(Array(groups.enumerated()), id: \.element.id) { index, card in
+                            if index > 0 { RowLine() }
+                            Button { PublicGroupsRouter.shared.shown = .group(card) } label: {
+                                HStack(spacing: Space.s2) {
+                                    Text(card.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                                    Spacer(minLength: Space.s2)
+                                    if let members = card.members {
+                                        Text(members).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                .frame(minHeight: Metric.headerButton + Space.s4)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(SoftPress())
+                        }
+                    }
                 }
                 let tags = model.tags(matching: wanted)
                 if !tags.isEmpty {
@@ -669,6 +690,10 @@ struct PeopleSearchView: View {
             let asked = wanted
             results = await model.search(asked)
             answered = asked
+            // A server without public groups, or one that can't be reached, shows none.
+            let found = asked.count >= 3 ? try? await PublicGroupsRouter.shared.directory?.searchPublicGroups(asked) : nil
+            guard !Task.isCancelled else { return }
+            groups = found ?? []
         }
     }
 

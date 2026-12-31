@@ -271,6 +271,7 @@ extension GroupsModel {
         } else {
             activeInviteLinks[group.room] = (activeInviteLinks[group.room] ?? []).filter { $0.id != link.id }
         }
+        await linkRevoked(link.id, in: self.group(group.room) ?? group)
     }
 
     // MARK: Applicant — Lookup, Ask to Join, Status

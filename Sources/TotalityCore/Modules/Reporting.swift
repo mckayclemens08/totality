@@ -46,6 +46,7 @@ public enum ReportTargetKind: Equatable, Sendable {
     case post(handle: String, isEncrypted: Bool)
     case comment(handle: String, isEncrypted: Bool)
     case email(sender: String)
+    case publicGroup(name: String)
 
     /// Opening the sheet never submits a report. Send is always an explicit tap.
     public var initialReason: ReportReason? {
@@ -60,6 +61,7 @@ public enum ReportTargetKind: Equatable, Sendable {
         case .post: "Report post"
         case .comment: "Report comment"
         case .email: "Report email"
+        case .publicGroup: "Report group"
         }
     }
 
@@ -79,6 +81,8 @@ public enum ReportTargetKind: Equatable, Sendable {
             isEncrypted
                 ? "This comment is end-to-end encrypted. Only who you reported and your reason go to the moderator — never the comment itself."
                 : "Reports go to Totality's moderator. No messages are included, and \(handle) isn't told who reported them."
+        case .publicGroup:
+            "Sends which public group this is and your reason to Totality's moderator. The owner isn't told who reported it."
         case .email:
             "No email body is sent with this report — only the sender address and your reason."
         }

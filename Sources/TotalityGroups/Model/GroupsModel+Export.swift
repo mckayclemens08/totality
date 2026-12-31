@@ -55,7 +55,7 @@ extension GroupsModel {
     public func exportScope(of group: Group) -> GroupExportScope {
         GroupExportScope(
             docs: listedDocs(of: group).filter { !$0.pool && $0.docKind != nil },
-            channels: channels(of: group).filter { $0.kind == .text }
+            channels: channels(of: group).filter { $0.kind == .text && rooms.membership(in: $0.room) == .joined }
         )
     }
 
@@ -68,7 +68,9 @@ extension GroupsModel {
         includeFiles: Bool = true,
         progress: @escaping @MainActor (String, Double) -> Void
     ) async throws -> GroupExportFile {
-        guard canExport(group) else { throw GroupExportError.notAllowed }
+        // The group as it is now: this screen may be from before the role was taken away.
+        await load()
+        guard let group = self.group(group.room), canExport(group) else { throw GroupExportError.notAllowed }
         Self.removeUnsavedExports()
         let scope = exportScope(of: group)
         let docs = includeDocs ? scope.docs : []

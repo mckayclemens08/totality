@@ -431,6 +431,7 @@ struct RootView: View {
         }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
+        .modifier(PublicGroupsPresenter(join: openURL))
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             guard let url = activity.webpageURL else { return }
             openURL(url)
@@ -1576,7 +1577,7 @@ struct RootView: View {
                     AlertRouter.shared.navigateManually()
                     prepareContent()
                     if searchModel == nil, let registry {
-                        searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                        searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry) + [PublicGroupsSearcher()]))
                     }
                     showingAccount = false
                     open = nil
@@ -1712,7 +1713,7 @@ struct RootView: View {
     private var searchShellView: some View {
         Group {
             if let registry {
-                let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry) + [PublicGroupsSearcher()]))
                 SearchView(
                     model: activeModel,
                     isHitVisible: isHomeSearchHitVisible,
@@ -1755,7 +1756,7 @@ struct RootView: View {
                 AlertRouter.shared.navigateManually()
                 prepareContent()
                 if searchModel == nil, let registry {
-                    searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                    searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry) + [PublicGroupsSearcher()]))
                 }
                 showingAccount = false
                 showingSearch = true
@@ -1905,7 +1906,7 @@ struct RootView: View {
             AlertRouter.shared.navigateManually()
             prepareContent()
             if searchModel == nil, let registry {
-                searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                searchModel = SearchModel(search: UniversalSearch(searchers: allSearchers(registry) + [PublicGroupsSearcher()]))
             }
             showingSearch = true
         } onWeb: {
@@ -1980,7 +1981,7 @@ struct RootView: View {
                     case "search":
                         prepareContent()
                         if searchModel == nil {
-                            searchModel = SearchModel(search: UniversalSearch(searchers: registry.map { allSearchers($0) } ?? []))
+                            searchModel = SearchModel(search: UniversalSearch(searchers: registry.map { allSearchers($0) + [PublicGroupsSearcher()] } ?? []))
                         }
                         if debugLaunch.state == .sample {
                             searchModel?.applyDebugSample()
@@ -2482,7 +2483,7 @@ struct RootView: View {
             #if os(macOS)
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
-                    let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry)))
+                    let activeModel = searchModel ?? SearchModel(search: UniversalSearch(searchers: allSearchers(registry) + [PublicGroupsSearcher()]))
                     // FIND-01: Search always covers every module regardless of legacy Home visibility.
                     // Stage 3 carry: reusing `searchModel` keeps query, results, and scroll place on return.
                     SearchView(model: activeModel, isHitVisible: isHomeSearchHitVisible,
@@ -4978,6 +4979,7 @@ struct RootView: View {
         if let config = AccountSetup.config, let token = AccountSetup.searchToken {
             model.groupPages = RestGroupPages(base: config.url, publishableKey: config.publishableKey, token: token)
             model.settlesPages = true
+            PublicGroupsRouter.shared.directory = model.groupPages as? any PublicGroupDirectory
         }
         model.shownFirstName = { [messages] username in
             let name = messages.people.shownName(of: username)
@@ -5960,6 +5962,10 @@ struct RootView: View {
         // After bringUp, which waits for the sheet to go when it's still up.
         defer { showingSearch = false }
         guard contentSession != nil else { return }
+        if hit.module == .groups, let query = PublicGroupsSearcher.query(from: hit.itemID) {
+            PublicGroupsRouter.shared.showSearch(query)
+            return
+        }
         switch hit.module {
         case .reader:
             if DriveSearcher.parse(hit.itemID) != nil {

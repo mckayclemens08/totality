@@ -276,6 +276,7 @@ struct GroupSettingsView: View {
                 }
                 .buttonStyle(SoftPress())
                 .itemCard()
+                if manages { GroupPublicSection(model: model, group: live) }
                 if model.canExport(live) || model.canHandOver(live) {
                     VStack(spacing: 0) {
                         if model.canExport(live) {
