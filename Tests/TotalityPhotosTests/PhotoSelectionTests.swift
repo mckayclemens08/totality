@@ -6,10 +6,15 @@ import Testing
     @Test func selectingStopsAtOneHundred() {
         var selection = PhotoSelection()
         let ids = (0..<PhotoSelection.limit).map { _ in UUID() }
-        for id in ids { #expect(selection.toggle(id)) }
-        #expect(selection.toggle(UUID()) == false)
+        for id in ids {
+            let added = selection.toggle(id)
+            #expect(added)
+        }
+        let oneMore = selection.toggle(UUID())
+        #expect(!oneMore)
         #expect(selection.count == 100)
-        #expect(selection.toggle(ids[0]))
+        let takenOut = selection.toggle(ids[0])
+        #expect(takenOut)
         #expect(selection.count == 99)
         #expect(selection.title == "99 selected")
     }

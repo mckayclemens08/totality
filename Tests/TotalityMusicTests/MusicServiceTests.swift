@@ -77,7 +77,7 @@ struct MusicServiceTests {
     }
 
     @Test func appleStylePagingReadsToTheShortPage() async throws {
-        let all = try await MusicProviderManager.allPages(size: 100) { offset in
+        let all = try await MusicProviderManager.allPages(size: 100) { @Sendable offset in
             Array((0..<2000).dropFirst(offset).prefix(100))
         }
         #expect(all == Array(0..<2000))
