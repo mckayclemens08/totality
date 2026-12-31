@@ -46,11 +46,12 @@ extension GroupsModel {
             activeInviteLinks[group.room] = []
             return
         }
-        activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+        activeInviteLinks[group.room] = shownLinks(in: group.room, keychain: keychain, account: account, now: now)
     }
 
     /// Asks the server how often this phone's links have been used. Only it counts, and only as people ask.
     public func refreshInviteLinks(for group: Group) async {
+        await syncLinkKeys(in: group.room)
         guard let service = inviteService, let account = inviteAccountID, let keychain = inviteKeychain else { return }
         for link in activeInviteLinks[group.room] ?? [] where link.hasEnded != true {
             guard !closed, !Task.isCancelled, let code = link.originalURL.flatMap(InviteLink.parse)?.code else { continue }
@@ -64,11 +65,23 @@ extension GroupsModel {
             } catch {
                 continue
             }
+            if let index = sharedInviteLinks[group.room]?.firstIndex(where: { $0.id == link.id }) {
+                sharedInviteLinks[group.room]?[index] = link
+            }
             // Revoked here meanwhile, or signed out.
             guard !closed, keychain.originalURL(for: link.id, account: account) != nil else { continue }
             keychain.saveCreatedLink(link, account: account)
         }
         if !closed { loadInviteLinks(for: group) }
+    }
+
+    /// What this phone made, then what other admins sent it.
+    private func shownLinks(in room: String, keychain: GroupInviteKeychainStore, account: UUID, now: Date) -> [StoredCreatedInviteLink] {
+        let own = keychain.createdLinks(account: account, groupRoomId: room, now: now)
+        let others = (sharedInviteLinks[room] ?? []).filter { link in
+            link.expiresAt > now && keychain.originalURL(for: link.id, account: account) == nil && !own.contains { $0.id == link.id }
+        }
+        return own + others.sorted { $0.createdAt > $1.createdAt }
     }
 
     /// Whether this person was invited by a link, so joining makes them a Member.
@@ -150,7 +163,10 @@ extension GroupsModel {
                   !$0.isInvited && $0.username.lowercased() == ownUsername?.lowercased() && $0.level >= GroupRole.manageLevel
               }), originalInviteURL(for: link.id) == url else { return nil }
         if let account = inviteAccountID, let inviteKeychain {
-            guard inviteKeychain.originalURL(for: link.id, account: account) == url else { return nil }
+            // Made here, or sent to this phone in the admins' room.
+            guard inviteKeychain.originalURL(for: link.id, account: account) == url
+                    || sharedInviteLinks[link.groupRoomId]?.contains(where: { $0.id == link.id && $0.originalURL == url }) == true
+            else { return nil }
         }
         return url
     }
@@ -234,7 +250,7 @@ extension GroupsModel {
         let expiresDate = InviteLinkCrypto.parseISO8601EpochSeconds(created.expiresAt)
             .map { Date(timeIntervalSince1970: TimeInterval($0)) }
             ?? Date(timeIntervalSince1970: TimeInterval(expiresAtSec))
-        let stored = StoredCreatedInviteLink(
+        var stored = StoredCreatedInviteLink(
             id: created.id.lowercased(),
             groupRoomId: created.groupRoomId,
             role: created.role,
@@ -246,6 +262,7 @@ extension GroupsModel {
             revokedAt: nil,
             originalURL: link.urlString
         )
+        stored.shared = true
         if let account = inviteAccountID, let keychain = inviteKeychain {
             keychain.saveCreatedLink(stored, account: account)
             activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
@@ -254,6 +271,7 @@ extension GroupsModel {
             currentLinks.insert(stored, at: 0)
             activeInviteLinks[group.room] = currentLinks
         }
+        await syncLinkKeys(in: group.room, now: now)
         return stored
     }
 
@@ -265,9 +283,10 @@ extension GroupsModel {
             throw GroupInviteServiceError.forbidden
         }
         _ = try await service.revoke(linkId: link.id, groupRoomId: group.room)
+        sharedInviteLinks[group.room]?.removeAll { $0.id == link.id }
         if let account = inviteAccountID, let keychain = inviteKeychain {
             keychain.markRevoked(linkId: link.id, account: account)
-            activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+            activeInviteLinks[group.room] = shownLinks(in: group.room, keychain: keychain, account: account, now: now)
         } else {
             activeInviteLinks[group.room] = (activeInviteLinks[group.room] ?? []).filter { $0.id != link.id }
         }
@@ -548,6 +567,7 @@ extension GroupsModel {
 
         await claimInviteRequests(now: now, service: service, signer: signer)
         await finishLinkInvitees()
+        for group in groups { await syncLinkKeys(in: group.room, now: now) }
     }
 
     private func claimInviteRequests(now: Date, service: any GroupInviteService, signer: any GroupInviteSigner) async {

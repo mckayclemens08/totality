@@ -95,6 +95,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// the server's binding shows it was made for this group (`GroupsModel.place`).
     public var articles: GroupPageRef?
     public var articlesPage: UUID? { articles?.page }
+    /// Where invite links' secrets reach the admins. Never listed as a channel or a doc.
+    public var linksRoom: String?
     /// Everyone who was in the group when the owner said so.
     var articlesHeard: Set<String> = []
 
@@ -218,6 +220,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         var handover: GroupHandover?
         var knowsHandover = Set<String>()
         var articles: GroupPageRef?
+        var linksRoom: String?
         var ownerSaidPage = false
         var articlesHeard: Set<String> = []
         // Deleted posts, put back in their place by date.
@@ -292,6 +295,8 @@ public struct Group: Hashable, Sendable, Identifiable {
                     && post.room.flatMap { channels[$0] }.map { $0.kind == .text && $0.order == post.order } == true
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel || renames else { continue }
                 switch post.kind {
+                case .linksRoom:
+                    if (levels[sender] ?? 0) >= GroupRole.owner.rawValue { linksRoom = post.room }
                 case .group:
                     roles.docDefaultChanged(from: header?.docDefault ?? .edit, to: post.docDefault ?? .edit, levels: levels, at: date)
                     header = post
@@ -451,6 +456,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.handover = handover
         group.knowsHandover = knowsHandover
         group.articles = articles
+        group.linksRoom = linksRoom
         group.articlesHeard = articlesHeard
         group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }

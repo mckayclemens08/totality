@@ -231,14 +231,18 @@ struct PublicGroupPage: View {
         ScrollView {
             VStack(spacing: Space.s4) {
                 if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
-                PublicGroupPicture(data: card.picture, side: Metric.headerButton * 2)
-                Text(card.name).font(Typeface.headline).multilineTextAlignment(.center)
-                if let members = card.members {
-                    Text(members).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+                VStack(spacing: Space.s2) {
+                    PublicGroupPicture(data: card.picture, side: Metric.headerButton * 2)
+                    Text(card.name).font(Typeface.title).multilineTextAlignment(.center)
+                    if let members = card.members {
+                        Text(members).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                    if !card.description.isEmpty {
+                        Text(card.description).font(Typeface.body).multilineTextAlignment(.center)
+                    }
                 }
-                if !card.description.isEmpty {
-                    Text(card.description).font(Typeface.body).multilineTextAlignment(.center)
-                }
+                .frame(maxWidth: .infinity)
+                .itemCard()
                 if let link = card.inviteLink, InviteLink.parse(link) != nil {
                     HeaderPill("Join", isProminent: true, expands: true) { join(link) }
                 }

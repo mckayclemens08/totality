@@ -11,31 +11,35 @@ struct BlockedGroupsSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text("Blocked groups").font(Typeface.body)
-                    Spacer(minLength: Space.s2)
-                    HeaderPill("Done", action: onClose)
-                }
+            VStack(spacing: Space.s3) {
                 if let problem {
-                    Text(problem).font(Typeface.body)
+                    StateBanner(problem, systemImage: "exclamationmark.circle")
                     HeaderPill("Try again") { Task { await load() } }
                 } else if let groups {
-                    if groups.isEmpty { Text("No blocked groups").font(Typeface.body) }
-                    ForEach(groups) { group in
-                        HStack {
-                            Text(group.name).font(Typeface.body)
-                            Spacer(minLength: Space.s2)
-                            HeaderPill("Unblock") { Task { await unblock(group) } }
+                    if groups.isEmpty {
+                        EmptyCard("No blocked groups", systemImage: "hand.raised")
+                    } else {
+                        GlassGroup {
+                            ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                                if index > 0 { RowLine() }
+                                HStack(spacing: Space.s3) {
+                                    TileIconSquare("hand.raised", color: Theme.current.textSecondary.color)
+                                    Text(group.name).font(Typeface.body)
+                                    Spacer(minLength: Space.s2)
+                                    HeaderPill("Unblock") { Task { await unblock(group) } }
+                                }
+                            }
                         }
                     }
                 } else {
-                    ProgressView()
+                    ProgressView().frame(maxWidth: .infinity)
                 }
             }
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
+        .sheetHeader("Blocked groups", onClose: onClose)
+        .halfSheet()
         .task { await load() }
     }
 
