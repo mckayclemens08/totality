@@ -192,11 +192,11 @@ struct HikeDetailView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Text(current.startedAt.formatted(date: .complete, time: .shortened))
+                    Text(current.startedAt.formatted(.dateTime.month(.wide).day().hour().minute()))
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .frame(maxWidth: .infinity)
-                    TrailArt()
+                    TrailArt(height: Space.s8 * 3)
                     HikeFacts(facts: [
                         .measure(units.distance(current.metres)),
                         .measure(units.climb(current.climb).replacingOccurrences(of: " climb", with: "")),
@@ -208,14 +208,14 @@ struct HikeDetailView: View {
                             VStack(spacing: 0) {
                                 if model.onShare != nil {
                                     Button { post(current) } label: {
-                                        SettingsRow("Post it", detail: "Shares a drawing, never your exact track", systemImage: "heart")
+                                        SettingsRow("Post it", detail: "Shares a drawing, never your exact track", systemImage: "heart", iconColor: theme.clay.color)
                                     }
                                     .buttonStyle(SoftPress())
                                 }
                                 if model.onShare != nil, model.onHikesChanged != nil { Divider() }
                                 if model.onHikesChanged != nil {
                                     SettingsRow("Counted in Health", detail: isInHealth ? "In Apple Health" : nil,
-                                                systemImage: "chart.bar", hasChevron: false)
+                                                systemImage: "chart.bar", iconColor: theme.teal.color, hasChevron: false)
                                 }
                             }
                         }

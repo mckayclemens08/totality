@@ -174,13 +174,13 @@ struct ElevationProfile: View {
                         path.addLine(to: CGPoint(x: points.last?.x ?? 0, y: size.height))
                         path.closeSubpath()
                     }
-                    .fill(theme.highlight.color)
+                    .fill(theme.pine.color.opacity(0.2))
                     SwiftUI.Path { path in
                         guard let first = points.first else { return }
                         path.move(to: first)
                         points.dropFirst().forEach { path.addLine(to: $0) }
                     }
-                    .stroke(theme.accent.color, style: StrokeStyle(lineWidth: Space.hairline * 2, lineJoin: .round))
+                    .stroke(theme.pine.color, style: StrokeStyle(lineWidth: Space.hairline * 2, lineJoin: .round))
                 }
             }
             .frame(height: Space.s8)
