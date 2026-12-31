@@ -120,8 +120,6 @@ public final class GroupsModel {
     public internal(set) var deletionProgress: Double?
     /// Rooms a deletion that stopped part way couldn't empty, by group.
     public internal(set) var unfinishedGroupDeletions: [String: [String]] = [:]
-    /// Rooms a deletion already emptied, by group, so a retry after a failed leave doesn't stop on them.
-    var emptiedForDeletion: [String: Set<String>] = [:]
     /// People whose removal didn't finish, by group, with the channels they're still in.
     public internal(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
     /// People whose role change didn't reach every channel, by group, with those channels.
@@ -2408,9 +2406,11 @@ public final class GroupsModel {
     /// Renames the group or changes its settings. Admins and the owner only.
     @discardableResult
     public func update(
-        _ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil,
+        _ shown: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil,
         isPublic: Bool? = nil, summary: String? = nil
     ) async -> Bool {
+        // The group as it is now: this screen may be from before the role was taken away.
+        guard let group = await current(shown) else { return false }
         guard ownRole(in: group)?.manages == true else {
             notice = "Only admins and the owner can change the group."
             return false

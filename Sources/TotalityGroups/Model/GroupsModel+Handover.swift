@@ -74,7 +74,12 @@ extension GroupsModel {
     func answerHandover(_ accepts: Bool, in shown: Group) async -> Bool {
         guard let group = group(shown.room), let handover = group.handover, let id = handover.id, handover.phase == .asked,
               handover.heir == ownUsername?.lowercased(), !handover.hasExpired(at: .now) else { return false }
-        return await say(accepts ? .accept(id) : .decline(id), in: group)
+        guard await say(accepts ? .accept(id) : .decline(id), in: group),
+              let now = try? await handoverNow(of: group.room) else { return false }
+        // It may have been called off a moment before this arrived.
+        let took = now.id == id && (accepts ? now.phase == .moving || now.phase == .finished : now.phase == .declined)
+        if !took { notice = "@\(handover.owner) called this off." }
+        return took
     }
 
     /// Until the last step the group is still the old owner's, so they can always stop.
@@ -82,7 +87,13 @@ extension GroupsModel {
     func cancelHandover(in shown: Group) async -> Bool {
         guard let group = group(shown.room), let handover = group.handover, let id = handover.id,
               handover.phase == .asked || handover.phase == .moving, ownRole(in: group) == .owner else { return false }
-        return await say(.cancel(id), in: group)
+        guard await say(.cancel(id), in: group), let now = try? await handoverNow(of: group.room) else { return false }
+        // Too late once it has finished.
+        guard now.phase != .finished, now.id != id else {
+            notice = "\(group.name) has already moved to its new owner."
+            return false
+        }
+        return true
     }
 
     func retryHandover(in shown: Group) async {

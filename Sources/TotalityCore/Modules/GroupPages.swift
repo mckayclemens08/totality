@@ -99,6 +99,8 @@ public struct GroupPageStatus: Sendable, Equatable {
     public let binding: String
     /// The group's new room, for its owner and the person it's offered to.
     public let offeredBinding: String?
+    /// False for a page that only lists a public group.
+    public var articlesOn = true
 
     public init(id: UUID, name: String, isOwner: Bool, mayPublish: Bool, nextOwner: String? = nil, isOfferedToMe: Bool = false,
                 binding: String, offeredBinding: String? = nil) {
@@ -251,11 +253,17 @@ public final class RestGroupPages: GroupPageService {
     public func status(of pages: [UUID]) async throws -> [UUID: GroupPageStatus] {
         guard !pages.isEmpty else { return [:] }
         let rows = try decode([StatusRow].self, try await call("group_page_status", ["p_pages": pages.map(Self.text)]))
-        return Dictionary(rows.map {
+        var found = Dictionary(rows.map {
             ($0.id, GroupPageStatus(id: $0.id, name: $0.name, isOwner: $0.is_owner, mayPublish: $0.may_publish,
                                     nextOwner: $0.next_owner, isOfferedToMe: $0.offered_to_me,
                                     binding: $0.binding, offeredBinding: $0.offered_binding))
         }) { first, _ in first }
+        do {
+            for flags in try await listingRows(Array(found.keys)) { found[flags.id]?.articlesOn = flags.articles }
+        } catch GroupPageError.unavailable {
+            // A server from before public groups: every page is an articles page.
+        }
+        return found
     }
 
     public func articles(of page: UUID) async throws -> [GroupPageArticle] {
@@ -302,7 +310,7 @@ public final class RestGroupPages: GroupPageService {
         return ArticleStanding(isUp: row.article_unpublished_at == nil, group: group)
     }
 
-    private static func text(_ id: UUID) -> String { id.uuidString.lowercased() }
+    static func text(_ id: UUID) -> String { id.uuidString.lowercased() }
 
     private static func date(_ text: String) -> Date? {
         let precise = ISO8601DateFormatter()
@@ -310,11 +318,11 @@ public final class RestGroupPages: GroupPageService {
         return precise.date(from: text) ?? ISO8601DateFormatter().date(from: text)
     }
 
-    private func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+    func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do { return try JSONDecoder().decode(type, from: data) } catch { throw GroupPageError.failed }
     }
 
-    private func call(_ name: String, _ body: [String: Any]) async throws -> Data {
+    func call(_ name: String, _ body: [String: Any]) async throws -> Data {
         try await send("rest/v1/rpc/" + name, method: "POST", body: body)
     }
 

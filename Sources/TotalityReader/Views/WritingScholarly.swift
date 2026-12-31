@@ -42,7 +42,7 @@ struct CitationPicker: View {
                 if references.isEmpty {
                     ReaderMessage(
                         systemImage: "books.vertical",
-                        title: "No .bib or CSL JSON files in the Reader yet"
+                        title: "No sources yet"
                     )
                     newSource.padding(Space.s4)
                 } else {
@@ -85,13 +85,9 @@ struct CitationPicker: View {
             }
             .background(Backdrop())
             .sheetHeader("Citation", onClose: { dismiss() })
-            .fileImporter(
-                isPresented: $choosingSource,
-                allowedContentTypes: [.json, UTType(filenameExtension: "bib") ?? .plainText],
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result { onNewSource?(urls) }
-            }
+            .picksFiles(
+                isPresented: $choosingSource, types: [.json, UTType(filenameExtension: "bib") ?? .plainText], multiple: true
+            ) { onNewSource?($0) }
         }
     }
 

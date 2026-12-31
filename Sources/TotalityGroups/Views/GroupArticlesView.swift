@@ -10,6 +10,7 @@ struct GroupArticlesView: View {
     @State private var turningOff = false
     @State private var takingDown: GroupPageArticle?
     @State private var isTurningOn = false
+    @State private var showsPublishers = false
     @Environment(\.peopleFaces) private var faces
     @Environment(\.openURL) private var openURL
 
@@ -120,26 +121,49 @@ struct GroupArticlesView: View {
 
     @ViewBuilder
     private func whoCanPublish(_ state: GroupArticles) -> some View {
-        SectionLabel("Who can publish")
+        let allowed = model.possiblePublishers(in: live).filter { state.publishers.contains($0.username.lowercased()) }.count
         VStack(spacing: Space.s4) {
-            if let owner = live.owner {
-                person(owner, detail: "You · Owner") {
-                    Text("Always").font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+            Button {
+                withMotion(Motion.snappy) { showsPublishers.toggle() }
+            } label: {
+                HStack(spacing: Space.s2) {
+                    Text("Who can publish as \(live.name)").font(Typeface.body).multilineTextAlignment(.leading)
+                    Spacer(minLength: Space.s2)
+                    Text(allowed == 0 ? "Only you" : "You and \(allowed)").font(Typeface.callout)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                    Image(systemName: "chevron.right").font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .rotationEffect(.degrees(showsPublishers ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
-                .accessibilityElement(children: .combine)
+                .frame(minHeight: Metric.headerButton)
+                .contentShape(Rectangle())
             }
-            ForEach(model.possiblePublishers(in: live)) { member in
-                person(member.username, detail: member.roleName) {
-                    Toggle("\(firstName(member.username, faces)) can publish", isOn: Binding(
-                        get: { state.publishers.contains(member.username.lowercased()) },
-                        set: { may in Task { await model.setMayPublish(member, may, in: live) } }
-                    ))
-                    .toggleStyle(GlassToggleStyle(showsLabel: false))
-                    .disabled(model.isWorking)
-                }
-            }
+            .buttonStyle(.plain)
+            .accessibilityValue(showsPublishers ? "Open" : "Closed")
+            if showsPublishers { publishers(state) }
         }
         .itemCard()
+    }
+
+    @ViewBuilder
+    private func publishers(_ state: GroupArticles) -> some View {
+        if let owner = live.owner {
+            person(owner, detail: "You · Owner") {
+                Text("Always").font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+            }
+            .accessibilityElement(children: .combine)
+        }
+        ForEach(model.possiblePublishers(in: live)) { member in
+            person(member.username, detail: member.roleName) {
+                Toggle("\(firstName(member.username, faces)) can publish", isOn: Binding(
+                    get: { state.publishers.contains(member.username.lowercased()) },
+                    set: { may in Task { await model.setMayPublish(member, may, in: live) } }
+                ))
+                .toggleStyle(GlassToggleStyle(showsLabel: false))
+                .disabled(model.isWorking)
+            }
+        }
     }
 
     private func person(_ username: String, detail: String, @ViewBuilder trailing: () -> some View) -> some View {
@@ -174,6 +198,7 @@ struct GroupArticlesView: View {
         let theme = Theme.current
         let title = article.details?.title ?? "An article you can’t see"
         return HStack(spacing: Space.s3) {
+            TileIconSquare("newspaper", color: Theme.current.teal.color).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title)
                     .font(Typeface.body)

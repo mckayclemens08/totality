@@ -288,7 +288,7 @@ final class FakeRooms: GroupRooms {
 
     func invite(_ username: String, level: Int, to room: String) async throws {
         guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
-        guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        guard var r = rooms[room], power(me, in: r) >= 75, level <= power(me, in: r) else { throw SharedRoomError.notAllowed }
         // An admin can't change a doc's levels, so whoever they invite keeps theirs.
         let changesLevels = r.kind != .doc || power(me, in: r) >= 100
         guard changesLevels || r.levels[username] ?? 0 <= level else { throw SharedRoomError.notAllowed }
@@ -326,7 +326,7 @@ final class FakeRooms: GroupRooms {
         }
         guard !failLevel.contains(room), !failLevelFor.contains(username.lowercased()) else { throw SharedRoomError.failed("Level failed.") }
         // A doc's levels take its maker, as on the server. Any other room's take an admin.
-        guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        guard var r = rooms[room], mayChangeLevels(in: r), power(username, in: r) < power(me, in: r), newLevel <= power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {
