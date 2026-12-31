@@ -13,7 +13,7 @@ struct WebDownloadsView: View {
                 ScrollView {
                     LazyVStack(spacing: Space.s3) {
                         ForEach(model.downloads) { WebDownloadRow(model: model, download: $0) }
-                        Text(WebCopy.downloads)
+                        Text("Totality asks before it downloads anything. " + WebCopy.downloads)
                             .font(Typeface.caption)
                             .foregroundStyle(Theme.current.textSecondary.color)
                             .multilineTextAlignment(.center)
@@ -65,6 +65,10 @@ private struct WebDownloadRow: View {
     let model: WebModel
     let download: WebDownload
 
+    private var readLabel: String {
+        ["pdf", "epub"].contains(download.file.pathExtension.lowercased()) ? "Read" : "Open in Reader"
+    }
+
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
@@ -73,34 +77,44 @@ private struct WebDownloadRow: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                Text(download.filename)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(download.filename)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(2)
+                        // The end of a name is what says which kind of file it is.
+                        .truncationMode(.middle)
+                    if download.state != .failed {
+                        Text(download.sizeText)
+                            .font(Typeface.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
                 Spacer(minLength: 0)
-                Button(download.state == .running ? "Cancel" : "Delete") { model.remove(download) }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .buttonStyle(TextPress())
+                if download.state == .finished {
+                    HeaderPill(readLabel) { Task { await model.openInReader(download) } }
+                }
             }
             switch download.state {
             case .running:
                 ProgressView(value: download.progress)
                     .tint(theme.accent.color)
                     .accessibilityLabel("Downloading")
-                Text(download.sizeText)
-                    .font(Typeface.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
             case .failed:
                 Text("This download didn't finish.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             case .finished:
-                HStack(spacing: Space.s2) {
-                    HeaderPill("Open in Reader") { Task { await model.openInReader(download) } }
-                    SharePill(item: download.file)
-                }
+                EmptyView()
+            }
+            HStack(spacing: Space.s3) {
+                if download.state == .finished { SharePill(item: download.file) }
+                Spacer(minLength: 0)
+                Button(download.state == .running ? "Cancel" : "Delete") { model.remove(download) }
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .buttonStyle(TextPress())
             }
         }
         .padding(Space.s4)
