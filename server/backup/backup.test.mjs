@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -211,4 +211,63 @@ esac
   write('data/media/extra', 'abc')
   verify('', 'FAIL')
   assert.equal(readFileSync(root + '/cleanup', 'utf8'), 'removed\n'.repeat(3))
+})
+
+// A restore on made-up data, the way the README copies a night back.
+test('a restore with one file missing or changed is reported as failed', (t) => {
+  const { root, night, run, write } = setup(t)
+  run()
+  const restored = root + '/restored'
+  const check = () => spawnSync('bash', [fileURLToPath(new URL('./check-restore.sh', import.meta.url)), night, restored],
+    { encoding: 'utf8', timeout: 10000 })
+  const restore = () => { rmSync(restored, { recursive: true, force: true }); cpSync(night, restored, { recursive: true }) }
+  restore()
+  assert.equal(check().stdout, 'PASS: 13 files\n')
+  for (const path of ['data/media/file', 'mailboxes/file', '.env']) {
+    restore()
+    rmSync(restored + '/' + path)
+    assert.equal(check().stdout, 'FAIL: 13 files, 1 missing, 0 changed\n')
+    assert.equal(check().status, 1)
+  }
+  restore()
+  writeFileSync(restored + '/profiles/file', 'abd')
+  assert.equal(check().stdout, 'FAIL: 13 files, 0 missing, 1 changed\n')
+  // Lost from the night itself, so night and restore agree and only the record can tell.
+  restore()
+  rmSync(restored + '/push-data/file')
+  rmSync(night + '/push-data/file')
+  assert.equal(check().status, 1)
+  restore()
+  rmSync(night + '/manifest')
+  assert.match(check().stdout, /^FAIL/)
+})
+
+test('the account copy passes only when every table and row came back', (t) => {
+  const { root, night, run, write } = setup(t)
+  run()
+  const live = 'auth.users 2\npublic.notes 3\n'
+  write('live.txt', live)
+  write('bin/ssh', `#!/bin/sh
+for last; do :; done
+case "$last" in
+  *accounts.cms*) cat "$NIGHT/accounts.cms" ;;
+  *pg_restore*) cat >"$TOTALITY_ROOT/opened" ;;
+  *psql*) cat >/dev/null; printf '%s' "$COUNTS" ;;
+esac
+`)
+  const check = (counts, extra = { LIVE_COUNTS: root + '/live.txt' }) => spawnSync('bash',
+    [fileURLToPath(new URL('./check-accounts.sh', import.meta.url))], {
+      env: { PATH: root + '/bin:' + process.env.PATH, HOME: root, TOTALITY_ROOT: root, TOTALITY_SERVER: 'test',
+        BACKUP_KEY: root + '/key.pem', NIGHT: night, COUNTS: counts, ...extra }, encoding: 'utf8', timeout: 10000,
+    })
+  const good = check(live)
+  assert.match(good.stdout, /PASS: 2 tables/)
+  assert.equal(good.status, 0)
+  assert.equal(readFileSync(root + '/opened', 'utf8'), dump)
+  for (const [counts, said] of [['auth.users 2\n', '1 missing, 0 with'], ['auth.users 2\npublic.notes 2\n', '0 missing, 1 with'], ['', '2 missing']]) {
+    const result = check(counts)
+    assert.equal(result.status, 1)
+    assert.ok(result.stdout.includes(said), result.stdout)
+  }
+  assert.match(check(live, {}).stdout, /FAIL: not compared/)
 })

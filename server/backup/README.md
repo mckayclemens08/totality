@@ -29,7 +29,8 @@ database ID differs from the night's ID or live media counts have changed since 
 4. Restore media with `cp -a "$night/data/media" data/` (move any empty media directory aside first).
    Restore the other folders with
    `cp -a "$night"/{blobs-data,mailboxes,social-media-data,profiles,push-data,matrix-guard-data} .`.
-5. Run `docker compose up -d`, check service health, then `sudo systemctl start totality-backup.timer`.
+5. Run `backup/check-restore.sh "$night" .`. Go on only if it says PASS.
+6. Run `docker compose up -d`, check service health, then `sudo systemctl start totality-backup.timer`.
 
 ## Account database copy
 
@@ -53,9 +54,10 @@ Keep these files in `/etc/totality-backup`, outside the repository.
 On the owner's Mac, export `TOTALITY_SERVER` as the SSH destination and run
 `bash server/backup/check-accounts.sh` from the repo root. It opens the latest night's
 copy and restores it over SSH into a temporary, network-isolated Postgres instance
-in memory on the server. Compare the printed row and table counts with the live
-database. The script ignores restore errors because plain Postgres lacks Supabase roles
-and extensions, so check for missing schemas too.
+in memory on the server. Run `counts.sql` on the live database right after the night,
+save its output, and pass that file as `LIVE_COUNTS`. A missing table or row fails the check, and so
+does leaving the file out. The script ignores restore errors because plain Postgres lacks
+Supabase roles and extensions.
 
 ## Restore accounts into Supabase
 

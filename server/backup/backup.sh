@@ -121,6 +121,14 @@ sizes() {
 totals=$(sizes | awk '{bytes += $1} END {printf "%d %.0f\n", NR, bytes}')
 read -r files bytes <<<"$totals"
 
+# What this night holds, so a restore can be held against it.
+if [[ $OSTYPE == darwin* ]]; then
+    (cd "$partial" && find . -type f -exec stat -f '%z%t%N' {} +) >"$night.partial.list"
+else
+    (cd "$partial" && find . -type f -printf '%s\t%P\n') >"$night.partial.list"
+fi
+mv "$night.partial.list" "$partial/manifest"
+
 why="Snapshot publication failed"
 old=$night.previous
 if [[ -d $night ]]; then
