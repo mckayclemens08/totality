@@ -34,6 +34,7 @@ struct PostDetailView: View {
     @State private var authorProfile: SocialProfile?
     @State private var showingComments = false
     @State private var captionOpen = false
+    @State private var showingVersions = false
 
     var body: some View {
         let revision = shared == nil ? [] : sharedRevision()
@@ -96,6 +97,9 @@ struct PostDetailView: View {
             loadedShared = nil
         }
         .background(Backdrop().ignoresSafeArea())
+        .sheet(isPresented: $showingVersions) {
+            if let post { PostVersionsView(model: model, post: post) { showingVersions = false } }
+        }
         // The post screen shows its own notice, so "Saved to the Reader." appears where it was asked for.
         .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
     }
@@ -223,10 +227,18 @@ struct PostDetailView: View {
             Text(PostTags.linked(extra.map { "#" + $0 }.joined(separator: " "))).font(Typeface.callout)
                 .tint(theme.accent.color)
         }
-        if post.edited { Text("Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color) }
+        if post.edited { editedMark(theme.textSecondary.color) }
         if let reason = post.reason {
             Text("Why am I seeing this? \(reason)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
         }
+    }
+
+    private func editedMark(_ ink: Color) -> some View {
+        Button("Edited") { showingVersions = true }
+            .font(Typeface.caption)
+            .foregroundStyle(ink)
+            .buttonStyle(TextPress())
+            .accessibilityHint("Shows earlier versions")
     }
 
     private func authorLink(_ post: SocialPost, forArticle: Bool) -> some View {
@@ -348,7 +360,7 @@ struct PostDetailView: View {
             let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             MentionEditor(text: $draft, active: commenting && post.bluesky == nil, peopleOnly: true) { words in
                 HStack(spacing: Space.s2) {
-                    TextField("Add a comment", text: words, prompt: .prompt("Add a comment"), axis: .vertical)
+                    TextField("Comment", text: words, prompt: .prompt("Comment"), axis: .vertical)
                         .lineLimit(1...4)
                         .raisedField()
                         .focused($commenting)
@@ -370,7 +382,7 @@ struct PostDetailView: View {
                             sending = false
                         }
                     } label: {
-                        Text("Post").font(Typeface.callout).foregroundStyle(isEmpty ? theme.textTertiary.color : theme.accentOn.color)
+                        Text("Send").font(Typeface.callout).foregroundStyle(isEmpty ? theme.textTertiary.color : theme.accentOn.color)
                             .padding(.horizontal, Space.s4).frame(minHeight: Space.s7)
                             .background { if !isEmpty { Capsule().fill(theme.accent.color) } }
                             .neumorphic(.subtle, in: Capsule())
@@ -410,6 +422,7 @@ struct PostDetailView: View {
                 .clipped()
                 VStack(alignment: .leading, spacing: Space.s4) {
                     caption(post, maxHeight: geo.size.height * 0.4)
+                    if post.edited { editedMark(PhotoOverlay.secondaryInk.color) }
                     PostFooter(model: model, post: post, onPhoto: true,
                                onAuthor: { open(.profile(post.author)) }, onComments: { showingComments = true })
                     Button { showingComments = true } label: {

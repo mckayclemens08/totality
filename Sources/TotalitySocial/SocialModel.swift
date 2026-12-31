@@ -118,6 +118,8 @@ public final class SocialModel {
     var suggestedPeople: [SocialProfile] = []
     #if DEBUG
     var debugPage: String?
+    /// Whether the server keeps earlier words. Edit stays hidden for a public post until it does.
+    var keepsPostVersions = false
     #endif
     #endif
     private var loading: Task<RefreshOutcome, Never>?

@@ -13,6 +13,7 @@ struct PostMoreMenu: View {
     var onGone: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var reportingPost = false
+    @State private var editing = false
     @State private var taskDraft: TaskDraft?
     @State private var savedReaderNote: ContentRef?
     @State private var confirmingReaderSave = false
@@ -39,6 +40,8 @@ struct PostMoreMenu: View {
                 HeaderMenu("More", systemImage: "ellipsis") { items }
             }
         }
+        .task(id: post.id) { await model.checkEditing(post) }
+        .sheet(isPresented: $editing) { EditPostView(model: model, post: post) { editing = false } }
         .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: savedReaderNote) { ref in
             Button("Open in Reader") { Task { await model.openInReader(ref) } }
             Button("Done", role: .cancel) {}
@@ -78,6 +81,9 @@ struct PostMoreMenu: View {
                     }
                 }
                 .disabled(model.isSavingToReader(post))
+            }
+            if model.canEdit(post) {
+                Button("Edit", systemImage: "square.and.pencil") { editing = true }
             }
             if post.author == model.me {
                 Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
