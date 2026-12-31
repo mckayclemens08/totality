@@ -297,6 +297,8 @@ public final class GroupsModel {
     public internal(set) var agentActivity: [AgentActivity] = []
     /// The app copies each entry into Ask's own log, so it shows under "What it did" too.
     @ObservationIgnored public var onAgentActivity: (@MainActor (AgentActivity) -> Void)?
+    /// What standing grants answered in the last day.
+    @ObservationIgnored var standingAnswers: [StandingAnswer] = []
     /// Groups where this person turned on Ask.
     public internal(set) var askOn: Set<String> = []
     #if DEBUG
@@ -571,6 +573,7 @@ public final class GroupsModel {
         agentStore = AgentLocalStore(defaults: defaults, account: accountID?.uuidString ?? "local")
         agentGrants = agentStore.grants()
         agentActivity = agentStore.activity()
+        standingAnswers = agentStore.standingAnswers()
         askOn = agentStore.askOn()
         availabilitySharing = agentStore.availability()
         availabilityOwed = agentStore.availabilityOwed()
