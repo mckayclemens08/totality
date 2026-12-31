@@ -283,7 +283,7 @@ enum AIDirectActions {
             return offer(matching.filter { ($0.metadata["on"] == "1") != on }.prefix(6).map { alarm in
                 AIProposedAction(kind: .toggleAlarm, module: .clock, title: "Turn alarm \(on ? "on" : "off")?", recipientOrTarget: "Clock",
                                  subtitle: on ? "Off → On" : "On → Off", body: [alarm.detail, alarm.title].filter { !$0.isEmpty }.joined(separator: " · "),
-                                 metadata: ["itemID": alarm.id, "on": on ? "1" : "0", "reason": reason])
+                                 metadata: ["itemID": alarm.id, "on": on ? "1" : "0", "time": alarm.metadata["time"] ?? "", "reason": reason])
             }, "Which alarm?")
 
         case "call_person":

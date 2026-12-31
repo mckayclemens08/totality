@@ -22,6 +22,8 @@ public protocol AISourceBridge: AnyObject {
     func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
     /// Reverses an action `perform` applied, using the details it returned.
     func undo(_ action: AIProposedAction, info: [String: String]) async throws
+    /// "Overlaps with …" for the time an event card shows, or nil.
+    func overlapping(_ action: AIProposedAction, access: AIReadAccess) -> String?
     /// Runs one web search the person approved, with exactly this query, through Totality's search server.
     func webSearch(_ query: String) async throws -> [AIContextItem]
     /// Whether `email` has written in this thread since `since`. Nil when Mail can't tell right now.
@@ -64,6 +66,7 @@ public extension AISourceBridge {
     }
 
     var defaultMailbox: String? { nil }
+    func overlapping(_ action: AIProposedAction, access: AIReadAccess) -> String? { nil }
     var outsideMailboxes: [AIOutsideMailbox] { [] }
     var groupSharing: [AIGroupSharing] { [] }
     func revokeGroupSharing(_ id: String) {}
