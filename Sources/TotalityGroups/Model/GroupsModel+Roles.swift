@@ -39,6 +39,12 @@ extension GroupsModel {
         group.channels.first { $0.kind == kind }.map { isSettled($0, in: group) } ?? true
     }
 
+    /// Only you have joined, and you may ask others. Never said of a group that hasn't been read whole.
+    func isJustYou(_ group: Group) -> Bool {
+        !isSaved(group) && !group.listingIncomplete && canInvite(to: group)
+            && group.members.filter { !$0.isInvited }.count == 1
+    }
+
     public func canInvite(to group: Group) -> Bool {
         ownRole(in: group)?.manages == true || (customRole(in: group)?.people ?? .neither) != .neither
     }

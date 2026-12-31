@@ -16,6 +16,9 @@ public struct SocialHomeView: View {
     #endif
     @State private var publishedPost: UUID?
     /// Friends is Following narrowed to the posts only friends can see (Friends and Close friends).
+    #if DEBUG
+    @State private var sampleBlockedGroups = false
+    #endif
     @State private var friendsOnly = false
     @State private var showingPrivacy = false
     @State private var newStory = false
@@ -173,6 +176,11 @@ public struct SocialHomeView: View {
         }
         .sheet(isPresented: $showingPrivacy) { SocialSettingsView(model: model, onEditCover: nil) { showingPrivacy = false } }
         #if DEBUG
+        .sheet(isPresented: $sampleBlockedGroups) {
+            BlockedGroupsSheet(directory: SampleBlockedGroups()) { sampleBlockedGroups = false }
+        }
+        #endif
+        #if DEBUG
         .onAppear { openDebugPage() }
         .overlay(alignment: .top) {
             if let sampleMenu {
@@ -312,6 +320,7 @@ public struct SocialHomeView: View {
         case "findpeople": open(.findPeople)
         case "tag": open(.tag("wasatch"))
         case "soc-privacy": showingPrivacy = true
+        case "soc-blockedgroups": sampleBlockedGroups = true
         case "compose": composing = true
         case "post", "article": if let post = model.forYou.first { open(.post(post.id)) }
         case "m-post": sampleMenu = model.forYou.first
@@ -473,9 +482,7 @@ public struct SocialHomeView: View {
 
     private var visibleForYou: [SocialPost] { model.mixedForYou }
     private var visibleFollowing: [SocialPost] {
-        // What you've posted that hasn't gone yet sits on top.
-        let base = model.waitingPosts.filter { !friendsOnly || $0.audience != .everyone }
-            + (friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing)
+        let base = model.followingPosts(friendsOnly: friendsOnly)
         if let room = model.activeSharedRoom {
             return base.filter { $0.room == room }
         }

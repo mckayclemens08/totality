@@ -57,6 +57,19 @@ import TotalityCore
         #expect(jonah.following.count == 1)
     }
 
+    @Test("The Friends pill leaves public posts to Following (SOC-19)")
+    func theFriendsPillShowsOnlyWhatFriendsShared() async throws {
+        let maya = device("maya"), jonah = device("jonah")
+        for (a, b) in [(jonah, "maya"), (maya, "jonah")] { await a.load(); #expect(await a.setFollowing(true, b)) }
+        await maya.load()
+        #expect(await maya.publish(.friends, title: "", body: "The spare key is under the fern."))
+        #expect(await maya.publish(.everyone, title: "Trailhead at dawn", body: "Frost on the boardwalk."))
+        await jonah.load()
+        #expect(jonah.followingPosts(friendsOnly: true).map(\.body) == ["The spare key is under the fern."])
+        #expect(Set(jonah.followingPosts(friendsOnly: false).map(\.body))
+            == ["The spare key is under the fern.", "Frost on the boardwalk."])
+    }
+
     @Test func friendsPostsReachOnlyFriends() async throws {
         let maya = device("maya"), jonah = device("jonah"), priya = device("priya")
         // Jonah and Maya follow each other; Priya follows Maya but Maya doesn't follow back.

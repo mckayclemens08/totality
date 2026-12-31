@@ -12,6 +12,24 @@ import TotalityCore
                 == ["Chat", "Docs", "Calendar", "Forum", "Agents"])
     }
 
+    @Test("A group only you have joined offers to invite people; once someone joins it stops")
+    func justYouSoFar() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(owner.isJustYou(try #require(owner.group(room))))
+        #expect(try await owner.invite("ana", as: .member, to: #require(owner.group(room))))
+        #expect(owner.isJustYou(try #require(owner.group(room))), "asked but not here yet")
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let ana = GroupsModel(rooms: rooms)
+        await ana.load()
+        #expect(!ana.isJustYou(try #require(ana.group(room))))
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(!owner.isJustYou(try #require(owner.group(room))))
+    }
+
     @Test func topicRowSaysLockedOrWhoAnswered() {
         let tent = UUID()
         var topic = Forum.Item(id: tent, author: "priya", date: .now, title: "Tent", tags: ["Gear"], body: "")
