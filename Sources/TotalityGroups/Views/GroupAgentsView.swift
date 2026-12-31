@@ -139,7 +139,7 @@ struct GroupAgentsView: View {
             }
             SideBySide(alignment: .center, spacing: Space.s2) {
                 // Opens the invite to look over; nothing goes until it's approved there.
-                HeaderPill("Send invite", isProminent: true, expands: true) { sheet = .job(job.id) }
+                HeaderPill("Send invite", isProminent: true) { sheet = .job(job.id) }.fixedSize()
                 HeaderPill("Edit", expands: true) { sheet = .job(job.id) }
                 HeaderPill("No", expands: true) { stopping = job }
             }
