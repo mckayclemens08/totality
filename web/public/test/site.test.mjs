@@ -123,3 +123,8 @@ test('the colours are the app\u2019s own', () => {
   for (const [, body] of skins) for (const k of ['bg', 'surface', 'fg', 'muted', 'on', 'hl', 'hls'])
     assert.ok(swift.includes('0X' + body.match(new RegExp(`--${k}:#([0-9A-F]{6})`))[1]), k);
 });
+
+test('the black headline on red meets AA for large text', () => {
+  assert.match(css, /\.base h1\{justify-self:start;background:var\(--red\);color:var\(--ink\)/);
+  assert.ok(ratio('#0b0b0b', '#cf2618') >= 3);
+});
