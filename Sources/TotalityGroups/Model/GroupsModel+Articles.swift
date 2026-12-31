@@ -108,7 +108,7 @@ extension GroupsModel {
             return
         }
         do {
-            guard let (status, place) = try await page(of: group, groupPages) else {
+            guard let (status, place) = try await page(of: group, groupPages), status.articlesOn else {
                 articlePages[group.room] = GroupArticles(phase: .off)
                 return
             }
@@ -136,7 +136,13 @@ extension GroupsModel {
     @discardableResult
     func turnOnArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            if try await self.ownPage(of: group, service) != nil { return }
+            if let page = try await self.ownPage(of: group, service) {
+                // It may be there only to list the group.
+                if try await service.status(of: [page])[page]?.articlesOn == false {
+                    try await (service as? any GroupListingService)?.turnOnArticles(page)
+                }
+                return
+            }
             let key = GroupPageRef.newKey()
             let page = try await service.create(name: group.name, binding: GroupPageRef.binding(key: key, to: group.room))
             do {
@@ -152,7 +158,14 @@ extension GroupsModel {
     @discardableResult
     func turnOffArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
-            if let page = try await self.ownPage(of: group, service) { try await service.turnOff(page) }
+            if let page = try await self.ownPage(of: group, service) {
+                try await service.turnOff(page)
+                // A public group keeps its page, so the room keeps naming it.
+                if try await service.status(of: [page])[page] != nil {
+                    self.settledPages[group.room] = nil
+                    return
+                }
+            }
             self.settledPages[group.room] = nil
             // The server having no such page is what counts. The room catches up when it can.
             try? await self.rooms.post(GroupPost.articles(nil).encoded(), to: group.room)
@@ -247,7 +260,7 @@ extension GroupsModel {
         if found == .unsettled {
             return ArticleGroupChoice(id: group.room, name: group.name, detail: Self.unsettled(group), group: nil)
         }
-        guard let status, found != .elsewhere else {
+        guard let status, status.articlesOn, found != .elsewhere else {
             return ArticleGroupChoice(
                 id: group.room, name: group.name,
                 detail: isOwner ? "Articles are off. Turn them on in the group’s settings." : "Articles are off. \(owner) can turn them on.",
@@ -277,6 +290,7 @@ extension GroupsModel {
         guard !closed, phase == .ready, !settlingPages, let groupPages, let own = ownUsername?.lowercased() else { return }
         settlingPages = true
         defer { settlingPages = false }
+        await settleListings()
         let due = groups.filter { group in
             guard group.articles != nil, group.owner?.lowercased() == own, group.handover?.phase != .finished,
                   !stale.contains(group.room), !group.listingIncomplete else { return false }

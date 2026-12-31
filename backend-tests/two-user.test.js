@@ -212,10 +212,15 @@ describe('contact requests', () => {
     // group_page_* change a page only for its owner, or for the one person its owner named; naming someone across a
     // block answers as if they weren't there; articles are listed as that reader could see them, except to people who
     // may take them down (group-articles.test.js).
+    // group_listing_search shows nothing across a block (group-listings.test.js); group_listing_block and
+    // group_listing_report answer the same either way; the other group_listing_* and group_page_articles_on act only
+    // for the page's own people.
     // two_factor_reset_key and set_two_factor_reset_key touch only the caller's own row (two-factor.test.js).
     assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
                              'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time',
-                             'group_page_accept', 'group_page_articles', 'group_page_close', 'group_page_create', 'group_page_offer', 'group_page_people',
+                             'group_listing_block', 'group_listing_page', 'group_listing_remove', 'group_listing_report',
+                             'group_listing_search', 'group_listing_set', 'group_listing_status',
+                             'group_page_accept', 'group_page_articles', 'group_page_articles_on', 'group_page_close', 'group_page_create', 'group_page_offer', 'group_page_people',
                              'group_page_rename', 'group_page_set_publisher', 'group_page_status', 'group_page_take_down',
                              'group_page_turn_off', 'hike_board',
                              'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
