@@ -594,7 +594,8 @@ private struct PDFReader: View {
                                 @Bindable var marking = session
                                 MarkBar(
                                     tool: $marking.tool, color: $marking.color, width: $marking.width,
-                                    canUndo: session.canUndo, onUndo: { Task { await session.undo() } })
+                                    canUndo: session.canUndo, onUndo: { Task { await session.undo() } },
+                                    underlines: large == nil ? nil : $marking.underlines)
                             }
                             if readAlong, along?.script.sentences.isEmpty == true {
                                 Text("This PDF has no text to follow.")
@@ -629,7 +630,9 @@ private struct PDFReader: View {
         .sheet(isPresented: $showingMarks, onDismiss: {
             if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
         }) {
-            MarksSheet(marks: session?.marks ?? [], onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
+            // A copy holds the whole file in memory, which a large PDF is too big for.
+            let copy: (() async -> MarkedCopy?)? = large == nil ? { await model.markedCopy(of: item) } : nil
+            MarksSheet(marks: session?.marks ?? [], onOpen: { opened = $0 }, copy: copy)
         }
         .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
             if let session {
@@ -656,7 +659,6 @@ private struct PDFReader: View {
         }
     }
 
-    /// Only a PDF held whole can be marked so far.
     private var markButtons: AnyView? {
         guard let session, document != nil || large != nil else { return nil }
         return AnyView(HStack(spacing: 0) {
@@ -666,12 +668,10 @@ private struct PDFReader: View {
                     showingMarks = true
                 }
             }
-            if document != nil {
-                if session.isMarking {
-                    HeaderButton("Done", systemImage: "checkmark") { session.isMarking = false }
-                } else {
-                    HeaderButton("Mark up", systemImage: "pencil.tip") { session.isMarking = true }
-                }
+            if session.isMarking {
+                HeaderButton("Done", systemImage: "checkmark") { session.isMarking = false }
+            } else {
+                HeaderButton("Mark up", systemImage: "pencil.tip") { session.isMarking = true }
             }
         })
     }
@@ -706,7 +706,9 @@ private struct PDFReader: View {
                 session: session, goTo: opened
             )
         } else if let large {
-            LargePDFPages(pdf: large, marks: marks, follow: follow, startPage: startPage, onPage: onPage)
+            LargePDFPages(
+                pdf: large, marks: marks, follow: follow, startPage: startPage, onPage: onPage, session: session,
+                goTo: opened)
         }
     }
 

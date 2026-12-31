@@ -13,6 +13,8 @@ struct MarkBar: View {
     @Binding var width: Double
     let canUndo: Bool
     let onUndo: () -> Void
+    /// Where words are dragged over rather than selected, so underline has no menu of its own.
+    var underlines: Binding<Bool>?
 
     var body: some View {
         let theme = Theme.current
@@ -27,6 +29,12 @@ struct MarkBar: View {
             Menu {
                 Picker("Color", selection: $color) {
                     ForEach(ReaderMark.Color.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                if let underlines {
+                    Picker("Words", selection: underlines) {
+                        Text("Highlight").tag(false)
+                        Text("Underline").tag(true)
+                    }
                 }
                 Picker("Pen", selection: $width) {
                     Text("Thin pen").tag(InkStroke.thin)
@@ -62,7 +70,7 @@ struct MarkBar: View {
     }
 }
 
-/// The marks on one file: everyone's or only your own, with a tap to go to one.
+/// The marks on one file, with a tap to go to one.
 struct MarksSheet: View {
     let marks: [ReaderMarks.Version]
     /// The doc or book as it reads now, to say which marks lost their words.
@@ -72,9 +80,6 @@ struct MarksSheet: View {
     var copy: (() async -> MarkedCopy?)?
     @State private var made: MarkedCopy?
 
-    private enum Who: String, CaseIterable { case everyone = "Everyone", mine = "Mine" }
-
-    @State private var who = Who.everyone
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -82,8 +87,6 @@ struct MarksSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    // Marks here are private, so everyone's and your own are the same list.
-                    FilterPills(Who.allCases, selection: $who) { $0.rawValue }
                     if marks.isEmpty {
                         ReaderMessage(systemImage: "highlighter", title: "No marks yet", detail: "")
                     } else {

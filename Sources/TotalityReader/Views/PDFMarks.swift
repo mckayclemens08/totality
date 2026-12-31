@@ -140,6 +140,17 @@ enum PDFMarks {
         return ReaderMark(kind: kind, color: color, spots: spots, passage: selection.string ?? "")
     }
 
+    /// A mark on the words between two points of one page copied on its own, numbered as `page` in its file.
+    static func mark(
+        _ kind: ReaderMark.Kind, _ color: ReaderMark.Color, on words: PDFPage, from start: CGPoint, to end: CGPoint, page: Int
+    ) -> ReaderMark? {
+        guard let selection = words.selection(from: start, to: end), let passage = selection.string, !passage.isEmpty
+        else { return nil }
+        let rects = selection.selectionsByLine().map { MarkRect($0.bounds(for: words)) }
+        guard !rects.isEmpty else { return nil }
+        return ReaderMark(kind: kind, color: color, spots: [PageSpot(page: page, rects: rects)], passage: passage)
+    }
+
     /// The marks the selected words touch.
     static func under(_ selection: PDFSelection, marks: [ReaderMarks.Version], in document: PDFDocument) -> [UUID] {
         guard let selected = mark(.highlight, .yellow, of: selection, in: document) else { return [] }

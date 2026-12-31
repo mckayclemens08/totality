@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PDFKit
 
 /// The marks on the file that's open, and what the person is doing to them.
 @MainActor
@@ -14,6 +15,8 @@ final class MarkingSession {
     var tool = MarkTool.draw
     var color = ReaderMark.Color.red
     var width = InkStroke.thin
+    /// Words dragged over are underlined rather than highlighted.
+    var underlines = false
     var draft: NoteDraft?
     private var history = MarkUndo()
     private let save: Save
@@ -47,9 +50,15 @@ final class MarkingSession {
     }
 
     /// A finger dragged across a page, in the page's own points.
-    func dragged(_ points: [CGPoint], page: Int) async {
+    func dragged(_ points: [CGPoint], page: Int, words: PDFPage? = nil) async {
         guard isMarking, points.count > 1 else { return }
         switch tool {
+        case .highlight:
+            // Only where the page's words can't be selected, as on a large PDF.
+            guard let words, let mark = PDFMarks.mark(
+                underlines ? .underline : .highlight, color, on: words, from: points[0], to: points[points.count - 1], page: page)
+            else { return }
+            await add(mark)
         case .draw: await add(.ink(InkStroke(points: points, width: width), on: page, color: color))
         case .erase:
             let hit = Set(points.flatMap { PDFMarks.at($0, page: page, in: marks).map(\.revision) })

@@ -133,6 +133,8 @@ public actor ReaderVault {
     private let files: FileBlobStore?
     private let rootKey: ContentRootKey
     private var textCache: [UUID: String] = [:]
+    /// Passwords of the locked PDFs opened since the vault was. Never written here or logged.
+    private var passwords: [UUID: String] = [:]
     /// The last few reads, unsealed ahead of the tap. Each is used only while the stored sealed bytes are
     /// still the ones it came from, so it can never be out of date.
     private var warm: [UUID: (sealed: Data, plain: Data)] = [:]
@@ -176,6 +178,7 @@ public actor ReaderVault {
     /// sealed under the old key, would be lost when the old key goes.
     public func close() {
         isClosed = true
+        passwords = [:]
         warm = [:]
         releaseHeld()
     }
@@ -771,7 +774,18 @@ public actor ReaderVault {
     }
 
     /// The item's bytes, ready to read a range at a time. Pieces are unsealed only as they're read.
+    /// A locked PDF was opened, so its words can be read until the vault closes.
+    func keepOpen(_ password: String, for id: UUID) {
+        passwords[id] = password
+    }
+
     public func file(of id: UUID) throws -> ReaderFile {
+        let file = try sealedFile(of: id)
+        file.password = passwords[id]
+        return file
+    }
+
+    private func sealedFile(of id: UUID) throws -> ReaderFile {
         if let outside = held[id] { return outside.file }
         if let files, try hasPieces(id) { return ReaderFile(pieces: try piecesReader(try files.location(of: piecesName(id)), id: id)) }
         let data = try openedBody(id)

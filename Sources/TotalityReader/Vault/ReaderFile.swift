@@ -66,6 +66,10 @@ public final class ReaderFile: ByteSource, @unchecked Sendable {
 
     private let source: Source
 
+    /// A locked PDF's password, once the person has opened it, so Listen and Ask can read its words. In
+    /// memory only; the vault sets it before handing the file out.
+    var password: String?
+
     init(data: Data) {
         source = .data(data)
     }

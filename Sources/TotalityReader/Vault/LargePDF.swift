@@ -10,6 +10,12 @@ enum PDFSource {
 
     /// Nil when it isn't a PDF that opens.
     static func open(_ source: any ByteSource, wholeLimit: Int = ReaderFile.wholeLimit) -> PDFSource? {
+        let pdf = sealed(source, wholeLimit: wholeLimit)
+        if let pdf, pdf.isLocked, let password = (source as? ReaderFile)?.password { _ = pdf.unlock(password) }
+        return pdf
+    }
+
+    private static func sealed(_ source: any ByteSource, wholeLimit: Int) -> PDFSource? {
         if source.count > wholeLimit { return LargePDF(source).map(PDFSource.large) }
         if let data = source as? Data { return PDFDocument(data: data).map(PDFSource.whole) }
         return (try? ReadableText.whole(source)).flatMap(PDFDocument.init(data:)).map(PDFSource.whole)
@@ -149,6 +155,17 @@ final class LargePDF: @unchecked Sendable {
             y += height + spacing
         }
         return visiblePage(frames: frames, viewportHeight: viewportHeight)
+    }
+
+    /// Takes a page's own space to a page shown `width` points wide, measured from its top left.
+    func viewTransform(page index: Int, width: CGFloat) -> CGAffineTransform {
+        lock.withLock {
+            guard let page = document.page(at: index + 1) else { return .identity }
+            let geometry = Self.geometry(page)
+            let scale = width / geometry.size.width
+            return geometry.transform.concatenating(
+                CGAffineTransform(a: scale, b: 0, c: 0, d: -scale, tx: 0, ty: geometry.size.height * scale))
+        }
     }
 
     /// How big a page is in points, turned as it's meant to be shown.

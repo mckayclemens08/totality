@@ -189,14 +189,16 @@ public final class ReaderModel {
 
     /// Unlocks with the password kept with this file, if there is one.
     func unlock(_ pdf: PDFSource, item: UUID) async -> Bool {
-        guard let password = (try? await places?.marks(of: item))?.password else { return false }
-        return pdf.unlock(password)
+        guard let password = (try? await places?.marks(of: item))?.password, pdf.unlock(password) else { return false }
+        await vault.keepOpen(password, for: item)
+        return true
     }
 
     /// Keeps a password only once it has opened the file.
     func unlock(_ pdf: PDFSource, item: UUID, typed password: String) async -> Bool {
         guard pdf.unlock(password) else { return false }
         _ = try? await places?.changeMarks(of: item) { $0.keep(password: password) }
+        await vault.keepOpen(password, for: item)
         return true
     }
     /// Docs shared with other Totality users (issue 228), or nil where Messages' rooms aren't linked.
