@@ -88,12 +88,62 @@ public final class MusicAudioPlayer {
         listeningHistory = DeviceListeningHistory(defaults: defaults)
         registerTransport()
         watchAudioSession()
+        installSeekCommand()
+    }
+
+    /// The player whose song is on the Lock Screen, for the one system-wide seek command.
+    private static weak var seekOwner: MusicAudioPlayer?
+    private static var seekCommandInstalled = false
+
+    /// Dragging the Lock Screen's or Control Center's line. Only our own files and servers: the services
+    /// that play themselves answer it themselves.
+    private func installSeekCommand() {
+        #if os(iOS)
+        guard !Self.seekCommandInstalled else { return }
+        Self.seekCommandInstalled = true
+        _ = MPRemoteCommandCenter.shared().changePlaybackPositionCommand.addTarget { @Sendable event in
+            guard let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else {
+                return .commandFailed
+            }
+            Task { @MainActor in Self.seekOwner?.seekFromSystem(to: position) }
+            return .success
+        }
+        #endif
+    }
+
+    private func allowSystemSeek(_ allowed: Bool) {
+        #if os(iOS)
+        if allowed { Self.seekOwner = self }
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = allowed
+        #endif
+    }
+
+    func seekFromSystem(to seconds: TimeInterval) {
+        guard transport.activeModule == .player, currentTrack != nil,
+              let ratio = Self.seekRatio(seconds, of: duration) else { return }
+        seek(to: ratio)
+        publishNowPlaying()
+    }
+
+    nonisolated static func seekRatio(_ seconds: TimeInterval, of duration: TimeInterval) -> Double? {
+        guard duration > 0, seconds.isFinite else { return nil }
+        return min(1, max(0, seconds / duration))
     }
 
     public var progress: Double {
         guard duration > 0 else { return 0 }
         return min(1, max(0, currentTime / duration))
     }
+
+    #if DEBUG
+    /// Shows a song as playing for sample screens. No sound, and nothing is counted.
+    func showSample(_ track: MusicTrack, at time: TimeInterval) {
+        currentTrack = track
+        duration = track.duration
+        currentTime = time
+        isPlaying = true
+    }
+    #endif
 
     public func playLocalFile(url: URL, track: MusicTrack, artwork: Data?) {
         stopPlayback(clearTrack: false)
@@ -463,6 +513,7 @@ public final class MusicAudioPlayer {
 
     /// Shows playback this player doesn't run itself (Spotify) in the app-wide transport, or clears it.
     public func publishExternal(_ summary: NowPlayingSummary?) {
+        if summary != nil { allowSystemSeek(false) }
         guard let summary else {
             if currentTrack == nil || !isPlaying { transport.releaseFocus(for: .player) }
             return
@@ -533,5 +584,6 @@ public final class MusicAudioPlayer {
             info[MPMediaItemPropertyArtwork] = artwork
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        allowSystemSeek(duration > 0)
     }
 }
