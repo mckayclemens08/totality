@@ -120,6 +120,13 @@ extension View {
             .padding(.bottom, Space.s4)
     }
 
+    /// The same, opening a little taller than half when that's what shows all of it.
+    public func halfSheet(_ height: PresentationDetent) -> some View {
+        environment(\.isUnderGrabber, true)
+            .presentationDetents([height, .large])
+            .presentationDragIndicator(.visible)
+    }
+
     /// A sheet that opens at half height and can be pulled up. Its header sits clear of the grabber.
     public func halfSheet() -> some View {
         environment(\.isUnderGrabber, true)

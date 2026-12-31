@@ -40,7 +40,7 @@ struct GroupNewerCard: View {
                 Text(plan.counts).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: Space.s2)
-            HeaderPill("Update", action: update)
+            HeaderPill("Update", primaryText: true, action: update)
         }
         .itemCard()
     }
@@ -107,7 +107,7 @@ struct GroupUpdateSheet: View {
             }
             .sheetHeader("Update \(title)", onClose: onClose)
         }
-        .halfSheet()
+        .halfSheet(.fraction(0.66))
         .confirmationDialog("@\(newer?.newerBy ?? "") put in a newer version. Replace it with yours?",
                             isPresented: $asking, titleVisibility: .visible) {
             Button("Replace with mine") { Task { await go() } }
@@ -238,7 +238,7 @@ struct GroupVersionsView: View {
             }
             Spacer(minLength: Space.s2)
             if let version = row.version, let restore {
-                HeaderPill("Restore") {
+                HeaderPill("Restore", primaryText: true) {
                     Task {
                         working = true
                         failure = await restore(version)
