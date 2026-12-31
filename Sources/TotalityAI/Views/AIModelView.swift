@@ -4,6 +4,9 @@ import TotalityUI
 /// The model chosen for this device, its download, and where inference runs.
 public struct AIModelView: View {
     @Bindable private var model: AIModel
+    #if DEBUG
+    @State private var showingScores = false
+    #endif
     private let onDone: () -> Void
 
     public init(model: AIModel, onDone: @escaping () -> Void) {
@@ -27,6 +30,10 @@ public struct AIModelView: View {
                     ) {
                         modelStatusControls(theme: theme)
                     }
+
+                    #if DEBUG
+                    HeaderPill("Model scores", expands: true) { showingScores = true }
+                    #endif
 
                     optionCard(
                         title: "On your Mac · later",
@@ -52,6 +59,9 @@ public struct AIModelView: View {
         .background(Backdrop().ignoresSafeArea())
         .presentationBackground { Backdrop() }
         .tint(theme.accent.color)
+        #if DEBUG
+        .sheet(isPresented: $showingScores) { AIScoreView(store: model.scoringStore) { showingScores = false } }
+        #endif
     }
 
     private func optionCard<Footer: View>(

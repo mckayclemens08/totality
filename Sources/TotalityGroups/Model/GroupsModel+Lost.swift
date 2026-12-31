@@ -8,6 +8,7 @@ extension GroupsModel {
     /// "You're no longer in" page needs that room. A forget that fails leaves the room, to try again next time.
     /// Your own words still waiting for a forum stay yours: sending refuses them and keeps them as a draft.
     func forgetLostRooms(_ listed: [Group]) async {
+        endSharingWhereLeft()
         var lostCalendars: Set<String> = []
         for group in listed {
             let channels = (group.channels + group.retired).map { (room: $0.room, kind: Optional($0.kind)) }

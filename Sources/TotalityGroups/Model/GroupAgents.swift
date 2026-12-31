@@ -485,6 +485,12 @@ struct AgentLocalStore {
         defaults?.set(try? JSONEncoder().encode(sharing), forKey: availabilityKey)
     }
 
+    private var owedKey: String { "\(availabilityKey).owed" }
+
+    func availabilityOwed() -> Set<String> { Set(defaults?.stringArray(forKey: owedKey) ?? []) }
+
+    func saveAvailabilityOwed(_ rooms: Set<String>) { defaults?.set(Array(rooms), forKey: owedKey) }
+
     func grants() -> [AgentGrant] {
         guard let data = defaults?.data(forKey: grantsKey) else { return [] }
         return (try? JSONDecoder().decode([AgentGrant].self, from: data)) ?? []

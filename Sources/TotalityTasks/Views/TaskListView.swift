@@ -146,6 +146,9 @@ struct TaskListView: View {
         if days.allSatisfy(\.isEmpty), later.isEmpty, reminders.isEmpty, ask.isEmpty {
             EmptyList(bucket: .upcoming).plainRow()
         }
+        // What a tapped alert was about comes first.
+        reviewRows(ask.filter(\.isHighlighted), "From your alert")
+        reviews(.needsReview, "Needs review")
         ForEach(days.filter { !$0.isEmpty }) { day in
             SectionHeading(text: TaskText.day(day.day, today: model.today, in: model.calendar))
                 .plainRow()
@@ -177,23 +180,45 @@ struct TaskListView: View {
                 }.buttonStyle(.plain).glassGroupRow(GlassGroupPosition(index: index, count: reminders.count))
             }
         }
-        if !ask.isEmpty {
-            SectionHeading(text: "Ask will do").plainRow()
-            ForEach(ask) { review in
+        reviews(.planned, "Ask will do")
+        reviews(.outcome, "Replies")
+    }
+
+    private func reviews(_ state: TaskReview.State, _ heading: String) -> some View {
+        reviewRows(ask.filter { $0.state == state && !$0.isHighlighted }, heading)
+    }
+
+    @ViewBuilder private func reviewRows(_ shown: [TaskReview], _ heading: String) -> some View {
+        if !shown.isEmpty {
+            SectionHeading(text: heading).plainRow()
+            ForEach(shown) { review in
                 HStack {
                     Image(systemName: "sparkles").foregroundStyle(Theme.current.plum.color)
                     VStack(alignment: .leading) {
                         Text(review.ref.preview.title)
-                        Text(review.date.formatted(date: .abbreviated, time: .shortened)).font(Typeface.caption)
+                        Text(review.date.formatted(date: .abbreviated, time: .shortened)
+                             + (review.detail.isEmpty ? "" : " · " + review.detail)).font(Typeface.caption)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    HeaderPill("Cancel") {
-                        Task {
-                            do { try await cancelReview(review.ref) }
-                            catch { model.notice = "Couldn’t cancel that schedule. Try again." }
+                    if let open = review.open {
+                        HeaderPill("Review", action: open)
+                    } else if review.state == .planned {
+                        HeaderPill("Cancel") {
+                            Task {
+                                do { try await cancelReview(review.ref) }
+                                catch { model.notice = "Couldn’t cancel that schedule. Try again." }
+                            }
                         }
                     }
-                }.itemCard().plainRow()
+                }
+                .itemCard()
+                .overlay {
+                    if review.isHighlighted {
+                        RoundedRectangle(cornerRadius: Radius.tile).stroke(Theme.current.accent.color, lineWidth: 2)
+                    }
+                }
+                .plainRow()
             }
         }
     }
@@ -406,13 +431,27 @@ struct WeekTile: View {
 }
 
 
+/// Something Ask has for later, shown in Upcoming.
 public struct TaskReview: Identifiable {
+    public enum State: Sendable { case needsReview, planned, outcome }
+
     public let ref: ContentRef
     public let date: Date
+    public let state: State
+    public let detail: String
+    /// The one a tapped alert was about.
+    public let isHighlighted: Bool
+    /// Opens the card that waits for a yes, for one that needs review.
+    public let open: (@MainActor () -> Void)?
     public var id: UUID { ref.id }
 
-    public init(ref: ContentRef, date: Date) {
+    public init(ref: ContentRef, date: Date, state: State = .planned, detail: String = "",
+                isHighlighted: Bool = false, open: (@MainActor () -> Void)? = nil) {
         self.ref = ref
         self.date = date
+        self.state = state
+        self.detail = detail
+        self.isHighlighted = isHighlighted
+        self.open = open
     }
 }

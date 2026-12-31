@@ -26,7 +26,6 @@ public struct AIHomeView: View {
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
     @State private var dictation = AIDictation()
-    @State private var showingUpcoming = false
     @State private var reviewingSearch: UUID?
     @State private var searchQuery = ""
     @State private var atBottom = true
@@ -129,7 +128,6 @@ public struct AIHomeView: View {
                         .simultaneousGesture(DragGesture(minimumDistance: Space.s2).onChanged { _ in following?.cancel() })
                         .task(id: model.requestedReview) {
                             guard scopedConversation == nil, let id = model.requestedReview else { return }
-                            showingUpcoming = false
                             startedAtBottom = true
                             atBottom = false
                             await Task.yield()
@@ -212,11 +210,14 @@ public struct AIHomeView: View {
             }
             .onDisappear { dictation.stop() }
             .onChange(of: model.requestedReminder, initial: true) {
-                if scopedConversation == nil, model.requestedFollowUp != nil {
-                    showingUpcoming = true
+                // A reply alert lands where everything planned is listed: Tasks' Upcoming.
+                if scopedConversation == nil, let id = model.requestedFollowUp, let showUpcoming = model.onShowUpcoming {
+                    model.highlightedFollowUp = id
+                    // Handed over once, so opening Ask later stays in Ask.
+                    model.requestedReminder = nil
+                    showUpcoming()
                 }
             }
-            .sheet(isPresented: $showingUpcoming) { AIUpcomingView(model: model) { showingUpcoming = false } }
             .alert("Ask Totality", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) { model.notice = nil }
             } message: {
@@ -269,8 +270,11 @@ public struct AIHomeView: View {
                 Task { if canUse() { await model.retryRead(in: scopedConversation) } }
             }
         }
-        if !model.needsReview.isEmpty || !model.schedules.reviews.isEmpty || !model.schedules.followUps.isEmpty {
-            HeaderPill("Upcoming", systemImage: "bell", expands: expands) { showingUpcoming = true }
+        if !model.laterItems.isEmpty, let showUpcoming = model.onShowUpcoming {
+            HeaderPill("Upcoming", systemImage: "bell", expands: expands) {
+                model.highlightedFollowUp = nil
+                showUpcoming()
+            }
         }
         HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
         HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }

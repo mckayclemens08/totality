@@ -2163,22 +2163,24 @@ struct RootView: View {
 
     private var taskReviews: [TaskReview] {
         guard let ai else { return [] }
-        func review(_ id: UUID, _ title: String, _ date: Date) -> TaskReview {
-            TaskReview(ref: ContentRef(module: .ai, kind: .aiMemory, id: id, keyRef: .crk(objectID: id),
-                                       preview: .init(title: title)), date: date)
+        return ai.laterItems.map { item in
+            let ref = ContentRef(module: .ai, kind: .aiMemory, id: item.id, keyRef: .crk(objectID: item.id),
+                                 preview: .init(title: item.title))
+            var state = TaskReview.State.planned
+            var open: (@MainActor () -> Void)?
+            switch item.kind {
+            case .planned: break
+            case .outcome: state = .outcome
+            case .needsReview(let reminder):
+                state = .needsReview
+                open = {
+                    ai.openReminder(reminder)
+                    bringUp(.ai)
+                }
+            }
+            return TaskReview(ref: ref, date: item.date, state: state, detail: item.detail,
+                              isHighlighted: item.id == ai.highlightedFollowUp, open: open)
         }
-        var rows = ai.schedules.followUps.filter { $0.status == .watching }.map { review($0.id, $0.subject, $0.deadline) }
-        for item in ai.schedules.reviews {
-            var due = item.firstDue
-            if item.repeatsWeekly {
-                let after = max(Date(), item.handledThrough ?? .distantPast)
-                let weeks = max(0, Calendar.current.dateComponents([.weekOfYear], from: due, to: after).weekOfYear ?? 0)
-                due = Calendar.current.date(byAdding: .weekOfYear, value: weeks, to: due) ?? due
-                if due <= after { due = Calendar.current.date(byAdding: .weekOfYear, value: 1, to: due) ?? due }
-            } else if item.handledThrough != nil { continue }
-            rows.append(review(item.id, item.title, due))
-        }
-        return rows.sorted { $0.date < $1.date }
     }
 
     @ViewBuilder private var liveTasksScreen: some View {
@@ -4233,6 +4235,7 @@ struct RootView: View {
                 photos: { photos }, social: { social }, groups: { groups }
             )
             ai = content.ai
+            content.ai.onShowUpcoming = { openHomeShortcut(.upcoming) }
             music = content.music
             content.music.onSendToChat = { [weak model = content.music] request in
                 guard let model, music === model else { return }

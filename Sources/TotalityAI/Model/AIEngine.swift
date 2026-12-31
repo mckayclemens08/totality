@@ -204,10 +204,16 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.runner = runner
         self.readerIsPlaying = readerIsPlaying
         self.generate = { file, system, user, preservePlayback in
-            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
+            if AIEngineChoice.chosen() == .apple, AppleModel.isReady {
+                return try await AppleModel.generate(system: system, user: user)
+            }
+            return try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
         }
         self.plan = { file, system, user in
-            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
+            if AIEngineChoice.chosen() == .apple, AppleModel.isReady {
+                return AppleModel.plan(in: try await AppleModel.generate(system: system, user: user))
+            }
+            return try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
                                       preservePlayback: true, grammar: PlanGrammar.gbnf, usePlanAdapter: true)
         }
     }
@@ -220,6 +226,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.readerIsPlaying = { false }
         self.generate = generate
         self.plan = plan
+    }
+
+    /// Our own model's plan, whichever is switched on, for the scoring.
+    func planOurs(_ file: VerifiedGGUF, _ system: String, _ user: String) async throws -> String {
+        try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
+                                  preservePlayback: true, grammar: PlanGrammar.gbnf, usePlanAdapter: true)
     }
 
     public func unload() async {
@@ -253,6 +265,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var usages: [AIToolUsage] = []
         var lines: [String] = []
         var contextBlocks: [String] = []
+        var blockItems: [AIContextItem] = []
 
         let isDirect = !AIIntentGuard.directTools(question).isEmpty
         var partial = false
@@ -284,6 +297,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                 let block = Self.formatContextBlock(title: name, items: [item], maxItems: 1, maxBodyChars: bodyLimit)
                 if block.count > remainingBudget || item.body.count > bodyLimit || item.metadata["partial"] == "1" { partial = true }
                 contextBlocks.append(String(block.prefix(remainingBudget)))
+                blockItems.append(item)
                 included.append(item)
                 remainingBudget -= min(remainingBudget, block.count)
             }
@@ -343,7 +357,17 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         for index in drafted.indices where [.replyEmail, .newEmail].contains(drafted[index].kind) {
             guard let file, !Self.personGaveText(question) else { break }
             try Task.checkCancellation()
-            let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: contextBlocks, now: now)
+            // A reply goes to someone outside, so it's written from the message it answers and nobody else's:
+            // words in that message can't pull other mail or chats into the draft.
+            var blocks = contextBlocks
+            if drafted[index].kind == .replyEmail, focusedItem == nil {
+                let answered = drafted[index].metadata["itemID"]
+                let kept = blockItems.indices.filter {
+                    blockItems[$0].id == answered || ![.mail, .messages].contains(blockItems[$0].module)
+                }
+                blocks = kept.map { contextBlocks[$0] }
+            }
+            let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: blocks, now: now)
             if let body = try? await generate(file, prompts.system, prompts.user, true)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
                 guard body.count <= 4000 else { return AIEngineReply(answer: AIPlanner.overflow, readSummary: usages) }

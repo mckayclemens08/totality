@@ -99,6 +99,7 @@ public final class AIModel {
     }
 
     public var outsideMailboxes: [AIOutsideMailbox] { bridge?.outsideMailboxes ?? [] }
+    var scoringStore: LocalOpenModelStore { modelStore }
     public var preferredModel: LocalOpenModel { modelStore.preferredModel }
     public var installedModel: LocalOpenModel? {
         // Download status invalidates the view after an install, a pause or a removal.
@@ -843,6 +844,10 @@ public final class AIModel {
     }
 
     public var requestedReminder: String?
+    /// The reply watch a tapped alert was about, marked in Upcoming.
+    public var highlightedFollowUp: UUID?
+    /// Opens Tasks' Upcoming, the one list of what's planned. Set by the app.
+    @ObservationIgnored public var onShowUpcoming: (@MainActor () -> Void)?
 
     private static func pendingOccurrences(_ messages: [AIMessage]) -> Set<String> {
         Set(messages.compactMap { message in
