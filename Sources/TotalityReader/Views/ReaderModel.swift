@@ -132,6 +132,9 @@ public final class ReaderModel {
     /// Where the person stopped in each file, synced as one sealed record (issue 117).
     public var places: ReadingPlaceBook?
 
+    /// The words picked for Ask, which are then all it may read of that item.
+    @ObservationIgnored var pickedPassage: (item: UUID, text: String)?
+
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
         (try? await places?.marks(of: item))?.shown ?? []
     }
@@ -840,6 +843,8 @@ public final class ReaderModel {
     }
 
     public func askExcerpt(of item: ReaderItem) async throws -> String {
+        // Words the person picked are all that goes, never the page around them.
+        if let picked = pickedPassage, picked.item == item.id { return picked.text }
         if let current = listen.current, current.id == item.id {
             let passage = current.script.sentences.dropFirst(listen.sentence).prefix(8).map(\.text).joined(separator: " ")
             if !passage.isEmpty { return String(passage.prefix(1400)) }

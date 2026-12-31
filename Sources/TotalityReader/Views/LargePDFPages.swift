@@ -192,7 +192,8 @@ private struct LargePDFPage: View {
     }
 
     private var ownMarks: [Mark] {
-        kept.flatMap { version in
+        // Drawings and typed words need a page held whole; replies show nothing of their own.
+        kept.filter { $0.mark.parent == nil && $0.mark.stroke == nil && $0.mark.kind != .text }.flatMap { version in
             version.mark.spots.filter { $0.page == index }.flatMap(\.rects).map { kept in
                 var rect = pdf.viewRect(kept.rect, page: index, width: width)
                 if version.mark.kind == .underline {
