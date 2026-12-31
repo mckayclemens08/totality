@@ -236,7 +236,7 @@ final class BookPageController: NSObject {
         hasChapterMap = current.listen != nil
         highlightFailed = false
         var options: [String: Any] = [
-            "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale, "colours": BookPage.colours,
+            "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale * ReadingTypography().fontScale, "colours": BookPage.colours,
             "dark": ThemeStore.shared.isDark,
             "pad": Int(Space.s5), "atEnd": atEnd, "progress": openProgress,
         ]
@@ -248,7 +248,7 @@ final class BookPageController: NSObject {
             options["base"] = listen.lowerBound
         }
         Task {
-            guard let reply = await call("return totalityBook.setup(options)", ["options": options]) as? [String: Any] else {
+            guard let reply = await call(BookPage.setUpCall, ["options": options, "line": ReadingTypography().lineHeight]) as? [String: Any] else {
                 phase = .failed("This book's pages couldn't be set out.")
                 return
             }
@@ -468,6 +468,8 @@ struct BookPagesReader: View {
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var typeSize
+    @AppStorage(ReadingTypography.widthKey) private var columnWidth = ReadingTypography.defaults.columnWidth
+    @State private var showingContents = false
 
     private struct LoadKey: Equatable {
         let itemID: UUID
@@ -529,6 +531,8 @@ struct BookPagesReader: View {
                     offers: offers,
                     onPassage: { action in Task { await choose(action) } }
                 )
+                    .frame(maxWidth: columnWidth)
+                    .frame(maxWidth: .infinity)
                     .overlay {
                         if controller.phase == .starting {
                             ProgressView("Opening document")
@@ -591,6 +595,7 @@ struct BookPagesReader: View {
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
         .onChange(of: typeSize) { controller.reflow() }
+        .modifier(BookTextAndContents(controller: controller, showingContents: $showingContents))
         .onChange(of: ThemeStore.shared.isDark) { controller.recolour() }
         .task(id: scriptKey) {
             guard readAlong, text != nil else {
@@ -755,27 +760,17 @@ struct BookPagesReader: View {
             Group {
                 if controller.phase == .ready, controller.chapters.count > 1,
                    controller.chapters.contains(where: { $0.title != nil }) {
-                    Menu {
-                        ForEach(Array(controller.chapters.enumerated()), id: \.offset) { index, chapter in
-                            if let title = chapter.title {
-                                Button(title) {
-                                    controller.isFollowing = false
-                                    controller.show(chapter: index)
-                                }
-                            }
-                        }
-                    } label: {
+                    Button { showingContents = true } label: {
                         HStack(spacing: Space.s1) {
                             pagePosition
-                            Image(systemName: "chevron.down")
+                            Image(systemName: "list.bullet")
                                 .accessibilityHidden(true)
                         }
                         .frame(minHeight: Metric.headerButton)
                         .contentShape(Rectangle())
                     }
-                    .menuIndicator(.hidden)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Chapters")
+                    .accessibilityLabel("Contents")
                     .accessibilityValue(pagePositionText)
                 } else if controller.phase == .ready {
                     pagePosition
@@ -805,5 +800,68 @@ struct BookPagesReader: View {
             .textCase(.uppercase)
             .foregroundStyle(Theme.current.textSecondary.color)
             .monospacedDigit()
+    }
+}
+
+/// Sets the pages out again when the Text sheet changes them, and holds the contents sheet.
+private struct BookTextAndContents: ViewModifier {
+    let controller: BookPageController
+    @Binding var showingContents: Bool
+    @AppStorage(ReadingTypography.fontKey) private var fontScale = ReadingTypography.defaults.fontScale
+    @AppStorage(ReadingTypography.lineKey) private var lineHeight = ReadingTypography.defaults.lineHeight
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: fontScale) { controller.reflow() }
+            .onChange(of: lineHeight) { controller.reflow() }
+            .sheet(isPresented: $showingContents) {
+                BookContentsSheet(titles: controller.chapters.map(\.title), current: controller.chapter) { index in
+                    controller.isFollowing = false
+                    controller.show(chapter: index)
+                }
+            }
+    }
+}
+
+/// The book's chapters, with the one being read in bold.
+struct BookContentsSheet: View {
+    let titles: [String?]
+    let current: Int
+    let open: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    /// The chapters that have a name, and the one the person is in: a part with no name belongs to the last
+    /// named one before it.
+    static func rows(_ titles: [String?], current: Int) -> [(index: Int, title: String, isCurrent: Bool)] {
+        let named = titles.enumerated().compactMap { index, title in title.map { (index: index, title: $0) } }
+        let here = named.last { $0.index <= current }?.index
+        return named.map { ($0.index, $0.title, $0.index == here) }
+    }
+
+    var body: some View {
+        PageScroll {
+            LazyVStack(spacing: 0) {
+                ForEach(Self.rows(titles, current: current), id: \.index) { row in
+                    Button {
+                        dismiss()
+                        open(row.index)
+                    } label: {
+                        Text(row.title)
+                            .font(row.isCurrent ? Typeface.body.weight(.semibold) : Typeface.body)
+                            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                            .padding(.horizontal, Space.s4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(row.isCurrent ? [.isSelected] : [])
+                }
+            }
+            .padding(.vertical, Space.s2)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+            .padding(Space.s4)
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .sheetHeader("Contents", onClose: { dismiss() })
+        .halfSheet()
     }
 }

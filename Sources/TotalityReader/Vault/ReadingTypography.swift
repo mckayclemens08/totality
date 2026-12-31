@@ -9,7 +9,7 @@ public struct ReadingTypography: Equatable, Sendable {
 
     static let fontRange = 0.8...1.8
     static let lineRange = 1.2...2.2
-    static let widthRange = 360.0...900.0
+    static let widthRange = 260.0...900.0
     static let defaults = ReadingTypography(fontScale: 1, lineHeight: 1.6, columnWidth: 640)
 
     public let fontScale: Double
@@ -42,53 +42,62 @@ public struct ReadingTypography: Equatable, Sendable {
 }
 
 struct ReadingTypographySheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var fontScale: Double
-    @State private var lineHeight: Double
-    @State private var columnWidth: Double
+    /// A book also chooses between pages and scrolling.
+    var isBook = false
 
-    init() {
-        let settings = ReadingTypography()
-        _fontScale = State(initialValue: settings.fontScale)
-        _lineHeight = State(initialValue: settings.lineHeight)
-        _columnWidth = State(initialValue: settings.columnWidth)
-    }
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(ReadingTypography.fontKey) private var fontScale = ReadingTypography.defaults.fontScale
+    @AppStorage(ReadingTypography.lineKey) private var lineHeight = ReadingTypography.defaults.lineHeight
+    @AppStorage(ReadingTypography.widthKey) private var columnWidth = ReadingTypography.defaults.columnWidth
+    @AppStorage(BookPage.scrollKey) private var scrolls = false
+    @AppStorage(BookPage.plainTextKey) private var plainText = false
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s4) {
-            setting("Font size", value: $fontScale, range: ReadingTypography.fontRange,
-                    display: fontScale.formatted(.percent.precision(.fractionLength(0))))
-            setting("Line height", value: $lineHeight, range: ReadingTypography.lineRange,
-                    display: lineHeight.formatted(.number.precision(.fractionLength(1))))
-            setting("Reading width", value: $columnWidth, range: ReadingTypography.widthRange,
-                    display: "\(columnWidth.formatted(.number.precision(.fractionLength(0)))) pt")
+        PageScroll {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                HStack(spacing: Space.s3) {
+                    Text("A").font(Typeface.caption).accessibilityHidden(true)
+                    Slider(value: $fontScale, in: ReadingTypography.fontRange)
+                        .accessibilityLabel("Font size")
+                        .accessibilityValue(fontScale.formatted(.percent.precision(.fractionLength(0))))
+                    Text("A").font(Typeface.title).accessibilityHidden(true)
+                }
+                .padding(Space.s4)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+                setting("Width", value: $columnWidth, range: ReadingTypography.widthRange,
+                        display: "\(columnWidth.formatted(.number.precision(.fractionLength(0)))) pt")
+                setting("Line height", value: $lineHeight, range: ReadingTypography.lineRange,
+                        display: lineHeight.formatted(.number.precision(.fractionLength(1))))
+                if isBook, !plainText {
+                    HStack(spacing: Space.s2) {
+                        HeaderPill("Pages", isProminent: !scrolls) { scrolls = false }
+                            .accessibilityAddTraits(scrolls ? [] : [.isSelected])
+                        HeaderPill("Scroll", isProminent: scrolls) { scrolls = true }
+                            .accessibilityAddTraits(scrolls ? [.isSelected] : [])
+                    }
+                }
+            }
+            .padding(Space.s4)
         }
         .font(Typeface.body)
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
-        .padding(Space.s4)
-        .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 6, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .sheetHeader("Text settings", onClose: { dismiss() })
+        .sheetHeader("Text", onClose: { dismiss() })
         .halfSheet()
-        .onChange(of: settings) { settings.save() }
     }
 
     private func setting(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
         VStack(alignment: .leading, spacing: Space.s1) {
-            HStack(spacing: Space.s2) {
-                Text(name)
-                Spacer()
-                Text(display).foregroundStyle(Theme.current.textSecondary.color)
-            }
-            .accessibilityHidden(true)
+            Text(name)
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityHidden(true)
             Slider(value: value, in: range)
                 .accessibilityLabel(name)
                 .accessibilityValue(display)
         }
-    }
-
-    private var settings: ReadingTypography {
-        ReadingTypography(fontScale: fontScale, lineHeight: lineHeight, columnWidth: columnWidth)
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
     }
 }

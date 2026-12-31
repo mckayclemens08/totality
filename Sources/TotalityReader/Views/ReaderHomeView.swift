@@ -65,9 +65,13 @@ public struct ReaderHomeView: View {
         }
     }
 
+    @State private var showingUpNext = false
+
     private var player: some View {
         VStack(spacing: Space.s4) {
-            ModuleHeader("Listen", backTitle: "Close", onBack: { model.showsListenPlayer = false }) { EmptyView() }
+            ModuleHeader("Listen", backTitle: "Close", onBack: { model.showsListenPlayer = false }) {
+                HeaderButton("Up next", systemImage: "list.bullet") { showingUpNext = true }
+            }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             ScrollView {
@@ -80,7 +84,7 @@ public struct ReaderHomeView: View {
                     }
                     .font(Typeface.headline)
                 }
-                ListenBar(listen: model.listen, timer: model.playerTimer) {
+                ListenBar(listen: model.listen, timer: model.playerTimer, isFull: true) {
                     Task { await model.readHeadingsChanged() }
                 }
                 .padding(Space.s4)
@@ -88,6 +92,15 @@ public struct ReaderHomeView: View {
             .topScrollFade()
         }
         .background(Backdrop())
+        .simultaneousGesture(DragGesture(minimumDistance: Space.s6).onEnded { drag in
+            if Self.opensUpNext(drag.translation) { showingUpNext = true }
+        })
+        .sheet(isPresented: $showingUpNext) { UpNextSheet(listen: model.listen) }
+    }
+
+    /// One swipe up, more up than sideways.
+    static func opensUpNext(_ translation: CGSize) -> Bool {
+        translation.height < -Space.s7 && -translation.height > abs(translation.width)
     }
 
     public var body: some View {

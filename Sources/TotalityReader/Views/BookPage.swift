@@ -132,6 +132,19 @@ enum BookPage {
         return .cancel
     }
 
+    /// Lays the page out. The line spacing goes in first, so the pages are counted with it. `book.js` has
+    /// no setting for it, so it's a style of its own, added from our world.
+    static let setUpCall = """
+        let style = document.getElementById("totality-line");
+        if (!style) {
+            style = document.createElementNS("http://www.w3.org/1999/xhtml", "style");
+            style.id = "totality-line";
+            (document.head || document.documentElement).appendChild(style);
+        }
+        style.textContent = "body, body * { line-height: " + Number(line) + " !important; }";
+        return totalityBook.setup(options);
+        """
+
     /// The text size the Reader uses, as a multiple of the usual size.
     @MainActor static var textScale: Double {
         #if canImport(UIKit)

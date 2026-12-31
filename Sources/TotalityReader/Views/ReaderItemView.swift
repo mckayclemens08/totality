@@ -75,7 +75,7 @@ struct ReaderItemView: View {
             model.listenWhenOpened = false
             await model.startListening(to: item.id)
         }
-        .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
+        .sheet(isPresented: $showingTypography) { ReadingTypographySheet(isBook: isBook) }
         .chatShareSheet(item: $chatShare)
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
         .sheet(isPresented: $sharingWithPeople) {
@@ -230,6 +230,7 @@ private struct FileReader: View {
     @State private var pendingRestoreBlockID: FileBlockID?
     @State private var currentAnchorBlockID: FileBlockID?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(ReadingTypography.widthKey) private var columnWidth = ReadingTypography.defaults.columnWidth
 
     private var chapters: [(index: Int, title: String)] {
         (document?.sections ?? []).enumerated().compactMap { index, section in
@@ -267,7 +268,7 @@ private struct FileReader: View {
                                         )
                                 }
                             }
-                            .frame(maxWidth: Space.s8 * 10, alignment: .leading)
+                            .frame(maxWidth: columnWidth, alignment: .leading)
                             .padding(Space.s4)
                             .padding(.horizontal, Space.s2)
                             .frame(maxWidth: .infinity)
