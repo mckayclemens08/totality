@@ -35,7 +35,7 @@ struct BlueskyProfileView: View {
                     }
                     LazyVStack(spacing: Space.s5) {
                         ForEach(posts) { post in
-                            PostTile(model: model, post: model.post(post.id) ?? post, showsAuthor: true,
+                            PostTile(model: model, post: model.post(post.id) ?? post,
                                      onAuthor: {}, onOpen: { open(.post(post.id)) })
                         }
                     }

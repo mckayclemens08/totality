@@ -39,6 +39,23 @@ import Testing
         #expect(SavedPostsView.Filter.all.includes(words))
     }
 
+    @Test func theLineUnderTheNameSaysHowLongAgoAndWhoCanSeeIt() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        func age(_ seconds: Double) -> String { PostTile.age(now.addingTimeInterval(-seconds), now: now, calendar: calendar) }
+        #expect(age(5) == "just now")
+        #expect(age(12 * 60) == "12 min")
+        #expect(age(3600) == "1 hr")
+        #expect(age(25 * 3600) == "Yesterday")
+        #expect(age(3 * 86_400) == "3 days")
+        var close = SocialPost(id: UUID(), author: "dana", audience: .closeFriends, body: "Hi",
+                               date: now.addingTimeInterval(-3600))
+        #expect(PostTile.detail(close, now: now) == "Close friends · 1 hr", "No room, so it doesn't claim to be encrypted.")
+        close.groupName = "Trail Crew"
+        #expect(PostTile.detail(close, now: now) == "by @dana · 1 hr")
+    }
+
     @Test func photosAndVideosOpenFullScreenButArticlesDoNot() {
         #expect(PostDetailView.fillsScreen(post([PostMedia(kind: .photo, path: "a/b.jpg", size: 1)])))
         #expect(!PostDetailView.fillsScreen(post([PostMedia(kind: .photo, path: "a/b.jpg", size: 1)], subtitle: "Cover")))

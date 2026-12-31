@@ -178,7 +178,7 @@ struct SocialProfileView: View {
         } else {
             LazyVStack(spacing: Space.s5) {
                 ForEach(posts) { post in
-                    PostTile(model: model, post: post, showsAuthor: authors || post.repostedBy != nil,
+                    PostTile(model: model, post: post,
                              onAuthor: { if post.author != username { open(.profile(post.author)) } },
                              onOpen: { open(.post(post.id)) })
                         .onAppear { onShow(post) }
