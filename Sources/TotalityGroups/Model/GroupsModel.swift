@@ -287,8 +287,15 @@ public final class GroupsModel {
     @ObservationIgnored public var modelSettings: GroupModelSettingsProvider?
     public internal(set) var agentGrants: [AgentGrant] = []
     public internal(set) var agentActivity: [AgentActivity] = []
+    /// The app copies each entry into Ask's own log, so it shows under "What it did" too.
+    @ObservationIgnored public var onAgentActivity: (@MainActor (AgentActivity) -> Void)?
     /// Groups where this person turned on Ask.
     public internal(set) var askOn: Set<String> = []
+    #if DEBUG
+    /// Set only by the sample pages: keeps their made-up board, and opens a group on its Ask tab.
+    @ObservationIgnored var holdsSampleBoards = false
+    @ObservationIgnored var debugOpensAsk: String?
+    #endif
     /// Groups this person shares their availability with, and what it reads. Only on this phone.
     public internal(set) var availabilitySharing: [String: AvailabilitySharing] = [:]
     /// Groups whose last status couldn't be sent.

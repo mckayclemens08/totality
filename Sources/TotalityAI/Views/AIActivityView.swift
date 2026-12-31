@@ -6,14 +6,17 @@ import UniformTypeIdentifiers
 /// The sealed record of reads, proposal outcomes, and grant changes.
 public struct AIActivityView: View {
     public enum Filter: String, CaseIterable, Hashable, Sendable {
-        case reads = "Reads"
-        case changes = "Changes"
         case all = "All"
+        case sent = "Sent"
+        case changes = "Changed"
+        case reads = "Read"
 
         func includes(_ entry: AIActivityEntry) -> Bool {
             switch self {
             case .reads: entry.kind == .read
-            case .changes: entry.kind != .read
+            case .sent: entry.sent == true || (entry.kind == .proposed && entry.outcome == .ok
+                && ["Send", "Reply", "Post", "Share"].contains { entry.what.hasPrefix($0) })
+            case .changes: entry.kind != .read && !Filter.sent.includes(entry)
             case .all: true
             }
         }
@@ -33,6 +36,26 @@ public struct AIActivityView: View {
     @State private var hasActivity = false
     @State private var pageFailed = false
 
+    #if DEBUG
+    /// Made-up entries for pictures, held in memory. Nil entries with no failure is still loading.
+    @MainActor private static var debugLog: (entries: [AIActivityEntry]?, failed: Bool)?
+
+    @MainActor public static func useDebugSample(state: String, now: Date = Date()) {
+        let entries = [("Sent “I’ll bring the stove” to Dana", "You approved", 600.0, true),
+                       ("Read Calendar for today", nil, 660.0, false),
+                       ("Shared busy times with Trail Crew", nil, 90_000.0, true)].map { line, result, ago, sent in
+            AIActivityEntry(date: now.addingTimeInterval(-ago), moduleName: "Sample",
+                            kind: sent ? .proposed : .read, what: line, result: result, outcome: .ok, sent: sent)
+        }
+        switch state {
+        case "loading": debugLog = (nil, false)
+        case "failed": debugLog = (nil, true)
+        case "empty": debugLog = ([], false)
+        default: debugLog = (entries, false)
+        }
+    }
+    #endif
+
     private struct PageRequest: Hashable {
         let filter: Filter
         let revision: Int
@@ -47,9 +70,14 @@ public struct AIActivityView: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Metric.tileGap) {
-            ModuleHeader("Activity", backTitle: "Back to Ask Totality", onBack: onDone)
-                .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
+            ModuleHeader("What it did", backTitle: "Back to Ask Totality", onBack: onDone) {
+                if hasActivity {
+                    HeaderButton("Export activity", systemImage: "square.and.arrow.up") { preparingExport = true }
+                        .disabled(preparingExport || exporting)
+                }
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
@@ -67,7 +95,13 @@ public struct AIActivityView: View {
                             .foregroundStyle(theme.textSecondary.color)
                             .itemCard()
                     } else if let page {
-                        ForEach(page.entries) { activityRow($0, theme: theme) }
+                        LazyVStack(spacing: 0) {
+                            ForEach(page.entries) { entry in
+                                if entry.id != page.entries.first?.id { Divider() }
+                                activityRow(entry, theme: theme)
+                            }
+                        }
+                        .itemCard()
                         if !pageStarts.isEmpty || page.next != nil {
                             HStack(spacing: Space.s2) {
                                 if !pageStarts.isEmpty {
@@ -89,17 +123,13 @@ public struct AIActivityView: View {
                         LoadingCard("Activity", status: "Loading entries")
                     }
 
+                    if hasActivity {
+                        HeaderPill("Clear older than 30 days", expands: true) { confirmingClear = true }
+                        ExportWarning("text file")
+                    }
                     Text("Activity is sealed on your devices and kept until you clear it.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-
-                    if hasActivity {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: Space.s2) { activityControls }
-                            VStack(alignment: .leading, spacing: Space.s2) { activityControls }
-                        }
-                    }
-                    if hasActivity { ExportWarning("text file") }
                     if confirmingClear { clearConfirmation(theme: theme) }
                 }
                 .padding(.horizontal, Space.s4)
@@ -122,20 +152,20 @@ public struct AIActivityView: View {
         .alert("Couldn’t export activity", isPresented: $exportFailed) {}
     }
 
-    @ViewBuilder private var activityControls: some View {
-        HeaderPill("Clear older than 30 days") { confirmingClear = true }
-        HeaderPill("Export activity") {
-            preparingExport = true
-        }
-        .disabled(preparingExport || exporting)
-    }
-
     private func loadPage(refresh: Bool = false) async {
         let selectedFilter = filter
         let cursor = pageStarts.last
         let revision = model.activityRevision
         page = nil
         pageFailed = false
+        #if DEBUG
+        if let sample = Self.debugLog {
+            pageFailed = sample.failed
+            page = sample.entries.map { AIActivityPage(entries: $0.filter(selectedFilter.includes), next: nil) }
+            hasActivity = sample.entries?.isEmpty == false
+            return
+        }
+        #endif
         do {
             let result = try await model.activityPage(before: cursor, including: selectedFilter.includes)
             let anyActivity: Bool
@@ -189,35 +219,26 @@ public struct AIActivityView: View {
     }
 
     private func activityRow(_ entry: AIActivityEntry, theme: Theme) -> some View {
-        HStack(alignment: .top, spacing: Space.s2) {
-            Image(systemName: entry.module.flatMap { module in
-                ModuleEntry.all.first { $0.id == module }?.systemImage
-            } ?? "gearshape")
-            .font(Typeface.callout)
-            .foregroundStyle(theme.textSecondary.color)
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(AISecretRedactor.redact(entry.what))
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text([entry.moduleName, entry.result ?? entry.kind.rawValue].joined(separator: " · "))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if let source = entry.source, model.canOpen(source), let onOpenSource {
-                    Button("Open \(AISecretRedactor.redact(source.title))") { onOpenSource(source) }
-                        .font(Typeface.caption)
-                        .buttonStyle(TextPress())
-                }
-            }
-            Spacer(minLength: 0)
-            Text(entry.date.formatted(date: Calendar.current.isDateInToday(entry.date) ? .omitted : .abbreviated,
-                                      time: Calendar.current.isDateInToday(entry.date) ? .shortened : .omitted))
+        let time = entry.date.formatted(date: Calendar.current.isDateInToday(entry.date) ? .omitted : .abbreviated,
+                                        time: Calendar.current.isDateInToday(entry.date) ? .shortened : .omitted)
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(AISecretRedactor.redact(entry.what))
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+            Text([entry.result, time].compactMap(\.self).joined(separator: ", "))
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .monospacedDigit()
+            if let source = entry.source, model.canOpen(source), let onOpenSource {
+                Button("Open \(AISecretRedactor.redact(source.title))") { onOpenSource(source) }
+                    .font(Typeface.caption)
+                    .buttonStyle(TextPress())
+            }
         }
-        .itemCard()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.s3)
+        .accessibilityElement(children: .contain)
+        .accessibilityHint(entry.moduleName)
     }
 
     /// The file being saved, deleted once nothing holds it.

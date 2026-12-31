@@ -2240,10 +2240,16 @@ struct RootView: View {
             }
         case .ai:
             if let ai {
-                AIHomeView(model: ai, onOpenActivitySource: { source in
-                    guard self.ai === ai else { return }
-                    show(source)
-                }, onClose: closeModule)
+                SwiftUI.Group {
+                    if showsDebugAskLog {
+                        AIActivityView(model: ai, onDone: closeModule)
+                    } else {
+                        AIHomeView(model: ai, onOpenActivitySource: { source in
+                            guard self.ai === ai else { return }
+                            show(source)
+                        }, onClose: closeModule)
+                    }
+                }
                 .onAppear { AppTiming.shared.end(module: .ai) }
             } else {
                 contentMessage { open = nil }
@@ -3786,6 +3792,17 @@ struct RootView: View {
         }
     }
 
+    /// `-show ai -at asklog` draws the activity log over made-up entries in memory.
+    private var showsDebugAskLog: Bool {
+        #if DEBUG
+        guard let request = requestedDebugLaunch, request.module == .ai, request.scrollPosition == "asklog" else { return false }
+        AIActivityView.useDebugSample(state: request.state.rawValue)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private func applyMailFixture(_ launch: DebugScreenLaunch) {
         guard launch.module == .mail else { mail.current.applyDebugSample(); return }
         switch requestedDebugLaunch?.state {
@@ -4152,6 +4169,9 @@ struct RootView: View {
             #endif
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
+            groupModel?.onAgentActivity = { [weak ai = content.ai] entry in
+                Task { await ai?.noteGroupActivity(entry.logLine, sent: entry.leftThePhone, at: entry.date) }
+            }
             groupModel?.modelSettings = GroupModelSettingsProvider { [weak model = content.ai] done in
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))

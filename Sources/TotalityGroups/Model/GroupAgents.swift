@@ -351,9 +351,37 @@ public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
         case .askedUpdate: "Asked for an update"
         }
     }
+
+    /// The line in Ask's own log, which has to say which group without any names of events.
+    public var logLine: String {
+        switch kind {
+        case .shared: "Shared busy times with \(groupName)"
+        case .allowedFuture: "Always sharing busy times with \(groupName)"
+        case .declined: "Declined a request in \(groupName)"
+        case .revoked: "Stopped sharing busy times with \(groupName)"
+        case .requested: "Asked for busy times in \(groupName)"
+        case .invited: "Sent an invite from \(groupName)"
+        case .replied: "Sent a reply to \(groupName)"
+        case .askedUpdate: "Asked \(groupName) for an update"
+        }
+    }
+
+    /// Something left this phone.
+    public var leftThePhone: Bool {
+        switch kind {
+        case .shared, .requested, .invited, .replied, .askedUpdate, .declined: true
+        case .allowedFuture, .revoked: false
+        }
+    }
 }
 
 /// A group this phone shares free/busy with without asking each time.
+public struct AgentOpening: Equatable, Sendable {
+    public let slot: DateInterval
+    public let free: Int
+    public let total: Int
+}
+
 public struct AgentGrant: Codable, Identifiable, Equatable, Sendable {
     public var group: String
     public var groupName: String

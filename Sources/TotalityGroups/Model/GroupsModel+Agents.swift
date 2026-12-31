@@ -271,6 +271,9 @@ extension GroupsModel {
     public func answer(_ job: AgentJob, with answer: AgentAnswer, in shown: Group) async throws {
         guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own),
               job.isOpen(at: Date()) else { throw SharedRoomError.notAllowed }
+        // A second tap, or the standing answer running at the same time, must not send twice.
+        guard answeringAgentJobs.insert(job.id).inserted else { return }
+        defer { answeringAgentJobs.remove(job.id) }
         if answer == .deny {
             try await postAgent(AgentPost(kind: .fbDecline, id: job.id), in: group)
             record(AgentActivity(date: Date(), kind: .declined, group: group.room, groupName: group.name,
@@ -285,6 +288,41 @@ extension GroupsModel {
             record(AgentActivity(date: Date(), kind: .allowedFuture, group: group.room, groupName: group.name))
         }
         await reloadAgents(in: group)
+    }
+
+    /// The group's own switch for "always share my free and busy". Turning it on is the consent; it answers what's
+    /// already waiting, and turning it off stops any answer that hasn't left yet.
+    public func setStandingShare(_ on: Bool, in shown: Group) async {
+        guard on else { return revokeGrant(shown.room) }
+        guard let group = group(shown.room), agentsAvailable(in: group), grant(for: group) == nil else { return }
+        agentGrants.append(AgentGrant(group: group.room, groupName: group.name, since: Date()))
+        agentStore.saveGrants(agentGrants)
+        record(AgentActivity(date: Date(), kind: .allowedFuture, group: group.room, groupName: group.name))
+        await answerStandingAgentRequests()
+    }
+
+    /// The times in a search's window when most of the people counted are free, best first and not overlapping.
+    public func openings(for job: AgentJob, limit: Int = 3, now: Date = Date()) -> [AgentOpening] {
+        let people = counted(in: job)
+        guard !people.isEmpty else { return [] }
+        let length = TimeInterval(job.minutes * 60)
+        var found: [AgentOpening] = []
+        var start = FreeBusy.quarterHour(atOrAfter: max(job.window.start, now))
+        while start.addingTimeInterval(length) <= job.window.end {
+            let slot = DateInterval(start: start, duration: length)
+            let free = people.values.filter { spans in !spans.contains { $0.start < slot.end && slot.start < $0.end } }.count
+            if free > 0 { found.append(AgentOpening(slot: slot, free: free, total: people.count)) }
+            start += 900
+        }
+        var picked: [AgentOpening] = []
+        for next in found.sorted(by: { ($0.free, $1.slot.start) > ($1.free, $0.slot.start) }) {
+            // Far enough apart to be a different choice.
+            if picked.allSatisfy({ abs($0.slot.start.timeIntervalSince(next.slot.start)) >= max(length, 3 * 3600) }) {
+                picked.append(next)
+            }
+            if picked.count == limit { break }
+        }
+        return picked
     }
 
     public func revokeGrant(_ room: String) {
@@ -317,10 +355,14 @@ extension GroupsModel {
         guard let busy = await busyTimes?(job.start, job.end) else {
             throw SharedRoomError.failed("Couldn’t read your calendar, so nothing was shared. Try again.")
         }
+        // Reading the calendar takes a while. Access, the request and the grant are checked again before sending.
         if let standing {
             guard !closed, !Task.isCancelled, !stale.contains(group.room), grant(for: group) == standing,
                   let current = self.group(group.room), agentsAvailable(in: current),
                   agentRequests(in: current).contains(job) else { return }
+        } else {
+            guard !closed, let current = self.group(group.room), agentsAvailable(in: current),
+                  agentRequests(in: current).contains(job) else { throw SharedRoomError.notAllowed }
         }
         let post = reply(job.id, busy: busy, within: job.window)
         try await postAgent(post, in: group)
@@ -414,12 +456,16 @@ extension GroupsModel {
     }
 
     func reloadAgents(in group: Group) async {
+        #if DEBUG
+        if holdsSampleBoards { return }
+        #endif
         if let fresh = try? await calendar(in: group) { calendars[group.room] = fresh }
     }
 
     private func record(_ entry: AgentActivity) {
         agentActivity = Array(([entry] + agentActivity).prefix(AgentLocalStore.activityLimit))
         agentStore.saveActivity(agentActivity)
+        onAgentActivity?(entry)
     }
 }
 

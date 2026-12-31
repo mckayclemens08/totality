@@ -90,9 +90,9 @@ public enum DebugGroupsPreview {
     public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles",
                                                    "group", "m-group", "m-channel", "gmute", "gsearch", "removed",
                                                    "gsettings", "gleave", "gdelete", "gexport", "garticles", "gforum", "topic", "m-topic",
-                                                   "gcal", "gevent"]
+                                                   "gcal", "gevent", "gask", "gfind", "gavail"]
 
-    public static let fullPages: Set<String> = ["group", "m-group", "m-channel", "gforum", "gsettings", "garticles", "removed", "gcal", "gevent"]
+    public static let fullPages: Set<String> = ["group", "m-group", "m-channel", "gforum", "gsettings", "garticles", "removed", "gcal", "gevent", "gask"]
 
     @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
         pageContent(page, onDone: onDone)
@@ -116,6 +116,9 @@ public enum DebugGroupsPreview {
             .padding(Space.s4).frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
         case "topic", "m-topic": topicPage()
         case "gcal": calendarPage()
+        case "gask": askPage()
+        case "gfind": AgentJobSheet(model: agentsModel(), group: talkingGroup, id: sampleJob, onEdit: { _ in }, onClose: onDone)
+        case "gavail": GroupAvailabilityView(model: agentsModel(), group: talkingGroup, onDone: onDone)
         case "gevent": eventPage()
         case "newgroup": newGroupView(onDone: onDone)
         case "joinlink": joinGroupView(onDone: onDone)
@@ -176,6 +179,48 @@ public enum DebugGroupsPreview {
         return NavigationStack {
             GroupView(model: model, group: talkingGroup).padding(Space.s4)
                 .frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
+        }
+    }
+
+    static let sampleJob = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
+
+    /// Trail Crew with one search everyone has answered and everyone's status. Memory only; nothing is read or sent.
+    static func agentsModel(now: Date = .now) -> GroupsModel {
+        let model = talking()
+        let room = talkingGroup.room
+        model.holdsSampleBoards = true
+        model.askOn = [room]
+        if pageState == "loading" { return model }
+        if pageState == "failed" { model.calendarFailures.insert(room); return model }
+        var board = AgentBoard()
+        board.enabled = true
+        if pageState != "empty" {
+            let calendar = Calendar.current
+            let day = calendar.startOfDay(for: now.addingTimeInterval(2 * 86_400))
+            func at(_ offset: Int, _ hour: Int) -> Date { day.addingTimeInterval(TimeInterval(offset * 86_400 + hour * 3600)) }
+            let people = talkingGroup.members.filter { !$0.isInvited && $0.username != "mckay" }.map(\.username)
+            var job = AgentJob(id: sampleJob, author: "mckay", created: now, title: "Gear swap", start: at(0, 18), end: at(3, 12),
+                               minutes: 60, to: people)
+            for (index, name) in people.enumerated() {
+                job.replies[name] = index == 0 ? [DateInterval(start: at(0, 18), end: at(3, 12))]
+                    : [DateInterval(start: at(0, 19), end: at(1, 6)), DateInterval(start: at(1, 9 + index), end: at(3, 8))]
+            }
+            board.jobs[job.id] = job
+            for (index, name) in (["mckay"] + people).prefix(4).enumerated() {
+                let until = now.addingTimeInterval(TimeInterval(2 + index * 3) * 3600)
+                board.statuses[name] = index.isMultiple(of: 2) ? .free(until: until) : .busy(until: until)
+            }
+        }
+        model.agentBoards[room] = board
+        return model
+    }
+
+    private static func askPage() -> some View {
+        let model = agentsModel()
+        model.debugOpensAsk = talkingGroup.room
+        return NavigationStack {
+            ScrollView { GroupView(model: model, group: talkingGroup).padding(Space.s4) }
+                .background(Backdrop().ignoresSafeArea())
         }
     }
 
