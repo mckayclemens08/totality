@@ -299,6 +299,8 @@ public final class GroupsModel {
     public internal(set) var agentActivity: [AgentActivity] = []
     /// The app copies each entry into Ask's own log, so it shows under "What it did" too.
     @ObservationIgnored public var onAgentActivity: (@MainActor (AgentActivity) -> Void)?
+    /// What standing grants answered in the last day.
+    @ObservationIgnored var standingAnswers: [StandingAnswer] = []
     /// Groups where this person turned on Ask.
     public internal(set) var askOn: Set<String> = []
     #if DEBUG
@@ -312,6 +314,8 @@ public final class GroupsModel {
     public internal(set) var availabilityFailed: Set<String> = []
     /// A sharing choice that didn't reach the group, kept so "Try again" sends that choice.
     var availabilityWanted: [String: AvailabilitySharing?] = [:]
+    /// Groups that were stopped and haven't been told "hidden" yet. Kept on this phone.
+    var availabilityOwed: Set<String> = []
     @ObservationIgnored var availabilityPosts: [String: Task<Void, any Error>] = [:]
     /// When the running Clock focus session ends, or nil when there isn't one.
     @ObservationIgnored public var focusingUntil: (@MainActor () -> Date?)?
@@ -571,8 +575,10 @@ public final class GroupsModel {
         agentStore = AgentLocalStore(defaults: defaults, account: accountID?.uuidString ?? "local")
         agentGrants = agentStore.grants()
         agentActivity = agentStore.activity()
+        standingAnswers = agentStore.standingAnswers()
         askOn = agentStore.askOn()
         availabilitySharing = agentStore.availability()
+        availabilityOwed = agentStore.availabilityOwed()
         visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
         mutedLayers = Set(defaults?.stringArray(forKey: "groups.muted") ?? [])
         self.rooms = rooms
@@ -2285,6 +2291,7 @@ public final class GroupsModel {
             await searchStorage?()?.leave(group.room)
             forgetWiki(group)
             forgetCalendars([group.room])
+            endSharingWhereLeft()
             await updateReminders()
         } catch {
             notice = Self.describe(error)

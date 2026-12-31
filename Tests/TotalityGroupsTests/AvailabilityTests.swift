@@ -105,3 +105,72 @@ struct AvailabilityTests {
         #expect(owner.availabilityFailed.isEmpty)
     }
 }
+
+@MainActor
+@Suite("Taking free/busy back")
+struct AvailabilityTakeBackTests {
+    private func posted(_ rooms: FakeRooms, _ room: String) -> [String] {
+        (rooms.rooms[room]?.timeline ?? []).compactMap { event in
+            guard case .post(_, _, _, let body) = event, let post = AgentPost.decode(body),
+                  post.kind == .availability else { return nil }
+            return post.text
+        }
+    }
+
+    @Test func stoppingWorksAtOnceAndHiddenIsSentLaterWhenTheNetworkFailed() async throws {
+        let rooms = FakeRooms()
+        let defaults = try #require(UserDefaults(suiteName: "take-back-\(UUID().uuidString)"))
+        let owner = GroupsModel(rooms: rooms, defaults: defaults)
+        let room = try #require(await owner.create(name: "Wasatch Trail Crew", template: .club, showStatus: false))
+        let group = try #require(owner.group(room))
+        var reads = 0
+        owner.busyTimes = { start, _ in
+            reads += 1
+            return [DateInterval(start: start, duration: 1800)]
+        }
+        #expect(await owner.setSharing(AvailabilitySharing(), in: group))
+        let calendar = try #require(owner.channels(of: group).first { $0.kind == .calendar }).room
+
+        rooms.failPostTo = [calendar]
+        #expect(await owner.setSharing(nil, in: group) == false)
+        #expect(owner.sharing(in: group) == nil)
+        #expect(owner.availabilityFailed == [room])
+        let before = reads
+        await owner.load()
+        #expect(reads == before, "nothing is read once it's been taken back")
+        #expect(posted(rooms, calendar) == ["busy"])
+
+        // The app is closed and opened again, and the network is back.
+        await owner.closeCalendar()
+        rooms.failPostTo = []
+        let again = GroupsModel(rooms: rooms, defaults: defaults)
+        again.busyTimes = owner.busyTimes
+        #expect(again.availabilityOwed == [room], "kept across the restart")
+        await again.load()
+        #expect(again.group(room) != nil)
+        #expect(again.agentBoards[room] != nil, "\(String(describing: again.notice)) \(again.calendarFailures)")
+        #expect(again.availabilityFailed.isEmpty)
+        #expect(again.availabilityOwed.isEmpty)
+        #expect(posted(rooms, calendar) == ["busy", "hidden"])
+        await again.load()
+        #expect(posted(rooms, calendar) == ["busy", "hidden"])
+        #expect(again.availabilityFailed.isEmpty)
+    }
+
+    @Test func leavingAGroupEndsTheStandingGrantAndSharing() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Wasatch Trail Crew", template: .club, showStatus: false))
+        let group = try #require(owner.group(room))
+        owner.busyTimes = { _, _ in [] }
+        await owner.setStandingShare(true, in: group)
+        #expect(await owner.setSharing(AvailabilitySharing(), in: group))
+        #expect(owner.grant(for: group) != nil)
+
+        try await rooms.leave(room)
+        owner.endSharingWhereLeft()
+
+        #expect(owner.agentGrants.isEmpty)
+        #expect(owner.availabilitySharing.isEmpty)
+    }
+}
