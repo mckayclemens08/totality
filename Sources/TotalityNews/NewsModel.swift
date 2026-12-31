@@ -21,6 +21,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     #if DEBUG
     /// Sample news stays in memory: nothing is read from the account or asked of a service.
     var isSample = false
+    /// What the sample's search box holds.
+    var debugQuery: String?
     #endif
     public nonisolated let module = ModuleID.news
     public nonisolated let kinds: Set<ContentKind> = [.newsArticle]

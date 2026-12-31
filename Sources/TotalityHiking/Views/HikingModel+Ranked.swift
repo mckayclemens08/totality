@@ -87,6 +87,9 @@ extension HikingModel {
     public func board(
         for trail: Trail, allTime: Bool, scope: BoardScope, groupOptedIn: Set<String> = []
     ) async throws -> [BoardEntry] {
+        #if DEBUG
+        if let debugBoard { return debugBoard }
+        #endif
         guard let boards else { throw BoardError.notSignedIn }
         guard let ref = TimedClimb.boardRef(trail) else { return [] }
         // The server never hears of the group: everyone's times are read, and filtered here.

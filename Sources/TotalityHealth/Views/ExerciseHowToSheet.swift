@@ -6,11 +6,20 @@ struct ExerciseHowToSheet: View {
     let exercise: Exercise
     let onClose: () -> Void
 
+    private var isLong: Bool { exercise.shortName.count > 22 }
+
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
+                    if isLong {
+                        // A long name wraps here; the header has room for one line.
+                        Text(exercise.shortName)
+                            .font(Typeface.headline)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     VStack(alignment: .leading, spacing: Space.s3) {
                         if exercise.steps.isEmpty {
                             HealthNote("No steps for this one")
@@ -41,7 +50,7 @@ struct ExerciseHowToSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(exercise.name, onClose: onClose)
+            .sheetHeader(isLong ? "How to" : exercise.shortName, onClose: onClose)
         }
     }
 }

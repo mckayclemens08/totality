@@ -18,7 +18,7 @@ struct HealthProgressView: View {
                     SectionLabel("Weight")
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if let last = weights.last {
-                        Text(units.weight(last.kilograms))
+                        Text(units.wholeWeight(last.kilograms))
                             .font(Typeface.headline)
                             .monospacedDigit()
                             .foregroundStyle(theme.textPrimary.color)
@@ -68,15 +68,11 @@ struct HealthProgressView: View {
                         .foregroundStyle(item.week == volume.last?.week ? theme.teal.color : theme.chip.color)
                         .cornerRadius(Space.s2)
                 }
-                .chartXAxis {
-                    AxisMarks(values: volume.map(\.week)) { _ in
-                        AxisValueLabel(format: .dateTime.day(), centered: true)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
+                .chartXAxis(.hidden)
+                .chartYAxis(.hidden)
                 .frame(height: Metric.chartSmall)
                 .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                HealthNote("\(units.weight(volume.last?.kilograms ?? 0)) this week")
+                HealthNote("\(units.wholeWeight(volume.last?.kilograms ?? 0)) this week")
                 }
             }
             .itemCard()
@@ -95,7 +91,7 @@ struct HealthProgressView: View {
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                             Spacer()
-                            Text(units.weight(lift.estimatedMax)).font(Typeface.headline).monospacedDigit().foregroundStyle(theme.textPrimary.color)
+                            Text(units.wholeWeight(lift.estimatedMax)).font(Typeface.headline).monospacedDigit().foregroundStyle(theme.textPrimary.color)
                         }
                         .padding(.vertical, Space.s3)
                     }

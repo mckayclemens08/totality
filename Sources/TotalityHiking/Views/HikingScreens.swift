@@ -149,7 +149,7 @@ struct RecordingView: View {
             Button {
                 if track.isPaused { model.resume() } else { model.pause() }
             } label: {
-                actionLabel(track.isPaused ? "Resume" : "Pause")
+                actionLabel(track.isPaused ? "Resume" : "Pause", systemImage: track.isPaused ? "play.fill" : "pause.fill")
                     .foregroundStyle(theme.textPrimary.color)
                     .neumorphic(.raised, in: Capsule())
             }
@@ -164,8 +164,11 @@ struct RecordingView: View {
         .buttonStyle(SoftPress())
     }
 
-    private func actionLabel(_ title: String) -> some View {
-        Text(title)
+    private func actionLabel(_ title: String, systemImage: String? = nil) -> some View {
+        HStack(spacing: Space.s2) {
+            if let systemImage { Image(systemName: systemImage).accessibilityHidden(true) }
+            Text(title)
+        }
             .font(Typeface.callout)
             .frame(maxWidth: .infinity, minHeight: Metric.headerButton + Space.s2)
             .contentShape(Capsule())

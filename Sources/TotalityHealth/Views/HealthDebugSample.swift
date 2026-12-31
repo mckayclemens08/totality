@@ -6,6 +6,7 @@ import TotalityUI
 extension HealthModel {
     /// Seeds the approved mockup's sample day in memory only: nothing is read, saved or sent.
     public func applyDebugSample(at page: String? = nil) {
+        isDebugSample = true
         let now = Date()
         let calendar = Calendar.current
         let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
@@ -66,13 +67,14 @@ extension HealthModel {
             values.enumerated().map { WorkoutSet(kilograms: pounds($0.element.0), reps: $0.element.1, isDone: $0.offset < done) }
         }
         func history(_ days: Int, _ top: Double) -> Workout {
-            let start = ago(days)
+            // Today's is already over, so this week has a bar.
+            let start = ago(days).addingTimeInterval(-2 * 3600)
             return Workout(
                 title: "Push day", routineID: push.id, startedAt: start, endedAt: start.addingTimeInterval(52 * 60),
                 entries: ids.prefix(3).map { WorkoutEntry(exerciseID: $0, sets: sets([(135, 8), (top, 8), (top, 6)], done: 3)) }
             )
         }
-        contents.workouts = [history(7, 145), history(14, 140), history(21, 135), history(28, 130)]
+        contents.workouts = [history(0, 150), history(7, 145), history(14, 140), history(21, 135), history(28, 130)]
         if page == "workout", ids.count >= 3 {
             let current = Workout(title: "Push day", routineID: push.id, startedAt: now.addingTimeInterval(-24 * 60), entries: [
                 WorkoutEntry(exerciseID: ids[0], sets: sets([(135, 8), (145, 7), (145, 6)], done: 2)),

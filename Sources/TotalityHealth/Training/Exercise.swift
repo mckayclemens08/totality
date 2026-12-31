@@ -100,4 +100,38 @@ public enum ExerciseCatalog {
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
     }
+
+    /// The well-known lifts, the best known first, with the name people call each one.
+    static let wellKnown: [(name: String, short: String)] = [
+        ("Barbell Bench Press - Medium Grip", "Bench press"), ("Barbell Squat", "Squat"), ("Barbell Deadlift", "Deadlift"),
+        ("Standing Military Press", "Overhead press"), ("Bent Over Barbell Row", "Barbell row"), ("Pullups", "Pull-ups"),
+        ("Pushups", "Push-ups"), ("Chin-Up", "Chin-ups"), ("Dips - Triceps Version", "Dips"),
+        ("Romanian Deadlift", "Romanian deadlift"), ("Leg Press", "Leg press"), ("Wide-Grip Lat Pulldown", "Lat pulldown"),
+        ("Seated Cable Rows", "Cable row"), ("Barbell Incline Bench Press - Medium Grip", "Incline bench press"),
+        ("Dumbbell Bench Press", "Dumbbell bench press"), ("Incline Dumbbell Press", "Incline dumbbell press"),
+        ("Dumbbell Shoulder Press", "Shoulder press"), ("Side Lateral Raise", "Lateral raise"),
+        ("Barbell Curl", "Barbell curl"), ("Dumbbell Bicep Curl", "Dumbbell curl"), ("Hammer Curls", "Hammer curls"),
+        ("Triceps Pushdown", "Triceps pushdown"), ("Leg Extensions", "Leg extensions"), ("Lying Leg Curls", "Leg curls"),
+        ("Barbell Hip Thrust", "Hip thrust"), ("Dumbbell Lunges", "Lunges"), ("Standing Calf Raises", "Calf raises"),
+        ("Face Pull", "Face pull"), ("Plank", "Plank"),
+    ]
+    private static let places: [String: Int] = Dictionary(wellKnown.enumerated().map { ($0.element.name, $0.offset) }, uniquingKeysWith: { first, _ in first })
+
+    /// The list with a person's own exercises first, then what they've done most, then the well-known lifts,
+    /// and the rest in the order they came.
+    public static func commonFirst(_ list: [Exercise], done: [String: Int]) -> [Exercise] {
+        list.enumerated().sorted { a, b in
+            let left = (a.element.isCustom ? 0 : 1, -(done[a.element.id] ?? 0), places[a.element.name] ?? wellKnown.count, a.offset)
+            let right = (b.element.isCustom ? 0 : 1, -(done[b.element.id] ?? 0), places[b.element.name] ?? wellKnown.count, b.offset)
+            return left < right
+        }.map(\.element)
+    }
+}
+
+extension Exercise {
+    /// The common name of a well-known lift, and any other exercise's own name.
+    public var shortName: String {
+        guard !isCustom else { return name }
+        return ExerciseCatalog.wellKnown.first { $0.name == name }?.short ?? name
+    }
 }

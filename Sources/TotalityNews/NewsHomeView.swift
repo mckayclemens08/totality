@@ -260,6 +260,9 @@ public struct NewsHomeView: View {
             ? model.discovered : model.matchingLocalArticles(for: words)
         return VStack(alignment: .leading, spacing: Space.s3) {
             SearchBox("Publisher or topic", text: $query)
+                #if DEBUG
+                .onAppear { if let typed = model.debugQuery { query = typed } }
+                #endif
                 .onSubmit { submit() }
                 .onChange(of: words) { _, _ in model.clearPublisherSearch() }
                 .task(id: words) { await suggest(words) }
@@ -344,7 +347,14 @@ public struct NewsHomeView: View {
             } else if matching.isEmpty && !model.searchingPublishers {
                 EmptyCard("No publishers found", systemImage: "magnifyingglass")
             }
-            if !matching.isEmpty { publisherCard(matching) }
+            // The ones followed come first; the rest are suggestions under their own heading.
+            let mine = matching.filter { model.follows($0) }
+            let others = matching.filter { !model.follows($0) }
+            if !mine.isEmpty { publisherCard(mine) }
+            if !others.isEmpty {
+                SectionLabel("Suggestions", sentenceCase: true)
+                publisherCard(others)
+            }
         }
     }
 

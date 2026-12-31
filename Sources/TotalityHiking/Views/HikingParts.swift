@@ -44,9 +44,9 @@ struct StatBox: View {
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(label.uppercased())
-                .font(Typeface.micro)
-                .tracking(0.4)
+            // Sentence case: "Miles".
+            Text(label.prefix(1).uppercased() + label.dropFirst())
+                .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
         .padding(Space.s4)

@@ -60,6 +60,8 @@ public final class HealthModel {
     #if DEBUG
     /// The screen `-show health -at …` opens.
     var debugRoute: String?
+    /// The sample day stands as it was written: nothing is read over it.
+    var isDebugSample = false
     #endif
     /// A short line about something that went wrong, shown once.
     public var notice: String?
@@ -234,6 +236,9 @@ public final class HealthModel {
     /// Reads today again from Apple Health, and other modules' hikes. Quiet: a failure leaves the last
     /// numbers and says so in place.
     public func refresh() async {
+        #if DEBUG
+        if isDebugSample { return }
+        #endif
         await reloadActivities()
         guard phase != .failed, !Task.isCancelled else { return }
         defer { Task { await planGoalReminders() } }

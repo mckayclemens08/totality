@@ -202,7 +202,7 @@ struct PlaceCard: View {
         .background {
             ZStack {
                 WeatherSky(forecast?.sky(at: Date()) ?? SkyScene(.cloudy), snowCap: false)
-                SkyTone.shade.color
+                SkyTone.shade.color.opacity(0.5)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))

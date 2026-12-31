@@ -325,6 +325,9 @@ public struct HikingHomeView: View {
                         }
                 }
                 switch section {
+                // An unfinished hike is asked about on its own; the trails come back once it's settled.
+                case .nearby where model.recording == nil && model.recoverableRecording != nil:
+                    EmptyView()
                 case .nearby:
                     nearby.task(id: model.nearbyState) {
                         nearbyTakingLonger = false
