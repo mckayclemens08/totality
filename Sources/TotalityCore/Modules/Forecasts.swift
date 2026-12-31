@@ -19,8 +19,12 @@ public struct DayForecast: Sendable, Hashable {
     public let systemImage: String
     /// From 0 to 100, or nil when there's no chance worth showing.
     public let chance: Int?
+    /// The first change of weather that day, such as "Snow after 4 PM".
+    public let change: String?
 
-    public init(day: Date, place: String, high: Int, low: Int, unit: String, conditions: String, systemImage: String, chance: Int?) {
+    public init(day: Date, place: String, high: Int, low: Int, unit: String, conditions: String, systemImage: String, chance: Int?,
+                change: String? = nil) {
+        self.change = change
         self.day = day
         self.place = place
         self.high = high

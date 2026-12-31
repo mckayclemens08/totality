@@ -168,9 +168,26 @@ struct ActiveWorkoutView: View {
                     .contextMenu {
                         Button("Remove exercise", systemImage: "trash", role: .destructive) { remove(entry) }
                     }
+                    if !entry.sets.isEmpty, entry.sets.allSatisfy(\.isDone) {
+                        addSet(to: entry) { opened = entry.id }
+                            .padding(.bottom, Space.s3)
+                    }
                 }
             }
         }
+    }
+
+    private func addSet(to entry: WorkoutEntry, then: @escaping () -> Void = {}) -> some View {
+        Button {
+            guard let e = draft?.entries.firstIndex(where: { $0.id == entry.id }) else { return }
+            let last = draft?.entries[e].sets.last
+            draft?.entries[e].sets.append(WorkoutSet(kilograms: last?.kilograms ?? 0, reps: last?.reps ?? 0))
+            then()
+        } label: {
+            Label("Add set", systemImage: "plus").font(Typeface.callout)
+        }
+        .buttonStyle(TextPress())
+        .foregroundStyle(Theme.current.textPrimary.color)
     }
 
     private func remove(_ entry: WorkoutEntry) {
@@ -200,15 +217,7 @@ struct ActiveWorkoutView: View {
                 Divider().overlay(theme.highlight.color)
                 setRow(entry: entry, set: set, number: index + 1, previous: previous.indices.contains(index) ? previous[index] : nil, addsWeight: addsWeight)
             }
-            Button {
-                guard let e = draft?.entries.firstIndex(where: { $0.id == entry.id }) else { return }
-                let last = draft?.entries[e].sets.last
-                draft?.entries[e].sets.append(WorkoutSet(kilograms: last?.kilograms ?? 0, reps: last?.reps ?? 0))
-            } label: {
-                Label("Add set", systemImage: "plus").font(Typeface.callout)
-            }
-            .buttonStyle(TextPress())
-            .foregroundStyle(theme.textPrimary.color)
+            addSet(to: entry)
         }
         .itemCard()
     }

@@ -498,3 +498,14 @@ extension HealthModelFoodAndTrainingTests {
         #expect(model.takeRequestedWorkout() == nil)
     }
 }
+
+struct HikeInHealthTests {
+    @Test func aHikeIsInAppleHealthOnlyOnceWritten() async throws {
+        let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let module = HealthModule(vault: vault)
+        #expect(await !module.hasSaved(activity: "a"))
+        try await vault.save(.library(HealthLibrary(savedHikes: ["a"])))
+        #expect(await module.hasSaved(activity: "a"))
+        #expect(await !module.hasSaved(activity: "b"))
+    }
+}

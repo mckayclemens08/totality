@@ -55,6 +55,8 @@ public final class HikingModel {
     public internal(set) var hikes: [Hike] = [] {
         didSet { if hikes != oldValue { groupFiguresChanged() } }
     }
+    /// Whether another module has written this hike to Apple Health. The app lends the answer.
+    @ObservationIgnored public var isInHealth: (@MainActor (String) async -> Bool)?
     /// Lets the app ask Health to reread the local activity list.
     @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?

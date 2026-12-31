@@ -26,3 +26,9 @@ public struct HealthModule: ContentProvider {
                    preview: .init(title: workout.title))
     }
 }
+
+extension HealthModule: ActivitySaveReporter {
+    public func hasSaved(activity id: String) async -> Bool {
+        (try? await vault?.everything().library.savedHikes.contains(id)) ?? false
+    }
+}

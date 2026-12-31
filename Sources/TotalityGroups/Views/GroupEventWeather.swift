@@ -41,7 +41,9 @@ struct GroupEventWeather: View {
         let day = value.day
         let title = hour.map { "\($0.words) at \(place)" } ?? "\(day.conditions) at \(place)"
         var detail = "High \(day.high)° · Low \(day.low)°"
-        if let chance = day.chance, chance >= 10 { detail += " · \(chance)% chance of rain or snow" }
+        if let change = day.change {
+            detail += " · " + change
+        } else if let chance = day.chance, chance >= 10 { detail += " · \(chance)% chance of rain or snow" }
         return HStack(spacing: Space.s3) {
             Image(systemName: hour?.systemImage ?? day.systemImage)
                 .font(Typeface.title)

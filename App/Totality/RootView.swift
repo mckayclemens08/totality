@@ -4200,6 +4200,7 @@ struct RootView: View {
             SiriMessages.model = messages
             #endif
             content.hiking.taskMaker = content.registry.taskMaker
+            content.hiking.isInHealth = { [registry = content.registry] id in await registry.isActivityInHealth(id) }
             content.hiking.onHikesChanged = { [weak model = content.health] in
                 guard let model, health === model, contentSession != nil else { return }
                 Task { await model.reloadActivities() }

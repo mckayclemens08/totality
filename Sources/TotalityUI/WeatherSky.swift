@@ -114,8 +114,14 @@ public struct WeatherSky: View {
     public var body: some View {
         ZStack {
             moving(drawBehind)
-            SkyGround(scene: scene, snowCap: snowCap)
-            if scene.hasWeatherInFront { moving(drawInFront) }
+            if scene.weather == .fog {
+                SkyGround(scene: scene, snowCap: snowCap, layers: 0..<2)
+                moving(drawInFront)
+                SkyGround(scene: scene, snowCap: snowCap, layers: 2..<3)
+            } else {
+                SkyGround(scene: scene, snowCap: snowCap)
+                if scene.hasWeatherInFront { moving(drawInFront) }
+            }
         }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
@@ -254,6 +260,7 @@ public struct WeatherSky: View {
 struct SkyGround: View {
     let scene: SkyScene
     let snowCap: Bool
+    var layers = 0..<3
 
     /// Each ridge line's height down the picture at 49 even steps across, taken from the approved drawing:
     /// far, then the one with the mountain, then the near one.
@@ -272,7 +279,7 @@ struct SkyGround: View {
     var body: some View {
         Canvas { context, size in
             guard size.width > 0, size.height > 0 else { return }
-            for (layer, tone) in scene.hills.enumerated() {
+            for (layer, tone) in scene.hills.enumerated() where layers.contains(layer) {
                 let path = Self.ridge(layer, in: size)
                 context.fill(path, with: .color(tone.color))
                 guard snowCap, layer == 0, scene.weather == .snow else { continue }

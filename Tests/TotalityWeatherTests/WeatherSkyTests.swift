@@ -110,3 +110,15 @@ struct WeatherSkyTests {
         #expect(WeatherHomeView.oldLine(forecast, at: forecast.fetchedAt.addingTimeInterval(7200))?.hasPrefix("From ") == true)
     }
 }
+
+struct WeatherChangeTests {
+    @Test func theFirstChangeOfTheDayIsNamed() {
+        // Snow from five hours after 9 AM, for six hours.
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = denver
+        let nine = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: friday)!
+        let change = WeatherModule.firstChange(sampleForecast(at: nine), on: nine)
+        #expect(change == "Snow after \(WeatherClock.hour(nine.addingTimeInterval(5 * 3600), in: denver))")
+        #expect(WeatherModule.firstChange(sampleForecast(at: nine, chance: 20), on: nine) == nil)
+    }
+}

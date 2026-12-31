@@ -182,6 +182,7 @@ struct HikeDetailView: View {
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
     @State private var planning: TripTemplate?
+    @State private var isInHealth = false
 
     var body: some View {
         let theme = Theme.current
@@ -212,7 +213,8 @@ struct HikeDetailView: View {
                                 }
                                 if model.onShare != nil, model.onHikesChanged != nil { Divider() }
                                 if model.onHikesChanged != nil {
-                                    SettingsRow("Counted in Health", systemImage: "chart.bar", hasChevron: false)
+                                    SettingsRow("Counted in Health", detail: isInHealth ? "In Apple Health" : nil,
+                                                systemImage: "chart.bar", hasChevron: false)
                                 }
                             }
                         }
@@ -248,6 +250,7 @@ struct HikeDetailView: View {
                 }
                 .padding(Space.s4)
             }
+            .task { isInHealth = await model.isInHealth?(hike.id.uuidString) ?? false }
             .background(Backdrop())
             .sheetHeader(current.title, close: "Back", onClose: onClose) {
                 if model.onShare != nil || chatSharePresenter != nil {

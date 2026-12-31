@@ -94,8 +94,22 @@ extension WeatherModule: ForecastProvider {
         return DayForecast(
             day: day.date, place: cached.name, high: units.degrees(day.high), low: units.degrees(day.low),
             unit: units.temperature.symbol, conditions: day.condition.name, systemImage: day.condition.systemImage(),
-            chance: chance >= 10 ? chance : nil
+            chance: chance >= 10 ? chance : nil, change: firstChange(forecast, on: day.date)
         )
+    }
+
+    /// The first time that day, from 6 AM, that rain or snow starts or stops.
+    static func firstChange(_ forecast: Forecast, on day: Date) -> String? {
+        let calendar = forecast.calendar
+        let hours = forecast.hours.filter {
+            calendar.isDate($0.time, inSameDayAs: day) && calendar.component(.hour, from: $0.time) >= 6
+        }
+        func isWet(_ hour: Forecast.Hour) -> Bool { hour.chance >= 50 }
+        guard let first = hours.first, let turn = hours.first(where: { isWet($0) != isWet(first) }) else { return nil }
+        let wet = isWet(first) ? first : turn
+        let kind = wet.condition.isSnow || wet.snowfall > 0 ? "Snow" : "Rain"
+        let when = WeatherClock.hour(turn.time, in: calendar.timeZone)
+        return isWet(first) ? "\(kind) until \(when)" : "\(kind) after \(when)"
     }
 }
 
