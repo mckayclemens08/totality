@@ -905,7 +905,7 @@ struct GroupDocsView: View {
 
     private static let databasePages: Set<String> = [
         "db", "db-board", "db-gal", "db-cal", "db-time", "m-col", "m-status", "db-type", "m-views", "db-save",
-        "db-filter", "m-db", "db-row",
+        "db-filter", "m-db", "db-row", "forms", "form", "rules", "db-export",
     ]
 
     /// Opens the page a screenshot asked for, once the made-up list is up.

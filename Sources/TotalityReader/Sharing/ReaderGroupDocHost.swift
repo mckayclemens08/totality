@@ -736,7 +736,9 @@ private struct ReaderGroupDocView: View {
             if let publishing, let docID = docState.docID {
                 PublishPageSheet(
                     docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
-                    canPublish: canPublish, service: publishing.service
+                    canPublish: canPublish, service: publishing.service,
+                    warning: "Anyone with the link can read the published page, which shows your username. Public content is not encrypted. Synced blocks go public with their text as it is now. Attachments and comments stay private.",
+                    preview: { SharedBlockText(text: $0) }
                 ) { await publicBody() }
             }
         }

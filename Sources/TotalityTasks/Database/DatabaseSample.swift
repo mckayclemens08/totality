@@ -28,7 +28,13 @@ public enum DatabaseSample {
             return DBRow(order: Double(index + 1), values: values)
         }
         let docID = UUID()
-        let posts = [DatabasePost(kind: .doc, docID: docID, schema: schema), DatabasePost(kind: .dbRows, docID: docID, rows: rows)]
+        let volunteer = DBForm(title: "Volunteer sign-up", fields: [DBForm.Field(property: name.id, required: true),
+                                                                   DBForm.Field(property: date.id, required: false)])
+        // Its one question's property is gone, so it's paused.
+        let requests = DBForm(title: "Plant requests", fields: [DBForm.Field(property: UUID(), required: false)])
+        let posts = [DatabasePost(kind: .doc, docID: docID, schema: schema), DatabasePost(kind: .dbRows, docID: docID, rows: rows),
+                     DatabasePost(kind: .dbForm, docID: docID, form: volunteer), DatabasePost(kind: .dbForm, docID: docID, form: requests),
+                     DatabasePost(kind: .dbRow, docID: docID, row: rows[0], formID: volunteer.id)]
         var events: [SharedRoomEvent] = [.roles(["mckay": 100, "Dana": 75])]
         for (index, post) in posts.enumerated() {
             events.append(.post(id: "garden\(index)", sender: "mckay", date: now, body: try post.encoded()))
@@ -36,6 +42,21 @@ public enum DatabaseSample {
         return SharedRoomHistory(events: events,
                                  members: [SharedRoomMember(username: "mckay", role: .owner), SharedRoomMember(username: "Dana", level: 75)],
                                  isEncrypted: true)
+    }
+
+    /// Made-up rules and what they ran, for a picture. Never saved and never run.
+    public static func gardenRules(docID: UUID, schema: DBSchema, now: Date = Date()) -> (rules: [DBAutomation], runs: [DBAutomationRun]) {
+        let status = schema.properties.first { $0.kind == .select }?.id ?? UUID()
+        func rule(_ name: String, _ trigger: DBAutomation.Trigger) -> DBAutomation {
+            DBAutomation(name: name, docID: docID, property: status, value: "Thirsty", channelRoom: "!garden:preview.invalid",
+                         channelName: "garden", template: "{Name} is thirsty.", trigger: trigger,
+                         schedule: trigger == .schedule ? DBSchedule() : nil, changeTo: trigger == .button ? "Planted" : nil)
+        }
+        let rules = [rule("When Status is Thirsty, tell garden", .rowChange), rule("Every day, list what’s thirsty", .schedule),
+                     rule("Watered today", .button)]
+        let run = DBAutomationRun(id: UUID(), rule: rules[0].id, row: UUID(), rowTitle: "Tomatoes", date: now,
+                                  change: "", post: "Tomatoes is thirsty.", status: .posted)
+        return (rules, [run])
     }
 }
 #endif

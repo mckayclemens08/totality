@@ -49,6 +49,15 @@ extension DBView {
         return filters.count == 1 ? first.sentence(properties) : "\(filters.count) filters"
     }
 
+    /// What saving this view keeps, in one line.
+    func savedSummary(_ properties: [DBProperty]) -> String {
+        var parts = [layout.name]
+        if !filters.isEmpty { parts.append(filterTitle(properties)) }
+        if sort != nil { parts.append(sortTitle(properties)) }
+        if let group = properties.first(where: { $0.id == groupBy }) { parts.append("Grouped by \(group.name)") }
+        return parts.joined(separator: " · ")
+    }
+
     func sortTitle(_ properties: [DBProperty]) -> String {
         guard let sort, let property = properties.first(where: { $0.id == sort.property }) else { return "Sort" }
         return "\(property.name) \(sort.ascending ? "↑" : "↓")"
@@ -74,6 +83,16 @@ extension DatabaseDocView {
         case "db-save": showingSave = true
         case "db-filter": showingFilter = true
         case "db-row": editing = state.rows.first
+        case "forms": showingForms = true
+        case "form":
+            openingForm = state.forms.first?.id
+            showingForms = true
+        case "rules":
+            if let docID = state.docID, let schema = state.schema {
+                sampleRules = DatabaseSample.gardenRules(docID: docID, schema: schema)
+                showingAutomations = true
+            }
+        case "db-export": showingExport = true
         default: break
         }
     }
@@ -86,8 +105,32 @@ struct DatabaseSpreadsheet: Transferable {
     let text: String
 
     static var transferRepresentation: some TransferRepresentation {
-        DataRepresentation(exportedContentType: .commaSeparatedText) { Data($0.text.utf8) }
+        DataRepresentation(exportedContentType: .commaSeparatedText) { $0.data }
             .suggestedFileName { "\($0.title.replacingOccurrences(of: "/", with: "-")).csv" }
+    }
+
+    /// The mark at the start tells Excel the file is UTF-8; without it, accents come out wrong.
+    var data: Data { Data(("\u{FEFF}" + text).utf8) }
+}
+
+/// Says the file isn't encrypted before it's made (mockup db-export).
+struct DatabaseExportSheet: View {
+    let title: String
+    let text: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: Space.s4) {
+                ExportWarning("spreadsheet")
+                Spacer(minLength: 0)
+                ShareFilePill("Make the file", item: DatabaseSpreadsheet(title: title, text: text), name: title)
+            }
+            .padding(Space.s4)
+            .background(Backdrop())
+            .sheetHeader("Export", onClose: { dismiss() })
+        }
+        .halfSheet()
     }
 }
 

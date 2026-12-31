@@ -45,7 +45,13 @@ struct DatabaseDocView: View {
     @State var month: Date = Date()
     @State var showingForms = false
     @State var showingAutomations = false
-    @State var buildingForm: FormDraft?
+    /// Made-up rules for a picture; nothing is kept or run.
+    @State var sampleRules: (rules: [DBAutomation], runs: [DBAutomationRun])?
+    @State var showingExport = false
+    /// A timeline row's height, so names and bars line up at any text size.
+    @ScaledMetric(relativeTo: .body) var timelineRow = Space.s7
+    @State var showingPublish = false
+    @State var openingForm: UUID?
     @State var responding: DBForm?
     /// The row the last response made, so "View row" can open it.
     @State var lastResponse: DBRow?
@@ -74,10 +80,6 @@ struct DatabaseDocView: View {
         let schema: DBSchema?
     }
 
-    struct FormDraft: Identifiable {
-        let id = UUID()
-        let form: DBForm?
-    }
     @State var selectedDay: String?
     @State var tableRows = tablePage
     /// Words being looked for in the rows the view shows. Nil while the search box is away.
@@ -231,7 +233,7 @@ struct DatabaseDocView: View {
         }
         .sheet(isPresented: $showingAutomations) {
             if let docID = state.docID, let schema = state.schema {
-                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows, run: run)
+                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows, run: run, sample: sampleRules)
             }
         }
         // Rules on this iPhone look at each change it sees, and draft posts for approval.
@@ -249,11 +251,26 @@ struct DatabaseDocView: View {
             }
         }
         .sheet(isPresented: $showingForms) {
-            DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment,
-                               onNew: { later { buildingForm = FormDraft(form: nil) } },
-                               onEdit: { form in later { buildingForm = FormDraft(form: form) } },
+            DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment, service: publishing?.service,
+                               onSave: { await save(form: $0) },
                                onRespond: { form in later { responding = form } },
-                               onPublic: publishing == nil ? nil : { form in later { publicForm = form } })
+                               onPublic: { form in later { publicForm = form } },
+                               onOpenRow: { row in later { editing = row } },
+                               opening: openingForm)
+        }
+        .sheet(isPresented: $showingExport) {
+            DatabaseExportSheet(title: state.title, text: state.csv())
+        }
+        .sheet(isPresented: $showingPublish) {
+            if let publishing, let docID = state.docID {
+                PublishPageSheet(docID: docID, title: Publishing.cleanTitle(state.title),
+                                 groupName: Publishing.cleanGroup(publishing.groupName(room)),
+                                 canPublish: canEdit && accessLevel >= 75, service: publishing.service,
+                                 warning: DatabaseState.publishWarning,
+                                 preview: { Text($0).font(Typeface.callout).fixedSize(horizontal: false, vertical: true) }) {
+                    state.isComplete ? state.publicText() : nil
+                }
+            }
         }
         .sheet(item: $publicForm) { form in
             if let publishing, let schema = state.schema {
@@ -264,15 +281,6 @@ struct DatabaseDocView: View {
         .onChange(of: replay) { take(replay) }
         .task(id: EditorViewsKey(isEditor: canEdit, changes: editorStore?.changes, isComplete: state.isComplete)) { await loadEditorViews() }
         .task(id: PublicSyncKey(forms: state.forms, schema: state.schema)) { await importAllPublic() }
-        .sheet(item: $buildingForm) { draft in
-            if let schema = state.schema {
-                DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form,
-                                    service: publishing?.service,
-                                    onPublic: { form in later { publicForm = form } }) { form in
-                    await save(form: form)
-                }
-            }
-        }
         .sheet(item: $responding) { form in
             if let schema = state.schema {
                 DatabaseFormResponder(form: form, schema: schema, groupName: state.title, members: state.members,
@@ -325,13 +333,11 @@ struct DatabaseDocView: View {
             Button("Rules and buttons", systemImage: "bolt") { showingAutomations = true }
             Button("Properties", systemImage: "line.3.horizontal.decrease") { showingProperties = true }
         }
-        ShareFileRow("Export a spreadsheet", item: DatabaseSpreadsheet(title: state.title, text: state.csv()), name: state.title)
+        Button("Export a spreadsheet", systemImage: "square.and.arrow.down") { showingExport = true }
         groupMenu
         if canEdit, publishing != nil {
-            // Publishing a database is publishing one of its forms.
-            Button("Publish", systemImage: "globe") {
-                if state.forms.count == 1 { publicForm = state.forms.first } else { showingForms = true }
-            }
+            // The whole database as a public page. A form's own link is on the form.
+            Button("Publish", systemImage: "globe") { showingPublish = true }
         }
     }
 

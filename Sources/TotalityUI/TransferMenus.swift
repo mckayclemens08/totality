@@ -43,6 +43,31 @@ public struct ShareFileRow<Item: Transferable>: View {
     }
 }
 
+/// A file made when it's shared, behind the one button that asks for it.
+public struct ShareFilePill<Item: Transferable>: View {
+    private let item: Item
+    private let title: String
+    private let name: String
+
+    public init(_ title: String, item: Item, name: String) {
+        self.title = title
+        self.item = item
+        self.name = name
+    }
+
+    public var body: some View {
+        ShareLink(item: item, preview: SharePreview(name)) {
+            Text(title)
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.accentOn.color)
+                .padding(Space.s3)
+                .frame(maxWidth: .infinity)
+                .background(Theme.current.accent.color, in: Capsule())
+        }
+        .buttonStyle(SoftPress())
+    }
+}
+
 /// The share menu behind one pill or toolbar button.
 public struct ShareMenu<Label: View>: View {
     private let items: ShareMenuItems

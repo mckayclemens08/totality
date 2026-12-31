@@ -377,6 +377,9 @@ struct DatabaseSaveView: View {
                             .font(Typeface.body)
                             .raisedField()
                     }
+                    Text(view.savedSummary(properties))
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
                     if canShare {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             label("Who can use it")

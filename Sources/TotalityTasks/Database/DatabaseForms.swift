@@ -95,3 +95,44 @@ public struct DBForm: Codable, Equatable, Identifiable, Sendable {
         }
     }
 }
+
+extension DBForm {
+    /// A new form asks for the row's name and nothing else.
+    static func starter(_ schema: DBSchema) -> DBForm {
+        DBForm(title: String("Submit to \(schema.title)".prefix(DBLimits.name)),
+               fields: schema.titleProperty.map { [Field(property: $0.id, required: true)] } ?? [])
+    }
+
+    mutating func toggleRequired(_ property: UUID) {
+        guard let index = fields.firstIndex(where: { $0.property == property }) else { return }
+        fields[index].required.toggle()
+    }
+
+    mutating func move(_ property: UUID, by offset: Int) {
+        guard let index = fields.firstIndex(where: { $0.property == property }),
+              fields.indices.contains(index + offset) else { return }
+        fields.swapAt(index, index + offset)
+    }
+
+    /// The last question stays: a form with none can't be saved.
+    mutating func remove(_ property: UUID) {
+        guard fields.count > 1 else { return }
+        fields.removeAll { $0.property == property }
+    }
+
+    /// An asked question has no filled-in value.
+    mutating func add(_ property: UUID) {
+        guard !fields.contains(where: { $0.property == property }) else { return }
+        defaults[property.uuidString] = nil
+        fields.append(Field(property: property, required: false))
+    }
+
+    /// The line under a form's name. `linkAccepting` is nil when there's no public link, or it isn't known.
+    func listLine(questions: Int, linkAccepting: Bool?, answers: Int) -> String {
+        if questions == 0 { return "Paused, no questions yet" }
+        let count = answers == 0 ? "No answers yet" : "\(answers) answer\(answers == 1 ? "" : "s")"
+        if !accepting { return "Closed · \(count)" }
+        guard let linkAccepting else { return count }
+        return "\(linkAccepting ? "Link on" : "Link paused") · \(count)"
+    }
+}

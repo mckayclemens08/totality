@@ -71,7 +71,7 @@ extension DatabaseDocView {
     private func boardColumn(_ column: DatabaseQuery.Group, property: DBProperty, columns: [DatabaseQuery.Group]) -> some View {
         let name = columnName(column.key, property: property)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            DatabaseChip(text: "\(name) \(column.rows.count)")
+            DatabaseChip(text: "\(name) \(column.rows.count)", tint: column.key.flatMap { property.tint($0) })
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(column.rows.count == 1 ? "\(name), 1 row" : "\(name), \(column.rows.count) rows")
             .accessibilityAddTraits(.isHeader)
@@ -159,11 +159,13 @@ extension DatabaseQuery {
 /// A value from a set of choices, or a count.
 struct DatabaseChip: View {
     let text: String
+    /// A choice's own color.
+    var tint: Color?
 
     var body: some View {
         Text(text)
             .font(Typeface.caption.weight(.medium))
-            .foregroundStyle(Theme.current.textSecondary.color)
+            .foregroundStyle(tint ?? Theme.current.textSecondary.color)
             .lineLimit(1)
             .padding(.horizontal, Space.s2)
             .padding(.vertical, Space.s1)
@@ -286,7 +288,7 @@ private struct DatabaseTable: View {
                 .accessibilityLabel(on ? "\(property.name), checked" : "\(property.name), not checked")
         } else if let value = row.value(property) {
             if property.kind == .select {
-                DatabaseChip(text: value)
+                DatabaseChip(text: value, tint: property.tint(value))
             } else {
                 Text(Self.shown(value, property))
                     .font(Typeface.callout)
@@ -309,5 +311,17 @@ private struct DatabaseTable: View {
         ([title(row)] + columns.compactMap { property in
             row.value(property).map { "\(property.name), \(property.kind == .checkbox ? ($0 == "true" ? "checked" : "not checked") : Self.shown($0, property))" }
         }).joined(separator: ". ")
+    }
+}
+
+extension DBProperty {
+    /// A choice keeps one of five colors by its place in the list. Nil for a value that isn't a choice.
+    func tintIndex(_ value: String) -> Int? {
+        kind == .select ? options.firstIndex(of: value).map { $0 % 5 } : nil
+    }
+
+    func tint(_ value: String) -> Color? {
+        let theme = Theme.current
+        return tintIndex(value).map { [theme.clay, theme.pine, theme.gold, theme.teal, theme.blue][$0].color }
     }
 }
