@@ -36,7 +36,7 @@ public enum DebugGroupsPreview {
 
     @ViewBuilder public static func documentView(model: GroupsModel) -> some View {
         if let group = model.group(GroupsModel.debugTrailCrew) {
-            GroupDocsView(model: model, group: group, path: .constant([]), chosen: .constant(nil),
+            GroupDocsView(model: model, group: group, path: .constant([]), chosen: .constant(nil), wikiPage: .constant(nil),
                           directDocument: true)
         }
     }

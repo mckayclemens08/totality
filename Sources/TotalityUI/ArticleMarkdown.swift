@@ -31,7 +31,10 @@ public struct ArticleHeading: View {
 public struct ArticleMarkdown: View {
     let source: String
 
-    public init(_ source: String) {
+    let bodyFont: Font
+
+    public init(_ source: String, bodyFont: Font = Typeface.reading()) {
+        self.bodyFont = bodyFont
         self.source = source
     }
 
@@ -68,7 +71,7 @@ public struct ArticleMarkdown: View {
                 }
             }
         }
-        .font(Typeface.reading())
+        .font(bodyFont)
         .lineSpacing(Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)

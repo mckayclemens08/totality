@@ -66,25 +66,27 @@ public struct HeaderPill: View {
     let iconOnly: Bool
     let expands: Bool
     let isDestructive: Bool
+    let primaryText: Bool
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     /// `iconOnly` shows just the icon (the title stays as the accessibility label) for a row that is tight.
     public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false,
-                isDestructive: Bool = false, action: @escaping () -> Void) {
+                isDestructive: Bool = false, primaryText: Bool = false, action: @escaping () -> Void) {
         self.title = title
         self.systemImage = systemImage
         self.isProminent = isProminent
         self.iconOnly = iconOnly && systemImage != nil
         self.expands = expands
         self.isDestructive = isDestructive
+        self.primaryText = primaryText
         self.action = action
     }
 
     public var body: some View {
         let prominent = isProminent && isEnabled
         Button(role: isDestructive ? .destructive : nil, action: action) {
-            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive)
+            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive, primaryText: primaryText)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
@@ -99,6 +101,7 @@ struct PillFace: View {
     var iconOnly = false
     var expands = false
     var isDestructive = false
+    var primaryText = false
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -123,7 +126,7 @@ struct PillFace: View {
             }
         }
         .font(Typeface.callout.weight(.semibold))
-        .foregroundStyle(isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : theme.textSecondary.color)
+        .foregroundStyle(isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : primaryText ? theme.textPrimary.color : theme.textSecondary.color)
         // Two lines of large words need more room, or the round ends cut into them.
         .padding(.horizontal, typeSize.isAccessibilitySize && !iconOnly ? Space.s5 : Space.s4)
         .padding(.vertical, typeSize.isAccessibilitySize ? Space.s2 : 0)

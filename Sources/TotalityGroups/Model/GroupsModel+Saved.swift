@@ -78,6 +78,33 @@ struct SavedGroup: Codable, Equatable, Sendable {
     var calendar: [GroupCalendar.Item]?
     /// Only docs this person could open.
     var docs: [Doc]?
+    /// Display only. Never reconstruct grants or management rights from these rows.
+    struct AccessRow: Codable, Equatable, Sendable {
+        let title: String
+        let level: GroupDocAccess
+        var role: GroupRole?
+        var username: String?
+
+        static func rows(_ snapshot: GroupDocAccessSnapshot) -> [Self] {
+            var rows = GroupDocAccessSnapshot.roles.map {
+                Self(title: $0.pluralName, level: snapshot.access(for: $0), role: $0)
+            }
+            rows += snapshot.customRoles.map { Self(title: $0.name, level: snapshot.access(for: $0)) }
+            for person in snapshot.overrides {
+                if let level = snapshot.override(for: person) {
+                    rows.append(Self(title: "@" + person.username, level: level, username: person.username))
+                }
+            }
+            return rows
+        }
+    }
+    var accessRows: [String: [AccessRow]]?
+
+    mutating func retainAccess(from earlier: SavedGroup?) {
+        guard ownRole.manages, let rows = earlier?.accessRows else { accessRows = nil; return }
+        let open = Set((docs ?? []).map(\.room))
+        accessRows = rows.filter { open.contains($0.key) }
+    }
     /// Calendar answers an admin's catch-up copy carried. They aren't part of the item's own coding.
     var reported: [UUID: [String: RSVP]] = [:]
 
@@ -114,6 +141,35 @@ struct SavedGroup: Codable, Equatable, Sendable {
 }
 
 extension GroupsModel {
+    func rememberAccess(_ snapshot: GroupDocAccessSnapshot, in group: Group) {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
+        guard !closed, let current = self.group(group.room), ownRole(in: current)?.manages == true,
+              rooms.membership(in: snapshot.doc.room) == .joined, var saved = savedGroups[group.room],
+              saved.ownRole.manages, saved.docs?.contains(where: { $0.room == snapshot.doc.room }) == true else { return }
+        var lists = saved.accessRows ?? [:]
+        lists[snapshot.doc.room] = SavedGroup.AccessRow.rows(snapshot)
+        saved.accessRows = lists
+        savedGroups[group.room] = saved
+        saveSaved()
+    }
+
+    func forgetAccess(_ doc: GroupDoc, in group: Group) {
+        guard savedGroups[group.room]?.accessRows?[doc.room] != nil else { return }
+        savedGroups[group.room]?.accessRows?[doc.room] = nil
+        savedLostAccess = true
+        saveSaved()
+    }
+
+    func lastAccess(_ doc: GroupDoc, in group: Group) -> [SavedGroup.AccessRow]? {
+        guard !closed, let saved = savedGroups[group.room], saved.ownRole.manages,
+              rooms.membership(in: group.room) != .left, rooms.membership(in: doc.room) != .left,
+              rooms.membership(in: doc.room) != .invited,
+              isSaved(group) || self.group(group.room).flatMap({ ownRole(in: $0) })?.manages == true else { return nil }
+        return saved.accessRows?[doc.room]
+    }
+
     // MARK: Showing
 
     /// The Docs tab: what was read, or the saved list while it can't be read.
@@ -238,6 +294,7 @@ extension GroupsModel {
     private func stillOpen(_ saved: SavedGroup) -> SavedGroup {
         var copy = saved.keeping { rooms.membership(in: $0.room) != .left }
         copy.docs = saved.docs?.filter { rooms.membership(in: $0.room) != .left }
+        copy.retainAccess(from: saved)
         return copy
     }
 
@@ -298,6 +355,11 @@ extension GroupsModel {
             unread: [:]
         )
         copy.docs = savedDocs(of: group, earlier: earlier?.docs)
+        copy.retainAccess(from: earlier)
+        if case .ready(let rows) = docsLoadState[group.room], copy.accessRows != nil {
+            let managed = Set(rows.filter { canManageAccess(of: $0.doc, in: group, accessLevel: $0.accessLevel) }.map(\.doc.room))
+            copy.accessRows = copy.accessRows?.filter { managed.contains($0.key) }
+        }
         for channel in open {
             copy.unread[channel.room] = unread[channel.room] ?? earlier?.unread[channel.room]
             switch channel.kind {

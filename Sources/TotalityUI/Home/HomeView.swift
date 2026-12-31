@@ -230,9 +230,11 @@ public struct HomeView: View {
                         }
                         .ignoresSafeArea(edges: .bottom)
                     }
+                    .overlay(alignment: .top) { if groupScreen != nil { topBar } }
+                    .modifier(GroupNavigation(active: groupScreen != nil))
                     .overlay(alignment: .bottom) {
                         MainNavBar(
-                            current: .home,
+                            current: groupScreen == nil ? .home : MainNavTab.lit(in: .groups),
                             onHome: {
                                 withMotion(Motion.smooth) {
                                     if groupScreen != nil { onLeaveGroup?() }
@@ -250,7 +252,7 @@ public struct HomeView: View {
                     }
                 }
             }
-            topBar
+            if groupScreen == nil { topBar }
         }
     }
 
@@ -323,6 +325,26 @@ public struct HomeView: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
+    }
+}
+
+/// Keep the floating bar outside the stack so pushed group pages share it.
+private struct GroupNavigation: ViewModifier {
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        if active {
+            NavigationStack {
+                content
+                    .background(Backdrop().ignoresSafeArea())
+                    #if os(iOS)
+                    .toolbar(.hidden, for: .navigationBar)
+                    #endif
+            }
+            .environment(\.bottomBarInset, MainNavBar.height + Space.s6)
+        } else {
+            content
+        }
     }
 }
 

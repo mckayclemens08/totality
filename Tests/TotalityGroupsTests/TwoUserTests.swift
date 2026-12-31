@@ -254,6 +254,52 @@ import TotalityCore
 /// Batch 13: the owner restricts a doc from the Access screen and a second account loses, then regains, it.
 @MainActor
 @Suite struct DocAccessTwoUserTests {
+    @Test func offlinePermissionsAreForTheManagerOnlyAndDisappearOnRemoval() async throws {
+        let rooms = FakeRooms()
+        let account = UUID(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: account.uuidString, baseDirectory: directory)
+        let owner = GroupsModel(rooms: rooms, accountID: account)
+        owner.snapshotStore = store
+        owner.savedIsRead = true
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let id = try #require(await owner.createHostedDoc(kind: .reader, title: "Route notes", in: try g(owner, room)))
+        await owner.load()
+        let group = try g(owner, room)
+        let doc = try #require(group.docs.first { $0.room == id })
+        await owner.loadDocs(in: group)
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        owner.rememberAccess(snapshot, in: group)
+        await owner.savingSaved?.value
+        rooms.unavailableReason = "Offline"
+        let reopened = GroupsModel(rooms: rooms, accountID: account)
+        reopened.snapshotStore = store
+        await reopened.restoreSaved()
+        let saved = try #require(reopened.savedGroup(room))
+        let rows = try #require(reopened.lastAccess(doc, in: saved))
+        #expect(rows.first { $0.role == .member }?.level == snapshot.access(for: .member))
+        #expect(!reopened.canManageAccess(of: doc, in: saved, accessLevel: 100))
+
+        let other = GroupsModel(rooms: rooms, accountID: UUID())
+        other.snapshotStore = store
+        await other.restoreSaved()
+        #expect(other.lastAccess(doc, in: saved) == nil)
+        rooms.rooms[id]?.joined.remove("mckay")
+        let removed = GroupsModel(rooms: rooms, accountID: account)
+        removed.snapshotStore = store
+        await removed.restoreSaved()
+        #expect(removed.savedGroups[room]?.accessRows?[id] == nil)
+        await removed.savingSaved?.value
+    }
+
     @Test("Owner removes a member from one doc, then restores group access")
     func ownerRestrictsAndRestores() async throws {
         let rooms = FakeRooms()

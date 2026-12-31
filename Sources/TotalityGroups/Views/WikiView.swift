@@ -22,7 +22,7 @@ struct WikiPagePlace: Identifiable, Hashable {
 struct WikiView: View {
     let model: GroupsModel
     let group: Group
-    @State private var opened: WikiPagePlace?
+    @Binding var opened: WikiPagePlace?
     @State private var making = false
 
     var body: some View {
@@ -57,9 +57,6 @@ struct WikiView: View {
             if let shared {
                 WikiEditor(model: model, group: group, channel: shared, page: nil)
             }
-        }
-        .sheet(item: $opened) { place in
-            WikiScreen(model: model, group: group, start: place)
         }
     }
 
@@ -112,6 +109,13 @@ struct WikiScreen: View {
     @State private var busy = false
     @State private var problem: String?
 
+    @Environment(\.peopleFaces) private var faces
+
+    static func authorName(_ username: String, shown: String?) -> String {
+        if let shown, !shown.isEmpty, shown != username, shown != "@" + username { return shown }
+        return username.prefix(1).uppercased() + username.dropFirst()
+    }
+
     private var place: WikiPagePlace { below.last ?? start }
 
     private var channels: [GroupChannel] {
@@ -139,6 +143,10 @@ struct WikiScreen: View {
         }
         .disabled(busy)
         .headerPageInsets()
+        .clearsBottomBar()
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         .sheet(isPresented: $making) {
@@ -168,7 +176,7 @@ struct WikiScreen: View {
         PageScroll {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Text(page.title).font(Typeface.display)
-                ArticleMarkdown(page.body)
+                ArticleMarkdown(page.body, bodyFont: Typeface.body)
                 pages(wiki.tree.filter { $0.page.parent == page.id }.map { (channel, $0.page) }, of: wiki)
                 newPage
             }
@@ -191,7 +199,7 @@ struct WikiScreen: View {
                 ForEach(list, id: \.1.id) { channel, page in
                     let inside = (wiki ?? model.shownWiki(channel, in: group))?.pages.values.filter { $0.parent == page.id }.count ?? 0
                     let note = inside == 1 ? "1 page inside" : inside > 1 ? "\(inside) pages inside"
-                        : "\(page.author), \(page.created.formatted(.dateTime.month(.abbreviated).day()))"
+                        : "\(Self.authorName(page.author, shown: faces?.shownName(of: page.author))), \(page.created.formatted(.dateTime.month(.abbreviated).day()))"
                     Button {
                         problem = nil
                         below.append(WikiPagePlace(channel: channel, id: page.id))
@@ -201,6 +209,7 @@ struct WikiScreen: View {
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityElement(children: .combine)
+                    .onAppear { if inside == 0 { faces?.want(page.author) } }
                     if page.id != list.last?.1.id { RowLine() }
                 }
             }

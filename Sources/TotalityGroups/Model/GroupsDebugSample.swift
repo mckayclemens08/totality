@@ -47,6 +47,14 @@ extension GroupsModel {
         phase = .ready
     }
 
+    nonisolated public static func docsLaunchState(_ state: String) -> String {
+        switch state {
+        case "new": "empty"
+        case "fail": "failed"
+        default: state
+        }
+    }
+
     public static let debugTrailCrew = "!sample-trail-crew:totality.app"
 
     /// Made-up Docs for screenshots of the Trail Crew group, over `applyDebugSample`. Memory only.

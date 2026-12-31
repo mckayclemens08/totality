@@ -230,7 +230,8 @@ struct RootView: View {
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
+        guard docsFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -3783,7 +3784,7 @@ struct RootView: View {
                         DebugSampleAssets.page = page
                         groups?.docHosts[.reader] = ReaderGroupDocHost()
                     }
-                    groups?.applyDebugDocs(state: launch.state.rawValue, page: page)
+                    groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
                 }
             }
         }

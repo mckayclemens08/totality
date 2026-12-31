@@ -22,6 +22,20 @@ struct DocAccessTests {
         )
     }
 
+    @Test func stalledCheckEndsAndRetryCanShowTheList() async {
+        let snapshot = snapshot(restricted: false)
+        let result = await DocumentAccessView.check(timeout: .milliseconds(10)) {
+            try await Task.sleep(for: .seconds(30))
+            return snapshot
+        }
+        guard case .failed(let message) = result else { Issue.record("Still waiting for permissions"); return }
+        #expect(!message.isEmpty)
+        let retry = await DocumentAccessView.check { snapshot }
+        #expect(retry == .ready(snapshot))
+        let denied = await DocumentAccessView.check { throw SharedRoomError.notAllowed }
+        guard case .failed = denied else { Issue.record("Denied access must fail closed"); return }
+    }
+
     @Test func inheritedDocShowsGroupDefaults() {
         let s = snapshot(restricted: false)
         #expect(s.access(for: .admin) == .edit)

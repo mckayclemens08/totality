@@ -33,45 +33,50 @@ struct GroupAddSheet: View {
     let other: (@escaping () -> Void) -> Void
     @Environment(\.dismiss) private var dismiss
 
+    @State private var height: CGFloat = 0
+
     var body: some View {
         let choices = model.addChoices(in: group)
         let new = choices.filter { $0 != .files && $0 != .reader }
         let from = choices.filter { $0 == .files || $0 == .reader }
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    if !model.hasAvailablePoolRoom(in: group), model.canCreateDocs(in: group) {
-                        Text(GroupsModel.poolEmptyMessage)
-                            .font(Typeface.callout)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            .itemCard()
-                    }
-                    if !new.isEmpty {
-                        SectionLabel("New")
-                        card(new)
-                    }
-                    if !from.isEmpty {
-                        SectionLabel("Add from")
-                        card(from)
-                    }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                ModuleHeader("Add", backTitle: "Close", onBack: { dismiss() }) { more }
+                if !model.hasAvailablePoolRoom(in: group), model.canCreateDocs(in: group) {
+                    Text(GroupsModel.poolEmptyMessage)
+                        .font(Typeface.callout)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .itemCard()
                 }
-                .padding(Space.s4)
+                if !new.isEmpty {
+                    SectionLabel("New", sentenceCase: true)
+                    card(new)
+                }
+                if !from.isEmpty {
+                    SectionLabel("Add from", sentenceCase: true)
+                    card(from)
+                }
             }
-            .background(Backdrop())
-            .sheetHeader("Add", close: "Close", onClose: { dismiss() }) {
-                HeaderMenu("More", systemImage: "ellipsis") {
-                    Button("New group", systemImage: "person.3") { other { model.makingGroup = true } }
-                    Button("Join with a link", systemImage: "link") { other { model.joiningWithLink = true } }
-                    if let message = model.onNewMessage {
-                        Button("New message", systemImage: "bubble.left") { other(message) }
-                    }
-                    ForEach(model.groups.filter { model.hiddenRooms.contains($0.room) }) { hidden in
-                        Button("Show \(hidden.name)", systemImage: "eye") { model.setHidden(false, room: hidden.room) }
-                    }
-                }
+            .padding(Space.s4)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { height = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .background(Backdrop())
+        .presentationDetents(height > 0 ? [.height(height)] : [.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private var more: some View {
+        HeaderMenu("More", systemImage: "ellipsis") {
+            Button("New group", systemImage: "person.3") { other { model.makingGroup = true } }
+            Button("Join with a link", systemImage: "link") { other { model.joiningWithLink = true } }
+            if let message = model.onNewMessage {
+                Button("New message", systemImage: "bubble.left") { other(message) }
+            }
+            ForEach(model.groups.filter { model.hiddenRooms.contains($0.room) }) { hidden in
+                Button("Show \(hidden.name)", systemImage: "eye") { model.setHidden(false, room: hidden.room) }
             }
         }
-        .halfSheet(false, selection: .constant(.large))
     }
 
     private func card(_ choices: [GroupAddChoice]) -> some View {
