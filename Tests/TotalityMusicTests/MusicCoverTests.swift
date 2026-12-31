@@ -81,6 +81,14 @@ struct MusicSampleTests {
         #expect(saved.tracks.isEmpty && saved.playlists.isEmpty)
     }
 
+    @Test func theSampleShowsMadeUpConnectionsOnly() throws {
+        let model = MusicModel(vault: try vault())
+        model.applyDebugRoute("connections", state: "sample")
+        #expect(model.connections == MusicModel.sampleConnections)
+        #expect(model.fileCounts.songs == 312 && model.fileCounts.synced == 40)
+        #expect(model.songCount(from: .appleMusic) == 2104)
+    }
+
     @Test func emptyAndLoadingSamplesHaveNoSongs() throws {
         let model = MusicModel(vault: try vault())
         model.applyDebugRoute(nil, state: "empty")

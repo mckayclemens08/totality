@@ -20,6 +20,10 @@ public struct PhotosHomeView: View {
     @State private var showingGoogle = false
     @State private var showingPicker = false
     @State private var query = ""
+    /// The search page: the field stays put and the pills give way to results.
+    @State private var searching = false
+    @FocusState private var searchFocused: Bool
+    @State private var namingAlbum = false
     @State private var choosingSource = false
     @State private var chosenSource: AddPhotosSheet.Source?
     @State private var usingCamera = false
@@ -53,7 +57,8 @@ public struct PhotosHomeView: View {
     }
 
     /// The photo open full screen, and which photos the viewer moves through.
-    struct Viewing: Equatable {
+    struct Viewing: Equatable, Identifiable {
+        var id: UUID { start }
         let scope: PhotosModel.Scope
         let start: UUID
     }
@@ -75,7 +80,7 @@ public struct PhotosHomeView: View {
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Backdrop())
-                .edgeSwipeBack(onClose)
+                .edgeSwipeBack(backAction)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let selection {
                         SelectionBar(
@@ -119,14 +124,12 @@ public struct PhotosHomeView: View {
                 #endif
         }
         .tint(theme.accent.color)
-        .overlay {
-            if let viewing {
-                PhotoViewer(model: model, scope: viewing.scope, start: viewing.start) {
-                    withMotion(Motion.snappy) { self.viewing = nil }
-                }
-                .transition(.opacity)
-            }
-        }
+        #if os(iOS)
+        // A cover, so the app's floating bar is never over the photo.
+        .fullScreenCover(item: $viewing) { viewer($0) }
+        #else
+        .overlay { if let viewing { viewer(viewing) } }
+        #endif
         .onChange(of: picked) {
             let chosen = picked
             picked = []
@@ -181,7 +184,9 @@ public struct PhotosHomeView: View {
             for item in library.prefix(3) { picked.toggle(item.id) }
             selection = picked
             choosingAlbum = model.debugRoute == "toalbum"
-        case "search": query = "snow"
+        case "search":
+            searching = true
+            query = "snow"
         case "albums": tab = .albums
         case "album":
             tab = .albums
@@ -189,7 +194,7 @@ public struct PhotosHomeView: View {
         case "trash":
             tab = .albums
             path = [.recentlyDeleted]
-        case "viewer": if let first = library.first { viewing = Viewing(scope: .library, start: first.id) }
+        case "viewer": if let first = library.first(where: { $0.details.caption != nil }) ?? library.first { viewing = Viewing(scope: .library, start: first.id) }
         case "add": choosingSource = true
         #if os(iOS)
         case "sync": showingSync = true
@@ -219,8 +224,33 @@ public struct PhotosHomeView: View {
         withMotion(Motion.snappy) { viewing = Viewing(scope: scope, start: item.id) }
     }
 
+    private func viewer(_ viewing: Viewing) -> some View {
+        PhotoViewer(model: model, scope: viewing.scope, start: viewing.start, onSelect: viewing.scope == .recentlyDeleted ? nil : { id in
+            var picked = PhotoSelection()
+            picked.toggle(id)
+            self.viewing = nil
+            tab = .library
+            path.removeAll()
+            selection = picked
+        }) {
+            self.viewing = nil
+        }
+    }
+
+    private var backAction: (() -> Void)? {
+        if searching { return endSearch }
+        if tab == .albums { return { tab = .library } }
+        return onClose
+    }
+
+    private func endSearch() {
+        searching = false
+        searchFocused = false
+        query = ""
+    }
+
     private var noticeShown: Binding<Bool> {
-        Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
+        Binding(get: { model.notice != nil && viewing == nil }, set: { if !$0 { model.notice = nil } })
     }
 
     /// What's picked, as it is now.
@@ -245,40 +275,64 @@ public struct PhotosHomeView: View {
 
     private var isLibraryEmpty: Bool { model.items(in: .library).isEmpty }
 
-    /// The shared Photos header above the library filters.
+    /// The front page's header, as Mail and Messages have it. Albums and Search are pages with their own.
     private var header: some View {
         let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s2) {
+        return VStack(alignment: .leading, spacing: Metric.tileGap) {
             if let selection {
                 ModuleHeader(selection.title, backTitle: "Cancel selecting", onBack: { self.selection = nil }) {
                     HeaderButton("Done", systemImage: "checkmark") { self.selection = nil }
                 }
+            } else if searching {
+                PageBar(onBack: endSearch) { PageBarTitle("Search photos") } trailing: { EmptyView() }
+            } else if tab == .albums, ready {
+                ModuleHeader("Albums", backTitle: "Back", onBack: { tab = .library }) {
+                    HeaderButton("New album", systemImage: "plus") { namingAlbum = true }
+                }
             } else {
-            ModuleHeader("Photos", onBack: onClose) {
-                AskTotalityButton(context: AIAskContext(module: .photos))
-                if ready {
-                    HeaderButton("Add photos", systemImage: "plus") { choosingSource = true }
-                        .disabled(model.isAdding)
-                    #if os(iOS)
-                    if model.canSync {
-                        HeaderMenu("More", systemImage: "ellipsis") {
-                            Button(model.isSyncing ? "Syncing this iPhone" : "Sync this iPhone",
-                                   systemImage: "arrow.triangle.2.circlepath") { showingSync = true }
-                        }
+                HStack(spacing: Space.s2) {
+                    Text("Photos").font(Typeface.display).lineLimit(1).minimumScaleFactor(0.45)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    if ready {
+                        HeaderButton("Add photos", systemImage: "plus") { choosingSource = true }
+                            .disabled(model.isAdding)
+                        moreMenu
+                    } else if let onClose {
+                        HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                     }
-                    #endif
                 }
             }
-            }
-            if ready && selection == nil {
-                if !isLibraryEmpty { SearchBox("Captions, albums", text: $query) }
+            if ready && selection == nil && (searching || tab != .albums) {
+                if !isLibraryEmpty {
+                    SearchBox("Captions, places, things", text: $query)
+                        .focused($searchFocused)
+                        .onChange(of: searchFocused) { if searchFocused { searching = true } }
+                }
                 // Scrolls sideways rather than squashing the pills.
-                FilterPills(Tab.allCases, selection: $tab) { $0.title }
-                addingRow
+                if !searching { FilterPills(Tab.allCases, selection: $tab) { $0.title } }
             }
+            if ready { addingRow }
         }
+        .foregroundStyle(Theme.current.textPrimary.color)
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+        .padding(.bottom, Space.s1)
+    }
+
+    private var moreMenu: some View {
+        HeaderMenu("More", systemImage: "ellipsis") {
+            #if os(iOS)
+            if model.canSync {
+                Button(model.isSyncing ? "Backing up this iPhone" : "Back up this iPhone",
+                       systemImage: "arrow.triangle.2.circlepath") { showingSync = true }
+            }
+            #endif
+            Button("Recently deleted", systemImage: "trash") { path.append(.recentlyDeleted) }
+            Button("Bigger", systemImage: "plus.magnifyingglass") { model.change(columnsBy: -1) }
+            Button("Smaller", systemImage: "minus.magnifyingglass") { model.change(columnsBy: 1) }
+            AskTotalityMenuButton(context: AIAskContext(module: .photos))
+        }
     }
 
     private var hasCamera: Bool {
@@ -347,17 +401,17 @@ public struct PhotosHomeView: View {
             }
             .contentMargins(Space.s4, for: .scrollContent)
             .topScrollFade()
-        case .ready where !query.trimmingCharacters(in: .whitespaces).isEmpty && selection == nil:
+        case .ready where searching && selection == nil:
             // The viewer pages through the whole library, so a result opens among its neighbours.
             PhotoSearchResultsView(model: model, query: query, onOpen: { open($0, in: .library) }) { path.append(.album($0)) }
         case .ready where tab == .albums:
-            AlbumsScreen(model: model) { path.append($0) }
+            AlbumsScreen(model: model, naming: $namingAlbum) { path.append($0) }
         case .ready where tab == .videos || tab == .favourites:
             let scope = tab.scope ?? .library
             if model.items(in: scope).isEmpty {
                 PhotosMessage(
                     systemImage: tab == .videos ? "video" : "heart",
-                    title: tab == .videos ? "No videos yet" : "No favourites yet"
+                    title: tab == .videos ? "No videos yet" : "No favorites yet"
                 )
             } else {
                 grid(scope) { EmptyView() }
@@ -390,8 +444,10 @@ struct PhotoGrid<Footer: View>: View {
 
     var body: some View {
         let theme = Theme.current
-        let gap = Space.s1 / 2
+        let gap = Space.s1
         let columns = Array(repeating: GridItem(.flexible(), spacing: gap), count: model.columns)
+        // An album is one plain grid under its name.
+        let showsMonths = if case .album = scope { false } else { true }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s3, pinnedViews: [.sectionHeaders]) {
                 ForEach(model.months(in: scope)) { month in
@@ -415,24 +471,17 @@ struct PhotoGrid<Footer: View>: View {
                                 .accessibilityAddTraits(selection?.contains(item.id) == true ? .isSelected : [])
                             }
                         }
-                        .padding(.horizontal, gap)
+                        .padding(.horizontal, Space.s4)
                     } header: {
-                        HStack {
-                            Text(month.title)
-                                .accessibilityAddTraits(.isHeader)
-                            Spacer(minLength: Space.s2)
-                            if let onStartSelecting, month.id == model.months(in: scope).first?.id {
-                                Button("Select", action: onStartSelecting)
-                                    .buttonStyle(TextPress())
-                                    .foregroundStyle(theme.textPrimary.color)
-                            }
-                        }
+                        if showsMonths {
+                            monthHeader(month, selects: month.id == model.months(in: scope).first?.id)
                             .font(Typeface.callout.weight(.semibold))
                             .foregroundStyle(theme.textSecondary.color)
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Backdrop())
+                        }
                     }
                 }
                 footer()
@@ -454,6 +503,29 @@ struct PhotoGrid<Footer: View>: View {
         .pullsToRefresh(with: model.refresher)
         .accessibilityAction(named: "Bigger photos") { model.change(columnsBy: -1) }
         .accessibilityAction(named: "Smaller photos") { model.change(columnsBy: 1) }
+    }
+
+    /// The month, with Select beside the newest. At large text Select drops below and the month wraps by word.
+    private func monthHeader(_ month: PhotosModel.Month, selects: Bool) -> some View {
+        let title = Text(month.title).accessibilityAddTraits(.isHeader)
+        let select = Group {
+            if selects, let onStartSelecting {
+                Button("Select", action: onStartSelecting)
+                    .buttonStyle(TextPress())
+                    .foregroundStyle(Theme.current.textPrimary.color)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                title.lineLimit(1).fixedSize()
+                Spacer(minLength: Space.s2)
+                select.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                title.fixedSize(horizontal: false, vertical: true)
+                select
+            }
+        }
     }
 }
 
@@ -581,6 +653,8 @@ struct PhotoCell: View {
                         .accessibilityHidden(true)
                 }
             }
+            // Badges stay small enough to leave the picture showing at the largest text sizes.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             .contentShape(Rectangle())
             .accessibilityElement()
             .accessibilityLabel(label)
@@ -597,7 +671,7 @@ struct PhotoCell: View {
         let kind = item.details.isVideo ? "Video" : item.details.isLive ? "Live Photo" : "Photo"
         var parts = ["\(kind) from \(item.date.formatted(date: .long, time: .shortened))"]
         if item.details.isVideo, let duration = item.details.duration { parts.append(PhotosModel.durationText(duration)) }
-        if item.details.favourite { parts.append("favourite") }
+        if item.details.favourite { parts.append("favorite") }
         if let caption = item.details.caption { parts.append(caption) }
         if item.isWaiting { parts.append("waiting to upload") }
         if showsDaysLeft, let days = PhotosModel.daysLeft(item) { parts.append(days == 1 ? "deleted for good in 1 day" : "deleted for good in \(days) days") }

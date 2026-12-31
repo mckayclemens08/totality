@@ -75,7 +75,7 @@ public final class PhotosModel {
     public private(set) var unreadable = 0
     public var notice: String?
     /// What would let Photos open, when it can't. Nil when there's nothing the person can do here.
-    public private(set) var fix: Fix?
+    public internal(set) var fix: Fix?
     /// What carries a share to another person, set by the app where that runs. Nil hides Share.
     public var sender: (any PersonSender)?
     /// Makes tasks from photos, through the registry (issue 123, step 4). Nil hides Add to Tasks.
@@ -697,7 +697,7 @@ public final class PhotosModel {
     public func title(of scope: Scope) -> String {
         switch scope {
         case .library: "Library"
-        case .favourites: "Favourites"
+        case .favourites: "Favorites"
         case .videos: "Videos"
         case .recentlyDeleted: "Recently deleted"
         case .album(let id): album(id)?.name ?? "Album"
@@ -722,18 +722,26 @@ public final class PhotosModel {
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate("MMMMyyyy")
+        // This year's months go by name alone.
+        let thisYear = DateFormatter()
+        thisYear.calendar = calendar
+        thisYear.timeZone = calendar.timeZone
+        thisYear.setLocalizedDateFormatFromTemplate("MMMM")
+        func title(_ date: Date) -> String {
+            (calendar.isDate(date, equalTo: Date(), toGranularity: .year) ? thisYear : formatter).string(from: date)
+        }
         var months: [Month] = []
         var current: (key: String, items: [PhotoItem])?
         for item in items {
             let parts = calendar.dateComponents([.year, .month], from: item.date)
             let key = "\(parts.year ?? 0)-\(parts.month ?? 0)"
             if current?.key != key {
-                if let current { months.append(Month(id: current.key, title: formatter.string(from: current.items[0].date), items: current.items)) }
+                if let current { months.append(Month(id: current.key, title: title(current.items[0].date), items: current.items)) }
                 current = (key, [])
             }
             current?.items.append(item)
         }
-        if let current { months.append(Month(id: current.key, title: formatter.string(from: current.items[0].date), items: current.items)) }
+        if let current { months.append(Month(id: current.key, title: title(current.items[0].date), items: current.items)) }
         return months
     }
 

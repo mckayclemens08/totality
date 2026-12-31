@@ -42,8 +42,13 @@ struct MusicConnectionsSheet: View {
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
+                    Text("Your sign-ins stay on this iPhone.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
                 }
                 .padding(Space.s4)
+                // The sample's rows are made up, so they do nothing to the real sign-ins.
+                .allowsHitTesting(!model.isSample)
             }
             .sheetHeader("Connections", onClose: onClose)
             .navigationDestination(isPresented: $showingFiles) { files }
@@ -104,10 +109,10 @@ struct MusicConnectionsSheet: View {
     private var uploads: [MusicTrack] { model.catalog.tracks.filter { $0.source == .upload } }
 
     private var filesRow: some View {
-        let synced = uploads.filter { model.catalog.syncAllUploads || $0.syncAudio }.count
+        let counts = model.fileCounts
         return Button { showingFiles = true } label: {
             row(
-                "Your files", detail: "\(songs(uploads.count)) · \(synced.formatted()) synced",
+                "Your files", detail: "\(songs(counts.songs)) · \(counts.synced.formatted()) synced",
                 icon: "folder", color: CoverTone.all[4].color
             )
         }
@@ -170,7 +175,7 @@ struct MusicConnectionsSheet: View {
 
     @ViewBuilder
     private func serviceRow(_ status: StreamingConnectionStatus) -> some View {
-        let count = model.catalog.tracks.filter { $0.source == status.provider }.count
+        let count = model.songCount(from: status.provider)
         let detail: String? = switch (status.provider, status.isConnected) {
         case (.spotify, _): "Plays in the Spotify app"
         case (.youTubeMusic, _): "Plays in its own window"

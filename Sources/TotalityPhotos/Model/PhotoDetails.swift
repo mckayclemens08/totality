@@ -39,6 +39,8 @@ public struct PhotoDetails: Codable, Sendable, Equatable {
     // What the person changes. Each is content, so it's sealed with the rest (non-negotiable 2).
     public var isFavourite: Bool?
     public var caption: String?
+    /// What Apple's on-device recognition sees in the picture, for search. Nil until it's looked at.
+    public var labels: [String]?
     /// The albums it's in. An album that's gone is ignored.
     public var albums: [UUID]?
     /// When it went to Recently Deleted. It's removed for good 30 days later.
