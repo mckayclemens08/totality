@@ -26,7 +26,7 @@ btn.addEventListener('click',()=>{want=1-want;btn.setAttribute('aria-pressed',!!
 START(time=>{
  const y=scrollY-walk.offsetTop,T=cl(y/(walk.offsetHeight-H))*MAX;if(y>walk.offsetHeight)return;see+=(want-see)*(still?1:.09);
  const i=Math.min(S.length-1,Math.floor(T+.5)),f=T-i,s=S[i],n=S[Math.min(S.length-1,Math.max(0,f<0?i-1:i+1))],e=st(Math.abs(f),.24,.5)*.5,g=k=>mix(k(s),k(n),e),open=i===0?1-st(f,.05,.44):1-st(Math.abs(f),.2,.46);
- const dk=g(q=>q.bg?1:0),bg=mix(s.bg||STONE,n.bg||STONE,e);stage.style.background=rgb(bg);stage.style.color=dk>.5?'#f6f5f1':'#0b0b0b';stage.style.setProperty('--sf',dk>.5?'#efece3':'#0b0b0b');stage.style.setProperty('--sb',dk>.5?'#0b0b0b':'#efece3');
+ const dk=g(q=>q.bg?1:0),bg=mix(s.bg||STONE,n.bg||STONE,e);stage.style.background=rgb(bg);stage.style.setProperty('--room',rgb(bg));stage.style.color=dk>.5?'#f6f5f1':'#0b0b0b';stage.style.setProperty('--sf',dk>.5?'#efece3':'#0b0b0b');stage.style.setProperty('--sb',dk>.5?'#0b0b0b':'#efece3');
  const am=mix(s.m||0,n.m||0,st(Math.abs(f),.26,.5)*(s.m&&n.m?.5:s.m?1:0)),alive=s.m?am:0;cv.style.visibility=alive<.01?'hidden':'visible';
  if(M&&alive>=.01){const kx=small?.72:1;M.draw({face:F,r:[g(q=>q.r[0])-my*.03,g(q=>q.r[1])+mx*.08+f*.14*(1-open*.6),0],z:g(q=>q.z)*(small?(i===8?1.25:1.3):1),shift:[0,g(q=>q.sh||0)+(small?(i===13?.08:.2):.0)-(1-alive)*.9],light:[-.7+mx*.15,.75,.45],slice:g(q=>q.slice||0),
   pieces:s.p?s.p.map(p=>({...p,m:st(open,0,.45),o:[p.o[0]*open*kx,p.o[1]*open+open*f*(p.o[0]>0?.10:-.10),p.o[2]*open],inside:p.s===1?INK:RED})):[{inside:[.3,.3,.3]}]})}
