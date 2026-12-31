@@ -69,3 +69,29 @@ struct MusicHomeCopyTests {
         await model.close()
     }
 }
+
+@Suite("Player swipe")
+struct PlayerSwipeTests {
+    private let slider = CGRect(x: 0, y: 500, width: 400, height: 44)
+
+    private func follows(_ width: CGFloat, _ height: CGFloat, y: CGFloat = 100, atTop: Bool = true) -> Bool {
+        PlayerSwipe.follows(CGSize(width: width, height: height), from: CGPoint(x: 100, y: y), slider: slider, atTop: atTop)
+    }
+
+    @Test("Follows a downward drag from the top, anywhere but the time slider")
+    func followsDownward() {
+        #expect(follows(5, 30))
+        #expect(!follows(30, 5))
+        #expect(!follows(0, -30))
+        #expect(!follows(0, 30, y: 520))
+        #expect(!follows(0, 30, atTop: false))
+    }
+
+    @Test("Closes a quarter of the way down or on a flick, and springs back otherwise")
+    func closes() {
+        #expect(PlayerSwipe.closes(dragged: 220, predicted: 230, height: 800))
+        #expect(PlayerSwipe.closes(dragged: 60, predicted: 500, height: 800))
+        #expect(!PlayerSwipe.closes(dragged: 100, predicted: 200, height: 800))
+        #expect(!PlayerSwipe.closes(dragged: -20, predicted: 500, height: 800))
+    }
+}
