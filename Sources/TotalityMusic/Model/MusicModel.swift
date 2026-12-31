@@ -239,7 +239,7 @@ public final class MusicModel {
     }
 
     public var connections: [StreamingConnectionStatus] {
-        providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized())
+        providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized() && !providers.appleMusicDisconnected)
     }
 
     var connectedLibraryStatus: String? {
@@ -983,12 +983,27 @@ public final class MusicModel {
         isSyncing = true
         defer { isSyncing = false }
         do {
+            let epoch = connectionEpoch[.appleMusic]
             let fetched = try await providers.requestAppleMusicAccessAndFetch()
+            guard !closed, epoch == connectionEpoch[.appleMusic] else { return }
+            providers.setAppleMusicDisconnected(false)
             mergeRemoteTracks(fetched, source: .appleMusic)
             _ = try? await vault.saveCatalog(catalog)
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    /// Forgets the songs Totality kept from Apple Music. The permission itself is iPhone Settings'.
+    public func disconnectAppleMusic() async {
+        connectionEpoch[.appleMusic, default: 0] += 1
+        stopAppleMusic()
+        providers.setAppleMusicDisconnected(true)
+        queue.removeAll { $0.source == .appleMusic }
+        queueIndex = min(queueIndex, max(0, queue.count - 1))
+        dropTracks { $0.source == .appleMusic }
+        _ = try? await vault.saveCatalog(catalog)
+        notice = "Totality forgot your Apple Music songs. The permission itself is in iPhone Settings."
     }
 
     public func syncSpotify() async {

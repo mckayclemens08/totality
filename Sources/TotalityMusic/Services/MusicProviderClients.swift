@@ -591,6 +591,19 @@ public struct MusicProviderManager: Sendable {
 
     // MARK: Apple Music (MusicKit)
 
+    /// iOS keeps the permission, so Disconnect is remembered here, for this account on this iPhone.
+    var appleMusicDisconnected: Bool {
+        (try? spotifyStore?.load("apple.disconnected")) != nil
+    }
+
+    func setAppleMusicDisconnected(_ on: Bool) {
+        if on {
+            try? spotifyStore?.save(Data([1]), as: "apple.disconnected")
+        } else {
+            try? spotifyStore?.delete("apple.disconnected")
+        }
+    }
+
     var isAppleMusicPlaying: Bool {
         #if canImport(MusicKit)
         ApplicationMusicPlayer.shared.state.playbackStatus == .playing

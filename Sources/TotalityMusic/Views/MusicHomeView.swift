@@ -560,7 +560,7 @@ public struct MusicHomeView: View {
                                     .foregroundStyle(theme.accent.color)
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     Text(track.title).font(Typeface.headline)
-                                    Text(track.subtitle).font(Typeface.caption)
+                                    Text(track.rowDetail).font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
                             }
@@ -631,13 +631,15 @@ public struct MusicHomeView: View {
                         .font(Typeface.headline)
                         .foregroundStyle(isActive ? theme.accent.color : theme.textPrimary.color)
                         .lineLimit(1)
-                    Text("\(track.subtitle) · \(track.formatLabel)")
+                    Text(track.rowDetail)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
-                    Text(model.keptTrackIDs.contains(track.id) ? "Downloaded" : track.source.privacyBadge)
-                        .font(Typeface.micro)
-                        .foregroundStyle(track.source == .upload ? theme.success.color : theme.textSecondary.color)
+                    if model.keptTrackIDs.contains(track.id) {
+                        Text("Downloaded")
+                            .font(Typeface.micro)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: 0)
                 Text(track.formattedDuration)
@@ -1052,6 +1054,9 @@ public struct MusicHomeView: View {
                     Button("Refresh library", systemImage: "arrow.clockwise") {
                         Task { await model.connectAppleMusic() }
                     }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
+                        Task { await model.disconnectAppleMusic() }
+                    }
                 case .spotify:
                     Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncSpotify() } }
                     Button("Reconnect", systemImage: "link") { startSpotifyOAuth() }
@@ -1060,6 +1065,7 @@ public struct MusicHomeView: View {
                     }
                 case .youTubeMusic:
                     Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncYouTubeMusic() } }
+                    Button("Reconnect", systemImage: "link") { startYouTubeOAuth() }
                     Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectYouTubeMusic() }
                     }

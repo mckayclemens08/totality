@@ -147,6 +147,17 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         subtitle == source.displayName ? subtitle : "\(subtitle) · \(source.displayName)"
     }
 
+    /// A row's second line: the artist, then which service or place the song is from.
+    public var rowDetail: String {
+        let place = switch source {
+        case .upload: "your file"
+        case .openSubsonic: "your server"
+        default: source.displayName
+        }
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? place : "\(name) · \(place)"
+    }
+
     public var subtitle: String {
         let parts = [artist, album].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.isEmpty ? source.displayName : parts.joined(separator: " · ")

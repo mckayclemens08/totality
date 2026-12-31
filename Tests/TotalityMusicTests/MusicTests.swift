@@ -502,3 +502,26 @@ extension MusicTests {
     model.selectTab(.liked)
     #expect(!model.showingConnections)
 }
+
+@Test func aRowSaysWhichServiceASongIsFrom() {
+    func detail(_ source: MusicSourceKind, _ artist: String = "The Pines") -> String {
+        MusicTrack(title: "Slow Water", artist: artist, source: source, sourceID: "1").rowDetail
+    }
+    #expect(detail(.appleMusic) == "The Pines · Apple Music")
+    #expect(detail(.upload) == "The Pines · your file")
+    #expect(detail(.openSubsonic) == "The Pines · your server")
+    #expect(detail(.spotify, "") == "Spotify")
+}
+
+@Test @MainActor func disconnectingAppleMusicForgetsOnlyItsSongs() async throws {
+    let model = MusicModel(vault: MusicVault(store: MusicMemoryStore(), rootKey: try ContentRootKey.generate(), cacheDirectory: nil),
+                           providers: MusicProviderManager(spotifyStore: MusicMemoryKeyStore()))
+    model.catalog.tracks = [
+        MusicTrack(title: "One", source: .appleMusic, sourceID: "1"),
+        MusicTrack(title: "Two", source: .upload, sourceID: "2"),
+    ]
+    await model.disconnectAppleMusic()
+    #expect(model.catalog.tracks.map(\.title) == ["Two"])
+    #expect(model.connections.first { $0.provider == .appleMusic }?.isConnected == false)
+    #expect(model.notice?.contains("iPhone Settings") == true)
+}
