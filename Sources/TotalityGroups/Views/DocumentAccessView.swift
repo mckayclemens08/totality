@@ -223,7 +223,7 @@ struct DocumentAccessView: View {
         }
         .itemCard()
         if !snapshot.addable.isEmpty {
-            HeaderPill("+ Add a person", expands: true) { addingPerson = true }
+            HeaderPill("+ Add a person", expands: true, primaryText: true) { addingPerson = true }
                 .disabled(model.isWorking)
                 .navigationDestination(isPresented: $addingPerson) {
                     AddPersonAccessView(snapshot: snapshot, isWorking: model.isWorking) { grants in

@@ -68,6 +68,8 @@ struct GroupDocsScreenTests {
         for title in ["Pause", "Cancel", "Access"] {
             #expect(docs.contains("\"\(title)\", expands: true, primaryText: true"))
         }
+        let access = try source(views + "DocumentAccessView.swift")
+        #expect(access.contains("\"+ Add a person\", expands: true, primaryText: true"))
         let launch = try source("App/Totality/InstantOpenSupport.swift")
         #expect(launch.contains("GroupsModel.docsLaunchState(rawState)"))
         let app = try source("App/Totality/RootView.swift")
