@@ -35,6 +35,8 @@ public final class GroupsModel {
     @ObservationIgnored private var triedToJoin: Set<SharedRoomInvite> = []
     /// The Reader, for adding what's in it to a group's Docs.
     @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)?
+    /// Where group docs' files came from, on this person's side only.
+    @ObservationIgnored public var origins: (any GroupOriginKeeping)?
     /// What's on its way from the Reader, by group, so a failed one can be made again.
     /// What was last added from the Reader to each group, and whether it's there yet.
     struct ReaderAdd: Equatable { let id: UUID; let item: UUID; var isDone: Bool }
@@ -2275,6 +2277,7 @@ public final class GroupsModel {
             await load()
             return false
         }
+        await withdrawHikingRecord(from: group)
         do {
             try await rooms.leave(group.room)
             await searchStorage?()?.leave(group.room)

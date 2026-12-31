@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 4_096
@@ -151,6 +152,18 @@ def off_food(product, code=None):
     }
 
 
+def blocklist(file):
+    """The weekly blocking list, the same for everyone, so no sign-in is asked for or logged. NOT DEPLOYED:
+    it answers 404 until BLOCKLIST_FILE names a list, and the app keeps the one it shipped with."""
+    try:
+        with open(file, "rb") as source:
+            body = source.read()
+            made = formatdate(os.fstat(source.fileno()).st_mtime, usegmt=True)
+    except (OSError, TypeError):
+        return 404, JSON_HEADERS, b"{}"
+    return 200, {**JSON_HEADERS, "Last-Modified": made}, body
+
+
 class Limiter:
     """Counts per account, in memory. A restart forgets them, which is harmless."""
 
@@ -231,6 +244,8 @@ class Gateway:
         """Returns status, headers, and body."""
         if method == "GET" and path == "/web/health":
             return 200, JSON_HEADERS, b"{}"
+        if method == "GET" and path == "/web/blocklist":
+            return blocklist(os.environ.get("BLOCKLIST_FILE"))
         if path not in ("/web/search", "/web/image", "/web/food"):
             return 404, JSON_HEADERS, b"{}"
         if method != "POST":

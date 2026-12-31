@@ -399,6 +399,11 @@ public enum Season {
         return day.formatted(style)
     }
 
+    /// What people call the current quarter.
+    public static func name(_ now: Date) -> String {
+        ["winter", "spring", "summer", "fall"][(Int(current(now).suffix(1)) ?? 1) - 1]
+    }
+
     /// The current season's name on the server: a calendar quarter in UTC, like "2026-Q4".
     public static func current(_ now: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)

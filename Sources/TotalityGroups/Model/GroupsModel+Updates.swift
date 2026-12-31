@@ -58,7 +58,7 @@ extension GroupsModel {
         await point(version.attachment, at: place, in: doc, expected: expected, group: group)
     }
 
-    private func refusesReplacing(_ place: UUID, in doc: GroupDoc, expected: UUID, group: Group) async -> GroupFileReplaced? {
+    func refusesReplacing(_ place: UUID, in doc: GroupDoc, expected: UUID, group: Group) async -> GroupFileReplaced? {
         guard let level = await freshDocLevel(doc, group: group), level >= 50 else { return .notAllowed }
         guard let now = await currentFile(place, in: doc, group: group) else { return .gone }
         guard now.attachment.id != expected else { return nil }
@@ -67,7 +67,7 @@ extension GroupsModel {
     }
 
     /// The one post that changes which file the doc names.
-    private func point(
+    func point(
         _ new: GroupDocAttachment, at place: UUID, in doc: GroupDoc, expected: UUID, group: Group
     ) async -> GroupFileReplaced {
         // Already there, when an answer was lost and this is another try.

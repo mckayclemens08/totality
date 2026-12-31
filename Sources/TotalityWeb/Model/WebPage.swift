@@ -53,6 +53,8 @@ public struct WebDialog: Identifiable {
         case alert
         case confirm
         case prompt(placeholder: String)
+        /// Allow or not, for the camera, microphone or location.
+        case permission
     }
 
     public let id = UUID()
@@ -97,19 +99,30 @@ public final class WebPage: NSObject {
     @ObservationIgnored private var isFollowing = false
     /// That page, until it arrives. A link that turns out to be a download never does.
     @ObservationIgnored private var followed: WKNavigation?
+    /// A tapped link to another site, being loaded again by us so it can't open that site's app.
+    @ObservationIgnored private var keptHere: URL?
+    /// A small picture of a page that finished loading. Never taken in a private tab.
+    @ObservationIgnored var onPreview: ((Data) -> Void)?
     /// A tap on a page asked for a new tab. Returns its web view, which has to use this configuration.
     @ObservationIgnored var onNewTab: ((WKWebViewConfiguration, URLRequest) -> WKWebView?)?
     /// The person chose to open a link in a new tab, and whether that tab is private.
     @ObservationIgnored var onOpenInTab: ((URL, Bool) -> Void)?
     /// A link turned out to be a file, and the person agreed to keep it.
     @ObservationIgnored var onDownload: ((WKDownload, String) -> URL?)?
+    /// A site asked to use the camera, microphone or location. Says whether it may.
+    @ObservationIgnored var onPermission: (@MainActor (String, [WebPermission]) async -> Bool)?
     /// Whether the person turned blocking off for this site.
     @ObservationIgnored var isUnblocked: (String) -> Bool = { _ in false }
     /// Ads and trackers to stop. Set once WebKit has compiled them.
     @ObservationIgnored var rules: WKContentRuleList? {
-        didSet { applyRules(for: url) }
+        didSet {
+            guard rules !== oldValue else { return }
+            if rulesOn { webView.configuration.userContentController.removeAllContentRuleLists() }
+            rulesOn = false
+            applyRules(for: url)
+        }
     }
-    @ObservationIgnored private var rulesOn = false
+    private var rulesOn = false
     var blockingIsOn: Bool { rulesOn }
     /// Asks phones' sites for the full version on the next load.
     public var wantsDesktopSite = false
@@ -296,6 +309,56 @@ public final class WebPage: NSObject {
         return bare(target) == bare(current)
     }
 
+    /// The app a link would open. The names are ours: a page only chooses which kind of link it is.
+    static func appName(for url: URL) -> String {
+        switch url.scheme?.lowercased() {
+        case "maps": "Maps"
+        case "tel": "Phone"
+        case "sms": "Messages"
+        case "mailto": "Mail"
+        case "facetime", "facetime-audio": "FaceTime"
+        default: "another app"
+        }
+    }
+
+    /// The real site of the page on screen, for the header. Never anything a page wrote.
+    var siteName: String {
+        url?.host(percentEncoded: true)?.replacing(/^www\./, with: "") ?? "Web page"
+    }
+
+    /// Nil when another question is already up, which the site has to live with and nobody remembers.
+    func askPermission(_ kinds: [WebPermission], for site: String) async -> Bool? {
+        guard dialog == nil else { return nil }
+        let name = URL(string: site)?.host() ?? site
+        let what = kinds.map(\.rawValue).joined(separator: " and ")
+        return await withCheckedContinuation { done in
+            dialog = WebDialog(site: name, message: "Let \(name) use your \(what)?", kind: .permission) { agreed, _ in done.resume(returning: agreed) }
+        }
+    }
+
+    /// Who's asking: the frame's own site, and the page around it when that's someone else.
+    static func permissionSite(scheme: String, host: String, port: Int, page: URL?) -> String {
+        let asking = "\(scheme)://\(host)" + (port == 0 ? "" : ":\(port)")
+        guard let top = page?.host()?.lowercased(), top != host.lowercased() else { return asking }
+        return "\(asking) on \(top)"
+    }
+
+    private func decide(_ kinds: [WebPermission], _ origin: WKSecurityOrigin) async -> WKPermissionDecision {
+        let site = Self.permissionSite(scheme: origin.protocol, host: origin.host, port: origin.port, page: url)
+        return await onPermission?(site, kinds) == true ? .grant : .deny
+    }
+
+    /// Nothing is written until this is a yes.
+    func agreesToDownload(_ name: String) async -> Bool {
+        // A page is waiting on the dialog showing now, and replacing it would hang that page.
+        guard dialog == nil else { return false }
+        let type = (name as NSString).pathExtension
+        let what = type.isEmpty ? name : "this .\(type) file, \(name)"
+        return await withCheckedContinuation { done in
+            dialog = WebDialog(site: site, message: "Download \(what)?", kind: .confirm) { agreed, _ in done.resume(returning: agreed) }
+        }
+    }
+
     private var site: String {
         committedURL?.host()?.replacing(/^www\./, with: "") ?? "This page"
     }
@@ -320,9 +383,23 @@ extension WebPage: WKNavigationDelegate {
             if action.navigationType == .linkActivated, !["file", "ftp"].contains(scheme) { leaving = target }
             return .cancel
         }
+        let tapped = action.navigationType == .linkActivated && !action.shouldPerformDownload
+        // A tap on a link to another site can make iOS open that site's app. A load we ask for can't.
+        if tapped, ["http", "https"].contains(scheme), action.request.httpMethod == "GET", target.host() != committedURL?.host() {
+            if action.targetFrame == nil, let onOpenInTab {
+                onOpenInTab(target, false)
+                return .cancel
+            }
+            if action.targetFrame?.isMainFrame == true {
+                keptHere = target
+                webView.load(action.request)
+                return .cancel
+            }
+        }
         if action.targetFrame?.isMainFrame == true {
             applyRules(for: target)
-            isFollowing = action.navigationType == .linkActivated && !action.shouldPerformDownload && !Self.samePage(target, committedURL)
+            isFollowing = (tapped || keptHere == target) && !Self.samePage(target, committedURL)
+            keptHere = nil
         }
         return action.shouldPerformDownload ? .download : .allow
     }
@@ -365,6 +442,23 @@ extension WebPage: WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh()
         if let url = webView.url { onVisit?(url, webView.title ?? "") }
+        takePreview()
+    }
+
+    private func takePreview() {
+        guard !isPrivate, onPreview != nil, webView.bounds.width > 0 else { return }
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = 240
+        configuration.afterScreenUpdates = false
+        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
+            #if os(iOS)
+            let data = image?.jpegData(compressionQuality: 0.4)
+            #else
+            let data = image?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))?
+                .representation(using: .jpeg, properties: [.compressionFactor: 0.4])
+            #endif
+            if let data { self?.onPreview?(data) }
+        }
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
@@ -383,17 +477,32 @@ extension WebPage: WKNavigationDelegate {
 
 extension WebPage: WKDownloadDelegate {
     public func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
-        // A page is waiting on the dialog showing now, and replacing it would hang that page.
-        guard dialog == nil else { return nil }
         let name = WebDownloadFolder.safeName(suggestedFilename)
-        let agreed = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            dialog = WebDialog(site: site, message: "Download \(name)?", kind: .confirm) { agreed, _ in done.resume(returning: agreed) }
-        }
-        return agreed ? onDownload?(download, name) : nil
+        return await agreesToDownload(name) ? onDownload?(download, name) : nil
     }
 }
 
 extension WebPage: WKUIDelegate {
+    public func webView(
+        _ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
+        initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType
+    ) async -> WKPermissionDecision {
+        let kinds: [WebPermission] = switch type {
+        case .camera: [.camera]
+        case .microphone: [.microphone]
+        default: [.camera, .microphone]
+        }
+        return await decide(kinds, origin)
+    }
+
+    /// Before iOS 27 WebKit asks about location by itself and keeps its own answer.
+    @available(iOS 27.0, macOS 27.0, *)
+    public func webView(
+        _ webView: WKWebView, requestGeolocationPermissionFor origin: WKSecurityOrigin, initiatedBy frame: WKFrameInfo
+    ) async -> WKPermissionDecision {
+        await decide([.location], origin)
+    }
+
     /// WebKit only asks after a tap, because `javaScriptCanOpenWindowsAutomatically` is off.
     public func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

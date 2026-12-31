@@ -4022,6 +4022,9 @@ struct RootView: View {
         if launch.module == .player, launch.state != .normal {
             music?.applyDebugRoute(launch.scrollPosition, state: launch.state.rawValue)
         }
+        if launch.module == .web {
+            web?.applyDebugState(launch.scrollPosition, state: launch.state.rawValue)
+        }
     }
     #endif
 
@@ -4310,6 +4313,7 @@ struct RootView: View {
                 homeGroup = room
             }
             groupModel?.placeForecaster = { [registry = content.registry] in registry.placeForecaster }
+            content.hiking.groupHiking = groupModel
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources
@@ -4400,6 +4404,7 @@ struct RootView: View {
             }
             messages.openElsewhere = { room, place in openRoom(room, place) }
             groups?.readerAttachments = content.registry.readerAttachments
+            groups?.origins = content.reader.places as? any GroupOriginKeeping
             mail.onSentToReader = { Task { await reader?.load() } }
             mail.onOpenInReader = { ref in
                 if open == .mail { show(ref) }

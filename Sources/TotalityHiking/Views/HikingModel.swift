@@ -52,7 +52,9 @@ public final class HikingModel {
         pendingImport = nil
         importsClosed = true
     }
-    public internal(set) var hikes: [Hike] = []
+    public internal(set) var hikes: [Hike] = [] {
+        didSet { if hikes != oldValue { groupFiguresChanged() } }
+    }
     /// Lets the app ask Health to reread the local activity list.
     @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?
@@ -95,7 +97,15 @@ public final class HikingModel {
     /// Totality's board server, when signed in.
     @ObservationIgnored public var boards: (any HikeBoardService)?
     /// Ranked settings as last read from the server; nil until read.
-    public internal(set) var ranked: RankedSettings?
+    public internal(set) var ranked: RankedSettings? {
+        didSet { if ranked?.enabled != oldValue?.enabled { groupFiguresChanged() } }
+    }
+    /// Groups, handed over by the app for their boards, totals and calendars.
+    @ObservationIgnored public var groupHiking: (any GroupHiking)?
+    /// The groups as last read.
+    public internal(set) var hikingGroups: [HikingGroup] = []
+    @ObservationIgnored var keptGroupChoices: [String: [String]] = [:]
+    @ObservationIgnored var groupTurn: Task<Void, Never>?
     /// Where ranked settings are kept on this iPhone (per account), so they hold offline.
     @ObservationIgnored public var rankedDefaults: UserDefaults?
     @ObservationIgnored var sendingTimes = false

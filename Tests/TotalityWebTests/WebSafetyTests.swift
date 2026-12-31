@@ -10,8 +10,12 @@ import WebKit
         try #require(Bundle.module(named: "blocklist"))
     }
 
-    private func store() -> WKContentRuleListStore {
-        WKContentRuleListStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true))
+    /// Each test gets its own compiled-list folder and takes it away again, whether it passes or not.
+    private func withStore(_ run: (WKContentRuleListStore, URL) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = try #require(WKContentRuleListStore(url: folder.appendingPathComponent("compiled", isDirectory: true)))
+        try await run(store, folder)
     }
 
     @Test("The list that ships is only whole-site block rules, within WebKit's limit")
@@ -29,21 +33,107 @@ import WebKit
 
     @Test("WebKit compiles the shipped list, and the second launch doesn't compile again")
     func compiles() async throws {
-        let store = store()
         let encoded = String(decoding: try Data(contentsOf: listFile()), as: UTF8.self)
-        let first = WebBlocker(store: store)
-        await first.prepare(encoded: encoded, identifier: "list-a")
-        #expect(first.rules != nil)
-        let second = WebBlocker(store: store)
-        await second.prepare(encoded: "not a list", identifier: "list-a")
-        #expect(second.rules != nil)
+        try await withStore { store, _ in
+            let first = WebBlocker(store: store)
+            await first.prepare(encoded: encoded, identifier: "list-a")
+            #expect(first.rules != nil)
+            let second = WebBlocker(store: store)
+            await second.prepare(encoded: "not a list", identifier: "list-a")
+            #expect(second.rules != nil)
+        }
     }
 
-    @Test("A broken list leaves pages working, unblocked")
-    func brokenList() async {
-        let blocker = WebBlocker(store: store())
-        await blocker.prepare(encoded: "not a list", identifier: "list-b")
-        #expect(blocker.rules == nil)
+    @Test("A broken list leaves pages working, and keeps the list that was compiled before")
+    func brokenList() async throws {
+        try await withStore { store, _ in
+            let good = WebBlocker(store: store)
+            await good.prepare(encoded: Self.list("tracker"), identifier: "blocklist-old")
+            let blocker = WebBlocker(store: store)
+            await blocker.prepare(encoded: "not a list", identifier: "blocklist-new")
+            #expect(blocker.rules == nil)
+            let again = WebBlocker(store: store)
+            await again.prepare(encoded: "not a list", identifier: "blocklist-old")
+            #expect(again.rules != nil)
+        }
+    }
+
+    private static func list(_ host: String) -> String {
+        #"[{"trigger":{"url-filter":"^[^:]+://+([^:/]+\\.)?HOST[:/]"},"action":{"type":"block"}}]"#
+            .replacingOccurrences(of: "HOST", with: host)
+    }
+
+    private final class Server: @unchecked Sendable {
+        var answer: Data?
+        var time = Date(timeIntervalSince1970: 2_000_000_000)
+        var asked = 0
+    }
+
+    @Test("A newer list is asked for once a week, checked before it takes over, and kept after a relaunch")
+    func weekly() async throws {
+        try await withStore { store, folder in
+            let server = Server()
+            let made = Date(timeIntervalSince1970: 1_900_000_000)
+            @MainActor func blocker() -> WebBlocker {
+                WebBlocker(store: store, directory: folder.appendingPathComponent("list"), fetch: {
+                    server.asked += 1
+                    guard let answer = server.answer else { throw URLError(.notConnectedToInternet) }
+                    return (answer, made)
+                }, fewest: 1, now: { server.time })
+            }
+            let first = blocker()
+            await first.prepare()
+            #expect(first.listDate == WebBlocker.bundledDate)
+            let shipped = first.rules?.identifier
+            // Offline, an error page, and a rule that lets things through all leave the list alone.
+            #expect(await !first.refresh())
+            for bad in ["<html>Not found</html>", "[]", #"[{"trigger":{"url-filter":".*"},"action":{"type":"ignore-previous-rules"}}]"#] {
+                server.answer = Data(bad.utf8)
+                #expect(await !first.refresh())
+            }
+            #expect(first.rules?.identifier == shipped)
+            #expect(first.listDate == WebBlocker.bundledDate)
+
+            server.answer = Data(Self.list("ads.example").utf8)
+            #expect(await first.refresh())
+            #expect(first.rules?.identifier != shipped)
+            #expect(first.listDate == made)
+
+            let asked = server.asked
+            server.time += WebBlocker.week - 1
+            #expect(await !first.refresh())
+            #expect(server.asked == asked)
+            server.time += 1
+            #expect(await !first.refresh())  // The same list again changes nothing.
+            #expect(server.asked == asked + 1)
+
+            let second = blocker()
+            await second.prepare()
+            #expect(second.rules?.identifier == first.rules?.identifier)
+            #expect(second.listDate == made)
+        }
+    }
+
+    @Test("A page that already has a list gets the newer one")
+    func newerListReachesThePage() async throws {
+        try await withStore { store, _ in
+            let old = WebBlocker(store: store)
+            await old.prepare(encoded: Self.list("one.example"), identifier: "list-c")
+            let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: false, store: .nonPersistent()), isPrivate: false)
+            page.isUnblocked = { $0 == "lisbon.example" }
+            page.rules = try #require(old.rules)
+            #expect(page.blockingIsOn)
+            page.applyRules(for: URL(string: "https://www.lisbon.example"))
+            #expect(!page.blockingIsOn)
+            page.applyRules(for: URL(string: "https://porto.example"))
+            #expect(page.blockingIsOn)
+            let new = WebBlocker(store: store)
+            await new.prepare(encoded: Self.list("two.example"), identifier: "list-d")
+            page.rules = try #require(new.rules)
+            #expect(page.blockingIsOn)
+            page.rules = nil
+            #expect(!page.blockingIsOn)
+        }
     }
 
     @Test("Blocking turns off for one site and comes back, and the choice is sealed")
@@ -71,21 +161,6 @@ import WebKit
         }
     }
 
-    @Test("Rules come off a page only on a site that's turned off")
-    func rulesFollowTheSite() async throws {
-        let blocker = WebBlocker(store: store())
-        let rule = #"[{"trigger":{"url-filter":"tracker"},"action":{"type":"block"}}]"#
-        await blocker.prepare(encoded: rule, identifier: "list-c")
-        let rules = try #require(blocker.rules)
-        let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: false, store: .nonPersistent()), isPrivate: false)
-        page.isUnblocked = { $0 == "lisbon.example" }
-        page.rules = rules
-        #expect(page.blockingIsOn)
-        page.applyRules(for: URL(string: "https://www.lisbon.example"))
-        #expect(!page.blockingIsOn)
-        page.applyRules(for: URL(string: "https://porto.example"))
-        #expect(page.blockingIsOn)
-    }
 }
 
 @MainActor
@@ -361,8 +436,98 @@ private actor FakeReader: ContentReceiver {
 
 /// Through a real page and a real server, because a rule that looks applied can still load too late.
 @MainActor
-@Suite(.serialized) struct WebLiveTests {
-    private let store = WKContentRuleListStore(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true))!
+@Suite(.serialized) final class WebLiveTests {
+    private let folder: URL
+    private let store: WKContentRuleListStore
+
+    init() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("web-blocking-test-\(UUID().uuidString)", isDirectory: true)
+        store = WKContentRuleListStore(url: folder)!
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    @Test("A tapped link to another site is loaded by us, so it can't open that site's app, and still counts as followed")
+    func tappedLinkStays() async throws {
+        let there = try LocalSite(pages: ["/b": ("text/html", "", "<title>There</title>b")])
+        let port = try #require(try await there.url("/b").port)
+        let here = try LocalSite(pages: ["/": ("text/html", "", #"<title>Here</title><a href="http://localhost:\#(port)/b">go</a>"#)])
+        let page = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: true, store: .nonPersistent()), isPrivate: true)
+        var followed = 0
+        page.onFollow = { followed += 1 }
+        page.load(try await here.url("/"))
+        try await until { !page.isLoading && page.title == "Here" }
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('a').click(); 1")
+        try await until { !page.isLoading && page.title == "There" }
+        #expect(followed == 1)
+        #expect(there.requested.filter { $0 == "/b" }.count == 1)
+        #expect(page.siteName == "localhost")
+        #expect(!page.isSecure)
+        #expect(page.canGoBack)
+    }
+
+    @Test("Nothing typed goes anywhere before Go: matches come from this device")
+    func typingStaysHere() async throws {
+        let (client, host) = FakeGateway.client { _ in (200, resultsJSON(["a"])) }
+        let site = try LocalSite(pages: ["/": ("text/html", "", "<title>Trams</title>")])
+        let model = WebModel(client: client, vault: WebVault(store: MemoryBlobStore(), rootKey: try .generate()))
+        await model.use(account: "user-1")
+        let url = try await site.url("/")
+        await model.addBookmark(title: "Lisbon trams", url: url)
+        for typed in ["l", "li", "lis", "lisbon", "lisbon.example/secret"] { _ = model.suggestions(for: typed) }
+        #expect(model.suggestions(for: "lisbon").map(\.url) == [url])
+        #expect(model.current.showing == .start)
+        #expect(FakeGateway.requests(to: host).isEmpty)
+        #expect(site.requested.isEmpty)
+    }
+
+    @Test("A link from another part of the app opens in a private tab that leaves nothing")
+    func fromALink() async throws {
+        let model = WebModel(client: nil, vault: WebVault(store: MemoryBlobStore(), rootKey: try .generate()))
+        await model.use(account: "user-1")
+        let first = model.currentID
+        for _ in 0..<2 {
+            let visit = model.openInPrivateTab(try #require(URL(string: "about:blank")))
+            #expect(model.isFromLink)
+            #expect(model.current.isPrivate)
+            #expect(model.savedTabs.tabs.isEmpty)
+            model.end(visit)
+            #expect(!model.isFromLink)
+            #expect(model.tabs.count == 1)
+            #expect(model.currentID == first)
+        }
+        #expect(model.history.isEmpty)
+    }
+
+    @Test("A tab's picture is sealed with the tab, older saves still open, and private tabs have none")
+    func previews() throws {
+        let old = #"{"tabs":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","url":"https://lisbon.example","title":"Trams"}]}"#
+        var saved = try JSONDecoder().decode(WebSavedTabs.self, from: Data(old.utf8))
+        #expect(saved.tabs.first?.preview == nil)
+        saved.tabs[0].preview = Data([1, 2])
+        #expect(try JSONDecoder().decode(WebSavedTabs.self, from: try JSONEncoder().encode(saved)) == saved)
+        let model = WebModel(client: nil)
+        model.newTab(isPrivate: true)
+        model.open(try #require(URL(string: "about:blank")))
+        #expect(model.current.page?.onPreview == nil)
+    }
+
+    @Test("Going to a tab from the start page drops the blank tab")
+    func resume() throws {
+        let model = WebModel(client: nil)
+        model.open(try #require(URL(string: "about:blank")))
+        let kept = model.current
+        model.newTab()
+        model.resume(kept)
+        #expect(model.tabs.count == 1)
+        #expect(model.currentID == kept.id)
+    }
+
+    @Test("An app's name in the leave card is ours, never the page's")
+    func appNames() throws {
+        #expect(TotalityWeb.WebPage.appName(for: try #require(URL(string: "tel:123"))) == "Phone")
+        #expect(TotalityWeb.WebPage.appName(for: try #require(URL(string: "yourbank:login"))) == "another app")
+    }
 
     private func blocked() async throws -> WKContentRuleList {
         let blocker = WebBlocker(store: store)

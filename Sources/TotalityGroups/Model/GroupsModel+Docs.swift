@@ -1863,7 +1863,11 @@ extension GroupsModel {
         // The plain copy never outlives its upload. Try again makes another from the Reader.
         defer { ReaderCopies.remove(copy) }
         readerUploads[shown.room] = (item, source)
+        // Read now: the upload removes the plain copy once it's sealed.
+        let stamp = try? await source.stamps(of: [item])[item.id]
+        let hash = item.revision == nil ? await Self.contentHash(of: copy) : nil
         let room = await uploadFile(copy, in: shown)
+        if let room, let stamp { await recordOrigin(item, mark: .init(stamp: stamp, hash: hash), room: room, in: shown) }
         // A newer one that replaced this keeps its own.
         if readerAdds[shown.room]?.id == attempt {
             if case .failed = docUploadState[shown.room] {} else { readerUploads[shown.room] = nil }

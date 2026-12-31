@@ -50,7 +50,7 @@ extension HikingModel {
     }
 
     /// Makes what's still missing from a trip: the event, then each packing item not yet made.
-    public func createTrip(_ plan: TripPlan, after progress: TripProgress = TripProgress()) async -> TripProgress {
+    public func createTrip(_ plan: TripPlan, after progress: TripProgress = TripProgress(), with group: String? = nil) async -> TripProgress {
         var progress = progress
         progress.eventFailed = false
         progress.packingFailed = false
@@ -58,13 +58,17 @@ extension HikingModel {
         progress.missingTasks = false
         let template = plan.template
         if !progress.eventSaved {
-            if let eventMaker {
+            if group != nil ? groupHiking != nil : eventMaker != nil {
                 let units = units
                 let route = [template.trailName, template.trailMetres.map { units.distance($0) }].compactMap { $0 }.joined(separator: " · ")
                 let event = EventPlan(title: template.displayName, start: plan.start, end: plan.end, location: template.trailName ?? "",
                                       notes: route.isEmpty ? "" : "Hiking · " + route)
                 do {
-                    try await eventMaker.makeEvent(event)
+                    if let group {
+                        try await groupHiking?.makeGroupEvent(event, id: progress.eventID, in: group)
+                    } else {
+                        try await eventMaker?.makeEvent(event)
+                    }
                     progress.eventSaved = true
                 } catch {
                     progress.eventFailed = true

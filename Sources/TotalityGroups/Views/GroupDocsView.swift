@@ -47,6 +47,7 @@ struct GroupDocsView: View {
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
+    @State private var updates = GroupUpdatesState()
     @State private var showingAccess = false
     @State private var showingDocComments = false
     @State private var requests: [GroupDocAccessRequest] = []
@@ -211,6 +212,11 @@ struct GroupDocsView: View {
             guard (try? await Task.sleep(for: .milliseconds(600))) != nil, model.docsLoadState[group.room]?.isRead == true else { return }
             await model.loadChangedDocs(in: group)
         }
+        .task(id: "\(listedDocChanges) \(path) \(model.folderUploads[group.room] == nil)") { await lookAtOriginals() }
+        .sheet(item: $updates.sheet, onDismiss: { Task { await lookAtOriginals() } }) { updateSheet($0) }
+        .alert(updates.notice ?? "", isPresented: Binding(get: { updates.notice != nil }, set: { if !$0 { updates.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        }
         .task(id: model.privateMessageRevision) {
             requests = await model.reviewableRequests(in: group)
             ownRequests = await model.ownDocRequests(in: group)
@@ -244,6 +250,8 @@ struct GroupDocsView: View {
             removedBy = nil
             remove(removeAfterClosing)
             removeAfterClosing = []
+            updates.sheet = updates.next
+            updates.next = nil
             Task {
                 await model.loadDocs(in: group)
                 requests = await model.reviewableRequests(in: group)
@@ -330,6 +338,10 @@ struct GroupDocsView: View {
         let all = GroupDocFolder.contents(of: path, in: rows)
         let folders = filter == .lists && path.isEmpty ? [] : all.folders
         let docs = path.isEmpty ? all.docs.filter { filter.holds($0.kind) } : all.docs
+        if path.count == 1, chosen == nil, let row = rows.first(where: { $0.preview.folder.starts(with: path) && $0.file != nil }),
+           let plan = updates.plans[row.doc.room], !plan.isUpToDate {
+            GroupNewerCard(plan: plan) { updates.sheet = .init(doc: row.doc, title: path[0], kind: .update(plan)) }
+        }
         if showsWikiRow || !folders.isEmpty || !docs.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if showsWikiRow {
@@ -444,6 +456,7 @@ struct GroupDocsView: View {
         if let link = model.link(to: row.doc, file: row.file, in: group) {
             Menu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: link) }
         }
+        updateActions(row, fromOpen: fromOpen)
         if GroupsModel.canRemove(row) {
             if isListed {
                 Button("Select several", systemImage: "checkmark") {
@@ -461,6 +474,130 @@ struct GroupDocsView: View {
                 }
             }
         }
+    }
+
+    private func place(of row: GroupDocRowItem) -> UUID? { row.file ?? updates.files[row.doc.room] }
+
+    private func present(_ sheet: GroupUpdatesState.Sheet, fromOpen: Bool) {
+        if fromOpen {
+            updates.next = sheet
+            openedDoc = nil
+        } else {
+            updates.sheet = sheet
+        }
+    }
+
+    @ViewBuilder
+    private func updateActions(_ row: GroupDocRowItem, fromOpen: Bool) -> some View {
+        let room = row.doc.room
+        if row.doc.docKind == .reader, let place = place(of: row) {
+            if updates.remembered.contains(room) {
+                if let plan = updates.plans[room], plan.changed.contains(where: { $0.place == place }) {
+                    Section("Newer in \(plan.from)") {
+                        Button("Update", systemImage: "arrow.triangle.2.circlepath") { Task { await check(row, fromOpen: fromOpen) } }
+                    }
+                } else {
+                    Button("Update from \(updates.fromDrive.contains(room) ? "Google Drive" : "Reader")", systemImage: "arrow.triangle.2.circlepath") {
+                        Task { await check(row, fromOpen: fromOpen) }
+                    }
+                }
+            } else if row.accessLevel >= 50, model.readerAttachments != nil {
+                Button("Pick the original", systemImage: "link") {
+                    present(.init(doc: row.doc, title: row.title, kind: .pick), fromOpen: fromOpen)
+                }
+            }
+            Button("Versions", systemImage: "clock.arrow.circlepath") {
+                present(.init(doc: row.doc, title: GroupDocLook.row(row).title, kind: .versions(place)), fromOpen: fromOpen)
+            }
+        }
+    }
+
+    /// Looks again, then shows what would change, or says there's nothing.
+    private func check(_ row: GroupDocRowItem, fromOpen: Bool) async {
+        guard var plan = await model.originalChanges(row.doc.room, in: group) else {
+            updates.notice = "The original couldn’t be reached. Try again."
+            return
+        }
+        // Asked for from one file, so only that one.
+        let place = place(of: row)
+        plan.changed = plan.changed.filter { $0.place == place }
+        plan.gone = plan.gone.filter { $0.place == place }
+        plan.new = []
+        if plan.isUpToDate {
+            updates.notice = "Up to date"
+        } else {
+            present(.init(doc: row.doc, title: GroupDocLook.row(row).title, kind: .update(plan)), fromOpen: fromOpen)
+        }
+    }
+
+    /// Which docs have an original kept, and what's newer in the folder that's open.
+    private func lookAtOriginals() async {
+        #if DEBUG
+        if model.debugDocs { return }
+        #endif
+        guard let origins = model.origins else { return }
+        var seen = Set<String>()
+        for row in listedRows where row.doc.docKind == .reader && seen.insert(row.doc.room).inserted {
+            if row.file == nil, updates.files[row.doc.room] == nil, let now = await model.currentFile(nil, in: row.doc, group: group) {
+                updates.files[row.doc.room] = now.place
+            }
+            if let origin = await origins.groupOrigin(row.doc.room), !origin.files.isEmpty {
+                updates.remembered.insert(row.doc.room)
+                if origin.files.values.contains(where: \.isDrive) { updates.fromDrive.insert(row.doc.room) }
+            }
+        }
+        if path.count == 1, let row = listedRows.first(where: { $0.preview.folder.starts(with: path) && $0.file != nil }),
+           updates.remembered.contains(row.doc.room), row.accessLevel >= 50 {
+            updates.plans[row.doc.room] = await model.originalChanges(row.doc.room, in: group)
+        }
+    }
+
+    @ViewBuilder
+    private func updateSheet(_ sheet: GroupUpdatesState.Sheet) -> some View {
+        switch sheet.kind {
+        case .update(let plan):
+            GroupUpdateSheet(title: sheet.title, plan: plan, start: { leaving, removingGone in
+                await model.startUpdate(plan, titled: sheet.title, leaving: leaving, removingGone: removingGone, in: group)
+            }, onClose: {
+                updates.plans[plan.room] = nil
+                updates.sheet = nil
+            })
+        case .versions(let place):
+            versionsPage(sheet, place: place)
+        case .pick:
+            if let source = model.readerAttachments {
+                ReaderFileSheet("Pick the original", action: "Pick", source: source, onPickFolder: { folder in
+                    await model.pickOriginalFolder(folder, for: sheet.doc, group: group)
+                    return nil
+                }) { item in
+                    Task {
+                        await model.pickOriginal(item, for: sheet.doc, place: updates.files[sheet.doc.room], group: group)
+                        await lookAtOriginals()
+                    }
+                }
+            }
+        }
+    }
+
+    private func versionsPage(_ sheet: GroupUpdatesState.Sheet, place: UUID) -> some View {
+        let canRestore = listedRows.first { $0.doc.room == sheet.doc.room }.map { $0.accessLevel >= 50 } ?? false
+        return GroupVersionsView(title: sheet.title, load: {
+            #if DEBUG
+            if model.debugDocs { return GroupUpdateSample.versions }
+            #endif
+            let versions = await model.fileVersions(place, in: sheet.doc, group: group)
+            let replay = try? await model.readDoc(sheet.doc, in: group).replay
+            let inFolder = listedRows.contains { $0.doc.room == sheet.doc.room && $0.file != nil }
+            let comments = (replay?.comments ?? []).filter { !inFolder || $0.targetID == place }.map(\.date)
+            let from = await model.origins?.groupOrigin(sheet.doc.room)?.files[place]
+            return GroupVersionRow.rows(versions, comments: comments, own: model.ownUsername, fromOwn: from?.sent ?? [],
+                                        from: from?.isDrive == true ? "Google Drive" : "your Reader", now: Date())
+        }, restore: canRestore ? { version in
+            guard let current = await model.currentFile(place, in: sheet.doc, group: group) else { return "It’s no longer in the doc." }
+            let result = await model.restore(version, at: place, in: sheet.doc, expected: current.attachment.id, group: group)
+            if case .replaced = result { return nil }
+            return "Couldn’t restore: \(GroupsModel.words(result))."
+        } : nil, onClose: { updates.sheet = nil })
     }
 
     /// Whose access these rows share: one doc, or the files of one folder. Nil when it's more than that.
@@ -920,7 +1057,15 @@ struct GroupDocsView: View {
         switch page {
         case "gfile", "comments", "m-comment":
             if let row = listedRows.first(where: { $0.title == "Route notes" }) { openSample(row) }
-        case "gfolder", "m-gdoc": path = ["Uintas trip"]
+        case "gfolder", "m-gdoc":
+            path = ["Uintas trip"]
+            if page == "gfolder", let row = listedRows.first(where: { $0.folderName != nil }) { updates.plans[row.doc.room] = GroupUpdateSample.folder }
+        case "gupdate", "gversions":
+            if let row = listedRows.first(where: { $0.folderName != nil }) {
+                updates.sheet = page == "gupdate"
+                    ? .init(doc: row.doc, title: "Uintas trip", kind: .update(GroupUpdateSample.gone))
+                    : .init(doc: row.doc, title: "Backcountry permit", kind: .versions(row.file ?? UUID()))
+            }
         case "gselect": chosen = Set(listedRows.filter { $0.title != "Garden plan" && $0.title != "Packing" }.map(\.id))
         case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
         case "wiki", "m-wiki": wikiPage = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
@@ -1104,7 +1249,7 @@ struct GroupUploadCard: View {
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(folder.problem ?? "Couldn’t read \(folder.unread.formatted())")
+                Text(folder.problem ?? "Couldn’t \(folder.isUpdate ? "update" : "read") \(folder.unread.formatted())")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
