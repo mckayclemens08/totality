@@ -146,16 +146,21 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
 
     /// Every file that has been at this place, oldest first, from the room's own word on who sent each and when.
     public func versions(of file: UUID, room: String, replay: GroupDocReplay) -> [GroupFileVersion] {
+        Self.history(of: file, room: room, replay: replay)
+    }
+
+    static func history(of file: UUID?, room: String, replay: GroupDocReplay) -> [GroupFileVersion] {
         guard !replay.isVoided else { return [] }
+        guard let file = file ?? fileBlock(nil, SharedDocState.build(room: room, history: replay.sanitizedHistory))?.id else { return [] }
         var versions: [GroupFileVersion] = [], rev = 0
         for event in replay.sanitizedHistory.events {
-            guard case .post(_, let sender, let date, let body) = event, let post = SharedDocPost.decode(body) else { continue }
+            guard case .post(let event, let sender, let date, let body) = event, let post = SharedDocPost.decode(body) else { continue }
             for block in post.blocks ?? [] where block.id == file && !block.deleted && block.rev >= rev {
                 guard let attachment = GroupDocAttachmentCrypto.parseBlock(block.text) else { continue }
                 rev = block.rev
                 // A copy for someone who joined later repeats the file, and a new name isn't a new file.
                 if versions.last?.attachment.keyData != attachment.keyData {
-                    versions.append(GroupFileVersion(attachment: attachment, author: sender, date: date))
+                    versions.append(GroupFileVersion(attachment: attachment, author: sender, date: date, id: event))
                 }
             }
         }
@@ -389,6 +394,7 @@ private struct ReaderGroupDocView: View {
     let articles: ReaderModel?
     let accessLevel: Int
     let replay: GroupDocReplay
+    @State private var fileVersions: [GroupFileVersion]?
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
     @Environment(\.freshDocLevel) private var freshLevel
@@ -1006,7 +1012,8 @@ private struct ReaderGroupDocView: View {
     }
 
     private func commentsSection(titled: Bool) -> some View {
-        GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isPostingComment, titled: titled) { value in
+        let versions = fileVersions ?? ReaderGroupDocHost.history(of: fileID, room: room, replay: replay)
+        return GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isPostingComment, titled: titled) { value in
             guard canComment, !isPostingComment else { return false }
             isPostingComment = true
             defer { isPostingComment = false }
@@ -1015,6 +1022,7 @@ private struct ReaderGroupDocView: View {
                 return true
             } catch { return false }
         }
+        .environment(\.docFileVersions, versions)
     }
 
     private func openEditorIfNeeded() async {
@@ -1040,6 +1048,7 @@ private struct ReaderGroupDocView: View {
     private func take(_ replay: GroupDocReplay) async {
         guard !accessLost else { return }
         comments = Self.comments(replay, fileID: fileID)
+        fileVersions = ReaderGroupDocHost.history(of: fileID, room: room, replay: replay)
         isVoided = replay.isVoided
         let built = Self.read(replay, room: room, fileID: fileID)
         guard built != docState else { return }

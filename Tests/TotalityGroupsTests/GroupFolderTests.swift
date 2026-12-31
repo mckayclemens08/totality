@@ -8,7 +8,7 @@ import TotalityCore
 private actor Shelf: ReaderAttachmentSource {
     nonisolated let module = ModuleID.reader
     nonisolated let kinds: Set<ContentKind> = [.file]
-    let pages: [UUID: ReaderPage]
+    var pages: [UUID: ReaderPage]
     var missing: Set<String> = []
     private(set) var copies: [URL] = []
 
@@ -26,9 +26,15 @@ private actor Shelf: ReaderAttachmentSource {
     func copy(_ item: ReaderAttachment) throws -> URL {
         guard !missing.contains(item.filename) else { throw ReaderAttachmentError.missing }
         let place = try ReaderCopies.place(named: item.filename)
-        try Data(item.filename.utf8).write(to: place)
+        // An edited one, whose size differs, has other words in it.
+        let edited = item.byteCount == item.filename.utf8.count ? "" : " \(item.byteCount)"
+        try Data((item.filename + edited).utf8).write(to: place)
         copies.append(place)
         return place
+    }
+
+    func set(_ files: [ReaderAttachment], in folder: ReaderPlace, folders: [ReaderPlace]) {
+        pages[folder.id] = ReaderPage(folders: folders, files: files)
     }
 
     static func file(_ name: String) -> ReaderAttachment {
@@ -38,6 +44,12 @@ private actor Shelf: ReaderAttachmentSource {
             filename: name, mimeType: "application/pdf", detail: "PDF", byteCount: name.utf8.count
         )
     }
+}
+
+private actor Origins: GroupOriginKeeping {
+    private(set) var kept: [String: GroupOrigin] = [:]
+    func groupOrigin(_ doc: String) -> GroupOrigin? { kept[doc] }
+    func keepGroupOrigin(_ origin: GroupOrigin) { kept[origin.doc] = kept[origin.doc].map { GroupOrigin.merged($0, origin) } ?? origin }
 }
 
 private actor Counter {
@@ -116,9 +128,48 @@ struct GroupFolderTests {
         #expect(versions.map(\.attachment.id) == [old.id, new.id])
         _ = await owner.restore(try #require(versions.first), at: place, in: row.doc, expected: new.id, group: group)
         #expect(await owner.currentFile(place, in: row.doc, group: group)?.attachment.keyData == old.keyData)
-        #expect(await owner.fileVersions(place, in: row.doc, group: group).count == 3)
+        let again = await owner.fileVersions(place, in: row.doc, group: group)
+        // Old, new, old: three rows, each its own.
+        #expect(again.count == 3 && Set(again.map(\.id)).count == 3)
         // The group's room never hears of the file.
         for case .post(_, _, _, let body) in rooms.rooms[room]?.timeline ?? [] { #expect(!body.contains("Permit")) }
+    }
+
+    /// What's added is remembered, and an update sends only what changed or is new. What's gone stays.
+    @Test func updatingAFolderSendsOnlyWhatChangedOrIsNew() async throws {
+        let rooms = FakeRooms(me: "mckay"), library = shelf(), origins = Origins()
+        let (owner, room) = try await start(rooms)
+        owner.docHosts = [.reader: ReaderGroupDocHost()]
+        owner.readerAttachments = library
+        owner.origins = origins
+        try await add(try await GroupFolder.reading(trip, from: library), owner, room)
+        let listed = try await rows(owner, room)
+        let docRoom = try #require(listed.first).doc.room
+        let group = try #require(owner.group(room))
+        #expect(await origins.kept[docRoom]?.files.count == 5)
+        #expect(await owner.originalChanges(docRoom, in: group)?.isUpToDate == true)
+
+        let files = try #require(await library.pages[trip.id]).files
+        let permit = files[1]
+        let edited = ReaderAttachment(ref: permit.ref, filename: permit.filename, mimeType: permit.mimeType, detail: permit.detail, byteCount: 99)
+        await library.set([files[0], edited, Shelf.file("Snow report.pdf")], in: trip, folders: [maps])
+        let plan = try #require(await owner.originalChanges(docRoom, in: group))
+        #expect(plan.changed.map(\.name) == ["Permit.pdf"] && plan.changed.first?.newerBy == nil)
+        #expect(plan.new.map(\.item.filename) == ["Snow report.pdf"])
+        #expect(plan.gone.map(\.name) == ["Meals.pdf"])
+
+        let copies = await library.copies.count
+        #expect(await owner.startUpdate(plan, titled: "Uintas trip", in: group) == nil)
+        for _ in 0..<2_000 where owner.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(owner.folderUploads[room] == nil)
+        #expect(await library.copies.count == copies + 2)
+        let after = try await rows(owner, room)
+        #expect(after.count == 6 && Set(listed.map(\.id)).isSubset(of: Set(after.map(\.id))))
+        let place = try #require(plan.changed.first?.place), doc = try #require(after.first).doc
+        #expect(await owner.fileVersions(place, in: doc, group: group).count == 2)
+        let left = try #require(await owner.originalChanges(docRoom, in: group))
+        #expect(left.changed.isEmpty && left.new.isEmpty && left.gone.count == 1)
+        for case .post(_, _, _, let body) in rooms.rooms[room]?.timeline ?? [] { #expect(!body.contains("Snow") && !body.contains("Uintas")) }
     }
 
     @Test func aWholeFolderIsAddedAndKeepsItsFolders() async throws {

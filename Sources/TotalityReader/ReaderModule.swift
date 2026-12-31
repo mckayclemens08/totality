@@ -169,6 +169,22 @@ extension ReaderModule: ReaderAttachmentSource {
         }
     }
 
+    /// A Drive file is asked about as it is now.
+    public func original(_ id: UUID) async throws -> ReaderAttachment? {
+        if let file = try await drive?.drive.current(id) { return Self.mailAttachment(for: file) }
+        guard let vault else { throw ReaderError.closed }
+        return try await vault.mailAttachments().first { $0.id == id }
+    }
+
+    /// One listing of the library, however many are asked about.
+    public func stamps(of items: [ReaderAttachment]) async throws -> [UUID: String] {
+        guard let vault else { throw ReaderError.closed }
+        let edited = Dictionary(try await vault.list().items.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary(items.map {
+            ($0.id, "\($0.byteCount)/\($0.revision ?? "")/\(edited[$0.id].map { String(Int($0.timeIntervalSince1970 * 1000)) } ?? "")")
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     public func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data {
         guard let vault else { throw ReaderError.closed }
         if let file = try await listed(item) {

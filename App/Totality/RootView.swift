@@ -4389,6 +4389,7 @@ struct RootView: View {
             }
             messages.openElsewhere = { room, place in openRoom(room, place) }
             groups?.readerAttachments = content.registry.readerAttachments
+            groups?.origins = content.reader.places as? any GroupOriginKeeping
             mail.onSentToReader = { Task { await reader?.load() } }
             mail.onOpenInReader = { ref in
                 if open == .mail { show(ref) }

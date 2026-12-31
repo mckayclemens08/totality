@@ -5,12 +5,14 @@ public struct GroupFileVersion: Equatable, Sendable, Identifiable {
     public let attachment: GroupDocAttachment
     public let author: String
     public let date: Date
-    public var id: UUID { attachment.id }
+    /// The post that put it there: a restored file is a version of its own.
+    public let id: String
 
     /// How long an older version can still be restored after a newer one took its place.
     public static let kept: TimeInterval = 30 * 24 * 60 * 60
 
-    public init(attachment: GroupDocAttachment, author: String, date: Date) {
+    public init(attachment: GroupDocAttachment, author: String, date: Date, id: String? = nil) {
+        self.id = id ?? "\(attachment.id.uuidString)@\(date.timeIntervalSince1970)"
         self.attachment = attachment
         self.author = author
         self.date = date

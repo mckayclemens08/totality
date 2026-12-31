@@ -69,6 +69,7 @@ public struct GroupDocCommentsSection: View {
     @Environment(\.docUsername) private var username
     @Environment(\.changeDocComment) private var change
     @Environment(\.docCommentLevel) private var level
+    @Environment(\.docFileVersions) private var versions
     #if DEBUG
     @Environment(\.dismiss) private var dismiss
     @State private var openedRequestedMenu = false
@@ -270,6 +271,10 @@ public struct GroupDocCommentsSection: View {
                         VStack(alignment: .leading, spacing: Space.s1) {
                             Text(own ? "You" : comment.author).font(Typeface.headline)
                             CopiedCommentLabel(comment)
+                            if let older = GroupFileVersion.version(of: comment.date, in: versions) {
+                                Text("On the version from \(older.date.formatted(.dateTime.month(.wide).day()))")
+                                    .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                            }
                             Text(MentionText.attributed(comment.text).linkingAddresses(webOnly: true))
                                 .font(Typeface.tileRow).foregroundStyle(Theme.current.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -438,4 +443,6 @@ private struct CommentMenuButton: ButtonStyle {
 extension EnvironmentValues {
     @Entry public var docSampleState: String? = nil
     @Entry public var docCommentLevel: Int = 0
+    /// The file's versions, oldest first, so a comment on an older one says so.
+    @Entry public var docFileVersions: [GroupFileVersion] = []
 }
