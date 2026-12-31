@@ -188,8 +188,11 @@ public enum DebugGroupsPreview {
         let model = talking()
         let room = talkingGroup.room
         let calendar = Calendar.current
-        func event(_ id: UUID, _ title: String, days: Int, hour: Int, minute: Int, place: String, going: Int, maybe: Int) -> GroupCalendar.Item {
-            let day = calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: now)) ?? now
+        func event(_ id: UUID, _ title: String, on number: Int, hour: Int, minute: Int, place: String, going: Int, maybe: Int) -> GroupCalendar.Item {
+            // In the month on screen, on the mockup's own days.
+            var parts = calendar.dateComponents([.year, .month], from: now)
+            parts.day = number
+            let day = calendar.date(from: parts) ?? now
             let start = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) ?? day
             let link = ContentRef(module: .messages, kind: .post, id: UUID(),
                                   keyRef: .room(roomID: "!general:preview.invalid", eventID: "$channel"),
@@ -203,8 +206,8 @@ public enum DebugGroupsPreview {
             for number in 0..<maybe { item.answers["maybe\(number)"] = .maybe }
             return item
         }
-        let events = [event(sampleEvent, "Dawn hike", days: 1, hour: 6, minute: 30, place: "Lake Blanche trailhead", going: 5, maybe: 1),
-                      event(UUID(), "Gear swap", days: 5, hour: 18, minute: 0, place: "Sam’s garage", going: 3, maybe: 0)]
+        let events = [event(sampleEvent, "Dawn hike", on: 26, hour: 6, minute: 30, place: "Lake Blanche trailhead", going: 5, maybe: 1),
+                      event(UUID(uuidString: "01000000-0000-0000-0000-000000000003") ?? UUID(), "Gear swap", on: 30, hour: 18, minute: 0, place: "Sam’s garage", going: 3, maybe: 0)]
         model.visibleLayers = [room]
         switch state {
         case "loading": model.phase = .loading
