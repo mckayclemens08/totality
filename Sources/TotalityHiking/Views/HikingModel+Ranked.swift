@@ -21,6 +21,9 @@ extension HikingModel {
     /// Saves ranked settings. Times already sent follow a change of audience.
     @discardableResult
     public func saveRanked(_ settings: RankedSettings) async -> RankedError? {
+        // Times take the audience with them, so off also means nobody else sees the ones already sent.
+        var settings = settings
+        if !settings.enabled { settings.audience = .onlyMe }
         guard let boards else { return .notSignedIn }
         do {
             try await boards.save(settings)

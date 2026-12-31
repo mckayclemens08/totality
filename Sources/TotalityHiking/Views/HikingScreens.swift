@@ -109,13 +109,18 @@ struct RecordingView: View {
             let pace = units.pace(seconds: track.movingSeconds, metres: track.metres)
             let height = track.lastFix?.elevation.map { "Altitude \(units.height($0))" }
             VStack(spacing: Space.s2) {
+                if let unsaved = model.saveWarning {
+                    Label(unsaved, systemImage: "exclamationmark.triangle.fill")
+                        .font(Typeface.callout)
+                        .foregroundStyle(Theme.current.danger.color)
+                }
                 if let warning = Self.warning(track, locationOff: model.locationAccess == .denied, now: model.now()) {
                     Label(warning, systemImage: "location.slash")
                         .font(Typeface.callout)
                         .foregroundStyle(Theme.current.danger.color)
                 }
                 caption([track.isPaused ? "Paused" : nil, pace == "–" ? nil : "Pace \(pace)", height].compactMap { $0 }.joined(separator: " · "))
-                caption("Saved as you walk. No signal needed.")
+                if model.saveWarning == nil { caption("Saved as you walk. No signal needed.") }
             }
             .multilineTextAlignment(.center)
         }
@@ -176,6 +181,7 @@ struct HikeDetailView: View {
     @State private var exporting = false
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
+    @State private var planning: TripTemplate?
 
     var body: some View {
         let theme = Theme.current
@@ -215,6 +221,9 @@ struct HikeDetailView: View {
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
+                    }
+                    HeaderPill("Plan again", expands: true) {
+                        planning = .again(current, trailName: current.trailID.flatMap { model.trail($0)?.name }, earlier: model.templates)
                     }
                     if let time = current.boardTime { BoardTimeCard(time: time) }
                     RouteMap(lines: current.segments)
@@ -256,7 +265,7 @@ struct HikeDetailView: View {
                         newTitle = current.title
                         renaming = true
                     }
-                    Button("Export GPX", systemImage: "doc") { exporting = true }
+                    Button("Send GPX", systemImage: "square.and.arrow.up") { exporting = true }
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         model.delete(current)
                         onClose()
@@ -267,6 +276,9 @@ struct HikeDetailView: View {
                 GPXExportView(model: model, hike: current) { exporting = false }
             }
             .chatShareSheet(item: $chatShare)
+            .sheet(item: $planning) { copy in
+                PlanAgainSheet(model: model, template: copy) { planning = nil }
+            }
             .alert("Rename hike", isPresented: $renaming) {
                 TextField("Name", text: $newTitle)
                 Button("Rename") { Task { await model.rename(current, to: newTitle) } }

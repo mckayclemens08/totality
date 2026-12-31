@@ -17,8 +17,12 @@ public struct HikeActivityAttributes: ActivityAttributes {
         public var pausedSeconds: TimeInterval
         public var isPaused: Bool
         public var gpsLost: Bool
+        /// Why the hike isn't being saved, when it isn't.
+        public var saveProblem: String?
 
-        public init(distance: String, runningSince: Date?, pausedSeconds: TimeInterval, isPaused: Bool, gpsLost: Bool) {
+        public init(distance: String, runningSince: Date?, pausedSeconds: TimeInterval, isPaused: Bool, gpsLost: Bool,
+                    saveProblem: String? = nil) {
+            self.saveProblem = saveProblem
             self.distance = distance
             self.runningSince = runningSince
             self.pausedSeconds = pausedSeconds

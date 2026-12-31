@@ -12,12 +12,11 @@ public struct HikingHomeView: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
-    @Environment(\.scenePhase) private var scenePhase
     @State private var nearbyFilter = NearbyTrailFilter()
     @State private var nearbyTakingLonger = false
     @State private var section = Section.nearby
     @State private var showsSaved = false
-    @State private var monthDate = Date()
+    @State private var showsHikes = false
     @State private var openTrail: TrailChoice?
     @State private var openHike: Hike?
     @State private var openBoard: Trail?
@@ -89,13 +88,6 @@ public struct HikingHomeView: View {
                 Task { await model.loadNearby() }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            monthDate = Date()
-        }
-        .onChange(of: timeZone) { monthDate = Date() }
-        .onChange(of: scenePhase) {
-            if scenePhase == .active { monthDate = Date() }
-        }
         .onChange(of: model.locationAccess) { _, access in
             guard access == .allowed, model.nearbyState == .noLocation else { return }
             Task { await model.loadNearby() }
@@ -126,8 +118,13 @@ public struct HikingHomeView: View {
         .sheet(isPresented: $showsStatistics) {
             StatisticsView(model: model) { showsStatistics = false } onOpenHike: { hike in
                 showsStatistics = false
-                section = .hikes
                 openHike = hike
+            }
+        }
+        .sheet(isPresented: $showsHikes) {
+            HikesView(model: model) { showsHikes = false } onRecord: {
+                showsHikes = false
+                if model.recording != nil { showsRecording = true } else { model.startRecording() }
             }
         }
         .sheet(isPresented: $showsUnits) {
@@ -142,7 +139,6 @@ public struct HikingHomeView: View {
             Button("Finish it there") {
                 Task {
                     if let hike = await model.finishRecoveredRecording() {
-                        section = .hikes
                         openHike = hike
                     }
                 }
@@ -182,7 +178,6 @@ public struct HikingHomeView: View {
 
     private func openRequested() {
         if let hike = model.takeRequestedHike() {
-            section = .hikes
             openHike = hike
             return
         }
@@ -192,7 +187,6 @@ public struct HikingHomeView: View {
             model.requestedTemplate = UUID(uuidString: String(item.dropFirst(TripTemplate.itemPrefix.count)))
             showsTemplates = true
         } else if let id = UUID(uuidString: item), let hike = model.hikes.first(where: { $0.id == id }) {
-            section = .hikes
             openHike = hike
         } else if model.trail(item) != nil {
             openTrail = TrailChoice(id: item)
@@ -268,27 +262,15 @@ public struct HikingHomeView: View {
         case "recording": showsRecording = true
         case "hike-done": openHike = model.hikes.first
         case "hsaved": showsSaved = true
+        case "hikes": showsHikes = true
+        case "hstats": showsStatistics = true
+        case "plan": showsTemplates = true
+        case "ranked", "rankset", "m-rank": openBoard = model.saved.first
+        case "m-hiked": showsHikes = true
         default: break
         }
     }
     #endif
-
-    private var monthlyStats: some View {
-        var calendar = self.calendar
-        calendar.timeZone = timeZone
-        let totals = HikeStatistics.monthlyTotals(for: model.hikes, at: monthDate, calendar: calendar)
-        let units = model.units
-        let month = monthDate.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.wide))
-        let detail = switch totals.hikes {
-        case 0: "No hikes yet"
-        case 1: "1 hike"
-        default: "\(totals.hikes) hikes"
-        }
-        return SideBySide {
-            StatTile(month, value: units.monthlyDistance(totals.metres, locale: locale), detail: detail)
-            StatTile("Climbed", value: units.height(totals.climb), detail: "this month")
-        }
-    }
 
     @ViewBuilder
     private var content: some View {
@@ -318,6 +300,7 @@ public struct HikingHomeView: View {
                     .padding(.top, Space.s4)
                 FilterPills(Section.allCases, selection: Binding(get: { section }, set: { chosen in
                     if chosen == .saved { showsSaved = true; return }
+                    if chosen == .hikes { showsHikes = true; return }
                     section = chosen
                     if chosen == .nearby, model.nearbyState == .idle, model.nearby.isEmpty { Task { await model.loadNearby() } }
                 })) { $0.rawValue }
@@ -339,14 +322,7 @@ public struct HikingHomeView: View {
                         if model.nearbyState == .loading, !Task.isCancelled { nearbyTakingLonger = true }
                     }
                 case .saved: EmptyView()
-                case .hikes:
-                    monthlyStats
-                    if model.unreadableHikes > 0 {
-                        Text("Totals only include hikes that could be opened.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    hikeList
+                case .hikes: EmptyView()
                 case .ranked: RankedSection(model: model) { openBoard = $0 }
                 }
             }
@@ -472,49 +448,6 @@ public struct HikingHomeView: View {
             .foregroundStyle(Theme.current.textSecondary.color)
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
-    }
-
-    // MARK: Hikes
-
-    @ViewBuilder
-    private var hikeList: some View {
-        let theme = Theme.current
-        if model.hikes.isEmpty {
-            EmptyCard(
-                "No hikes yet", systemImage: "figure.hiking",
-                detail: "Your recorded hikes are end-to-end encrypted and sync across your devices."
-            ) {
-                if model.recording != nil {
-                    HeaderPill("View recording", isProminent: true) { showsRecording = true }
-                } else if model.recoverableRecording == nil {
-                    StartHikePill(model: model, title: "Start recording") { model.startRecording() }
-                }
-            }
-        } else {
-            ForEach(model.hikes) { hike in
-                Button {
-                    openHike = hike
-                } label: {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(hike.title)
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
-                        HStack(spacing: Space.s3) {
-                            Text(model.units.distance(hike.metres)).foregroundStyle(theme.textPrimary.color)
-                            Text(model.units.climb(hike.climb))
-                            Text(HikeUnits.shortDuration(hike.seconds))
-                            Spacer(minLength: 0)
-                            Text(hike.startedAt.formatted(date: .abbreviated, time: .omitted))
-                        }
-                        .font(Typeface.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
-                    }
-                    .itemCard()
-                }
-                .buttonStyle(SoftPress())
-            }
-        }
     }
 
     private var loadingCards: some View {

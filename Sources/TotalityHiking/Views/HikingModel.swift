@@ -100,6 +100,9 @@ public final class HikingModel {
     @ObservationIgnored public var rankedDefaults: UserDefaults?
     @ObservationIgnored var sendingTimes = false
 
+    /// Why the hike being recorded isn't reaching this iPhone, after two saves in a row failed.
+    public internal(set) var saveWarning: String?
+    @ObservationIgnored private var failedDraftSaves = 0
     @ObservationIgnored var log: HikeLog?
     @ObservationIgnored private let trails: OverpassTrails
     @ObservationIgnored private let elevation: OpenMeteoElevation
@@ -266,6 +269,7 @@ public final class HikingModel {
         }
         pointsSinceDraftSave = 0
         lastDraftSave = nil
+        draftSaved(nil)
         scheduleDraftSave()
         location.start { [weak self] point, accuracy, time in
             self?.take(point, accuracy: accuracy, at: time)
@@ -313,6 +317,7 @@ public final class HikingModel {
             restored.timer = ClimbTimer(climb: climb)
         }
         recording = restored
+        draftSaved(nil)
         pointsSinceDraftSave = 0
         lastDraftSave = draft.updatedAt
         location?.start { [weak self] point, accuracy, time in
@@ -394,10 +399,34 @@ public final class HikingModel {
         pointsSinceDraftSave = 0
         lastDraftSave = stamp
         let earlier = draftSaveTask
-        draftSaveTask = Task {
+        draftSaveTask = Task { [weak self] in
             await earlier?.value
-            try? await log.saveDraft(draft)
+            do {
+                try await log.saveDraft(draft)
+                self?.draftSaved(nil)
+            } catch {
+                self?.draftSaved(error)
+            }
         }
+    }
+
+    /// A failed save is tried again with the next point; the second in a row is said out loud.
+    private func draftSaved(_ error: (any Error)?) {
+        guard let error else {
+            failedDraftSaves = 0
+            saveWarning = nil
+            return
+        }
+        failedDraftSaves += 1
+        pointsSinceDraftSave = Self.draftSavePoints
+        if failedDraftSaves >= 2 { saveWarning = Self.saveProblem(error) }
+    }
+
+    static func saveProblem(_ error: any Error) -> String {
+        let code = error as NSError
+        let full = (code.domain == NSCocoaErrorDomain && code.code == NSFileWriteOutOfSpaceError)
+            || (code.domain == NSPOSIXErrorDomain && code.code == Int(ENOSPC))
+        return full ? "Not being saved: storage is full." : "Not being saved: this iPhone couldn't write it."
     }
 
     private func dropDraft() {

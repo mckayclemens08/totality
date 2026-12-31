@@ -386,6 +386,19 @@ public protocol HikeBoardService: Sendable {
 }
 
 public enum Season {
+    /// The day the current quarter is over, like "January 1".
+    public static func ends(_ now: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        var next = calendar.dateComponents([.year], from: now)
+        next.month = (calendar.component(.month, from: now) - 1) / 3 * 3 + 4
+        next.day = 1
+        guard let day = calendar.date(from: next) else { return "" }
+        var style = Date.FormatStyle.dateTime.month(.wide).day()
+        style.timeZone = calendar.timeZone
+        return day.formatted(style)
+    }
+
     /// The current season's name on the server: a calendar quarter in UTC, like "2026-Q4".
     public static func current(_ now: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
