@@ -3959,7 +3959,7 @@ struct RootView: View {
                 if callsListOverride == nil { contacts?.applyDebugCalls() }
             }
             weather?.applyDebugSample(at: launch.module == .weather ? launch.scrollPosition : nil)
-            hiking?.applyDebugSample()
+            hiking?.applyDebugSample(at: launch.module == .hiking ? launch.scrollPosition : nil)
             health?.applyDebugSample()
             music?.applyDebugSample()
             news?.applyDebugSample()

@@ -282,38 +282,6 @@ struct WeatherSettingsSheet: View {
     }
 }
 
-/// The one units choice Weather, Hiking and Health share.
-struct UnitsSheet: View {
-    @Bindable var model: WeatherModel
-    let onDone: () -> Void
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                GlassGroup {
-                    VStack(spacing: Space.s2) {
-                        ChoiceRow("Temperature", AppUnits.Temperature.allCases, selection: choice(\.temperature)) { $0.title }
-                        ChoiceRow("Wind", AppUnits.Wind.allCases, selection: choice(\.wind)) { $0.title }
-                        ChoiceRow("Distance", AppUnits.Distance.allCases, selection: choice(\.distance)) { $0.title }
-                        ChoiceRow("Weight", AppUnits.Weight.allCases, selection: choice(\.weight)) { $0.symbol }
-                    }
-                }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .sheetHeader("Units", close: "Done", onClose: onDone)
-        }
-    }
-
-    private func choice<Value>(_ path: WritableKeyPath<AppUnits, Value>) -> Binding<Value> {
-        Binding(get: { model.appUnits[keyPath: path] }, set: { value in
-            var units = model.appUnits
-            units[keyPath: path] = value
-            model.appUnits = units
-        })
-    }
-}
-
 /// A label and a figure to each line.
 private struct SheetLine: View {
     var systemImage: String?

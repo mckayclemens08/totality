@@ -37,6 +37,19 @@ public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
         self.updatedAt = updatedAt
     }
 
+    /// A past hike copied into a new plan: its route, time of day and length, and the packing list last
+    /// used for that route. The hike itself is only read.
+    public static func again(_ hike: Hike, trailName: String?, earlier: [TripTemplate], calendar: Calendar = .current) -> TripTemplate {
+        let time = calendar.dateComponents([.hour, .minute], from: hike.startedAt)
+        let last = earlier.filter { hike.trailID != nil ? $0.trailID == hike.trailID : $0.name == hike.title }
+            .max { $0.updatedAt < $1.updatedAt }
+        return TripTemplate(
+            name: hike.title, trailID: hike.trailID, trailName: trailName ?? hike.title, trailMetres: hike.metres,
+            startHour: time.hour ?? 8, startMinute: time.minute ?? 0, hours: (hike.seconds / 1800).rounded(.up) / 2,
+            packing: last?.packing ?? []
+        ).cleaned
+    }
+
     public var displayName: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? (trailName ?? "Trip") : trimmed

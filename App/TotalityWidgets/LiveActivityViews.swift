@@ -27,7 +27,7 @@ struct HikeLiveActivity: Widget {
                     HikeButtons(state: context.state)
                 }
             } compactLeading: {
-                Image(systemName: context.state.gpsLost ? "location.slash" : "figure.hiking")
+                Image(systemName: context.state.saveProblem != nil ? "exclamationmark.triangle" : context.state.gpsLost ? "location.slash" : "figure.hiking")
             } compactTrailing: {
                 Text(context.state.distance).font(Typeface.tileDetail)
             } minimal: {
@@ -88,6 +88,11 @@ private struct HikeCard: View {
                         .font(Typeface.tileDetail)
                         .foregroundStyle(theme.textSecondary.color)
                 }
+            }
+            if let problem = state.saveProblem {
+                Label(problem, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.danger.color)
             }
             Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(1)
             HStack(alignment: .firstTextBaseline, spacing: Space.s5) {

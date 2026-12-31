@@ -3,8 +3,31 @@ import TotalityCore
 import TotalityUI
 
 /// Hiking's Ranked section (step 6 mockup, screens 1–5): settings, then the trails with a timed climb.
+/// The boards' switches on their own, from a board's gear.
+struct RankedSettingsSheet: View {
+    let model: HikingModel
+    let onClose: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Space.s4) {
+                    RankedSection(model: model, settingsOnly: true, onOpenBoard: { _ in })
+                    Text("Others see your time, never where you started.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .sheetHeader("Ranked", onClose: onClose)
+        }
+    }
+}
+
 struct RankedSection: View {
     let model: HikingModel
+    var settingsOnly = false
     let onOpenBoard: (Trail) -> Void
     @State private var state = LoadState.loading
     @State private var reviewing = false
@@ -26,6 +49,8 @@ struct RankedSection: View {
                             detail: error == .offline ? "You're offline. Reconnect and try again." : "Try again in a moment.") {
                     HeaderPill("Try again") { Task { await load() } }
                 }
+            case .ready where settingsOnly:
+                if let settings = model.ranked { settingsCard(settings) }
             case .ready:
                 let season = model.seasonSummary()
                 HStack(spacing: Space.s2) {
@@ -41,9 +66,11 @@ struct RankedSection: View {
                 .itemCard()
                 if let settings = model.ranked { settingsCard(settings) }
             }
-            SectionLabel("Timed climbs")
+            if !settingsOnly { SectionLabel("Timed climbs") }
             let climbs = model.timedClimbs
-            if climbs.isEmpty {
+            if settingsOnly {
+                EmptyView()
+            } else if climbs.isEmpty {
                 EmptyCard("No timed climbs yet", systemImage: "mountain.2")
             } else {
                 VStack(spacing: Space.s2) {
@@ -78,7 +105,7 @@ struct RankedSection: View {
             Toggle(isOn: Binding(get: { settings.enabled }, set: { on in
                 if on { reviewing = true } else { var off = settings; off.enabled = false; Task { await save(off) } }
             })) {
-                Text("Ranked").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Text("Put me on the boards").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
             }
             .toggleStyle(GlassToggleStyle())
             .disabled(saving)
@@ -94,7 +121,7 @@ struct RankedSection: View {
                         Task { await save(changed) }
                     }
                 }
-            setting("Trim each end", model.units.trimDistance(settings.trimMetres)) { editingTrim = true }
+            setting("Hide the ends of my route", model.units.trimDistance(settings.trimMetres)) { editingTrim = true }
                 .sheet(isPresented: $editingTrim) {
                     TrimSheet(units: model.units, trim: settings.trimMetres) { trim in
                         editingTrim = false
@@ -303,6 +330,7 @@ struct TrailBoardView: View {
     @State private var scope = BoardScope.everyone
     @State private var state = Phase.loading
     @State private var flagging: BoardEntry?
+    @State private var showsSettings = false
 
     enum Phase: Equatable { case loading, ready([BoardEntry]), failed }
 
@@ -326,13 +354,21 @@ struct TrailBoardView: View {
                             if !allTime { HeaderPill("View all-time") { allTime = true } }
                         }
                     case .ready(let entries):
-                        VStack(spacing: Space.s2) {
-                            ForEach(entries) { entry in row(entry) }
+                        GlassGroup {
+                            VStack(spacing: 0) {
+                                ForEach(entries) { entry in
+                                    row(entry)
+                                    if entry.id != entries.last?.id { Divider() }
+                                }
+                            }
                         }
                     }
                     if let notice = model.notice {
                         StateBanner(notice, systemImage: "info.circle").onTapGesture { model.notice = nil }
                     }
+                    Text("\(trail.name) climb · season ends \(Season.ends(model.now()))")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                     Text("Times appear one day later. Hike dates are hidden.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
@@ -345,7 +381,12 @@ struct TrailBoardView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("Trail board", close: "Done", onClose: onClose)
+            .sheetHeader("Ranked", close: "Back", onClose: onClose) {
+                HeaderButton("Ranked settings", systemImage: "gearshape") { showsSettings = true }
+            }
+            .sheet(isPresented: $showsSettings, onDismiss: { Task { await load() } }) {
+                RankedSettingsSheet(model: model) { showsSettings = false }
+            }
             .task(id: "\(allTime)-\(scope.rawValue)") { await load() }
             .sheet(item: $flagging) { entry in
                 RankedChoiceSheet(title: "Review flag",
@@ -376,7 +417,7 @@ struct TrailBoardView: View {
             Text(HikeUnits.clock(TimeInterval(entry.seconds))).font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
             if !entry.mine {
                 Menu {
-                    Button("Flag time", systemImage: "flag") { flagging = entry }
+                    Button("Flag this time", systemImage: "flag", role: .destructive) { flagging = entry }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: Metric.headerButton, height: Metric.headerButton)
                         .foregroundStyle(theme.textSecondary.color)
@@ -384,7 +425,10 @@ struct TrailBoardView: View {
                 .accessibilityLabel("More for \(entry.name)'s time")
             }
         }
-        .itemCard()
+        .padding(Space.s4)
+        .contextMenu {
+            if !entry.mine { Button("Flag this time", systemImage: "flag", role: .destructive) { flagging = entry } }
+        }
     }
 }
 

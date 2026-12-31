@@ -188,8 +188,22 @@ public actor HikeLog {
         return open(name(id, Self.cacheSuffix), id: id, purpose: .hikeCache)
     }
 
+    /// The kept list for the area `here` is in, if there is one.
+    public func nearby(around here: GeoPoint) -> NearbyTrails? {
+        guard let newest = nearby() else { return nil }
+        return ([newest] + (newest.earlier ?? [])).first { $0.around.distance(to: here.rough) < NearbyTrails.areaRadius }
+    }
+
     public func keep(_ nearby: NearbyTrails) throws {
-        try write(nearby, id: cacheID, purpose: .hikeCache, suffix: Self.cacheSuffix)
+        var kept = nearby
+        let before = self.nearby().map { [$0] + ($0.earlier ?? []) } ?? []
+        kept.earlier = before.filter { $0.around.distance(to: nearby.around) >= NearbyTrails.areaRadius }
+            .prefix(NearbyTrails.areaLimit - 1).map { area in
+                var plain = area
+                plain.earlier = nil
+                return plain
+            }
+        try write(kept, id: cacheID, purpose: .hikeCache, suffix: Self.cacheSuffix)
     }
 
     /// Refuses all further writes, for a key move.

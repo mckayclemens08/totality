@@ -65,7 +65,8 @@ public struct WeatherHomeView: View {
             WeatherSettingsSheet(model: model) { showsSettings = false }
         }
         .sheet(isPresented: $showsUnits) {
-            UnitsSheet(model: model) { showsUnits = false }
+            AppUnitsSheet(defaults: model.defaults) { showsUnits = false }
+                .onDisappear { model.reloadUnits() }
         }
         .sheet(item: $openMetric) { choice in
             MetricSheet(choice: choice, units: model.units) { openMetric = nil }
