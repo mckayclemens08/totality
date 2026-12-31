@@ -85,12 +85,17 @@ struct ClockOverview: View {
                             .font(Typeface.tileRow)
                             .foregroundStyle(theme.textPrimary.color)
                         Group {
-                            Text(name)
+                            Text(repeats(alarm, at: now).map { "\(name) \u{00B7} \($0)" } ?? name)
                             if alarm.fromOtherDevice == true, !alarm.isOn { Text("From another device \u{00B7} off here") }
                             if let source = alarm.source { Text("From \(source.sourceModuleName)") }
                         }
                         .font(Typeface.tileDetail)
                         .foregroundStyle(theme.textSecondary.color)
+                        if let next = model.nextAlarm, next.alarm.id == alarm.id {
+                            Text("Rings \(ClockMath.until(next.date, from: now))")
+                                .font(Typeface.tileDetail)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                         if let problem = problem(alarm.id, isOn: alarm.isOn) { warning(problem) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -123,6 +128,13 @@ struct ClockOverview: View {
         }
         if alarm.date != nil { return next.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) }
         return alarm.weekdays.isEmpty ? "Once" : ClockMath.repeatText(alarm.weekdays, calendar: model.calendar)
+    }
+
+    /// The days it repeats on, when the line above says only "Today" or "Tomorrow".
+    private func repeats(_ alarm: ClockAlarm, at now: Date) -> String? {
+        guard alarm.date == nil, !alarm.weekdays.isEmpty else { return nil }
+        let days = ClockMath.repeatText(alarm.weekdays, calendar: model.calendar)
+        return when(alarm, at: now) == days ? nil : days
     }
 
     private func problem(_ id: UUID, isOn: Bool) -> String? {
@@ -170,7 +182,15 @@ struct ClockOverview: View {
                 .font(Typeface.number)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
-                .accessibilityValue(timer.endsAt.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Paused")
+                .accessibilityLabel("Time remaining")
+            if !finished {
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(timer.endsAt.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Paused")
+                    Text("of \(ClockMath.length(timer.seconds))")
+                }
+                .font(Typeface.tileDetail)
+                .foregroundStyle(theme.textSecondary.color)
+            }
             if finished {
                 Text("Finished").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
             } else {
@@ -210,6 +230,7 @@ struct ClockOverview: View {
                     }
                     Button("New preset", systemImage: "plus") { open(.newPreset) }
                 }
+                HeaderPill("New timer", systemImage: "plus", primaryText: true) { open(.timer(nil)) }
             }
             .padding(.vertical, Space.s1)
         }
@@ -221,8 +242,12 @@ struct ClockOverview: View {
 
     @ViewBuilder private func cities(at now: Date) -> some View {
         let theme = Theme.current
-        let saved = model.items.shownCities
-        if !saved.isEmpty {
+        let saved = model.listedCities
+        if saved.isEmpty {
+            EmptyCard("No cities", systemImage: "globe") {
+                HeaderPill("Add a city") { open(.city) }
+            }
+        } else {
             let zone = model.calendar.timeZone
             let home = saved.first { $0.timeZoneID == zone.identifier }
             let here = timeParts(hour: model.calendar.component(.hour, from: now), minute: model.calendar.component(.minute, from: now), calendar: model.calendar)
@@ -236,7 +261,8 @@ struct ClockOverview: View {
                         Divider()
                         cityRow(
                             city.name,
-                            detail: ClockMath.dayWord(in: there, local: zone, at: now) ?? ClockMath.offsetWords(of: there, from: zone, at: now),
+                            detail: [ClockMath.dayWord(in: there, local: zone, at: now), ClockMath.offsetWords(of: there, from: zone, at: now)]
+                                .compactMap { $0 }.joined(separator: " \u{00B7} "),
                             time: parts.suffix.isEmpty ? parts.time : "\(parts.time) \(parts.suffix)", in: saved, city: city
                         )
                     }
@@ -268,14 +294,25 @@ struct ClockOverview: View {
         .accessibilityElement(children: .combine)
         .contextMenu {
             if let city, let index = saved.firstIndex(of: city) {
-                if index > 0 {
+                if city.timeZoneID != model.calendar.timeZone.identifier, index > 0,
+                   saved[index - 1].timeZoneID != model.calendar.timeZone.identifier {
                     Button("Move up", systemImage: "arrow.up") { Task { await model.moveCities(from: [index], to: index - 1) } }
                 }
-                if index < saved.count - 1 {
+                if city.timeZoneID != model.calendar.timeZone.identifier, index < saved.count - 1 {
                     Button("Move down", systemImage: "arrow.down") { Task { await model.moveCities(from: [index], to: index + 2) } }
                 }
                 Button("Remove", systemImage: "minus.circle", role: .destructive) { Task { await model.removeCity(city.id) } }
             }
+        }
+        .draggable(city?.id.uuidString ?? "")
+        .dropDestination(for: String.self) { dropped, _ in
+            // The home city stays first, so nothing is dropped onto or above it.
+            guard let city, city.timeZoneID != model.calendar.timeZone.identifier,
+                  let from = saved.firstIndex(where: { $0.id.uuidString == dropped.first }),
+                  saved[from].timeZoneID != model.calendar.timeZone.identifier,
+                  let to = saved.firstIndex(of: city), from != to else { return false }
+            Task { await model.moveCities(from: [from], to: to > from ? to + 1 : to) }
+            return true
         }
         .id(city?.id ?? SleepSchedule.wakeID)
     }
@@ -302,7 +339,7 @@ struct ClockOverview: View {
                                 Text("Bed \(bed.time), up \(wake.time)")
                                     .font(Typeface.tileRow)
                                     .foregroundStyle(theme.textPrimary.color)
-                                Text(sleep.isOn ? "Reminder at \(remind.time)" : sleep.fromOtherDevice == true ? "From another device \u{00B7} off here" : "Off")
+                                Text("\(ClockMath.length(sleep.sleepMinutes * 60)) \u{00B7} " + (sleep.isOn ? "Reminder at \(remind.time)" : sleep.fromOtherDevice == true ? "From another device \u{00B7} off here" : "Off"))
                                     .font(Typeface.tileDetail)
                                     .foregroundStyle(theme.textSecondary.color)
                                 if let problem = problem(SleepSchedule.wakeID, isOn: sleep.isOn) { warning(problem) }

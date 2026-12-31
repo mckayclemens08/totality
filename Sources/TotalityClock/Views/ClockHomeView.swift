@@ -76,6 +76,9 @@ public struct ClockHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemClockDidChange).receive(on: DispatchQueue.main)) { _ in
             Task { await model.holdToClockChanges() }
         }
+        .onReceive(NotificationCenter.default.publisher(for: FocusControls.changed).receive(on: DispatchQueue.main)) { _ in
+            model.refreshFocus()
+        }
         .alert("Clock", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {

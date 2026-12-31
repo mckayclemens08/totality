@@ -110,21 +110,10 @@ struct ClockTimerLiveActivity: Widget {
                 .padding(Space.s4)
                 .widgetURL(URL(string: "totality://open/clock"))
         } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) {
-                    Text(Self.title(context)).font(Typeface.headline).lineLimit(1)
-                }
-                DynamicIslandExpandedRegion(.trailing) {
-                    TimerText(mode: context.state.mode).font(Typeface.headline)
-                }
-            } compactLeading: {
-                Image(systemName: "timer")
-            } compactTrailing: {
-                TimerText(mode: context.state.mode).font(Typeface.tileDetail).frame(maxWidth: Space.s8)
-            } minimal: {
-                Image(systemName: "timer")
-            }
-            .widgetURL(URL(string: "totality://open/clock"))
+            countdownIsland(
+                title: Self.title(context), time: TimerText(mode: context.state.mode),
+                compact: TimerText(mode: context.state.mode), buttons: EmptyView()
+            )
         }
     }
 
@@ -155,23 +144,144 @@ private struct TimerText: View {
 @available(iOS 26, *)
 private struct TimerCard: View {
     let context: ActivityViewContext<AlarmAttributes<ClockAlarmMetadata>>
+
+    var body: some View {
+        let paused = if case .paused = context.state.mode { true } else { false }
+        CountdownCard(
+            kicker: paused ? "Paused" : "Timer", title: ClockTimerLiveActivity.title(context),
+            time: TimerText(mode: context.state.mode), detail: nil, buttons: EmptyView()
+        )
+    }
+}
+#endif
+
+// MARK: The countdown card a Clock timer and a Focus round share
+
+private struct CountdownCard<Time: View, Buttons: View>: View {
+    let kicker: String
+    let title: String
+    let time: Time
+    let detail: String?
+    let buttons: Buttons
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         let theme: Theme = scheme == .dark ? .dark : .light
-        let paused = if case .paused = context.state.mode { true } else { false }
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text((paused ? "Paused" : "Timer").uppercased())
+            Text(kicker.uppercased())
                 .font(Typeface.tileLabel)
                 .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
             HStack(alignment: .firstTextBaseline) {
-                Text(ClockTimerLiveActivity.title(context)).font(Typeface.headline).lineLimit(1)
+                Text(title).font(Typeface.headline).lineLimit(1)
                 Spacer()
-                TimerText(mode: context.state.mode).font(Typeface.statNumber)
+                time.font(Typeface.statNumber).multilineTextAlignment(.trailing)
             }
             .foregroundStyle(theme.textPrimary.color)
+            if let detail {
+                Text(detail).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+            }
+            buttons
         }
     }
 }
-#endif
+
+private func countdownIsland<Time: View, Compact: View, Buttons: View>(
+    title: String, time: Time, compact: Compact, buttons: Buttons
+) -> DynamicIsland {
+    DynamicIsland {
+        DynamicIslandExpandedRegion(.leading) {
+            Text(title).font(Typeface.headline).lineLimit(1)
+        }
+        DynamicIslandExpandedRegion(.trailing) {
+            time.font(Typeface.headline).multilineTextAlignment(.trailing)
+        }
+        DynamicIslandExpandedRegion(.bottom) { buttons }
+    } compactLeading: {
+        Image(systemName: "timer")
+    } compactTrailing: {
+        compact.font(Typeface.tileDetail).frame(maxWidth: Space.s8)
+    } minimal: {
+        Image(systemName: "timer")
+    }
+    .widgetURL(URL(string: "totality://open/clock"))
+}
+
+// MARK: Focus
+
+/// A Focus session or its break. Once a session's end passes, iOS marks the card stale and it shows the
+/// break, so it stays right with the app closed.
+struct FocusLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: FocusActivityAttributes.self) { context in
+            let shown = FocusShown(context.state, isStale: context.isStale)
+            CountdownCard(
+                kicker: shown.kicker, title: shown.title, time: FocusTime(shown: shown), detail: shown.detail,
+                buttons: FocusButtons(shown: shown, owner: context.attributes.owner)
+            )
+            .padding(Space.s4)
+            .widgetURL(URL(string: "totality://open/clock"))
+        } dynamicIsland: { context in
+            let shown = FocusShown(context.state, isStale: context.isStale)
+            return countdownIsland(
+                title: shown.title, time: FocusTime(shown: shown), compact: FocusTime(shown: shown),
+                buttons: FocusButtons(shown: shown, owner: context.attributes.owner)
+            )
+        }
+    }
+}
+
+private struct FocusShown {
+    let title: String
+    let kicker: String
+    let endsAt: Date?
+    let pausedSeconds: TimeInterval
+    let isOver: Bool
+    let detail: String?
+
+    init(_ state: FocusActivityAttributes.ContentState, isStale: Bool) {
+        let paused = state.endsAt == nil
+        let movedOn = isStale && !paused && !state.isBreak
+        let isBreak = state.isBreak || movedOn
+        isOver = isStale && !paused && state.isBreak
+        title = isOver ? "Break complete" : isBreak ? "Break" : "Focus"
+        kicker = (paused ? "Paused \u{00B7} " : "") + "\(state.number) of \(state.rounds)"
+        endsAt = movedOn ? state.breakEndsAt : state.endsAt
+        pausedSeconds = state.pausedSeconds
+        detail = isOver ? nil : endsAt.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" }
+    }
+}
+
+private struct FocusTime: View {
+    let shown: FocusShown
+    var body: some View {
+        if shown.isOver {
+            Text("0:00")
+        } else if let end = shown.endsAt {
+            Text(timerInterval: Date.now...max(Date.now, end), countsDown: true).monospacedDigit()
+        } else {
+            Text(Duration.seconds(shown.pausedSeconds).formatted(.time(pattern: .minuteSecond))).monospacedDigit()
+        }
+    }
+}
+
+private struct FocusButtons: View {
+    let shown: FocusShown
+    let owner: String?
+
+    var body: some View {
+        if !shown.isOver {
+            HStack(spacing: Space.s2) {
+                Button(intent: FocusControlIntent(stops: false, owner: owner)) {
+                    Label(shown.endsAt == nil ? "Resume" : "Pause", systemImage: shown.endsAt == nil ? "play.fill" : "pause.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                Button(intent: FocusControlIntent(stops: true, owner: owner)) {
+                    Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
+                }
+            }
+            .font(Typeface.tileDetail)
+            .tint(.primary)
+        }
+    }
+}
