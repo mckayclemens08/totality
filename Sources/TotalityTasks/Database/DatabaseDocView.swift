@@ -76,6 +76,16 @@ struct DatabaseDocView: View {
     }
     @State var selectedDay: String?
     @State var tableRows = tablePage
+    /// Words being looked for in the rows the view shows. Nil while the search box is away.
+    @State var search: String?
+    @FocusState var searchFocused: Bool
+    @State var renaming: DBProperty?
+    @State var newColumnName = ""
+    @State var retyping: DBProperty?
+    /// The last change of type, while it can be undone.
+    @State var converted: DBConversion?
+    @State var convertedUntil = Date()
+    @Environment(\.docGroupName) var groupName
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
          postComment: @escaping GroupDocCommentPoster, publishing: PublishingContext? = nil) {
@@ -107,7 +117,10 @@ struct DatabaseDocView: View {
     var canEdit: Bool { accessLevel >= 50 && !isClosed && !isVoided && !accessLost }
     var canComment: Bool { accessLevel >= 25 && !isClosed && !isVoided && !accessLost }
     var properties: [DBProperty] { state.schema?.properties ?? [] }
-    var shown: [DBRow] { DatabaseQuery.rows(state.rows, view: current, properties: properties) }
+    var shown: [DBRow] {
+        DatabaseQuery.search(DatabaseQuery.rows(state.rows, view: current, properties: properties), search ?? "",
+                             properties: properties)
+    }
     /// Every view the editors share: what their room holds, and any still in the database's own room from
     /// before they had one.
     var sharedViews: [DBView] {
@@ -133,6 +146,13 @@ struct DatabaseDocView: View {
                 } else {
                     header
                     controls
+                    if search != nil {
+                        HStack(spacing: Space.s2) {
+                            SearchBox("Search rows", text: Binding { search ?? "" } set: { search = $0 })
+                                .focused($searchFocused)
+                            HeaderButton("Close search", systemImage: "xmark") { search = nil }
+                        }
+                    }
                     content
                     if let saved, current == saved, isEditorsOnly(saved), !state.rows.isEmpty {
                         Label("“\(saved.name)” is encrypted for this database’s editors", systemImage: "lock")
@@ -156,6 +176,28 @@ struct DatabaseDocView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Backdrop())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let change = converted, canEdit {
+                UndoBar("Changed \(change.after.name) to \(change.after.kind.name)", until: convertedUntil,
+                        onUndo: { Task { await undoConversion() } }, onDismiss: { converted = nil })
+                    .padding(Space.s4)
+            }
+        }
+        .task(id: convertedUntil) {
+            guard converted != nil else { return }
+            try? await Task.sleep(for: .seconds(max(0, convertedUntil.timeIntervalSinceNow)))
+            if !Task.isCancelled { converted = nil }
+        }
+        .alert("Rename column", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }) {
+            TextField("Name", text: $newColumnName)
+            Button("Save") { if let renaming { rename(column: renaming, to: newColumnName) } }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(item: $retyping) { property in
+            DatabaseTypeSheet(property: property, rows: state.rows, members: state.members) { kind in
+                await convert(property, to: kind)
+            }
+        }
         .onChange(of: canEdit) { _, allowed in
             if !allowed, !personal.contains(where: { $0.id == current.id }) { resetView() }
         }
@@ -246,7 +288,8 @@ struct DatabaseDocView: View {
             Text(state.title)
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
-            Text(canEdit ? "Can edit" : canComment ? "Can comment" : "View only")
+            let may = canEdit ? "Can edit" : canComment ? "Can comment" : "View only"
+            Text(groupName.isEmpty ? may : "\(groupName) · \(may.lowercased())")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
@@ -262,6 +305,10 @@ struct DatabaseDocView: View {
                         if !personal.isEmpty {
                             Section("Only you") { ForEach(personal) { view in pick(view) } }
                         }
+                        Button("Search rows", systemImage: "magnifyingglass") {
+                            search = search ?? ""
+                            later { searchFocused = true }
+                        }
                         Button("Save view…", systemImage: "square.and.arrow.down") { showingSave = true }
                         if canEdit {
                             Button("Properties…", systemImage: "line.3.horizontal.decrease") { showingProperties = true }
@@ -270,7 +317,7 @@ struct DatabaseDocView: View {
                             Button("Forms…", systemImage: "list.bullet.rectangle") { showingForms = true }
                         }
                         if canEdit {
-                            Button("Automations…", systemImage: "bolt") { showingAutomations = true }
+                            Button("Rules and buttons", systemImage: "bolt") { showingAutomations = true }
                         }
                         if let saved, isRemovable(saved) {
                             Button("Delete “\(saved.name)”", systemImage: "trash", role: .destructive) {
@@ -342,7 +389,11 @@ struct DatabaseDocView: View {
             EmptyCard("No rows yet", systemImage: "tablecells")
         } else if rows.isEmpty {
             EmptyCard("No matching rows", systemImage: "line.3.horizontal.decrease.circle") {
-                HeaderPill("Clear filters") { current.filters = [] }
+                if search?.isEmpty == false {
+                    HeaderPill("Clear search") { search = "" }
+                } else {
+                    HeaderPill("Clear filters") { current.filters = [] }
+                }
             }
         } else {
             switch current.layout {
@@ -448,6 +499,9 @@ struct DatabaseDocView: View {
             func post(_ count: Int) -> DatabasePost {
                 var post = DatabasePost(kind: .dbRows, docID: docID, rows: Array(waiting.prefix(count)))
                 post.editsOnly = true
+                post.changed = Dictionary((post.rows ?? []).compactMap { next in
+                    state.rows.first { $0.id == next.id }.map { (next.id.uuidString, next.cells(changedFrom: $0)) }
+                }, uniquingKeysWith: { first, _ in first })
                 return post
             }
             var size = min(waiting.count, 100)
@@ -458,7 +512,7 @@ struct DatabaseDocView: View {
     }
 
     /// Opens the next sheet once the one closing has gone.
-    private func later(_ open: @escaping () -> Void) {
+    func later(_ open: @escaping () -> Void) {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(450))
             open()
@@ -545,7 +599,7 @@ struct DatabaseDocView: View {
     func save(row action: DatabaseRowEditor.Action) async -> Bool {
         guard canEdit, let docID = state.docID else { return false }
         switch action {
-        case .save(var row):
+        case .save(var row, let original):
             // Everyone's phone refuses a row past the limit, so it's never sent.
             guard state.rows.count < DBLimits.rows || state.rows.contains(where: { $0.id == row.id }) else {
                 errorMessage = "This database is full. It holds \(DBLimits.rows.formatted()) rows."
@@ -554,7 +608,13 @@ struct DatabaseDocView: View {
             // Values of properties that were removed go, so they never count against the row's limits.
             let kept = Set(properties.map(\.id.uuidString))
             row.values = row.values.filter { kept.contains($0.key) }
-            return await send(DatabasePost(kind: .dbRow, docID: docID, row: row))
+            var post = DatabasePost(kind: .dbRow, docID: docID, row: row)
+            if let original, state.rows.contains(where: { $0.id == row.id }) {
+                let cells = row.cells(changedFrom: original.keeping(kept))
+                if cells.isEmpty { return true }
+                post.changed = [row.id.uuidString: cells]
+            }
+            return await send(post)
         case .remove(let id): return await send(DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: id))
         }
     }
@@ -637,6 +697,14 @@ struct DatabaseDocView: View {
         guard let docID = state.docID, let personalAccount, !personalAccount.isEmpty,
               personalAccount == SharedContainer.signedInAccount else { return }
         UserDefaults.standard.set(try? JSONEncoder().encode(personal), forKey: Self.personalKey(docID, account: personalAccount))
+    }
+}
+
+extension DBRow {
+    func keeping(_ properties: Set<String>) -> DBRow {
+        var row = self
+        row.values = values.filter { properties.contains($0.key) }
+        return row
     }
 }
 

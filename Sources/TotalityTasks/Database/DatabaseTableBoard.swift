@@ -15,7 +15,10 @@ extension DatabaseDocView {
         VStack(alignment: .leading, spacing: Space.s3) {
             DatabaseTable(
                 rows: page, titleProperty: titleProperty, columns: properties.filter { $0.id != titleProperty?.id },
-                sort: current.sort, title: title, onSort: sortBy, onOpen: { editing = $0 }
+                sort: current.sort, title: title, onSort: sortBy, onOpen: { editing = $0 },
+                members: state.members,
+                onCell: canEdit ? { row, property, value in await save(cell: property, of: row, to: value) } : nil,
+                menu: { AnyView(columnMenu($0)) }
             )
             if rows.count > page.count {
                 HeaderPill("Show \(min(Self.tablePage, rows.count - page.count)) more", expands: true) { tableRows += Self.tablePage }
@@ -143,7 +146,7 @@ extension DatabaseDocView {
         guard canEdit, row.value(property) != key else { return }
         var moved = row
         moved.values[property.id.uuidString] = key
-        Task { _ = await save(row: .save(moved)) }
+        Task { _ = await save(row: .save(moved, from: row)) }
     }
 }
 
@@ -178,6 +181,10 @@ private struct DatabaseTable: View {
     let title: (DBRow) -> String
     let onSort: (DBProperty) -> Void
     let onOpen: (DBRow) -> Void
+    let members: [SharedRoomMember]
+    /// Nil for someone who can't edit: a tap on a cell then opens the row.
+    let onCell: ((UUID, DBProperty, String) async -> Bool)?
+    let menu: (DBProperty) -> AnyView
     /// One height for every row, so the two halves line up at any text size.
     @ScaledMetric(relativeTo: .body) private var height = Space.s7
 
@@ -210,7 +217,7 @@ private struct DatabaseTable: View {
                                 // An empty cell still holds its place, or the next value slides under its heading.
                                 Color.clear
                                     .frame(width: width(property), height: height)
-                                    .overlay(alignment: .leading) { cell(row, property).padding(.horizontal, Space.s3) }
+                                    .overlay(alignment: .leading) { editable(row, property).padding(.horizontal, Space.s3) }
                             }
                         }
                         .contentShape(Rectangle())
@@ -240,7 +247,10 @@ private struct DatabaseTable: View {
     private func heading(_ property: DBProperty?, fallback: String, width: CGFloat) -> some View {
         let theme = Theme.current
         let sorted = property.flatMap { sort?.property == $0.id ? sort : nil }
-        Button { if let property { onSort(property) } } label: {
+        // A tap sorts; holding the name opens the column's menu.
+        Menu {
+            if let property { menu(property) }
+        } label: {
             HStack(spacing: Space.s1) {
                 Text(property?.name ?? fallback).lineLimit(1)
                 if let sorted { Image(systemName: sorted.ascending ? "arrow.up" : "arrow.down").font(Typeface.micro) }
@@ -250,10 +260,21 @@ private struct DatabaseTable: View {
             .padding(.horizontal, Space.s3)
             .frame(width: width, height: height, alignment: .leading)
             .contentShape(Rectangle())
+        } primaryAction: {
+            if let property { onSort(property) }
         }
-        .buttonStyle(SoftPress())
         .accessibilityLabel(property?.name ?? fallback)
         .accessibilityValue(sorted.map { $0.ascending ? "Sorted, first to last" : "Sorted, last to first" } ?? "Not sorted")
+    }
+
+    @ViewBuilder
+    private func editable(_ row: DBRow, _ property: DBProperty) -> some View {
+        if let onCell {
+            DatabaseCell(property: property, value: row.value(property) ?? "", members: members,
+                         onChange: { await onCell(row.id, property, $0) }) { cell(row, property) }
+        } else {
+            cell(row, property)
+        }
     }
 
     @ViewBuilder
