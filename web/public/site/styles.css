@@ -171,3 +171,7 @@ footer{padding:34px var(--gut)}footer p{max-width:78em;line-height:1.5}footer na
 @media(scripting:none){html .walk{height:auto}html .stage{position:relative;height:auto;overflow:visible;padding:90px 0 40px}html .stage>canvas,html .stage>.ph,html .cut,html .band,html .half,html .disc,html #allow,html .lab{display:none}
 html .sc{position:static;visibility:visible;opacity:1;transform:none;mix-blend-mode:normal;color:var(--ink);padding:44px var(--gut);text-align:left}html .sc h1{transform:none}html .sc h2,html .sc.hero p{position:static;color:inherit}html header{mix-blend-mode:normal;color:var(--ink)}}
 @media(max-width:760px){header a:last-child{background:var(--stone);color:var(--ink);padding:0 12px;margin-right:-12px}.sc.end h2{margin:0 auto!important;padding:.08em .22em .14em}}
+/* The headline sits over the phone and statue, so it gets the same red block as the ending. */
+.base h1{justify-self:start;background:var(--red);color:#fff;padding:.12em .22em .18em}
+@media(max-width:760px){.base{gap:0}.base h1{font-size:min(8.8vw,5svh)}}
+@media(max-width:760px){.base h1{padding:14px 16px 16px}header a:first-child{background:var(--stone);color:var(--ink);padding:0 12px;margin-left:-12px}}
