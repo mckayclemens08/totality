@@ -253,7 +253,7 @@ enum ContentSetup {
         // Personal database views from earlier versions move out of plain settings into the sealed store.
         let viewsOwner = SharedContainer.signedInAccount
         Task { await DatabasePersonal.moveOld(into: dbRulesBook, account: viewsOwner) }
-        let devices = SystemCalendarSource()
+        let devices = AccountDeviceCalendars(SystemCalendarSource(), account: defaults())
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)
         let listen = ListenController(engine: ListenVoices())

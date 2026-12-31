@@ -1482,6 +1482,26 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(model.schedule.first?.entries.map(\.title) == ["Budget review"])
     }
 
+    @Test("Each account on the iPhone turns its calendars on for itself")
+    func deviceCalendarsAreEachAccountsChoice() async throws {
+        devices.state = .allowed
+        devices.available = [DeviceCalendar(id: "work", title: "Work", account: "iCloud")]
+        func suite() -> UserDefaults { UserDefaults(suiteName: "totality.tests.\(UUID().uuidString)")! }
+        let phone = suite(), first = suite(), second = suite()
+        // Already allowed when this arrived: the first account to open keeps them.
+        #expect(AccountDeviceCalendars(devices, account: first, device: phone).calendars().count == 1)
+        let other = AccountDeviceCalendars(devices, account: second, device: phone)
+        #expect(other.access() == .notAsked)
+        #expect(other.calendars().isEmpty)
+        #expect(other.events(from: .distantPast, to: .distantFuture, calendarIDs: ["work"]).isEmpty)
+        #expect(await other.requestAccess())
+        #expect(other.access() == .allowed)
+        #expect(AccountDeviceCalendars(devices, account: second, device: phone).calendars().count == 1)
+        // Refused by iOS is said as refused, whatever the account chose.
+        devices.state = .denied
+        #expect(other.access() == .denied)
+    }
+
     @Test("Device events are never written into Totality's storage")
     func deviceEventsAreNotStored() async throws {
         devices.state = .allowed
