@@ -158,8 +158,11 @@ extension MemberPresentationTests {
         #expect(try view("NewGroupView").contains(".groupSheet(.create"))
         let join = try view("JoinGroupLinkSheet")
         #expect(join.contains(".groupSheet(.join"))
-        #expect(!join.contains(".groupName") && !join.contains(".creatorHandle"))
-        #expect(try !view("GroupInviteCards").contains(".groupName"))
+        // Stage 5 decision 28: a private link carries the group's name and who made it, sealed, so both are shown.
+        // Nothing a link doesn't carry is shown before joining.
+        #expect(join.contains(".groupName") && join.contains(".creatorHandle"))
+        #expect(try view("GroupInviteCards").contains(".groupName"))
+        #expect(!join.contains(".members") && !join.contains(".channels"))
         #expect(try !view("GroupAwareActivity").contains(".record("))
     }
 }

@@ -61,6 +61,12 @@ struct ChannelEditor: View {
                         .tint(Theme.current.accent.color)
                         .disabled(model.groupMuted(group) || model.updatingMutes)
                         .itemCard()
+                        // The group's own mute silences mentions too, so the rule is only shown without it.
+                        if !model.groupMuted(group) {
+                            Text("A direct @ still gets through a muted channel.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
                     }
                     if let channel, channel.kind == .text, let earlier = model.earlierRoom(of: channel, in: group) {
                         HeaderPill("Earlier messages", systemImage: "clock", expands: true) {

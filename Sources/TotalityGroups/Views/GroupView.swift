@@ -15,6 +15,7 @@ public struct GroupView: View {
     @State private var agentsRoom: String?
     @State private var addingChannel = false
     @State private var editingChannel: GroupChannel?
+    @State private var deletingChannel: GroupChannel?
     @State private var confirmingLeave = false
     @State private var confirmingDelete = false
     @State private var pendingWiki: WikiPagePlace?
@@ -194,6 +195,11 @@ public struct GroupView: View {
         .sheet(item: $editingChannel) { channel in
             ChannelEditor(model: model, group: group, channel: channel)
         }
+        .confirmationDialog(deletingChannel.map { ChannelEditor.confirmation($0.name) } ?? "", isPresented: Binding(
+            get: { deletingChannel != nil }, set: { if !$0 { deletingChannel = nil } }
+        ), titleVisibility: .visible, presenting: deletingChannel) { channel in
+            Button("Delete channel", role: .destructive) { Task { _ = await model.deleteChannel(channel, in: group) } }
+        }
         .confirmationDialog("Leave \(group.name)?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { await model.leave(group) } }
         } message: {
@@ -217,9 +223,9 @@ public struct GroupView: View {
             HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
             HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
                 if model.muting != nil { GroupMuteButton(model: model, group: group) }
-                Button("Members", systemImage: "person.2") { showingPeople = true }
+                Button("People", systemImage: "person.2") { showingPeople = true }
                 if model.agentsAvailable(in: group) {
-                    Button("Availability", systemImage: "clock") { sheet = .availability }
+                    Button("Who’s free", systemImage: "clock") { sheet = .availability }
                 }
                 if model.agentsAvailable(in: group) {
                     Toggle(isOn: Binding(get: { model.askOn.contains(group.room) }, set: { on in
@@ -251,7 +257,7 @@ public struct GroupView: View {
 
         GroupHandoverBanner(model: model, group: group, onChoose: { sheet = .newOwner }, onLeave: { confirmingLeave = true })
 
-        WordTabs(tabs, selection: openTab) { $0 }
+        WordTabs(tabs, selection: openTab) { $0 == "Agents" ? "Ask" : $0 }
     }
 
     /// What the pills, Activity and the Add sheet ask of this page.
@@ -307,7 +313,6 @@ public struct GroupView: View {
         let channels = model.shownChannels(of: group).filter { $0.kind == .text && model.opens($0, in: group) }
         let closed = group.channels.filter { $0.kind == .text && !model.opens($0, in: group) }
         VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Text")
             ForEach(model.pendingDeletions(in: group)) { channel in
                 HStack(spacing: Space.s2) {
                     let remaining = model.unfinishedDeletions[channel.room] ?? []
@@ -337,85 +342,131 @@ public struct GroupView: View {
                               systemImage: "number")
                 }
             }
-            ForEach(group.roles.requests) { request in
-                HStack(spacing: Space.s2) {
-                    channelTag(request.name, tag: "Waiting for @\(group.owner ?? "the owner")’s phone", systemImage: "clock")
-                    if model.canCancel(request, in: group) {
-                        Button { Task { await model.cancelChannelRequest(request, in: group) } } label: {
-                            Image(systemName: "xmark").font(Typeface.body).fixedIcon().padding(Space.s2)
-                        }
-                        .buttonStyle(TextPress())
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityLabel("Don’t add #\(request.name)")
+            if !channels.isEmpty || !closed.isEmpty || !group.roles.requests.isEmpty {
+                VStack(spacing: Space.s3) {
+                    ForEach(channels) { channel in
+                        channelRow(channel)
+                        if channel.id != channels.last?.id || !closed.isEmpty || !group.roles.requests.isEmpty { Divider() }
                     }
-                }
-                .itemCard()
-            }
-            ForEach(channels) { channel in
-                HStack(spacing: Space.s2) {
-                    Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
-                        HStack(spacing: Space.s3) {
-                            Image(systemName: "number")
-                                .font(Typeface.body).fixedIcon()
+                    // A role's request says where it is, on the channel itself.
+                    ForEach(group.roles.requests) { request in
+                        HStack(spacing: Space.s2) {
+                            lockedRow(request.name, detail: "Waits for @\(group.owner ?? "the owner")’s phone", systemImage: "clock")
+                            if model.canCancel(request, in: group) {
+                                Button { Task { await model.cancelChannelRequest(request, in: group) } } label: {
+                                    Image(systemName: "xmark").font(Typeface.body).fixedIcon().padding(Space.s2)
+                                }
+                                .buttonStyle(TextPress())
                                 .foregroundStyle(theme.textSecondary.color)
-                                .accessibilityHidden(true)
-                            Text(channel.name)
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Spacer(minLength: Space.s2)
-                            if !model.canPost(in: channel, of: group), !model.isSaved(group) {
-                                if model.isSettled(channel, in: group) { tag("Read only", systemImage: "eye") }
-                                else { tag("Changing to read only", systemImage: "clock") }
-                            }
-                            let count = model.shownUnread(channel, in: group)
-                            if count > 0 {
-                                Text(count > 99 ? "99+" : "\(count)")
-                                    .font(Typeface.micro)
-                                    .fixedIcon()
-                                    .foregroundStyle(theme.accentOn.color)
-                                    .padding(.horizontal, Space.s2)
-                                    .padding(.vertical, Space.s1)
-                                    .background(Capsule().fill(theme.accent.color))
+                                .accessibilityLabel("Don’t add #\(request.name)")
                             }
                         }
-                        .contentShape(Rectangle())
+                        if request.id != group.roles.requests.last?.id || !closed.isEmpty { Divider() }
                     }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel(channelLabel(channel))
-                    if model.canRenameChannels(in: group) || model.muting != nil {
-                        Button { editingChannel = channel } label: {
-                            Image(systemName: model.groupMuted(group) || model.channelMuted(channel) ? "bell.slash" : "ellipsis")
-                                .font(Typeface.body).fixedIcon()
-                                .padding(Space.s2)
+                    // Everyone sees every channel's name, whether or not their role opens it (owner, 2026-12-23).
+                    ForEach(closed) { channel in
+                        if model.isSettled(channel, in: group) {
+                            lockedRow(channel.name, detail: "No access", systemImage: "lock")
+                        } else {
+                            lockedRow(channel.name, detail: "Changing to no access", systemImage: "clock")
                         }
-                        .buttonStyle(TextPress())
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityLabel("Settings for #\(channel.name)")
+                        if channel.id != closed.last?.id { Divider() }
                     }
                 }
                 .itemCard()
-            }
-            // Everyone sees every channel's name, whether or not their role opens it (owner, 2026-12-23).
-            ForEach(closed) { channel in
-                if model.isSettled(channel, in: group) {
-                    channelTag(channel.name, tag: "No access", systemImage: "lock").itemCard()
-                } else {
-                    channelTag(channel.name, tag: "Changing to no access", systemImage: "clock").itemCard()
-                }
-            }
-            if model.canAddChannels(in: group) {
-                HeaderPill("Channel", systemImage: "plus") { addingChannel = true }
-                    .disabled(model.isWorking)
             }
         }
     }
 
-    private func channelTag(_ name: String, tag words: String, systemImage: String) -> some View {
+    private func channelRow(_ channel: GroupChannel) -> some View {
+        let theme = Theme.current
+        let count = model.shownUnread(channel, in: group)
+        let earlier = model.earlierRoom(of: channel, in: group)
+        let actions = Self.channelActions(hasEarlier: earlier != nil, canMute: model.muting != nil, canRename: model.canRenameChannels(in: group),
+                                          manages: ownRole?.manages == true, owner: ownRole == .owner)
+        return Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "number")
+                    .font(Typeface.body).fixedIcon()
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                Text(channel.name)
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                if !model.canPost(in: channel, of: group), !model.isSaved(group) {
+                    if model.isSettled(channel, in: group) { tag("Read only", systemImage: "eye") }
+                    else { tag("Changing to read only", systemImage: "clock") }
+                }
+                if model.groupMuted(group) || model.channelMuted(channel) {
+                    Image(systemName: "bell.slash").font(Typeface.caption).fixedIcon()
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                if count > 0 {
+                    Text(count > 99 ? "99+" : "\(count)")
+                        .font(Typeface.micro)
+                        .fixedIcon()
+                        .foregroundStyle(theme.accentOn.color)
+                        .padding(.horizontal, Space.s2)
+                        .padding(.vertical, Space.s1)
+                        .background(Capsule().fill(theme.accent.color))
+                } else {
+                    Image(systemName: "chevron.right").font(Typeface.caption).fixedIcon()
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, Space.s1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(channelLabel(channel))
+        .contextMenu {
+            ForEach(actions, id: \.self) { action in
+                switch action {
+                case .earlier:
+                    Button("Earlier messages", systemImage: "clock") {
+                        if let earlier { model.openChannel?(earlier, "Earlier in #\(channel.name)") }
+                    }
+                case .mute:
+                    let muted = model.groupMuted(group) || model.channelMuted(channel)
+                    Button(muted ? "Unmute" : "Mute", systemImage: muted ? "bell" : "bell.slash") {
+                        Task { await model.muteChannel(channel, in: group, muted: !muted) }
+                    }
+                    .disabled(model.groupMuted(group) || model.updatingMutes)
+                case .rename: Button("Rename", systemImage: "square.and.pencil") { editingChannel = channel }
+                case .whoCanSee: Button("Who can see it", systemImage: "eye") { editingChannel = channel }
+                // Read only is set for each role, on the Roles page.
+                case .readOnly: Button("Read only", systemImage: "lock") { showingRoles = true }
+                case .delete:
+                    Button("Delete", systemImage: "trash", role: .destructive) { deletingChannel = channel }
+                        .disabled(model.isWorking)
+                }
+            }
+        }
+    }
+
+    enum ChannelAction: Hashable { case earlier, mute, rename, whoCanSee, readOnly, delete }
+
+    /// What holding a channel offers this person.
+    static func channelActions(hasEarlier: Bool = false, canMute: Bool, canRename: Bool, manages: Bool,
+                               owner: Bool) -> [ChannelAction] {
+        var actions: [ChannelAction] = hasEarlier ? [.earlier] : []
+        if canMute { actions.append(.mute) }
+        if canRename { actions += [.rename, .whoCanSee] }
+        if manages { actions.append(.readOnly) }
+        if owner { actions.append(.delete) }
+        return actions
+    }
+
+    private func lockedRow(_ name: String, detail: String, systemImage: String) -> some View {
         HStack(spacing: Space.s3) {
-            Image(systemName: "number").font(Typeface.body).fixedIcon().accessibilityHidden(true)
-            Text(name).font(Typeface.body)
+            Image(systemName: systemImage).font(Typeface.body).fixedIcon().accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(name).font(Typeface.headline)
+                Text(detail).font(Typeface.caption)
+            }
             Spacer(minLength: Space.s2)
-            tag(words, systemImage: systemImage)
         }
         .foregroundStyle(Theme.current.textSecondary.color)
         .accessibilityElement(children: .combine)
