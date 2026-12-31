@@ -3,6 +3,7 @@ import TotalityCore
 import TotalityUI
 
 struct ChannelEditor: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     let channel: GroupChannel?
@@ -95,7 +96,7 @@ struct ChannelEditor: View {
                             if !loaded && failure == nil { ProgressView() }
                             ForEach(loaded ? guests : []) { guest in
                                 let handle = guest.username.lowercased()
-                                Toggle("@\(guest.username)", isOn: Binding(get: { selected.contains(handle) }, set: { on in
+                                Toggle(personName(guest.username, faces), isOn: Binding(get: { selected.contains(handle) }, set: { on in
                                     if on { selected.insert(handle) } else { selected.remove(handle) }
                                 }))
                                 .toggleStyle(GlassToggleStyle())

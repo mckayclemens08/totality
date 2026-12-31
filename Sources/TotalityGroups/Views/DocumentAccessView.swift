@@ -12,6 +12,7 @@ struct DocumentAccessView: View {
     var isFolder = false
 
     @Environment(\.isOffline) private var disconnected
+    @Environment(\.peopleFaces) private var faces
     @State private var attempt = UUID()
     private var offline: Bool {
         #if DEBUG
@@ -134,7 +135,7 @@ struct DocumentAccessView: View {
                 HStack(spacing: Space.s3) {
                     MemberFace(change.username)
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text("@\(change.username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                        Text(personName(change.username, faces)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                         Text(change.access == .noAccess ? (change.saved ? "Removed" : "Remove") : "Set to \(change.access.label)")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
@@ -208,15 +209,15 @@ struct DocumentAccessView: View {
             ForEach(snapshot.overrides) { member in
                 let level = snapshot.override(for: member) ?? snapshot.roleAccess(for: member)
                 levelMenu(level, can: snapshot.canChange(member.role)) { next in
-                    choose(snapshot.warning("@\(member.username)", from: level, to: next)) { _ = await save(snapshot.setting(next, for: member), snapshot) }
+                    choose(snapshot.warning(personName(member.username, faces), from: level, to: next)) { _ = await save(snapshot.setting(next, for: member), snapshot) }
                 } more: {
                     Button("Use the group’s access", systemImage: "arrow.uturn.backward") {
-                        choose(snapshot.warning("@\(member.username)", from: level, to: snapshot.roleAccess(for: member))) {
+                        choose(snapshot.warning(personName(member.username, faces), from: level, to: snapshot.roleAccess(for: member))) {
                             _ = await save(snapshot.removingOverride(for: member), snapshot)
                         }
                     }
                 } label: {
-                    AccessLine(title: "@\(member.username)", level: level) { MemberFace(member.username, opens: false) }
+                    AccessLine(title: personName(member.username, faces), level: level) { MemberFace(member.username, opens: false) }
                 }
                 if member.id != snapshot.overrides.last?.id { RowLine() }
             }
@@ -287,7 +288,7 @@ struct DocumentAccessView: View {
             HStack(spacing: Space.s3) {
                 MemberFace(request.username)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("@\(request.username)")
+                    Text(personName(request.username, faces))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                     Text("Asks to view")
@@ -456,6 +457,7 @@ private struct AddPersonAccessView: View {
     @State private var query = ""
     @State private var chosen: GroupMember?
     @State private var level: GroupDocAccess = .view
+    @Environment(\.peopleFaces) private var faces
     @Environment(\.dismiss) private var dismiss
 
     private var matches: [GroupMember] {
@@ -496,7 +498,7 @@ private struct AddPersonAccessView: View {
             }
             if let chosen {
                 LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-                AccessButton("Add @\(chosen.username)", warning: snapshot.warning("@\(chosen.username)", from: snapshot.roleAccess(for: chosen), to: level), disabled: isWorking) {
+                AccessButton("Add \(personName(chosen.username, faces))", warning: snapshot.warning(personName(chosen.username, faces), from: snapshot.roleAccess(for: chosen), to: level), disabled: isWorking) {
                     _ = await save(snapshot.setting(level, for: chosen)); dismiss()
                 }
             }
@@ -617,6 +619,8 @@ private struct AccessRow: View {
         self.checked = checked
     }
 
+    @Environment(\.peopleFaces) private var faces
+
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
@@ -624,7 +628,7 @@ private struct AccessRow: View {
                 MemberFace(person.username, opens: false)
             }
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(title)
+                Text(person.map { personName($0.username, faces) } ?? title)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                 if !detail.isEmpty {

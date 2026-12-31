@@ -8,13 +8,15 @@ struct GroupMembersView: View {
     let model: GroupsModel
     let group: Group
     let onDone: () -> Void
-    @State private var handle = ""
-    @State private var role: GroupRole = .member
     @State private var removing: GroupMember?
     @State private var guest: GroupMember?
     /// Whose role or removal is going through. It goes room by room, so it can take a few seconds.
     @State private var changing: String?
     @State private var inviting = false
+    @Environment(\.peopleFaces) private var faces
+    @Environment(\.personCard) private var card
+    @State private var viewing: GroupMember?
+    @State private var picking: GroupMember?
     @State private var giving: Giving?
     @State private var showingRoles = false
 
@@ -33,15 +35,22 @@ struct GroupMembersView: View {
         let theme = Theme.current
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if let ownRole, ownRole.manages { inviteCard(ownRole) }
-                    else if model.canInvite(to: current) { inviteCard(nil) }
+                LazyVStack(alignment: .leading, spacing: Space.s4) {
                     if let notice = model.notice {
                         StateBanner(notice, systemImage: "exclamationmark.circle")
                             .onTapGesture { model.notice = nil }
                     }
-                    VStack(spacing: Space.s2) {
-                        ForEach(current.members) { member in row(member) }
+                    LazyVStack(spacing: Space.s3) {
+                        ForEach(joined) { member in
+                            if member.id != joined.first?.id { RowLine() }
+                            row(member)
+                        }
+                    }
+                    .itemCard()
+                    let waiting = current.members.filter(\.isInvited)
+                    if !waiting.isEmpty || !asked.isEmpty || !leaving.isEmpty {
+                        SectionLabel("Invited")
+                        ForEach(waiting) { member in invitedRow(member) }
                         ForEach(asked, id: \.username) { invite in askedRow(invite) }
                         ForEach(leaving, id: \.self) { handle in leavingRow(handle) }
                     }
@@ -54,7 +63,26 @@ struct GroupMembersView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("Members", close: "Done", onClose: onDone)
+            .sheetHeader("People", close: "Done", onClose: onDone) {
+                if ownRole?.manages == true || model.canInvite(to: current) {
+                    HeaderButton("Invite", systemImage: "plus") { inviting = true }
+                }
+            }
+            .sheet(isPresented: $inviting) { GroupInviteSheet(model: model, group: current) { inviting = false } }
+            .sheet(item: $picking) { member in
+                if let ownRole {
+                    RolePickSheet(choices: choices(ownRole), current: GroupsModel.choice(of: member), roles: current.roles) { new in
+                        picking = nil
+                        if new != GroupsModel.choice(of: member) {
+                            give(new, named: choices(ownRole).first { $0.choice == new }?.name ?? "", to: member)
+                        }
+                    } onClose: { picking = nil }
+                    .halfSheet()
+                }
+            }
+            .sheet(item: $viewing) { member in
+                if let card { card(member.username) { viewing = nil } }
+            }
             // What was said here is about this page, so it doesn't follow to the next one.
             .onDisappear { model.notice = nil }
             .confirmationDialog(
@@ -91,6 +119,38 @@ struct GroupMembersView: View {
         }
     }
 
+    private var joined: [GroupMember] { current.members.filter { !$0.isInvited } }
+
+    private func shown(_ username: String) -> String { personName(username, faces) }
+
+    private func invitedRow(_ member: GroupMember) -> some View {
+        let theme = Theme.current
+        let canUndo = (ownRole.map { $0.manages && member.role < $0 } ?? false) || model.canRemove(member, from: current)
+        return HStack(spacing: Space.s3) {
+            TileIconSquare("person", color: theme.textSecondary.color)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(shown(member.username)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Text(model.lapses(member.username, in: current.room) ?? detail(member, stillIn: nil))
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .accessibilityElement(children: .combine)
+            Spacer(minLength: Space.s2)
+            if changing == member.id {
+                ProgressView()
+            } else if canUndo {
+                HeaderPill("Undo") {
+                    change(member) {
+                        ownRole?.manages == true ? await model.remove(member, from: current) : await model.removeWithRole(member, from: current)
+                    }
+                }
+                .accessibilityLabel("Undo the invitation to \(shown(member.username))")
+                .disabled(model.isWorking)
+            }
+        }
+        .itemCard()
+    }
+
     /// People a custom role asked for whom no admin's phone has invited yet.
     private var asked: [GroupRoleInvite] {
         let here = Set(current.members.map { $0.username.lowercased() })
@@ -101,7 +161,7 @@ struct GroupMembersView: View {
         HStack(spacing: Space.s3) {
             MemberFace(invite.username)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("@\(invite.username)").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                Text(shown(invite.username)).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
                 Text("Waiting for an admin").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
             }
             .accessibilityElement(children: .combine)
@@ -135,7 +195,7 @@ struct GroupMembersView: View {
         HStack(spacing: Space.s3) {
             MemberFace(handle)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("@\(handle)").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                Text(shown(handle)).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
                 Text("Removed from chat · May still open docs until \(managers) phone is online")
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
@@ -158,7 +218,7 @@ struct GroupMembersView: View {
         let difference = model.difference(from: now, to: choice, in: current)
         guard case .base = now, case .base = choice else {
             if !difference.isEmpty {
-                giving = Giving(member: member, choice: choice, name: name, consequence: difference.sentence(for: "@\(member.username)"))
+                giving = Giving(member: member, choice: choice, name: name, consequence: difference.sentence(for: shown(member.username)))
                 return
             }
             return change(member) { await model.give(choice, to: member, in: current) }
@@ -166,114 +226,55 @@ struct GroupMembersView: View {
         change(member) { await model.give(choice, to: member, in: current) }
     }
 
-    /// The role a person with a custom role invites people into. They can't choose it.
-    private var fixedJoin: String {
-        switch model.customRole(in: current)?.joinAs {
-        case .guest: GroupRole.guest.name
-        case .role(let id): current.roles.role(id)?.name ?? GroupRole.member.name
-        case .member, nil: GroupRole.member.name
-        }
-    }
-
-    private func inviteCard(_ own: GroupRole?) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("Invite by username")
-            HStack(spacing: Space.s2) {
-                TextField("", text: $handle, prompt: placeholder("@username"))
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-                    .raisedField()
-                if let own {
-                    Menu {
-                        Picker("Role", selection: $role) {
-                            ForEach(own.grantable) { Text($0.name).tag($0) }
-                        }
-                    } label: {
-                        HStack(spacing: Space.s1) {
-                            Text(role.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                            Image(systemName: "chevron.up.chevron.down").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        }
-                        .fixedSize()
-                        .touchTarget()
-                    }
-                    .accessibilityLabel("Role, \(role.name)")
-                } else {
-                    Text(fixedJoin).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).fixedSize()
-                        .accessibilityLabel("Joins as \(fixedJoin)")
-                }
-            }
-            HeaderPill(inviting ? "Inviting…" : "Invite", isProminent: true) {
-                let typed = handle
-                inviting = true
-                Task {
-                    let sent = own == nil ? await model.inviteWithRole(typed, to: current) : await model.invite(typed, as: role, to: current)
-                    if sent { handle = "" }
-                    inviting = false
-                }
-            }
-            .disabled(model.isWorking || GroupsModel.handle(handle).isEmpty)
-        }
-        .itemCard()
-    }
-
+    /// One person: their face, name and role. A tap offers what can be done with them.
     private func row(_ member: GroupMember) -> some View {
         let theme = Theme.current
         let stillIn = model.unfinishedRemovals[current.room]?[member.username.lowercased()]
-        return HStack(spacing: Space.s3) {
-            MemberFace(member.username)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text("@\(member.username)")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(detail(member, stillIn: stillIn))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            Spacer(minLength: Space.s2)
-            if changing == member.id {
-                ProgressView().frame(width: Metric.headerButton, height: Metric.headerButton)
-            } else if let own = ownRole, own.canChange(member.role, to: .guest) || (own.manages && member.isInvited && member.role < own) {
-                Menu {
-                    if !member.isInvited {
-                        let choices = choices(own)
-                        Picker("Role for @\(member.username)", selection: Binding(get: { GroupsModel.choice(of: member) }, set: { new in
-                            give(new, named: choices.first { $0.choice == new }?.name ?? "", to: member)
-                        })) {
-                            ForEach(choices, id: \.choice) { Text($0.name).tag($0.choice) }
-                        }
-                        Button("Edit roles…", systemImage: "person.2") { showingRoles = true }
-                    }
-                    if own.manages, member.role == .guest, !member.isInvited {
-                        Button("Allowed channels", systemImage: "number") { guest = member }
-                    }
-                    Button(stillIn == nil ? "Remove" : "Try removing again", systemImage: "person.badge.minus", role: .destructive) {
-                        removing = member
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(Typeface.body).fixedIcon()
-                        .frame(width: Metric.headerButton, height: Metric.headerButton)
-                        .foregroundStyle(theme.textSecondary.color)
+        let note = note(member, stillIn: stillIn)
+        return Menu {
+            if card != nil { Button("View profile", systemImage: "person.crop.circle") { viewing = member } }
+            if let own = ownRole, own.canChange(member.role, to: .guest) {
+                Button("Role…", systemImage: "person.crop.circle.badge.checkmark") { picking = member }
+                Button("Edit roles…", systemImage: "person.2") { showingRoles = true }
+                if own.manages, member.role == .guest {
+                    Button("Allowed channels", systemImage: "number") { guest = member }
                 }
-                .accessibilityLabel("Change @\(member.username)")
-                .disabled(model.isWorking)
-            } else if model.canRemove(member, from: current) {
-                Menu {
-                    Button("Remove", systemImage: "person.badge.minus", role: .destructive) { removing = member }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(Typeface.body).fixedIcon()
-                        .frame(width: Metric.headerButton, height: Metric.headerButton)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                .accessibilityLabel("Change @\(member.username)")
-                .disabled(model.isWorking)
             }
+            if ownRole.map({ $0.canChange(member.role, to: .guest) }) == true || model.canRemove(member, from: current) {
+                Button(stillIn == nil ? "Remove" : "Try removing again", systemImage: "person.badge.minus", role: .destructive) {
+                    removing = member
+                }
+            }
+        } label: {
+            HStack(spacing: Space.s3) {
+                MemberFace(member.username, opens: false)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(shown(member.username)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                    if let note {
+                        Text(note).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: Space.s2)
+                if changing == member.id {
+                    ProgressView()
+                } else {
+                    Text(model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName)
+                        .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
         }
-        .itemCard()
+        .disabled(model.isWorking || changing != nil)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// What's unfinished or particular about someone, under their name.
+    private func note(_ member: GroupMember, stillIn: [String]?) -> String? {
+        let parts = detail(member, stillIn: stillIn).components(separatedBy: " · ")
+        // The role is on the right of the row already.
+        let rest = parts.first == member.roleName || parts.first == GroupRole.member.name ? Array(parts.dropFirst()) : parts
+        return rest.isEmpty ? nil : rest.joined(separator: " · ")
     }
 
     private func change(_ member: GroupMember, _ work: @escaping () async -> Bool) {
@@ -298,5 +299,213 @@ struct GroupMembersView: View {
             parts.append("Role not changed in " + missed.map { "#\($0)" }.joined(separator: ", "))
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// Inviting people: pick or type a username, or hand out a link.
+struct GroupInviteSheet: View {
+    let model: GroupsModel
+    let group: Group
+    let onDone: () -> Void
+    @State private var typed = ""
+    @State private var picked: [String] = []
+    @State private var role: GroupRole = .member
+    @State private var sending = false
+    @State private var makingLink = false
+    @State private var copied: String?
+    @Environment(\.peopleFaces) private var faces
+
+    private var current: Group { model.group(group.room) ?? group }
+    private var ownRole: GroupRole? { model.ownRole(in: current) }
+    private var manages: Bool { ownRole?.manages == true }
+
+    private var people: [String] {
+        let query = GroupsModel.handle(typed).lowercased()
+        let known = model.inviteCandidates(for: current)
+        guard !query.isEmpty else { return known }
+        let found = known.filter { $0.lowercased().contains(query) || (faces?.shownName(of: $0).lowercased().contains(query) ?? false) }
+        return found.contains { $0.lowercased() == query } ? found : found + [query]
+    }
+
+    /// The role a person with a custom role invites people into. They can't choose it.
+    private var fixedJoin: String {
+        switch model.customRole(in: current)?.joinAs {
+        case .guest: GroupRole.guest.name
+        case .role(let id): current.roles.role(id)?.name ?? GroupRole.member.name
+        case .member, nil: GroupRole.member.name
+        }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    TextField("", text: $typed, prompt: placeholder("Username"))
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                        .raisedField()
+                        .accessibilityLabel("Username")
+                    if let notice = model.notice {
+                        StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
+                    }
+                    let shownPeople = people + picked.filter { !people.contains($0) }
+                    if !shownPeople.isEmpty {
+                        LazyVStack(spacing: Space.s3) {
+                            ForEach(shownPeople, id: \.self) { username in
+                                if username != shownPeople.first { RowLine() }
+                                personRow(username)
+                            }
+                        }
+                        .itemCard()
+                    }
+                    HStack(spacing: Space.s2) {
+                        Text("Joins as").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                        if manages, let own = ownRole {
+                            Menu {
+                                Picker("Role", selection: $role) {
+                                    ForEach(own.grantable) { Text($0.name).tag($0) }
+                                }
+                            } label: {
+                                Text(role.name).font(Typeface.callout).foregroundStyle(theme.textSecondary.color).touchTarget()
+                            }
+                            .accessibilityLabel("Joins as \(role.name)")
+                        } else {
+                            Text(fixedJoin).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                    .itemCard()
+                    if manages { links }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop().ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) {
+                HeaderPill(sending ? "Inviting…" : "Send invites", isProminent: true, expands: true) { send() }
+                    .disabled(model.isWorking || sending || picked.isEmpty)
+                    .padding(Space.s4)
+            }
+            .sheetHeader("Invite", close: "Cancel", isCloseDisabled: sending, onClose: onDone)
+            .task { if manages { model.loadInviteLinks(for: current); await model.refreshInviteLinks(for: current) } }
+            .sheet(isPresented: $makingLink) {
+                NewInviteLinkSheet(model: model, group: current) { makingLink = false }.halfSheet()
+            }
+            .onDisappear { model.notice = nil }
+        }
+    }
+
+    private func personRow(_ username: String) -> some View {
+        let isOn = picked.contains(username)
+        return Button {
+            if isOn { picked.removeAll { $0 == username } } else { picked.append(username) }
+        } label: {
+            HStack(spacing: Space.s3) {
+                MemberFace(username, opens: false)
+                Text(personName(username, faces))
+                    .font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                Spacer(minLength: 0)
+                TickMark(isDone: isOn)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    @ViewBuilder private var links: some View {
+        HStack {
+            SectionLabel("Links")
+            Spacer(minLength: 0)
+            Button("New link") { makingLink = true }
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .buttonStyle(TextPress())
+                .touchTarget()
+        }
+        ForEach(model.activeInviteLinks[current.room] ?? []) { link in
+            HStack(spacing: Space.s3) {
+                NavigationLink {
+                    GroupInviteLinksView(model: model, group: current)
+                } label: {
+                    HStack(spacing: Space.s3) {
+                        TileIconSquare("link", color: Theme.current.blue.color)
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Joins as Member").font(Typeface.tileRow.weight(.medium)).foregroundStyle(Theme.current.textPrimary.color)
+                            Text(GroupInviteLinksView.use(of: link)).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                if link.hasEnded != true, let url = model.originalInviteURL(for: link.id) {
+                    HeaderPill(copied == link.id ? "Copied" : "Copy") {
+                        copied = Clipboard.copy(url) ? link.id : nil
+                    }
+                }
+            }
+            .itemCard()
+        }
+    }
+
+    private func send() {
+        sending = true
+        Task {
+            for username in picked {
+                let sent = manages ? await model.invite(username, as: role, to: current)
+                    : await model.inviteWithRole(username, to: current)
+                // What didn't go stays picked, with the reason above.
+                guard sent else { break }
+                picked.removeAll { $0 == username }
+            }
+            sending = false
+            if picked.isEmpty { onDone() }
+        }
+    }
+}
+
+/// The roles someone can be given, with the one they have ticked.
+struct RolePickSheet: View {
+    let choices: [(choice: GroupRoleChoice, name: String)]
+    let current: GroupRoleChoice
+    let roles: GroupRoles
+    let onPick: (GroupRoleChoice) -> Void
+    let onClose: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Space.s3) {
+                    ForEach(choices, id: \.choice) { item in
+                        if item.choice != choices.first?.choice { RowLine() }
+                        Button { onPick(item.choice) } label: {
+                            HStack(spacing: Space.s3) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(item.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+                                    if let detail = roles.list.first(where: { $0.name == item.name })?.summary {
+                                        Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                .multilineTextAlignment(.leading)
+                                Spacer(minLength: 0)
+                                TickMark(isDone: item.choice == current)
+                            }
+                            .frame(minHeight: Metric.headerButton)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityAddTraits(item.choice == current ? .isSelected : [])
+                    }
+                }
+                .itemCard()
+                .padding(Space.s4)
+            }
+            .background(Backdrop().ignoresSafeArea())
+            .sheetHeader("Role", close: "Cancel", onClose: onClose)
+        }
     }
 }

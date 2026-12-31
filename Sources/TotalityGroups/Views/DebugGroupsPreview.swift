@@ -14,18 +14,35 @@ public enum DebugGroupsPreview {
         return model
     }
 
-    private static let sampleGroup = Group(
+    private static let tripLead: GroupCustomRole = {
+        var role = GroupCustomRole(name: "Trip lead", startingFrom: .member, docDefault: .edit)
+        role.people = .invite
+        role.addsChannels = true
+        role.channelExceptions = ["!leads:preview.invalid": .read]
+        return role
+    }()
+
+    private static let sampleGroup: Group = {
+        var group = Group(
         room: "!trail-crew:preview.invalid",
         name: "Trail Crew",
         template: .club,
         showStatus: false,
-        channels: [],
+        channels: ["general", "gear", "leads"].enumerated().map {
+            GroupChannel(room: "!\($0.element):preview.invalid", name: $0.element, order: $0.offset)
+        },
         members: [
             GroupMember(username: "mckay", role: .owner),
             GroupMember(username: "priya", role: .admin),
-            GroupMember(username: "sam", role: .member, customRole: GroupCustomRole(name: "Trip lead", startingFrom: .member, docDefault: .edit)),
+            GroupMember(username: "leo", role: .member),
+            GroupMember(username: "ana", role: .guest),
+            GroupMember(username: "river_guide", role: .member, isInvited: true),
+            GroupMember(username: "sam", role: .member, customRole: tripLead),
         ]
     )
+        group.roles = GroupRoles(sample: [tripLead])
+        return group
+    }()
 
     public static func documentModel(page: String, state: String, host: any GroupDocHosting) -> GroupsModel {
         let model = GroupsModel(rooms: PreviewGroupRooms())
@@ -39,6 +56,43 @@ public enum DebugGroupsPreview {
             GroupDocsView(model: model, group: group, path: .constant([]), chosen: .constant(nil), wikiPage: .constant(nil),
                           directDocument: true)
         }
+    }
+
+    public static func detents(for page: String) -> Set<PresentationDetent> {
+        switch page {
+        case "newgroup": [.fraction(0.75), .large]
+        case "joinlink", "newlink": [.fraction(0.65), .large]
+        default: [.large]
+        }
+    }
+
+    /// The pages over Trail Crew, for `-show groups -at <page>`. Nil for any other name.
+    public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles"]
+
+    @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
+        let model = makeModel()
+        switch page {
+        case "newgroup": newGroupView(onDone: onDone)
+        case "joinlink": joinGroupView(onDone: onDone)
+        case "members": GroupMembersView(model: model, group: sampleGroup, onDone: onDone)
+        case "invite": GroupInviteSheet(model: model, group: sampleGroup, onDone: onDone)
+        case "newlink": NewInviteLinkSheet(model: model, group: sampleGroup, onDone: onDone)
+        case "creating": NewGroupView(model: creating(model)) { _ in onDone() }
+        case "joining": GroupJoiningView(name: "Wasatch Book Club", onBack: onDone) {}.padding(Space.s4).background(Backdrop().ignoresSafeArea())
+        case "role", "m-roles":
+            NavigationStack { RoleEditorView(model: model, group: sampleGroup, role: tripLead, isNew: false) {} }
+        case "viewas": NavigationStack { RoleViewAsView(group: sampleGroup, role: tripLead, name: tripLead.name) }
+        case "role-pick":
+            RolePickSheet(choices: [(.base(.admin), "Admin"), (.custom(tripLead.id), tripLead.name),
+                                    (.base(.member), "Member"), (.base(.guest), "Guest")],
+                          current: .base(.admin), roles: sampleGroup.roles, onPick: { _ in }, onClose: onDone)
+        default: NavigationStack { GroupRolesView(model: model, group: sampleGroup) }
+        }
+    }
+
+    private static func creating(_ model: GroupsModel) -> GroupsModel {
+        model.showSampleCreation("Trail Crew")
+        return model
     }
 
     public static func newGroupView(onDone: @escaping () -> Void) -> some View {

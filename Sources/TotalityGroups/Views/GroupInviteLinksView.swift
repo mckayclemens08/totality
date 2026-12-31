@@ -9,8 +9,6 @@ import AppKit
 
 /// Owner/admin screen for listing, creating, sharing, copying, and revoking Member invite links.
 struct GroupInviteLinksView: View {
-    private static let disclosure =
-        "Totality's server sees which group this link is for, who made it, who asks to join, how it's used and its limits. The group name and inviter in the preview are encrypted."
     private static let revokeMessage =
         "No one new can ask to join with it. Invites already sent can still be accepted, and people already in the group stay."
 
@@ -63,11 +61,7 @@ struct GroupInviteLinksView: View {
         .task(id: model.group(group.room)?.members.count) { await model.refreshInviteLinks(for: group) }
         .refreshable { await model.refreshInviteLinks(for: group) }
         .sheet(isPresented: $creating) {
-            NewInviteLinkSheet(
-                model: model,
-                group: group,
-                disclosure: Self.disclosure
-            ) {
+            NewInviteLinkSheet(model: model, group: group) {
                 creating = false
             }
             .halfSheet()
@@ -84,6 +78,12 @@ struct GroupInviteLinksView: View {
         } message: { _ in
             Text(Self.revokeMessage)
         }
+    }
+
+    /// "3 of 10 used · ends Jan 1".
+    static func use(of link: StoredCreatedInviteLink) -> String {
+        guard link.hasEnded != true else { return "No longer works" }
+        return "\(link.usesCount) of \(link.maxUses) used · ends \(link.expiresAt.formatted(.dateTime.month(.abbreviated).day()))"
     }
 
     @ViewBuilder
@@ -144,15 +144,17 @@ struct GroupInviteLinksView: View {
     }
 }
 
-/// Sheet to choose TTL, use limit, and Member-only role for a new invite link.
+/// How long a new link lasts and how many times it works. Everyone who uses one joins as a Member.
 struct NewInviteLinkSheet: View {
+    private static let disclosure =
+        "Totality's server sees which group this link is for, who made it, who asks to join, how it's used and its limits. The group name and inviter in the preview are encrypted."
+
     let model: GroupsModel
     let group: Group
-    let disclosure: String
     let onDone: () -> Void
 
-    @State private var ttl: GroupInviteTTL = .day
-    @State private var maxUses: GroupInviteMaxUses = .one
+    @State private var ttl: GroupInviteTTL = .week
+    @State private var maxUses: GroupInviteMaxUses = .five
     @State private var busy = false
     @State private var errorMessage: String?
 
@@ -161,30 +163,24 @@ struct NewInviteLinkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Expires")
-                        FilterPills(GroupInviteTTL.allCases, selection: $ttl, wraps: true, title: \.label)
+                    VStack(spacing: Space.s3) {
+                        row("Joins as", "Member")
+                        RowLine()
+                        Menu {
+                            Picker("Ends", selection: $ttl) {
+                                ForEach(GroupInviteTTL.allCases) { Text($0.label).tag($0) }
+                            }
+                        } label: { row("Ends", "In \(ttl.label)") }
+                        RowLine()
+                        Menu {
+                            Picker("Can be used", selection: $maxUses) {
+                                ForEach(GroupInviteMaxUses.allCases) { Text($0.label).tag($0) }
+                            }
+                        } label: { row("Can be used", maxUses.label) }
                     }
                     .itemCard()
 
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        SectionLabel("Uses")
-                        FilterPills(GroupInviteMaxUses.allCases, selection: $maxUses, wraps: true, title: \.label)
-                    }
-                    .itemCard()
-
-                    HStack(spacing: Space.s2) {
-                        Text("Role")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
-                        Spacer(minLength: 0)
-                        Text("Member")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    .itemCard()
-
-                    Text(disclosure)
+                    Text(Self.disclosure)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
 
@@ -195,12 +191,24 @@ struct NewInviteLinkSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            // Up here, so it isn't below the fold at half height.
-            .sheetHeader("New invite link", close: "Cancel", isCloseDisabled: busy, onClose: onDone) {
-                HeaderPill(busy ? "Creating…" : "Create", isProminent: true) { Task { await create() } }
+            .safeAreaInset(edge: .bottom) {
+                HeaderPill(busy ? "Making…" : "Make link", isProminent: true, expands: true) { Task { await create() } }
                     .disabled(busy)
+                    .padding(Space.s4)
             }
+            .sheetHeader("New link", close: "Cancel", isCloseDisabled: busy, onClose: onDone)
         }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack(spacing: Space.s2) {
+            Text(title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: 0)
+            Text(value).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .frame(minHeight: Space.s7)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 
     private func create() async {

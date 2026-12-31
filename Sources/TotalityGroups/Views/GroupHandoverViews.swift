@@ -2,6 +2,13 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Someone's name in any list of a group, with @username only where there's no name.
+@MainActor
+func personName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
+    guard let name = faces?.shownName(of: username), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }
+    return name
+}
+
 @MainActor
 func firstName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
     guard let name = faces?.shownName(of: username), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }

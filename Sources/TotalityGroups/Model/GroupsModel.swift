@@ -1118,6 +1118,17 @@ public final class GroupsModel {
         let plan: [Piece]
         var total: Int { plan.count + 1 }
 
+        /// The checklist shown while the group is made.
+        var steps: [CreationStep] {
+            let chats = plan.filter { $0.kind == .text }.map(\.name)
+            return [
+                CreationStep(title: "Group and keys", isDone: room != nil && posted),
+                CreationStep(title: chats.formatted(.list(type: .and).locale(Locale(identifier: "en_US@hours=h12"))),
+                             isDone: !missing.contains { $0.kind == .text }),
+                CreationStep(title: "Docs and calendar", isDone: !missing.contains { $0.kind != .text }),
+            ]
+        }
+
         init(name: String, template: GroupTemplate, showStatus: Bool) {
             self.name = name
             self.template = template
@@ -1133,9 +1144,30 @@ public final class GroupsModel {
         let stage: String
         let completed: Int
         let total: Int
+        var steps: [CreationStep] = []
+        /// Set once the group exists, so it can be opened while the rest is made.
+        var room: String?
+    }
+
+    struct CreationStep: Equatable, Identifiable {
+        let title: String
+        let isDone: Bool
+        var id: String { title }
     }
 
     private(set) var creationProgress: CreationProgress?
+
+    #if DEBUG
+    /// Halfway through making a group, for the sample screens.
+    func showSampleCreation(_ name: String) {
+        var setup = Setup(name: name, template: .club, showStatus: false)
+        setup.room = "!sample:totality"
+        setup.details = .confirmed
+        setup.missing.removeAll { $0.kind == .text }
+        creationProgress = CreationProgress(stage: "Making channels", completed: 2, total: setup.total,
+                                            steps: setup.steps, room: setup.room)
+    }
+    #endif
     private(set) var setups: [String: Setup] = [:]
     var pendingSetup: Setup? { setups.keys.sorted().first.flatMap { setups[$0] } }
 
@@ -1191,7 +1223,8 @@ public final class GroupsModel {
         }
         func progress(_ stage: String) {
             creationProgress = CreationProgress(stage: stage,
-                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total)
+                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total,
+                steps: setup.steps, room: setup.posted ? setup.room : nil)
         }
         let room: String
         do {

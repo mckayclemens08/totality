@@ -34,29 +34,27 @@ struct JoinGroupLinkSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        TextField("", text: $linkText, prompt: placeholder("Paste invite link"))
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "link").foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
+                        TextField("", text: $linkText, prompt: placeholder("Paste the link"))
                             .font(Typeface.body)
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
                             #endif
-                            .raisedField()
-
-                        HStack(spacing: Space.s2) {
-                            HeaderPill("Paste") {
-                                if let pasted = readClipboard() {
-                                    linkText = pasted
-                                    Task { await reviewLink() }
-                                }
-                            }
-                            HeaderPill(lookingUp ? "Checking…" : "Review invite", isProminent: preview == nil) {
+                            .onSubmit { Task { await reviewLink() } }
+                        Button("Paste") {
+                            if let pasted = readClipboard() {
+                                linkText = pasted
                                 Task { await reviewLink() }
                             }
-                            .disabled(lookingUp || asking || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
+                        .font(Typeface.callout.weight(.semibold))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .buttonStyle(TextPress())
+                        .touchTarget()
                     }
-                    .itemCard()
+                    .raisedField()
 
                     if let failureMessage {
                         StateBanner(failureMessage, systemImage: "exclamationmark.circle")
@@ -75,7 +73,13 @@ struct JoinGroupLinkSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
+            .safeAreaInset(edge: .bottom) { bottomButton }
             .sheetHeader("Join with a link", close: "Done", isCloseDisabled: lookingUp || asking, onClose: onDone)
+            .onChange(of: linkText) {
+                preview = nil
+                sentRequest = nil
+                failureMessage = nil
+            }
             .task {
                 if let initialInput, !initialInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     await reviewLink()
@@ -84,24 +88,31 @@ struct JoinGroupLinkSheet: View {
         }
     }
 
-    @ViewBuilder
-    private func reviewCard(_ preview: LookedUpInvitePreview, theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            Text(preview.preview.groupName)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-
-            Text("Link from @\(preview.serverLink.creatorHandle)")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-
-            HeaderPill(asking ? "Joining…" : "Join", isProminent: true) {
-                Task { await sendRequest(preview) }
+    /// Looks the link up first, then asks to join.
+    @ViewBuilder private var bottomButton: some View {
+        if sentRequest == nil, preview?.isAsked != true {
+            HeaderPill(asking ? "Joining…" : lookingUp ? "Checking…" : "Join", isProminent: true, expands: true) {
+                Task {
+                    if let preview { await sendRequest(preview) } else { await reviewLink() }
+                }
             }
-            .disabled(asking || lookingUp)
+            .disabled(asking || lookingUp || linkText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .padding(Space.s4)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func reviewCard(_ preview: LookedUpInvitePreview, theme: Theme) -> some View {
+        HStack(spacing: Space.s3) {
+            TileIconSquare("person.3", color: theme.teal.color)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(preview.preview.groupName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text("Link from @\(preview.serverLink.creatorHandle)")
+                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: 0)
+        }
         .itemCard()
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder

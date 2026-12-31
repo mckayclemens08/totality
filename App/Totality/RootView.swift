@@ -251,9 +251,9 @@ struct RootView: View {
     @State private var showingContactsSettingsDebug = false
     @State private var showingNotificationsDebug = false
     @State private var showingReportDebug = false
-    @State private var showingNewGroupDebug = false
-    @State private var showingJoinGroupDebug = false
     @State private var showingHandoverDebug = false
+    @State private var groupPageDebug: DebugGroupPage?
+    private struct DebugGroupPage: Identifiable { let id: String }
     #endif
     /// True when a Home refresh failed, shown as an inline recovery card above saved tiles.
     @State private var homeRefreshFailed = false
@@ -1826,18 +1826,21 @@ struct RootView: View {
                 let invite = model.invites.first { $0.room == homeGroup }
                 let isRetrying = invite.map { model.joining == $0 } ?? false
                 let failed = !isRetrying && (invite.map { model.failedJoins.contains($0) || model.pendingChannels.contains($0) } ?? false)
-                return AnyView(
-                    VStack(spacing: Space.s4) {
-                        ModuleHeader("Group", backTitle: "Home", onBack: { self.homeGroup = nil })
-                        if failed, let invite {
+                let name = model.pendingJoinRequests.first { $0.groupRoomId == homeGroup }?.groupName
+                if failed, let invite {
+                    return AnyView(
+                        VStack(spacing: Space.s4) {
+                            ModuleHeader(name ?? "Group", backTitle: "Home", onBack: { self.homeGroup = nil })
                             ProblemCard("Couldn’t finish joining", systemImage: "exclamationmark.triangle", detail: "Try again to finish opening this group.") {
                                 HeaderPill("Try again", isProminent: true) { Task { await model.join(invite, openImmediately: true) } }
                             }
-                        } else {
-                            LoadingCard("Joining", status: "Opening your group as soon as it’s ready")
                         }
-                    }
-                    .padding(Space.s4)
+                        .padding(Space.s4)
+                    )
+                }
+                return AnyView(
+                    GroupJoiningView(name: name, onBack: { self.homeGroup = nil }) { await model.refreshOpenGroup(homeGroup) }
+                        .padding(Space.s4)
                 )
             },
             notices: homeNotices,
@@ -1976,11 +1979,11 @@ struct RootView: View {
                     case "home:newgroup":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
-                        showingNewGroupDebug = true
+                        groupPageDebug = DebugGroupPage(id: "newgroup")
                     case "home:joingroup":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
-                        showingJoinGroupDebug = true
+                        groupPageDebug = DebugGroupPage(id: "joinlink")
                     case "home:handover":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
@@ -2473,13 +2476,9 @@ struct RootView: View {
             .sheet(isPresented: $showingReportDebug) {
                 UnifiedReportSheet(target: .chat(name: "Trail Crew"), onReport: { _ in true }, onClose: { showingReportDebug = false })
             }
-            .sheet(isPresented: $showingNewGroupDebug) {
-                DebugGroupsPreview.newGroupView { showingNewGroupDebug = false }
-                    .presentationDetents([.fraction(0.75), .large])
-            }
-            .sheet(isPresented: $showingJoinGroupDebug) {
-                DebugGroupsPreview.joinGroupView { showingJoinGroupDebug = false }
-                    .presentationDetents([.fraction(0.65), .large])
+            .sheet(item: $groupPageDebug) { page in
+                DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
+                    .presentationDetents(DebugGroupsPreview.detents(for: page.id))
             }
             .sheet(item: $debugDocumentSheet) { sheet in
                 DebugGroupsPreview.documentView(model: sheet.model)
@@ -3773,7 +3772,9 @@ struct RootView: View {
         // After the sample below, every time it's applied.
         defer {
             if launch.module == .groups, let page = launch.scrollPosition {
-                if page == documentPage, let request = requestedDebugLaunch {
+                if DebugGroupsPreview.samplePages.contains(page) {
+                    if groupPageDebug == nil { groupPageDebug = DebugGroupPage(id: page) }
+                } else if page == documentPage, let request = requestedDebugLaunch {
                     DebugSampleAssets.page = page
                     if debugDocument == nil {
                         debugDocument = DebugGroupsPreview.documentModel(

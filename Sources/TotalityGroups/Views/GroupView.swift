@@ -31,6 +31,8 @@ public struct GroupView: View {
         self.group = group
     }
 
+    @Environment(\.isOffline) private var isOffline
+
     private var ownRole: GroupRole? { model.ownRole(in: group) }
 
     /// Whether Docs is showing a folder or choosing, with a header of its own.
@@ -45,6 +47,8 @@ public struct GroupView: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
             if !isFullPage { header }
+
+            if isOffline { OfflineLine() }
 
             if let notice = model.shownNotice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")

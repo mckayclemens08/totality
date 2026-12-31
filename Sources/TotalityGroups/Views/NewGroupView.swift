@@ -23,101 +23,129 @@ struct NewGroupView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let progress = model.creationProgress {
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            Text(name).font(Typeface.headline)
-                            ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
-                                Text(progress.stage).font(Typeface.body)
-                            }
-                            .tint(Theme.current.accent.color)
-                        }
-                        .itemCard()
+                        checklist(progress.steps)
+                        Text("Lost signal? It picks up here.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            .frame(maxWidth: .infinity)
                     } else if let created {
                         EmptyCard(model.group(created)?.name ?? name, systemImage: "checkmark.circle")
-                        contents
                         HeaderPill("Invite people now", isProminent: true, expands: true) { inviting = true }
                             .disabled(model.group(created) == nil)
                         HeaderPill("Open group", expands: true) { onDone(created) }
                     } else {
-                        preview
+                        form
                     }
                 }
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .sheetHeader(created != nil ? "Group created" : "New group", close: created != nil || pending != nil ? "Done" : "Cancel", isCloseDisabled: model.isWorking, onClose: dismissSheet)
+            .safeAreaInset(edge: .bottom) { bottomButton }
+            .sheetHeader(title, close: created != nil || pending != nil ? "Done" : "Cancel",
+                         isCloseDisabled: model.isWorking, onClose: dismissSheet)
             .sheet(isPresented: $inviting) {
                 if let created, let group = model.group(created) {
-                    GroupMembersView(model: model, group: group) { inviting = false }
+                    GroupInviteSheet(model: model, group: group) { inviting = false }
                 }
             }
         }
         .interactiveDismissDisabled(model.isWorking)
     }
 
-    @ViewBuilder private var preview: some View {
+    private var title: String {
+        if model.creationProgress != nil { return "Making \(name)" }
+        return created != nil ? "Group created" : "New group"
+    }
+
+    @ViewBuilder private var bottomButton: some View {
+        if let progress = model.creationProgress {
+            // The rest goes on being made after the group is open.
+            HeaderPill("Open it now", isProminent: true, expands: true) { onDone(progress.room) }
+                .disabled(progress.room == nil)
+                .padding(Space.s4)
+        } else if created == nil {
+            HeaderPill(retrying ? "Try again" : "Create", isProminent: true, expands: true) { submit() }
+                .disabled(!canSubmit)
+                .padding(Space.s4)
+        }
+    }
+
+    private func checklist(_ steps: [GroupsModel.CreationStep]) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            ForEach(steps) { step in
+                if step != steps.first { RowLine() }
+                HStack(spacing: Space.s3) {
+                    TickMark(isDone: step.isDone)
+                    Text(step.title).font(Typeface.body)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(step.title), \(step.isDone ? "done" : "not done yet")")
+            }
+        }
+        .itemCard()
+    }
+
+    @ViewBuilder private var form: some View {
         SwiftUI.Group {
+            SectionLabel("Name")
             TextField("", text: Binding(get: { name }, set: { draftName = $0 }), prompt: placeholder("Group name"))
-                .font(Typeface.headline)
+                .font(Typeface.body)
                 .raisedField()
                 .accessibilityLabel("Group name")
-            SectionLabel("Template")
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                ForEach(GroupTemplate.allCases) { option in
-                    FilterPill(option.name, isSelected: template == option) { draftTemplate = option }
-                }
-                }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: Space.s3)], spacing: Space.s3) {
+                ForEach(GroupTemplate.allCases) { option in templateCard(option) }
             }
-            .scrollClipDisabled()
         }
         .disabled(pending != nil || model.isWorking)
-        contents
         Label("The group’s name, its channels’ names and every message are end-to-end encrypted. The server sees who’s in it and when things are sent.", systemImage: "lock")
-            .font(Typeface.body)
+            .font(Typeface.caption)
             .foregroundStyle(Theme.current.textSecondary.color)
         if retrying {
             StateBanner(model.notice ?? "Couldn’t create the group.", systemImage: "exclamationmark.circle")
         }
-        HeaderPill(retrying ? "Try again" : "Create group", isProminent: true, expands: true) {
-            Task {
-                let room: String?
-                draftName = name
-                draftTemplate = template
-                if let id = pending?.room {
-                    room = await model.retryCreation(in: id)
-                } else {
-                    room = await model.create(name: name, template: template, showStatus: false)
-                }
-                failed = room.map { model.setups[$0] != nil } ?? true
-                if !failed { created = room }
-            }
-        }
-        .disabled(!canSubmit)
     }
 
-    private var contents: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("Channels")
-            ForEach(template.channels, id: \.self) { channel in
-                HStack(spacing: Space.s2) {
-                    Image(systemName: "number").frame(width: Space.s6)
-                    Text(channel)
-                }
-            }
-            Divider()
-            SectionLabel("Tabs")
-            ForEach([("Chat", "bubble.left.and.bubble.right"), ("Forum", "text.bubble"), ("Calendar", "calendar"),
-                     ("Wiki", "book")], id: \.0) { name, icon in
-                HStack(spacing: Space.s2) {
-                    Image(systemName: icon).frame(width: Space.s6)
-                    Text(name)
-                }
-            }
+    private func templateCard(_ option: GroupTemplate) -> some View {
+        let theme = Theme.current
+        let (icon, color): (String, Color) = switch option {
+        case .workplace: ("briefcase", theme.blue.color)
+        case .family: ("house", theme.clay.color)
+        case .club: ("person.3", theme.plum.color)
+        case .empty: ("plus", theme.textSecondary.color)
         }
-        .font(Typeface.body)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .itemCard()
+        let isOn = template == option
+        return Button { draftTemplate = option } label: {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                HStack(alignment: .top) {
+                    TileIconSquare(icon, color: color)
+                    Spacer(minLength: 0)
+                    if isOn { TickMark(isDone: true) }
+                }
+                Text(option.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .itemCard()
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel("\(option.name), starts with \(option.summary)")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func submit() {
+        Task {
+            let room: String?
+            draftName = name
+            draftTemplate = template
+            if let id = pending?.room {
+                room = await model.retryCreation(in: id)
+            } else {
+                room = await model.create(name: name, template: template, showStatus: false)
+            }
+            failed = room.map { model.setups[$0] != nil } ?? true
+            if !failed { created = room }
+        }
     }
 }
 
