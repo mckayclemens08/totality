@@ -39,6 +39,7 @@ struct ActiveWorkoutView: View {
         .onAppear { draft = model.activeWorkout }
         // Every change is saved as it's made.
         .onChange(of: draft) { save() }
+        .fullSheet()
     }
 
     private func current(_ workout: Workout) -> WorkoutEntry? {

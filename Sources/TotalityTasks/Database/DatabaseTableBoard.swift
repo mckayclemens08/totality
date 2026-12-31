@@ -96,19 +96,17 @@ extension DatabaseDocView {
     @ViewBuilder
     private func boardCard(_ row: DBRow, in column: DatabaseQuery.Group, property: DBProperty, columns: [DatabaseQuery.Group]) -> some View {
         let theme = Theme.current
-        let detail = [
-            property.kind == .person ? nil : personProperty.flatMap { row.value($0) }.map { "@\($0)" },
-            DBDay.short(dateProperty.flatMap { row.value($0) }),
-        ].compactMap { $0 }.joined(separator: " · ")
+        let detail = cardDetail(row, skipping: property.id)
         let card = Button { editing = row } label: {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(title(row))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.leading)
-                    .lineLimit(3)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                 if !detail.isEmpty {
-                    Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                    Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.leading)
                 }
             }
             .padding(Space.s3)
@@ -131,6 +129,10 @@ extension DatabaseDocView {
         }
     }
 
+    func cardDetail(_ row: DBRow, skipping: UUID? = nil) -> String {
+        DatabaseQuery.cardDetail(row, properties: properties, view: current, hidden: hiddenColumns, skipping: skipping)
+    }
+
     private func columnName(_ key: String?, property: DBProperty) -> String {
         guard let key else { return "No \(property.name.lowercased())" }
         switch property.kind {
@@ -150,6 +152,34 @@ extension DatabaseDocView {
 }
 
 extension DatabaseQuery {
+    /// What a card says under its name: the database's other text column (the bed, in a garden), and whatever
+    /// the view is sorted by. A database with no other text column says who and when. `skipping` is the property
+    /// the card already stands under.
+    static func cardDetail(_ row: DBRow, properties: [DBProperty], view: DBView, hidden: Set<String>, skipping: UUID? = nil) -> String {
+        let title = properties.first { $0.kind == .text }?.id
+        let open = properties.filter { $0.id != title && $0.id != skipping && !hidden.contains($0.id.uuidString) }
+        var shown: [DBProperty] = []
+        if let extra = open.first(where: { $0.kind == .text }) {
+            shown = [extra]
+            if let sorted = open.first(where: { $0.id == view.sort?.property }), sorted.id != extra.id,
+               [.person, .date, .number].contains(sorted.kind) {
+                shown.append(sorted)
+            }
+        } else {
+            shown = [open.first { $0.kind == .person },
+                     open.first { $0.id == view.dateProperty } ?? open.first { $0.kind == .date }].compactMap { $0 }
+        }
+        return shown.compactMap { property in
+            row.value(property).map { value in
+                switch property.kind {
+                case .person: "@\(value)"
+                case .date: DBDay.short(value) ?? value
+                default: value
+                }
+            }
+        }.joined(separator: " · ")
+    }
+
     /// A board's columns. A Select's every choice gets one, in its own order, so there's somewhere to put a row.
     static func board(_ rows: [DBRow], by property: DBProperty, hidesEmpty: Bool) -> [Group] {
         groups(rows, view: DBView(name: "", groupBy: property.id, hideEmptyGroups: hidesEmpty), properties: [property])
@@ -188,6 +218,8 @@ private struct DatabaseTable: View {
     let menu: (DBProperty) -> AnyView
     /// One height for every row, so the two halves line up at any text size.
     @ScaledMetric(relativeTo: .body) private var height = Space.s7
+    /// Columns grow with the text, so larger words still fit their column.
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -237,11 +269,15 @@ private struct DatabaseTable: View {
     private var line: some View { Rectangle().fill(Theme.current.highlight.color).frame(height: Space.hairline) }
 
     private func width(_ property: DBProperty) -> CGFloat {
-        switch property.kind {
-        case .checkbox, .number, .date: Space.s8 + Space.s7
-        case .select, .person: Space.s8 * 2
-        case .text, .link: Space.s8 * 3
+        // A column of short words is narrow, so more of the table is on the screen.
+        let isShort = property.kind == .text && rows.allSatisfy { ($0.value(property)?.count ?? 0) <= 8 }
+        let width = switch property.kind {
+        case .checkbox, .number, .date, .select: Space.s8 + Space.s7
+        case .person: Space.s8 + Space.s4
+        case .text: isShort ? Space.s8 + Space.s4 : Space.s8 * 3
+        case .link: Space.s8 * 3
         }
+        return width * max(1, scale)
     }
 
     @ViewBuilder

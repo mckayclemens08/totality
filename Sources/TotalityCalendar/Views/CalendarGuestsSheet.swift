@@ -45,7 +45,7 @@ struct CalendarGuestsSheet: View {
                         GlassGroup {
                             ForEach(guests, id: \.address) { guest in
                                 HStack(spacing: Space.s3) {
-                                    Image(systemName: "envelope").accessibilityHidden(true)
+                                    Image(systemName: "envelope").foregroundStyle(Theme.current.blue.color).accessibilityHidden(true)
                                     VStack(alignment: .leading, spacing: Space.s1) {
                                         Text(guest.name.isEmpty ? guest.address : guest.name).font(Typeface.tileRow)
                                         Text(guest.name.isEmpty ? guest.status : "\(guest.address) · \(guest.status)")
@@ -66,13 +66,19 @@ struct CalendarGuestsSheet: View {
                             .font(Typeface.caption)
                             .foregroundStyle(Theme.current.danger.color)
                     }
-                    if !guests.isEmpty, eventID != nil {
-                        HeaderPill(guests.allSatisfy(\.invited) ? "Send update" : "Send invites", isProminent: true, expands: true, action: send)
-                            .disabled(sending)
-                    }
                 }
                 .padding(Space.s4)
                 .foregroundStyle(Theme.current.textPrimary.color)
+            }
+            // At the foot whatever has scrolled.
+            .safeAreaInset(edge: .bottom) {
+                if !guests.isEmpty, eventID != nil {
+                    HeaderPill(guests.allSatisfy(\.invited) ? "Send update" : "Send invites", isProminent: true, expands: true, action: send)
+                        .disabled(sending)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.bottom, Space.s2)
+                        .background(Backdrop())
+                }
             }
             .background(Backdrop())
             .sheetHeader("Guests", close: "Close", isCloseDisabled: sending, onClose: onClose) {

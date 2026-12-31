@@ -70,6 +70,7 @@ struct RecordingView: View {
             }
             Button("Keep recording", role: .cancel) {}
         }
+        .fullSheet()
     }
 
     private var header: some View {

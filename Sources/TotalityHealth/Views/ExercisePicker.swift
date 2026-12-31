@@ -77,6 +77,7 @@ struct ExercisePicker: View {
                 }
             }
         }
+        .fullSheet()
     }
 
     private func tap(_ id: String) {
@@ -210,5 +211,6 @@ struct RoutineEditor: View {
                 }
             }
         }
+        .fullSheet()
     }
 }

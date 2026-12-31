@@ -73,7 +73,7 @@ public struct CalendarHomeView: View {
                     .padding(.horizontal, Space.s4)
             }
         }
-        .sheet(isPresented: isCreating) {
+        .pageCover(isPresented: isCreating) {
             if let creating {
                 NavigationStack {
                     EventEditorView(model: model, draft: creating, occurrence: nil, onDone: { self.creating = nil })
@@ -249,20 +249,27 @@ public struct CalendarHomeView: View {
         if !model.openLinked(entry) { path.append(entry) }
     }
 
+    /// With no weather line to share, Today sits beside the week strip instead of taking a line of its own.
+    private var isTodayBesideStrip: Bool {
+        model.mode == .day && model.dayForecast == nil && model.forecastLocations.isEmpty && !typeSize.isAccessibilitySize
+    }
+
+    private var todayPill: some View {
+        HeaderPill("Today") {
+            movingForward = model.selectedDay < model.today
+            withMotion(Motion.snappy) { model.showToday() }
+            nowRequest += 1
+        }
+        .padding(.trailing, Space.s4)
+    }
+
     /// The day's forecast with Today beside it on the day; elsewhere Today only when it has somewhere to go.
     @ViewBuilder private var todayRow: some View {
-        if model.mode == .day || !model.isShowingToday {
+        if !isTodayBesideStrip, model.mode == .day || !model.isShowingToday {
             HStack(spacing: Space.s2) {
                 if model.mode == .day { forecastRow }
                 Spacer(minLength: 0)
-                if model.mode == .day || !model.isShowingToday {
-                    HeaderPill("Today") {
-                        movingForward = model.selectedDay < model.today
-                        withMotion(Motion.snappy) { model.showToday() }
-                        nowRequest += 1
-                    }
-                    .padding(.trailing, Space.s4)
-                }
+                todayPill
             }
         }
     }
@@ -288,7 +295,12 @@ public struct CalendarHomeView: View {
                     FailedRefreshCard(hasSaved: !model.events.isEmpty) { Task { await model.load() } }
                         .padding(.horizontal, Space.s4)
                 }
-                if model.mode == .day { WeekStrip(model: model) }
+                if model.mode == .day {
+                    HStack(spacing: 0) {
+                        WeekStrip(model: model)
+                        if isTodayBesideStrip { todayPill }
+                    }
+                }
                 todayRow
                 UnreadableNote(model: model)
                 RefreshStatusLine(model.refresher)
@@ -495,12 +507,12 @@ struct WeekStrip: View {
         let theme = Theme.current
         let isChosen = day == model.selectedDay
         let hasEvents = !model.entries(on: day).isEmpty
-        return VStack(spacing: Space.s1) {
+        return VStack(spacing: Space.s1 / 2) {
             Text(model.written(day, .dateTime.weekday(.narrow)))
                 .font(Typeface.micro)
                 .foregroundStyle(isChosen ? theme.accentOn.color : theme.textSecondary.color)
             Text("\(day.day)")
-                .font(Typeface.headline)
+                .font(Typeface.callout)
                 .monospacedDigit()
                 .foregroundStyle(isChosen ? theme.accentOn.color : theme.textPrimary.color)
             Circle()
@@ -508,7 +520,7 @@ struct WeekStrip: View {
                 .frame(width: Space.s1, height: Space.s1)
                 .opacity(hasEvents ? 1 : 0)
         }
-        .padding(.vertical, Space.s2)
+        .padding(.vertical, Space.s1)
         .frame(maxWidth: .infinity)
         .background {
             if isChosen {

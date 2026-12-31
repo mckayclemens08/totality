@@ -51,8 +51,7 @@ struct AlarmEditor: View {
                                 .foregroundStyle(theme.danger.color)
                         }
                         settings
-                        Text((model.ringsAsAlarm ? "Alarms ring through silent mode and Focus. " : "")
-                             + "The name is encrypted and shows on your Lock Screen when it rings. Alarms sync across your devices, off on new ones until you turn them on.")
+                        Text("Your name for it shows on the Lock Screen.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         if let source = alarm.source {

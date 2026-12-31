@@ -113,6 +113,8 @@ struct DatabaseTypeSheet: View {
     let property: DBProperty
     let rows: [DBRow]
     let members: [SharedRoomMember]
+    /// Only a sample starts on another type, to show what won't fit.
+    var startsAt: DBProperty.Kind?
     let onChange: (DBProperty.Kind) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var kind: DBProperty.Kind?
@@ -165,6 +167,7 @@ struct DatabaseTypeSheet: View {
             .sheetHeader("Change \(property.name) to", isCloseDisabled: isBusy, onClose: { dismiss() })
         }
         .interactiveDismissDisabled(isBusy)
+        .onAppear { if kind == nil { kind = startsAt } }
     }
 }
 

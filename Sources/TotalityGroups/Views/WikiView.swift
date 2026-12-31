@@ -337,6 +337,7 @@ private struct WikiEditor: View {
         .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+        .fullSheet()
     }
 }
 

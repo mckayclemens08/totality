@@ -24,6 +24,36 @@ public struct SharedDocPhoto: Codable, Sendable, Equatable, Identifiable {
             && byteCount > 0 && byteCount <= ReaderFile.wholeLimit
     }
 
+    /// Seals a photo under a key of its own and sends it with `store`. Nothing readable leaves the device.
+    static func sealed(
+        _ photo: NotePhoto, isolation: isolated (any Actor)? = #isolation, store: (Data) async throws -> String
+    ) async throws -> SharedDocPhoto {
+        let key = try ObjectKey.generate()
+        let sealed = try ContentCipher.seal(photo.data, key: key, objectID: photo.id)
+        var locations: [String] = []
+        var at = sealed.startIndex
+        while at < sealed.endIndex {
+            try Task.checkCancellation()
+            let end = min(sealed.endIndex, at + GroupDocAttachmentCrypto.partSize)
+            locations.append(try await store(Data(sealed[at..<end])))
+            at = end
+        }
+        let made = SharedDocPhoto(id: photo.id, isPNG: photo.isPNG, byteCount: photo.data.count, locations: locations, key: key.rawBytes)
+        guard made.isSound else { throw ReaderError.tooLargeToShow }
+        return made
+    }
+
+    /// Opens a photo from its pieces.
+    func opened(isolation: isolated (any Actor)? = #isolation, fetch: (String) async throws -> Data) async throws -> NotePhoto {
+        var sealed = Data()
+        for location in locations {
+            sealed.append(try await fetch(location))
+            guard sealed.count <= byteCount + 1024 else { throw CryptoError.malformedCiphertext }
+        }
+        let data = try ContentCipher.open(sealed, key: ObjectKey(bytes: key), objectID: id)
+        return NotePhoto(id: id, data: data, isPNG: isPNG)
+    }
+
     /// Posts carrying `photos`, each under the size limit. They go as a change with no paragraphs, which an
     /// older version of Totality reads as nothing new.
     static func posts(_ photos: [SharedDocPhoto], docID: UUID?) throws -> [SharedDocPost] {
@@ -91,18 +121,7 @@ extension SharedDocsModel {
         var out: [SharedDocPhoto] = []
         for photo in photos {
             try Task.checkCancellation()
-            let key = try ObjectKey.generate()
-            let sealed = try ContentCipher.seal(photo.data, key: key, objectID: photo.id)
-            var locations: [String] = []
-            var at = sealed.startIndex
-            while at < sealed.endIndex {
-                let end = min(sealed.endIndex, at + GroupDocAttachmentCrypto.partSize)
-                locations.append(try await rooms.storeSealed(Data(sealed[at..<end])))
-                at = end
-            }
-            let made = SharedDocPhoto(id: photo.id, isPNG: photo.isPNG, byteCount: photo.data.count, locations: locations, key: key.rawBytes)
-            guard made.isSound else { throw ReaderError.tooLargeToShow }
-            out.append(made)
+            out.append(try await SharedDocPhoto.sealed(photo) { try await rooms.storeSealed($0) })
         }
         return out
     }
@@ -113,14 +132,8 @@ extension SharedDocsModel {
         guard let me = own, mayOpenPhotos(in: room, as: me), let rooms = photoRooms else { return nil }
         if let kept = photoCache[room]?[id] { return kept }
         guard let record = doc(room)?.photos[id] else { return nil }
-        var sealed = Data()
-        for location in record.locations {
-            sealed.append(try await rooms.fetchSealed(location))
-            guard sealed.count <= record.byteCount + 1024 else { throw CryptoError.malformedCiphertext }
-        }
-        let data = try ContentCipher.open(sealed, key: ObjectKey(bytes: record.key), objectID: id)
+        let photo = try await record.opened { try await rooms.fetchSealed($0) }
         guard own == me, mayOpenPhotos(in: room, as: me) else { return nil }
-        let photo = NotePhoto(id: id, data: data, isPNG: record.isPNG)
         photoCache[room, default: [:]][id] = photo
         return photo
     }
@@ -170,6 +183,16 @@ private struct SharedDocPhotoView: View {
     let id: UUID
     let room: String
     let shared: SharedDocsModel
+
+    var body: some View {
+        DocPhotoView(isKnown: shared.doc(room)?.photos[id] != nil) { try await shared.photo(id, in: room) }
+    }
+}
+
+/// A doc's photo where it stands in the words: loading, shown, or not fetched with a way to try again.
+struct DocPhotoView: View {
+    let isKnown: Bool
+    let load: () async throws -> NotePhoto?
     @State private var image: CGImage?
     @State private var failed = false
     @State private var attempt = 0
@@ -193,9 +216,9 @@ private struct SharedDocPhotoView: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .task(id: "\(attempt) \(shared.doc(room)?.photos[id] != nil)") {
+        .task(id: "\(attempt) \(isKnown)") {
             failed = false
-            guard let photo = try? await shared.photo(id, in: room) else {
+            guard let photo = try? await load() else {
                 if !Task.isCancelled { failed = true }
                 return
             }

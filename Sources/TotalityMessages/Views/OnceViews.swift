@@ -821,6 +821,7 @@ struct OnceComposeSheet: View {
             previewPlayer?.stop()
             previewPlayer = nil
         }
+        .fullSheet()
     }
 
     @ViewBuilder private var stagePreview: some View {

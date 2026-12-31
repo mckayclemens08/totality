@@ -73,24 +73,29 @@ struct ScheduleSheet: View {
                                     }
                                 }
                             } label: {
-                                SettingsRow("Block time", value: Self.blockName(task.blockMinutes), systemImage: "calendar", hasChevron: false)
+                                SettingsRow("Block time", value: Self.blockName(task.blockMinutes), systemImage: "calendar", iconColor: Theme.current.gold.color, hasChevron: false)
                             }
                             Menu {
                                 RepeatMenuItems(model: model, taskID: task.id) { editingRepeat = true }
                             } label: {
-                                SettingsRow("Repeat", value: task.repeatRule?.shortSummary(in: calendar) ?? "Never", systemImage: "repeat", hasChevron: false)
+                                SettingsRow("Repeat", value: task.repeatRule?.shortSummary(in: calendar) ?? "Never", systemImage: "repeat", iconColor: Theme.current.plum.color, hasChevron: false)
                             }
                             .menuOrder(.fixed)
                             Button { editingDeadline = true } label: {
                                 SettingsRow("Deadline", value: task.deadline.map { TaskText.day($0, today: today, in: calendar) } ?? "None",
-                                            systemImage: "flag", hasChevron: false)
+                                            systemImage: "flag", iconColor: Theme.current.ringWarm.color, hasChevron: false)
                             }
                             .buttonStyle(SoftPress())
                         }
                     }
-                    HeaderPill("Done", isProminent: true, expands: true, action: onDone)
                 }
                 .padding(Space.s4)
+            }
+            .safeAreaInset(edge: .bottom) {
+                HeaderPill("Done", isProminent: true, expands: true, action: onDone)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s2)
+                    .background(Backdrop())
             }
             .background(Backdrop())
             .sheetHeader("When", close: "Cancel", onClose: onDone)

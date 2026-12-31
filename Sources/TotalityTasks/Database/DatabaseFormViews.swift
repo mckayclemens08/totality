@@ -39,7 +39,8 @@ struct DatabaseFormsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Forms", close: "Done", onClose: { dismiss() }) {
+            .edgeSwipeBack { dismiss() }
+            .sheetHeader("Forms", close: "Back", onClose: { dismiss() }) {
                 if canEdit, state.forms.count < DBForm.maxForms, let schema = state.schema {
                     HeaderButton("New form", systemImage: "plus") {
                         let form = DBForm.starter(schema)
@@ -124,6 +125,7 @@ struct DatabaseFormPage: View {
     @State private var name = ""
     @State private var link: PublicFormStatus?
     @State private var linkKnown = false
+    @Environment(\.docSamplePage) private var samplePage
     @State private var isBusy = false
     @State private var problem: String?
     @State private var copied = false
@@ -241,7 +243,7 @@ struct DatabaseFormPage: View {
     private var sharing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: 0) {
-            if service != nil {
+            if service != nil || samplePage != nil {
                 HStack(spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text("Anyone with the link").font(Typeface.headline)
@@ -323,6 +325,14 @@ struct DatabaseFormPage: View {
     }
 
     private func loadLink() async {
+        #if DEBUG
+        // The sample has no server, so it shows a link that's on.
+        if samplePage != nil {
+            link = PublicFormStatus(slug: "sample", accepting: true, mine: true, waiting: 0)
+            linkKnown = true
+            return
+        }
+        #endif
         guard let service, !isNew else { return }
         do {
             link = try await service.form(form.id)
@@ -473,6 +483,7 @@ struct DatabaseFormResponder: View {
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy || (!sent && !values.isEmpty))
+        .fullSheet()
     }
 
     @ViewBuilder private var fields: some View {

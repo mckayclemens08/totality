@@ -268,6 +268,7 @@ struct TripTemplateEditor: View {
                 choosingRoute = false
             }
         }
+        .fullSheet()
     }
 
     private func label(_ text: String) -> some View {
@@ -326,6 +327,7 @@ private struct RoutePicker: View {
         }
         .padding(.top, Space.s2)
         .background(Backdrop())
+        .fullSheet()
     }
 }
 
@@ -409,9 +411,10 @@ struct ReviewTripView: View {
             }
             .topScrollFade()
         }
-        .padding(.top, Space.s2)
+        .headerTop()
         .background(Backdrop())
         .task { await model.loadHikingGroups() }
+        .sheetFitsContent()
     }
 
     private var review: some View {

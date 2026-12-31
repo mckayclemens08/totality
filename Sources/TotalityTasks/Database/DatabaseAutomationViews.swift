@@ -72,7 +72,8 @@ struct DatabaseAutomationsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Rules and buttons", close: "Done", onClose: { dismiss() }) {
+            .edgeSwipeBack { dismiss() }
+            .sheetHeader("Rules and buttons", close: "Back", onClose: { dismiss() }) {
                 if schema.properties.contains(where: { $0.kind == .select }) {
                     HeaderButton("New rule", systemImage: "plus") { editing = RuleDraft(rule: nil) }
                 }
@@ -397,6 +398,7 @@ struct DatabaseRuleEditor: View {
             .onChange(of: rule.trigger) { start(rule.trigger) }
         }
         .foregroundStyle(theme.textPrimary.color)
+        .fullSheet()
     }
 
     private var propertyRow: some View {

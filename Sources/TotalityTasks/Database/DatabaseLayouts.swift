@@ -17,7 +17,6 @@ extension DatabaseDocView {
     func gallery(_ rows: [DBRow]) -> some View {
         let groups = DatabaseQuery.groups(rows, view: current, properties: properties)
         let grouped = current.groupBy != nil
-        let numbers = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         VStack(alignment: .leading, spacing: Space.s4) {
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: Space.s2) {
@@ -28,43 +27,55 @@ extension DatabaseDocView {
                             .foregroundStyle(Theme.current.textSecondary.color)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2), spacing: Space.s3)], spacing: Space.s3) {
-                        ForEach(group.rows) { row in card(row, index: numbers[row.id] ?? 0) }
+                        ForEach(group.rows) { row in card(row) }
                     }
                 }
             }
         }
     }
 
-    func card(_ row: DBRow, index: Int) -> some View {
+    /// A drawn landscape in the row's color, then its name. The status is said in words too.
+    func card(_ row: DBRow) -> some View {
         let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+        let status = statusProperty.flatMap { property in row.value(property).map { (property, $0) } }
+        let detail = cardDetail(row, skipping: status?.0.id)
         return Button { editing = row } label: {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                Text(String(format: "%02d", index + 1))
-                    .font(Typeface.tileLabel)
-                    .foregroundStyle(theme.textTertiary.color)
-                // Room for two lines on every card, so the ones side by side are the same height.
-                Text(title(row))
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2, reservesSpace: true)
-                    .multilineTextAlignment(.leading)
-                if let property = statusProperty, let status = row.value(property) {
-                    DatabaseChip(text: status, tint: property.tint(status))
-                }
-                HStack(spacing: Space.s2) {
-                    if let person = personProperty.flatMap({ row.value($0) }) { initials(person) }
-                    Spacer(minLength: 0)
-                    if let day = DBDay.short(dateProperty.flatMap { row.value($0) }) {
-                        Text(day).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            VStack(alignment: .leading, spacing: 0) {
+                SceneArt(scene(for: row))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Space.s8 + Space.s7)
+                    .clipped()
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    // Room for two lines on every card, so the ones side by side are the same height.
+                    Text(title(row))
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                        .multilineTextAlignment(.leading)
+                    if let (property, value) = status {
+                        DatabaseChip(text: value, tint: property.tint(value))
+                    }
+                    if !detail.isEmpty {
+                        Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                            .multilineTextAlignment(.leading)
                     }
                 }
+                .padding(Space.s3)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .itemCard()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipShape(shape)
+            .neumorphic(.raised, in: shape)
         }
         .buttonStyle(SoftPress())
         .accessibilityElement(children: .combine)
         .accessibilityHint(canEdit ? "Edits this row" : "Opens this row")
+    }
+
+    /// The landscape goes with the status color, so rows of one color look alike.
+    private func scene(for row: DBRow) -> String {
+        let index = statusProperty.flatMap { property in row.value(property).flatMap { property.tintIndex($0) } }
+        return index.map { ["dawn1", "pine1", "dusk1", "pine4", "lake1"][$0] } ?? SceneArt.scene(for: row.id.uuidString)
     }
 
     func initials(_ handle: String) -> some View {
@@ -210,7 +221,8 @@ extension DatabaseDocView {
             let last = DBDay.date(spans.map(\.end).max()) ?? first
             let cal = Calendar.current
             let dayCount = min(max(1, (cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1), 366)
-            let width = Space.s6
+            // A short span fills the card, so every day and its number is on screen; a long one scrolls.
+            let width = dayCount > 14 ? timelineDay * 4 / 3 : max(timelineDay, timelineWidth / CGFloat(dayCount))
             VStack(alignment: .leading, spacing: Space.s2) {
                 Text("\(first.formatted(.dateTime.month(.abbreviated).day()))–\(last.formatted(.dateTime.month(.abbreviated).day().year()))")
                     .font(Typeface.headline)
@@ -261,6 +273,7 @@ extension DatabaseDocView {
                             }
                         }
                     }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { timelineWidth = $0 }
                 }
                 .itemCard()
             }

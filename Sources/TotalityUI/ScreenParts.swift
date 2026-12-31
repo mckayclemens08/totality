@@ -716,3 +716,11 @@ public struct HidesModuleBar: PreferenceKey {
     public static var defaultValue: Bool { false }
     public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
+
+extension View {
+    /// Adds this page's wish to what the pages inside it asked. Setting the preference instead would
+    /// overwrite theirs, so a page with its own comment bar kept the app's bar under it.
+    public func hidesModuleBar(_ hides: Bool) -> some View {
+        transformPreference(HidesModuleBar.self) { $0 = $0 || hides }
+    }
+}

@@ -111,6 +111,9 @@ extension TasksModel {
         tasks[0].time = TaskTime(hour: 9)
         tasks[1].time = TaskTime(hour: 9)
         tasks[1].reminders = [TaskReminder(kind: .place(ReminderPlace(name: "REI", latitude: 40.7, longitude: -111.9)))]
+        tasks[1].notes = "Isobutane, 230 g. Sam has the spare stove, so one is enough."
+        tasks[1].checklist = [.init(title: "Check the old one\u{2019}s weight", isDone: true), .init(title: "Ask Sam about the adapter")]
+        tasks[1].source = TaskSource(module: .messages, itemID: "sample", title: "Dana Whitfield", detail: "I have the spare stove")
         tasks[2].listID = nil
         tasks[2].time = TaskTime(hour: 14)
         tasks[2].checklist = [.init(title: "Find charger", isDone: true), .init(title: "Plug in", isDone: true), .init(title: "Unplug")]

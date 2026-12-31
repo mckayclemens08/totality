@@ -21,6 +21,7 @@ struct TaskDetailScreen: View {
         .contentShape(Rectangle())
         .background(Backdrop())
         .edgeSwipeBack(onBack)
+        .hidesModuleBar(true)
         .onChange(of: model.pendingDelete) { _, pending in
             if pending?.tasks.contains(where: { $0.id == taskID }) == true { onBack() }
         }
@@ -263,7 +264,7 @@ struct TaskEditor: View {
         let calendar = model.calendar
         let theme = Theme.current
         return GlassGroup {
-            fact(dayText, detail: draft.time.map { TaskText.time($0, in: calendar) } ?? "Any time", systemImage: "calendar") {
+            fact(dayText, detail: draft.time.map { TaskText.time($0, in: calendar) } ?? "Any time", systemImage: "calendar", icon: theme.blue.color) {
                 onSchedule(ScheduleTarget(id: task.id, kind: .when))
             }
             if let deadline = task.deadline {
@@ -274,12 +275,17 @@ struct TaskEditor: View {
                 }
             }
             if !task.reminders.isEmpty {
-                fact(reminderText, detail: nil, systemImage: "bell") { editingReminders = true }
+                fact(reminderText, detail: nil, systemImage: remindsByPlace ? "mappin.and.ellipse" : "bell",
+                     icon: remindsByPlace ? theme.ringWarm.color : theme.gold.color) { editingReminders = true }
             }
-            fact(model.list(task.listID)?.displayName ?? (task.place == .inbox ? "Inbox" : "No list"), detail: nil, systemImage: "folder") {
+            fact(model.list(task.listID)?.displayName ?? (task.place == .inbox ? "Inbox" : "No list"), detail: nil, systemImage: "folder", icon: theme.gold.color) {
                 onSchedule(ScheduleTarget(id: task.id, kind: .move))
             }
         }
+    }
+
+    private var remindsByPlace: Bool {
+        if case .place? = task.reminders.first?.kind { true } else { false }
     }
 
     private var dayText: String {
@@ -289,13 +295,13 @@ struct TaskEditor: View {
         return task.place == .someday ? "Someday" : "No day"
     }
 
-    private func fact(_ title: String, detail: String?, systemImage: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+    private func fact(_ title: String, detail: String?, systemImage: String, tint: Color? = nil, icon: Color? = nil, action: @escaping () -> Void) -> some View {
         let theme = Theme.current
         return Button(action: action) {
             HStack(spacing: Space.s3) {
                 Image(systemName: systemImage)
                     .font(Typeface.callout)
-                    .foregroundStyle(tint ?? theme.textSecondary.color)
+                    .foregroundStyle(tint ?? icon ?? theme.textSecondary.color)
                     .fixedIcon()
                     .frame(width: Space.s6)
                     .accessibilityHidden(true)
@@ -495,6 +501,12 @@ struct TaskTimeControl: View {
     var body: some View {
         if let time {
             HStack(spacing: 0) {
+                Image(systemName: "clock")
+                    .foregroundStyle(Theme.current.blue.color)
+                    .frame(width: Space.s5)
+                    .fixedIcon()
+                    .accessibilityHidden(true)
+                    .padding(.trailing, Space.s3)
                 Text("Time")
                     .font(Typeface.tileRow)
                     .foregroundStyle(Theme.current.textPrimary.color)
@@ -524,7 +536,7 @@ struct TaskTimeControl: View {
             Button {
                 time = TaskTime(hour: 9)
             } label: {
-                SettingsRow("Time", value: "Any time", hasChevron: false)
+                SettingsRow("Time", value: "Any time", systemImage: "clock", iconColor: Theme.current.blue.color, hasChevron: false)
             }
             .buttonStyle(SoftPress())
             .accessibilityElement(children: .ignore)

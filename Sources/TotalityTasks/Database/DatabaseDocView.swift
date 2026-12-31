@@ -50,6 +50,10 @@ struct DatabaseDocView: View {
     @State var showingExport = false
     /// A timeline row's height, so names and bars line up at any text size.
     @ScaledMetric(relativeTo: .body) var timelineRow = Space.s7
+    /// The narrowest a timeline's day gets, and how wide the days have to fill.
+    @ScaledMetric(relativeTo: .caption2) var timelineDay = Space.s5
+    @State var timelineWidth: CGFloat = 0
+    @Environment(\.dynamicTypeSize) var typeSize
     @State var showingPublish = false
     @State var openingForm: UUID?
     @State var responding: DBForm?
@@ -93,6 +97,7 @@ struct DatabaseDocView: View {
     @State var convertedUntil = Date()
     @Environment(\.docGroupName) var groupName
     @Environment(\.freshDocLevel) private var freshLevel
+    @Environment(\.dismiss) private var dismiss
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
          postComment: @escaping GroupDocCommentPoster, publishing: PublishingContext? = nil) {
@@ -144,6 +149,8 @@ struct DatabaseDocView: View {
 
     var body: some View {
         let theme = Theme.current
+        VStack(spacing: 0) {
+        header
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if accessLost {
@@ -155,7 +162,6 @@ struct DatabaseDocView: View {
                     EmptyCard("Waiting for a copy", systemImage: "hourglass",
                               detail: "This device doesn’t have the start of this database yet.")
                 } else {
-                    header
                     controls
                     if search != nil {
                         HStack(spacing: Space.s2) {
@@ -186,7 +192,13 @@ struct DatabaseDocView: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(Backdrop())
+        .topScrollFade()
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .edgeSwipeBack { dismiss() }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let change = converted, canEdit {
                 UndoBar("Changed \(change.after.name) to \(change.after.kind.name)", until: convertedUntil,
@@ -205,7 +217,8 @@ struct DatabaseDocView: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $retyping) { property in
-            DatabaseTypeSheet(property: property, rows: state.rows, members: state.members) { kind in
+            DatabaseTypeSheet(property: property, rows: state.rows, members: state.members,
+                              startsAt: samplePage == "db-type" ? .number : nil) { kind in
                 await convert(property, to: kind)
             }
         }
@@ -216,9 +229,6 @@ struct DatabaseDocView: View {
         .onChange(of: savedID) { keepPlace() }
         .onChange(of: canEdit) { _, allowed in
             if !allowed, !personal.contains(where: { $0.id == current.id }) { resetView() }
-        }
-        .addButtonIf(canEdit && state.isComplete && state.rows.count < DBLimits.rows, "New row") {
-            editing = DBRow(order: state.nextOrder, values: newRowValues())
         }
         .sheet(item: $editing) { row in
             DatabaseRowEditor(row: row, properties: properties, members: state.members, canEdit: canEdit,
@@ -232,7 +242,7 @@ struct DatabaseDocView: View {
                 await saveProperties(next)
             }
         }
-        .sheet(isPresented: $showingAutomations) {
+        .pageCover(isPresented: $showingAutomations) {
             if let docID = state.docID, let schema = state.schema {
                 DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows, run: run, sample: sampleRules)
             }
@@ -251,7 +261,7 @@ struct DatabaseDocView: View {
                 DatabaseScheduledRunSheet(run: run, rule: rule)
             }
         }
-        .sheet(isPresented: $showingForms) {
+        .pageCover(isPresented: $showingForms) {
             DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment, service: publishing?.service,
                                onSave: { await save(form: $0) },
                                onRespond: { form in later { responding = form } },
@@ -309,21 +319,24 @@ struct DatabaseDocView: View {
         }
     }
 
+    /// The page's one header: back, the database's name over the group and what may be done, a new row and More.
     private var header: some View {
-        let theme = Theme.current
-        return HStack(alignment: .top, spacing: Space.s2) {
-          VStack(alignment: .leading, spacing: Space.s1) {
-            Text(state.title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            let may = canEdit ? "Can edit" : canComment ? "Can comment" : "View only"
-            Text(groupName.isEmpty ? may : "\(groupName) · \(may.lowercased())")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-          }
-          Spacer(minLength: 0)
-          HeaderMenu("More", systemImage: "ellipsis") { moreMenu }
-        }
+        let open = !accessLost && !isVoided && state.isComplete
+        let may = canEdit ? "Can edit" : canComment ? "Can comment" : "View only"
+        let title = state.title.isEmpty ? "Database" : state.title
+        return PageBar(onBack: { dismiss() }) {
+            PageBarTitle(title, detail: !open ? nil : groupName.isEmpty ? may : "\(groupName) · \(may.lowercased())")
+        } trailing: {
+            if canEdit, open, state.rows.count < DBLimits.rows {
+                HeaderButton("New row", systemImage: "plus") {
+                    editing = DBRow(order: state.nextOrder, values: newRowValues())
+                }
+            }
+            // More stays when the database can't be shown: leaving or removing it is in there.
+            HeaderMenu("More", systemImage: "ellipsis") {
+                if open { moreMenu } else { groupMenu }
+            }
+        }.headerPageInsets()
     }
 
     @ViewBuilder

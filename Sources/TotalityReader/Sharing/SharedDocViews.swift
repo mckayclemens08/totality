@@ -275,7 +275,7 @@ struct SharedPeopleSheet: View {
                     }
                 }
             }
-            .sheet(item: $toGroup) { copy in groupDocPresenter?(copy.title, copy.text) }
+            .sheet(item: $toGroup) { copy in groupDocPresenter?(copy) }
             .confirmationDialog(
                 "Remove \(removing.map(shared.name(of:)) ?? "")?",
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible

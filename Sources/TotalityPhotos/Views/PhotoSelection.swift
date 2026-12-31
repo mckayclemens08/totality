@@ -119,6 +119,7 @@ struct AlbumPickerSheet: View {
         } message: {
             Text("Its name is sealed, so only your devices can read it.")
         }
+        .fullSheet()
     }
 
     private func put(in album: PhotoAlbum) {

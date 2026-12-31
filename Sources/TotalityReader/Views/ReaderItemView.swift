@@ -111,7 +111,7 @@ struct ReaderItemView: View {
             }
         }
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
-        .sheet(item: $groupText) { copy in groupDocPresenter?(copy.title, copy.text) }
+        .sheet(item: $groupText) { copy in groupDocPresenter?(copy) }
         .sheet(isPresented: $sharingWithPeople) {
             if let shared = model.shared {
                 ShareDocSheet(model: model, shared: shared, target: .item(item)) { room in

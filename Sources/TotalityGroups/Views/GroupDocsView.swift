@@ -43,6 +43,8 @@ struct GroupDocsView: View {
     @State private var chosenFolder: GroupFolder?
     /// The same while the sheet it came from is still closing.
     @State private var folderToAsk: GroupFolder?
+    @State private var writingToAsk: ReaderAttachment?
+    @State private var chosenWriting: ReaderAttachment?
     @State private var readingFolder = false
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
@@ -245,33 +247,31 @@ struct GroupDocsView: View {
         .sheet(item: $pendingKind) { pending in
             titlePromptSheet(for: pending.kind)
         }
-        .sheet(item: $openedDoc, onDismiss: {
-            showingAccess = false
-            removedBy = nil
-            remove(removeAfterClosing)
-            removeAfterClosing = []
-            updates.sheet = updates.next
-            updates.next = nil
-            Task {
-                await model.loadDocs(in: group)
-                requests = await model.reviewableRequests(in: group)
-                ownRequests = await model.ownDocRequests(in: group)
-            }
-        }) { opened in
+        .sheet(item: openedBinding(isDatabase: false), onDismiss: openedClosed) { opened in
+            openedSheet(opened)
+        }
+        // A database is a full page: it needs the whole width and height, and has its own back button.
+        .pageCover(item: openedBinding(isDatabase: true), onDismiss: openedClosed) { opened in
             openedSheet(opened)
         }
         .sheet(isPresented: $pickingFromReader, onDismiss: {
             chosenFolder = folderToAsk
             folderToAsk = nil
+            chosenWriting = writingToAsk
+            writingToAsk = nil
         }) {
             if let source = model.readerAttachments {
                 // It carries on in the Docs page, where its progress shows.
                 ReaderFileSheet("Add from Reader", action: "Add", source: source, onPickFolder: { place in
                     await choose({ try await GroupFolder.reading(place, from: source) }, then: { folderToAsk = $0 })
-                }) { item in
-                    model.startReaderUpload(item, source: source, in: group)
+                }, asksAboutWriting: true) { item in
+                    // Your own writing asks first: a doc to edit together, or a PDF.
+                    if item.makesPDF { writingToAsk = item } else { model.startReaderUpload(item, source: source, in: group) }
                 }
             }
+        }
+        .sheet(item: $chosenWriting) { item in
+            if let source = model.readerAttachments { GroupWritingChoice(model: model, item: item, source: source, group: group) }
         }
         .picksFiles(isPresented: $pickingFiles, types: [.item, .folder]) { urls in
             guard let url = urls.first else { return }
@@ -859,6 +859,25 @@ struct GroupDocsView: View {
 
     // MARK: - Doc Host Dispatch
 
+    /// The open doc, for the presentation its kind uses.
+    private func openedBinding(isDatabase: Bool) -> Binding<OpenedGroupDoc?> {
+        Binding { openedDoc.flatMap { ($0.doc.docKind == .database) == isDatabase ? $0 : nil } } set: { openedDoc = $0 }
+    }
+
+    private func openedClosed() {
+        showingAccess = false
+        removedBy = nil
+        remove(removeAfterClosing)
+        removeAfterClosing = []
+        updates.sheet = updates.next
+        updates.next = nil
+        Task {
+            await model.loadDocs(in: group)
+            requests = await model.reviewableRequests(in: group)
+            ownRequests = await model.ownDocRequests(in: group)
+        }
+    }
+
     /// What the open doc is. Its own name is at the top of the page itself.
     private static func kindName(_ kind: GroupDocKind?) -> String {
         switch kind {
@@ -903,14 +922,9 @@ struct GroupDocsView: View {
                     }
                     .background(Backdrop())
                     .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil })
-                } else if fills || opened.doc.docKind == .reader {
+                } else if fills || opened.doc.docKind == .reader || opened.doc.docKind == .database {
+                    // These have their own header, with these in its More.
                     page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
-                } else if opened.doc.docKind == .database {
-                    // A database has its own More, with these in it.
-                    page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
-                        .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
-                            HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
-                        }
                 } else {
                     page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
                         HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
@@ -919,7 +933,8 @@ struct GroupDocsView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if (fills || opened.doc.docKind != .reader), removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                // A database keeps "Who can open it" in More, clear of its comment field.
+                if (fills || opened.doc.docKind != .reader), opened.doc.docKind != .database, removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
                     GroupDocAccessLine(model: model, group: model.group(group.room) ?? group, doc: opened.doc,
                                        isShowingAccess: showingAccess, open: { showingAccess = true })
                 }
@@ -1070,6 +1085,8 @@ struct GroupDocsView: View {
         case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
         case "wiki", "m-wiki": wikiPage = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
         case "gadd": model.addingTo = group.room
+        case "gaddas": chosenWriting = GroupUpdateSample.writing
+        case "pick-read": pickingFromReader = true
         default: break
         }
     }

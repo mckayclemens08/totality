@@ -1684,12 +1684,22 @@ extension GroupsModel {
 
     /// A new Reader doc with these words, sealed into its own room.
     public func createDoc(title: String, text: String, in shown: Group) async -> String? {
+        await createDoc(GroupDocText(title: title, text: text), in: shown)
+    }
+
+    /// A live group doc from someone's own writing, photos included. Their own copy isn't touched. An impatient
+    /// second tap makes nothing, and no room is taken until every photo is up.
+    public func createDoc(_ writing: GroupDocText, in shown: Group) async -> String? {
+        guard !closed, !isAddingWriting else { return nil }
+        isAddingWriting = true
+        defer { isAddingWriting = false }
         guard canCreateDocs(in: shown), let host = docHosts[.reader], hasAvailablePoolRoom(in: shown) else {
             notice = hasAvailablePoolRoom(in: shown) ? "Only admins and the owner can create docs." : Self.poolEmptyMessage
             return nil
         }
         do {
-            let initial = try host.initialPayloads(title: title, text: text)
+            let initial = try await host.initialPayloads(writing: writing) { try await self.sendSealed($0) }
+            try Task.checkCancellation()
             let created = await createDocImpl(
                 kind: .reader, docID: initial.docID, restricted: false, grants: nil,
                 initialPayloads: { _ in initial.payloads }, in: shown
@@ -1705,6 +1715,14 @@ extension GroupsModel {
             notice = Self.describe(error)
             return nil
         }
+    }
+
+    /// Sends bytes that are already sealed, the way a doc's files go.
+    private func sendSealed(_ bytes: Data) async throws -> String {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        return try await sendPiece(file) { _ in }
     }
 
     /// Opens live validated doc state and resolves the signed-in user's live access level in the doc room.

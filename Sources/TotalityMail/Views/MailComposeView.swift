@@ -86,6 +86,7 @@ struct MailComposeView: View {
         .sheet(item: $remindDraft) { draft in
             RemindMeSheet(draft: draft) { remindDraft = nil }
         }
+        .fullSheet()
     }
 
     private var isBusy: Bool {
