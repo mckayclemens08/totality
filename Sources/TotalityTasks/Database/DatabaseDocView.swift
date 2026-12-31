@@ -268,7 +268,7 @@ struct DatabaseDocView: View {
                                  groupName: Publishing.cleanGroup(publishing.groupName(room)),
                                  canPublish: canEdit && accessLevel >= 75, service: publishing.service,
                                  warning: DatabaseState.publishWarning,
-                                 refusal: { await RightsCheck.ask(freshLevel, atLeast: 75).refusal },
+                                 refusal: { await DatabaseRights.publishPage(freshLevel) },
                                  preview: { Text($0).font(Typeface.callout).fixedSize(horizontal: false, vertical: true) }) {
                     state.isComplete ? state.publicText() : nil
                 }

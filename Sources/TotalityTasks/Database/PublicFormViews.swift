@@ -213,7 +213,7 @@ struct PublicFormSheet: View {
 
     /// Asked from the room just before a form opens to the public. Editors may open one (docs/publishing-spec.md).
     private func mayOpen() async -> Bool {
-        guard let refusal = await RightsCheck.ask(freshLevel, atLeast: 50).refusal else { return true }
+        guard let refusal = await DatabaseRights.openForm(freshLevel) else { return true }
         problem = refusal
         return false
     }

@@ -81,10 +81,6 @@ public struct GroupDocCommentsSection: View {
     @State private var expanded = false
     @State private var busy = false
     @State private var failure: String?
-    #if os(iOS)
-    @State private var dictation = CommentDictation()
-    @Environment(\.scenePhase) private var scenePhase
-    #endif
 
     public init(comments: [GroupDocComment], canComment: Bool, isBusy: Bool, titled: Bool = true,
                 onPost: @escaping (String) async -> Bool) {
@@ -191,57 +187,28 @@ public struct GroupDocCommentsSection: View {
 
     @ViewBuilder private var composer: some View {
         if canComment {
-            HStack(alignment: .bottom, spacing: Space.s2) {
-                if editing != nil {
-                    HeaderButton("Cancel edit", systemImage: "xmark") { editing = nil; draft = "" }
-                } else {
-                    HeaderButton("Add mention", systemImage: "plus") {
+            CommentBar(
+                text: $draft, writing: $writing, picksMentions: sampleState == nil,
+                leading: editing != nil
+                    ? CommentBar.Leading("Cancel edit", systemImage: "xmark") { editing = nil; draft = "" }
+                    : CommentBar.Leading("Add mention", systemImage: "plus") {
                         draft = DocumentCommentControls.addingMention(to: draft)
                         writing = true
+                    },
+                isEditing: editing != nil, isBlocked: isBusy || busy, failure: $failure
+            ) {
+                let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    if let editing { await send(.edit, editing, text: value) }
+                    else {
+                        busy = true
+                        if await onPost(value) { draft = ""; failure = nil }
+                        else { failure = "Couldn’t post comment." }
+                        busy = false
                     }
-                }
-                MentionEditor(text: $draft, active: writing && sampleState == nil) { value in
-                    TextField("", text: value, prompt: placeholder("Comment"), axis: .vertical)
-                        .focused($writing).font(Typeface.callout).lineLimit(1...4).raisedField()
-                }
-                #if os(iOS)
-                if DocumentCommentControls.showsMicrophone(draft: draft, editing: editing != nil, listening: dictation.active) {
-                    HeaderButton(dictation.active ? "Stop dictation" : "Dictate comment", systemImage: dictation.active ? "stop.fill" : "mic") {
-                        if dictation.active { dictation.stop() }
-                        else {
-                            writing = false
-                            failure = nil
-                            dictation.start { draft = $0 } failed: { failure = $0 }
-                        }
-                    }
-                    .disabled(isBusy || busy)
-                } else { sendButton }
-                #else
-                sendButton
-                #endif
-            }
-            #if os(iOS)
-            .onDisappear { dictation.stop() }
-            .onChange(of: scenePhase) { if scenePhase == .background { dictation.stop() } }
-            .onChange(of: writing) { if writing { dictation.stop() } }
-            #endif
-        }
-    }
-
-    private var sendButton: some View {
-        HeaderButton(editing == nil ? "Post" : "Save", systemImage: editing == nil ? "arrow.up" : "checkmark") {
-            let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task {
-                if let editing { await send(.edit, editing, text: value) }
-                else {
-                    busy = true
-                    if await onPost(value) { draft = ""; failure = nil }
-                    else { failure = "Couldn’t post comment." }
-                    busy = false
                 }
             }
         }
-        .disabled(isBusy || busy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     private func owns(_ comment: GroupDocComment) -> Bool {
@@ -321,7 +288,7 @@ public struct GroupDocCommentsSection: View {
 /// Dictation only fills a draft. Stop invalidates pending permission replies and
 /// recognition callbacks before the user can type over the transcript.
 @MainActor @Observable
-private final class CommentDictation {
+final class CommentDictation {
     private(set) var active = false
     private var generation = 0
     private var engine: AVAudioEngine?

@@ -115,6 +115,8 @@ struct RootView: View {
     @State private var lookedUp: UUID?
     /// A module's cover is up or still on its way down, so nothing can be presented over Home yet.
     @State private var coverIsUp = false
+    /// The module whose page asked for the app bar to be put away, for a bar of its own.
+    @State private var barHiddenBy: ModuleID?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     private var social: SocialModel? {
         get { sharedAccess.social }
@@ -852,6 +854,7 @@ struct RootView: View {
             }
         }
         .onChange(of: open) {
+            barHiddenBy = nil
             #if os(iOS)
             if open != nil { coverIsUp = true }
             #endif
@@ -1572,6 +1575,7 @@ struct RootView: View {
     private func withModuleNavBar<Content: View>(_ content: Content, module: ModuleID) -> some View {
         content
             .environment(\.bottomBarInset, coveredByBar(module))
+            .onPreferenceChange(HidesModuleBar.self) { hides in Task { @MainActor in barHiddenBy = hides ? module : nil } }
             .safeAreaInset(edge: .bottom, spacing: 0) { moduleNavigation(module) }
     }
 
@@ -1585,6 +1589,7 @@ struct RootView: View {
     private func showsModuleBar(_ module: ModuleID) -> Bool {
         // Open reading pages and photo selections each supply their own bottom controls.
         if module == .reader, reader?.showsLibraryBar == false { return false }
+        if barHiddenBy == module { return false }
         return !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
             in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls,
             inSocialList: social?.showsListNavigation ?? true

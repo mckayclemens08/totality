@@ -416,7 +416,7 @@ private struct TileTaskLine: View {
         let theme = Theme.current
         let isDone = model.isDone(task.id)
         HStack(spacing: Space.s2) {
-            TickMark(isDone: isDone, diameter: Space.s4 + Space.s1 / 2)
+            TickMark(isDone: isDone, diameter: Space.s4 + Space.s1 / 2, tint: TaskTint.of(task))
                 .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                 .contentShape(Rectangle())
                 .tileLink(isDone ? "Mark \(task.displayTitle) as not done" : "Complete \(task.displayTitle)") {

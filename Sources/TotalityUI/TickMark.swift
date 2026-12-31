@@ -1,13 +1,18 @@
 import SwiftUI
+import TotalityCore
 
 /// A small raised circle that fills with the accent and a check when a task is done or a person is picked.
 public struct TickMark: View {
     let isDone: Bool
     let diameter: CGFloat
 
-    public init(isDone: Bool, diameter: CGFloat = Space.s5) {
+    /// Colors the ring; a tinted circle fills teal when done.
+    let tint: ColorToken?
+
+    public init(isDone: Bool, diameter: CGFloat = Space.s5, tint: ColorToken? = nil) {
         self.isDone = isDone
         self.diameter = diameter
+        self.tint = tint
     }
 
     public var body: some View {
@@ -20,7 +25,7 @@ public struct TickMark: View {
             .fixedIcon()
             .frame(width: diameter, height: diameter)
             .background {
-                if isDone { Circle().fill(theme.accent.color) }
+                if isDone { Circle().fill(tint == nil ? theme.accent.color : theme.teal.color) }
             }
             .background {
                 Circle().fill(theme.surface.color.opacity(0))
@@ -28,7 +33,7 @@ public struct TickMark: View {
             }
             // On a light card the raised circle alone all but disappears, so an empty one has a ring.
             .overlay {
-                if !isDone { Circle().strokeBorder(theme.textTertiary.color, lineWidth: 1.5) }
+                if !isDone { Circle().strokeBorder((tint ?? theme.textTertiary).color, lineWidth: tint == nil ? 1.5 : 2) }
             }
             .motion(Motion.bouncy, value: isDone)
             .accessibilityHidden(true)

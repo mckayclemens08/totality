@@ -195,6 +195,8 @@ public struct TasksHomeView: View {
         .onDrop(of: [.plainText, .utf8PlainText], delegate: DragWatcher(selection: selection))
         .sensoryFeedback(.selection, trigger: selection.ticks)
         .environment(\.taskSelection, selection)
+        // Picking several: the selection bar takes the app bar's place.
+        .preference(key: HidesModuleBar.self, value: selection.isOn)
         .tint(theme.accent.color)
         .allowsHitTesting(openTask == nil)
         .accessibilityHidden(openTask != nil)

@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// Reads a new event's one line, such as "Lunch with Sam Fri 1pm", on this device. The words it reads as a
 /// day or a time leave the name; everything it can't read stays in it.
@@ -178,4 +179,23 @@ struct KeptNewEvent {
     var line: String
     var draft: EventDraft
     var timeByHand: Bool
+}
+
+extension EventLine {
+    /// The name after "with" in a title such as "Lunch with Sam", when it is written as a name.
+    static func companion(in title: String) -> String? {
+        let words = title.split(separator: " ").map(String.init)
+        guard let with = words.lastIndex(where: { $0.lowercased() == "with" }) else { return nil }
+        let name = words.dropFirst(with + 1).prefix(2)
+            .map { $0.trimmingCharacters(in: .punctuationCharacters) }
+        let named = name.prefix { $0.first?.isUppercase == true }
+        return named.isEmpty ? nil : named.joined(separator: " ")
+    }
+
+    /// Whether a contact is who was meant: their whole name, their first name or what they're called.
+    static func answers(_ person: KnownPerson, to name: String) -> Bool {
+        let first = person.name.split(separator: " ").first.map(String.init)
+        return [person.name, person.nickname, first].compactMap { $0 }
+            .contains { $0.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+    }
 }
