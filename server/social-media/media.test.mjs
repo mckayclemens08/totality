@@ -459,12 +459,15 @@ test('a password alone is refused once two-factor is on (docs/two-factor-securit
 
 test('admin account deletion removes posts and stories folders and returns explicit ack (GAP-05)', async () => {
   const secret = 'm'.repeat(32)
-  const { gate, store, stories } = await newGate()
+  const root = await mkdtemp(join(tmpdir(), 'totality-media-gone-'))
+  const store = new MediaStore(join(root, 'posts'))
+  const stories = new MediaStore(join(root, 'stories'), { lifetime: STORY_LIFETIME })
+  const gate = new MediaGate({ checkSignIn: async (token) => tokens.get(token) ?? null, store, stories, diskFree: async () => 40 * GiB })
   gate.deletionSecret = secret
   const mediaID = randomUUID()
   const storyID = randomUUID()
-  await put(gate, MCKAY, mediaID, jpeg(), 'image/jpeg')
-  await put(gate, MCKAY, storyID, jpeg(), 'image/jpeg', 'stories')
+  assert.equal((await put(gate, MCKAY, mediaID, jpeg(), 'image/jpeg')).status, 201)
+  assert.equal((await call(gate, 'PUT', `/social/stories/${MCKAY.id}/${storyID}`, { token: 'token-mckay', type: 'image/jpeg', body: jpeg() })).status, 201)
   assert.equal((await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: 'wrong' })).status, 401)
   const ok = await call(gate, 'DELETE', `/social/media/admin/accounts/${MCKAY.id}`, { token: secret })
   assert.equal(ok.status, 200)

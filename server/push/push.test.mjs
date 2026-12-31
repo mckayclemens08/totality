@@ -770,6 +770,7 @@ describe('calls', () => {
 
 test('admin account deletion removes devices, call tokens, names, and gmail links with explicit ack (GAP-05)', async () => {
   const secret = 'q'.repeat(32)
+  const registration = randomUUID()
   const { root, gate, store } = await newGate({ deletionSecret: secret })
   await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(1), sandbox: true } })
   await call(gate, '/push/voip', { token: 'token-dana', body: { token: phone(2), sandbox: true, registration } })
