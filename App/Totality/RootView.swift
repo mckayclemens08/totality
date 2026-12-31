@@ -3971,6 +3971,9 @@ struct RootView: View {
         if launch.module == .player, launch.state != .normal {
             music?.applyDebugRoute(launch.scrollPosition, state: launch.state.rawValue)
         }
+        if launch.module == .web {
+            web?.applyDebugState(launch.scrollPosition, state: launch.state.rawValue)
+        }
     }
     #endif
 

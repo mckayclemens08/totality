@@ -435,7 +435,8 @@ enum ContentSetup {
                 registry: registry, google: google, alertsBook: calendarAlerts, defaults: defaults()
             ),
             WebModel(
-                client: AccountSetup.searchToken.map { WebSearchClient(token: $0) }, vault: webVault, blocker: WebBlocker(),
+                client: AccountSetup.searchToken.map { WebSearchClient(token: $0) }, vault: webVault,
+                blocker: WebBlocker(directory: try base().appendingPathComponent("Blocklist", isDirectory: true), fetch: WebBlocker.server),
                 downloads: try base().appendingPathComponent("Downloads", isDirectory: true),
                 receiver: registry.receiver(for: .web)
             ),
