@@ -244,11 +244,11 @@ public final class CalendarModel {
     public internal(set) var deletedEventIDs: Set<UUID> = [] {
         didSet { if deletedEventIDs != oldValue { alertRevision += 1 } }
     }
-    public private(set) var deviceAccess = DeviceCalendarAccess.notAsked {
+    public internal(set) var deviceAccess = DeviceCalendarAccess.notAsked {
         didSet { if deviceAccess != oldValue { alertRevision += 1 } }
     }
-    public private(set) var deviceCalendars: [DeviceCalendar] = []
-    public private(set) var hiddenCalendars: Set<String>
+    public internal(set) var deviceCalendars: [DeviceCalendar] = []
+    public internal(set) var hiddenCalendars: Set<String>
     /// The week number on the month, which More can turn off.
     public var showsWeekNumber: Bool {
         didSet { defaults.set(!showsWeekNumber, forKey: Self.hidesWeekNumberKey) }
@@ -322,7 +322,7 @@ public final class CalendarModel {
     }
     private let google: GoogleCalendars?
     /// Connected Google accounts and their calendars, as last kept on this device.
-    public private(set) var googleAccounts: [GoogleCalendarAccount] = [] {
+    public internal(set) var googleAccounts: [GoogleCalendarAccount] = [] {
         didSet { if googleAccounts != oldValue { alertRevision += 1 } }
     }
     /// Google accounts connected for Mail or Photos that haven't allowed Calendar yet.
@@ -347,7 +347,7 @@ public final class CalendarModel {
     /// Other modules' timed items, like tasks, by day. Held in memory only, never stored or sent.
     private var linkedByDay: [CalendarDay: [CalendarEntry]] = [:]
     /// What's planned for the selected day with no time yet, which can be dragged onto one (step 4).
-    public private(set) var unplanned: [AgendaItem] = []
+    public internal(set) var unplanned: [AgendaItem] = []
     /// The selected day's weather from Weather's last forecast, through the registry (issue 203). In
     /// memory only; asking never fetches.
     public private(set) var dayForecast: DayForecast?
@@ -666,6 +666,9 @@ public final class CalendarModel {
 
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
+    /// The photographed sample's stand-ins for a connected Google account and unplanned tasks.
+    @ObservationIgnored var debugShowsGoogle = false
+    @ObservationIgnored var debugUnplanned: [AgendaItem]?
     #endif
 
     public func load() async {
@@ -1467,7 +1470,12 @@ public final class CalendarModel {
     // MARK: Google Calendar
 
     /// Whether this build can connect Google Calendar.
-    public var canUseGoogle: Bool { google?.isAvailable == true }
+    public var canUseGoogle: Bool {
+        #if DEBUG
+        if debugShowsGoogle { return true }
+        #endif
+        return google?.isAvailable == true
+    }
 
     /// Reads Google Calendar again. Only changes come back after the first time. Runs when the Calendar
     /// opens, when it's pulled down, and every few minutes while it's open.
@@ -1911,7 +1919,11 @@ extension CalendarModel {
         linkedByDay = byDay
         var waiting: [AgendaItem] = []
         for planner in registry.planners { waiting += await planner.unplanned(on: selectedDay.start(in: display)) }
+        #if DEBUG
+        unplanned = debugUnplanned ?? waiting
+        #else
         unplanned = waiting
+        #endif
     }
 
     /// A Calendar day is a wall date, so pass its display calendar rather than the phone's time zone.

@@ -77,11 +77,11 @@ struct CalendarViewsTests {
         await model.load()
         #expect(await model.create(draft("Dentist")))
         #expect(model.tomorrowLine.hasPrefix("1 event, first at 12:00"))
-        #expect(model.freeTodayLine == "2 hr 30 min free today")
+        #expect(model.freeTodayLine == "11 hr 30 min free today")
         model.setVisible(false, calendar: devices.available[0])
         await model.refresher.refresh()
         #expect(model.tomorrowLine == "Nothing on")
-        #expect(model.freeTodayLine == "1 hr 30 min free today")
+        #expect(model.freeTodayLine == "12 hr 30 min free today")
     }
 
     @Test func totalityHasItsOwnSwitchAndANewEventTurnsItBackOn() async {

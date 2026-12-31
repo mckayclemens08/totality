@@ -4,7 +4,11 @@ import TotalityUI
 
 /// What the Calendar says about Google, in one place so it stays literally true (CLAUDE.md rule 5).
 enum GoogleCalendarWording {
-    static let intro = "Connect a Google account to show its calendars here. Google can read them, so they aren't end-to-end encrypted, and this device keeps a copy encrypted with your key so they open straight away. Nothing from them goes to Totality's server. Once you allow editing, you can add and change events on your own Google calendars, and nothing reaches Google until you press Save to Google."
+    /// The one line before connecting.
+    static let intro = "Google can read what's in a Google calendar."
+
+    /// The rest, on the page Connect opens.
+    static let connecting = "Google can read your Google calendars, so they aren't end-to-end encrypted. This device keeps a copy encrypted with your key, and nothing from them goes to Totality's server. Once you allow editing, you can change your own Google calendars, and nothing reaches Google until you press Save to Google."
 
     static let empty = "No Google account is connected yet."
 
@@ -53,18 +57,57 @@ struct GoogleCalendarsSection: View {
     let model: CalendarModel
     let signingIn: GoogleWebSignIn
     let disconnect: (String) -> Void
+    @State private var consent: Consent?
+
+    private struct Consent: Identifiable {
+        let account: String?
+        var id: String { account ?? "" }
+    }
+
+    private func connectPage(_ account: String?) -> some View {
+        VStack(spacing: Space.s3) {
+            ModuleHeader("Google Calendar", backTitle: "Close", onBack: { consent = nil })
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Text(GoogleCalendarWording.connecting)
+                            .font(Typeface.body)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                        HStack(spacing: Space.s2) {
+                            HeaderPill("Continue with Google") {
+                                Task {
+                                    if let account {
+                                        await model.connectGoogle(account, signingIn: signingIn)
+                                    } else {
+                                        await model.connectGoogle(signingIn: signingIn)
+                                    }
+                                    consent = nil
+                                }
+                            }
+                            .disabled(model.isConnectingGoogle)
+                            if model.isConnectingGoogle { ProgressView().controlSize(.small) }
+                        }
+                    }
+                    .padding(.vertical, Space.s2)
+                }
+                .padding(Space.s4)
+            }
+            .topScrollFade()
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop())
+    }
 
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            SectionLabel("Google Calendar")
+            SectionLabel("Google")
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    Text(GoogleCalendarWording.intro)
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                    if model.googleAccounts.isEmpty && model.googleNeedsAllowing.isEmpty {
-                        Text(GoogleCalendarWording.empty)
+                    if model.googleAccounts.isEmpty {
+                        Text(GoogleCalendarWording.intro)
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
                     }
@@ -73,22 +116,22 @@ struct GoogleCalendarsSection: View {
                             Text(GoogleCalendarWording.allowing(account))
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
-                            HeaderPill("Allow Calendar for \(account)") {
-                                Task { await model.connectGoogle(account, signingIn: signingIn) }
-                            }
-                            .disabled(model.isConnectingGoogle)
+                            HeaderPill("Allow Calendar for \(account)") { consent = Consent(account: account) }
+                                .disabled(model.isConnectingGoogle)
                         }
                     }
                     HStack(spacing: Space.s2) {
-                        HeaderPill("Connect Google Calendar", systemImage: "plus") {
-                            Task { await model.connectGoogle(signingIn: signingIn) }
-                        }
-                        .disabled(model.isConnectingGoogle)
+                        HeaderPill("Connect Google Calendar", systemImage: "plus") { consent = Consent(account: nil) }
+                            .disabled(model.isConnectingGoogle)
                         if model.isConnectingGoogle { ProgressView().controlSize(.small) }
                     }
                 }
                 .padding(.vertical, Space.s2)
             }
+        }
+        .sheet(item: $consent) { asked in
+            connectPage(asked.account)
+                .presentationDetents([.medium, .large])
         }
         ForEach(model.googleAccounts) { account in
             VStack(alignment: .leading, spacing: Space.s2) {

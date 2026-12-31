@@ -200,6 +200,9 @@ public struct CalendarHomeView: View {
                 if model.mode == .day || (model.mode == .week && model.weekSpan == 7), model.visibleDays.contains(model.today) {
                     Button("Now", systemImage: "clock") { nowRequest += 1 }
                 }
+                if model.mode == .day, case .noMatch = model.placeForecast, let choose = calendarHandoffs.chooseWeatherPlace {
+                    Button("Choose weather place", systemImage: "cloud.sun", action: choose)
+                }
                 Toggle("Week number", isOn: $model.showsWeekNumber)
                 if let source = model.groupSource, !source.groupLayers.isEmpty {
                     Section("Groups") {
@@ -317,8 +320,8 @@ public struct CalendarHomeView: View {
                     forecastStatus("No cached forecast for \(place).", action: checkEventWeather)
                 case .outsideForecast(let place):
                     forecastStatus("No forecast for \(place) on this date.")
-                case .noMatch:
-                    forecastStatus("No saved Weather place matches this day’s event locations.", action: calendarHandoffs.chooseWeatherPlace)
+                // No saved place: no line at all. Choosing one is in More.
+                case .noMatch: EmptyView()
                 case .failed(let place):
                     forecastStatus("Couldn’t check weather for \(place).", action: checkEventWeather)
                 case nil: EmptyView()
@@ -335,7 +338,6 @@ public struct CalendarHomeView: View {
             Text(status).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
             if let action { HeaderPill("Check weather", action: action) }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s4)
     }
 
@@ -605,7 +607,7 @@ struct DeviceCalendarsView: View {
                     case .notAsked:
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s3) {
-                                Text("Show the calendars already on this device, including any Google account you've added to it. They're read-only here, Totality doesn't copy or encrypt them, and Apple or Google keeps them in sync.")
+                                Text("Calendars on this iPhone are read only, and Totality doesn't encrypt them.")
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textSecondary.color)
                                 HeaderPill("Show my calendars") { Task { await model.allowDeviceCalendars() } }
@@ -641,9 +643,6 @@ struct DeviceCalendarsView: View {
                                 }
                                 .padding(.vertical, Space.s2)
                             }
-                            Text("Totality doesn't copy or encrypt these.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
                     }
                     if let shares = handoffs.freeTimeShares?() { freeTimeRow(shares) }
