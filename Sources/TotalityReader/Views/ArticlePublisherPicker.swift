@@ -28,7 +28,9 @@ struct DocArticleView: View {
     var body: some View {
         ArticlePublishingView(title: article.title, markdown: article.body, draft: article.draft, model: model, save: { draft in
             try await copy.save(draft, of: article, in: model)
-        }, webPage: webPage, startsOnWeb: startsOnWeb)
+        }, webPage: webPage, startsOnWeb: startsOnWeb, onTitle: { title in
+            Task { await copy.retitle(title, in: model) }
+        })
     }
 }
 
@@ -36,12 +38,19 @@ struct DocArticleView: View {
 @MainActor
 final class DocArticleCopy {
     private(set) var item: UUID?
+    /// As edited in Preview, which the draft keeps.
+    private(set) var title: String?
+
+    func retitle(_ title: String, in model: ReaderModel) async {
+        self.title = title
+        if let item { await model.retitleArticle(item, to: title) }
+    }
 
     func save(_ draft: ArticleDraft?, of article: DocArticle, in model: ReaderModel) async throws {
         if let item {
             try await model.saveArticleDraft(item, draft: draft)
         } else {
-            item = try await model.newArticle(title: article.title, body: article.body, draft: draft)
+            item = try await model.newArticle(title: title ?? article.title, body: article.body, draft: draft)
         }
     }
 }

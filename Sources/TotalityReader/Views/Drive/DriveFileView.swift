@@ -261,7 +261,7 @@ struct DriveTextEditor: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
                     .overlay { if editor.phase == .starting { ProgressView() } }
-                WritingBar(controller: editor, beginGroupEdit: {})
+                WritingBar(controller: editor, place: DriveText.isPlain(name: file.entry.name, mime: file.entry.mime) ? .plainFile : .doc)
             }
         }
         .padding(.top, Space.s2)

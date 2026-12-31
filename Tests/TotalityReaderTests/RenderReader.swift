@@ -73,7 +73,7 @@ import TotalityUI
                     systemImage: "exclamationmark.triangle", title: "The writing page didn't start",
                     detail: "The writing page couldn't be shut off from the internet, so it didn't open."
                 )
-                WritingFormatBar(controller: WritingEditorController(), onCommands: {})
+                WritingBar(controller: WritingEditorController())
             }
             .padding(.top, Space.s4)
             try write(writing, name: "writing-states-\(label).png", to: directory)

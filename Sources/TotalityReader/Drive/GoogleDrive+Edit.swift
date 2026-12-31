@@ -36,12 +36,14 @@ extension GoogleDrive {
         _ text: String, over file: DriveOpenedFile, overwrite: Bool = false, limit: Int = DriveCacheLimit.standard
     ) async throws -> DriveSave {
         let entry = try editable(file)
+        // Bytes that aren't UTF-8 show as other characters, and saving those would lose them.
+        guard String(bytes: file.data, encoding: .utf8) != nil else { throw DriveProblem.notAllowed }
         let (api, token) = try await reader(file.account)
         if !overwrite {
             let current = try await api.entry(entry.id, accessToken: token)
             if current.version != file.version || current.modifiedAt != file.modifiedAt { return .changedInDrive }
         }
-        let data = Data(text.utf8)
+        let data = DriveText.data(text, keeping: file.data)
         let saved = try await api.update(entry.id, data: data, mime: entry.mime, accessToken: token)
         try replace(saved, in: file.folderID, account: file.account)
         let key = Self.key(file.account, entry.id)
@@ -65,7 +67,7 @@ extension GoogleDrive {
             _ = try editable(file)
         }
         let created = try await api.create(
-            named: Self.copyName(entry.name), in: parent, data: Data(text.utf8), mime: entry.mime, accessToken: token
+            named: Self.copyName(entry.name), in: parent, data: DriveText.data(text, keeping: file.data), mime: entry.mime, accessToken: token
         )
         if single, try reachableFolder(Self.key(file.account, file.folderID)) {
             try linkFile(created, account: file.account)

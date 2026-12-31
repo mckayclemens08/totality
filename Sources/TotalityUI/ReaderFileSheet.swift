@@ -40,13 +40,14 @@ public struct ReaderFileSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    SearchBox("Search docs and files", text: $query)
+                    SearchBox("Find a book, doc or file", text: $query)
                     level(nil, query: query)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(title, close: "Cancel", onClose: {
+            .safeAreaInset(edge: .bottom) { confirm }
+            .sheetHeader(title, onClose: {
                 picking.chosen = nil
                 picking.folder = nil
                 dismiss()
@@ -54,6 +55,7 @@ public struct ReaderFileSheet: View {
             .navigationDestination(for: ReaderPlace.self) { place in
                 ScrollView { level(place, query: "").padding(Space.s4) }
                     .background(Backdrop())
+                    .safeAreaInset(edge: .bottom) { confirm }
                     .pushedHeader(place.title, isBackDisabled: picking.folder != nil) { folderButton(place) }
             }
         }
@@ -90,6 +92,16 @@ public struct ReaderFileSheet: View {
         .fullSheet()
     }
 
+    /// A row is picked first, then this takes it.
+    private var confirm: some View {
+        HeaderPill(action, isProminent: true, expands: true) {
+            picking.problem = nil
+            picking.chosen = picking.selected
+        }
+        .disabled(picking.selected == nil || picking.isBusy)
+        .padding(Space.s4)
+    }
+
     @ViewBuilder private func folderButton(_ place: ReaderPlace) -> some View {
         if picking.folder == place {
             ProgressView().accessibilityLabel("Reading the folder")
@@ -110,6 +122,7 @@ public struct ReaderFileSheet: View {
 /// What's been chosen, shared by every folder that's open.
 @MainActor @Observable private final class ReaderPicking {
     var chosen: ReaderAttachment?
+    var selected: ReaderAttachment?
     var folder: ReaderPlace?
     var problem: String?
     var isBusy: Bool { chosen != nil || folder != nil }
@@ -172,18 +185,27 @@ private struct ReaderFileLevel: View {
         LazyVStack(spacing: 0) {
             ForEach(page.folders) { folder in
                 if folder.id != page.folders.first?.id { Divider().padding(.horizontal, Space.s4) }
-                NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder") { chevron } }
+                NavigationLink(value: folder) { row(folder.title, folder.detail, icon: "folder", color: Theme.current.gold.color) { chevron } }
                     .buttonStyle(SoftPress())
                     .disabled(picking.isBusy)
             }
             ForEach(page.files) { file in
                 if file.id != page.files.first?.id || !page.folders.isEmpty { Divider().padding(.horizontal, Space.s4) }
                 if asksAboutWriting, file.makesPDF {
-                    Button { picking.chosen = file } label: { row(file.ref.preview.title, "Your writing", icon: "doc.text") { chevron } }
+                    Button { picking.chosen = file } label: { row(file.ref.preview.title, "Your writing", icon: "doc.text", color: color(for: file)) { chevron } }
                         .buttonStyle(SoftPress())
                         .disabled(picking.isBusy)
                 } else {
-                    row(file.ref.preview.title, detail(of: file), icon: icon(for: file)) { button(for: file) }
+                    Button {
+                        picking.problem = nil
+                        picking.selected = file
+                    } label: {
+                        row(file.ref.preview.title, detail(of: file), icon: icon(for: file), color: color(for: file)) { mark(for: file) }
+                    }
+                    .buttonStyle(SoftPress())
+                    .disabled(picking.isBusy || !fits(file))
+                    .accessibilityLabel("\(action) \(file.ref.preview.title), \(detail(of: file))")
+                    .accessibilityAddTraits(picking.selected == file ? .isSelected : [])
                 }
             }
         }
@@ -197,15 +219,11 @@ private struct ReaderFileLevel: View {
             .accessibilityHidden(true)
     }
 
-    private func row(_ title: String, _ detail: String?, icon: String, @ViewBuilder trailing: () -> some View) -> some View {
+    private func row(_ title: String, _ detail: String?, icon: String, color: Color, @ViewBuilder trailing: () -> some View) -> some View {
         HStack(spacing: Space.s3) {
-            Image(systemName: icon)
-                .font(Typeface.headline)
-                .fixedIcon()
-                .frame(width: Space.s5)
-                .accessibilityHidden(true)
+            TileIconSquare(icon, color: color)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(title).font(Typeface.callout).lineLimit(2).multilineTextAlignment(.leading)
+                Text(title).font(Typeface.headline).lineLimit(2).multilineTextAlignment(.leading)
                 if let detail { Text(detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color) }
             }
             Spacer(minLength: 0)
@@ -217,17 +235,19 @@ private struct ReaderFileLevel: View {
         .contentShape(Rectangle())
     }
 
-    @ViewBuilder private func button(for file: ReaderAttachment) -> some View {
+    @ViewBuilder private func mark(for file: ReaderAttachment) -> some View {
         if picking.chosen == file {
             ProgressView().accessibilityLabel("Adding")
-        } else if fits(file) {
-            HeaderPill(action, isProminent: true) {
-                picking.problem = nil
-                picking.chosen = file
-            }
-            .disabled(picking.isBusy)
-            .accessibilityLabel("\(action) \(file.ref.preview.title)")
+        } else if picking.selected == file {
+            Image(systemName: "checkmark").font(Typeface.headline).accessibilityHidden(true)
         }
+    }
+
+    private func color(for file: ReaderAttachment) -> Color {
+        let theme = Theme.current
+        if file.mimeType.hasPrefix("image/") { return theme.teal.color }
+        if file.mimeType == "application/pdf", !file.makesPDF { return theme.clay.color }
+        return icon(for: file) == "book.closed" ? theme.pine.color : theme.blue.color
     }
 
     /// Google's own formats have no size until they're made into a PDF.

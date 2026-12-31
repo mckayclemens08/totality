@@ -535,34 +535,33 @@ struct MailComposeView: View {
     #if os(iOS)
     private var formatBar: some View {
         MailFormatBar(editor: editor, preview: $preview) {
-            Menu {
-                Text(composer.draftStatus)
-                Button(AttachSource.photos.title, systemImage: AttachSource.photos.systemImage) { choosingPhotos = true }
-                Button(AttachSource.files.title, systemImage: AttachSource.files.systemImage) { importing = true }
-                if composer.model.readerAttachments != nil {
-                    Button(AttachSource.reader.title, systemImage: AttachSource.reader.systemImage) { choosingReader = true }
-                }
-                if !composer.showsCopies {
-                    Button("Cc/Bcc") { composer.showsCopies = true }
-                }
-                Button("Mention", systemImage: "at") {
-                    preview = false
-                    editor.view?.becomeFirstResponder()
-                    editor.view?.insertText("@")
-                }
-                Button("Undo", systemImage: "arrow.uturn.backward") {
-                    preview = false
-                    editor.view?.undoManager?.undo()
-                }
-                Divider()
-                Button("Discard draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
-            } label: {
-                Image(systemName: "plus").font(Typeface.body)
-                    .frame(maxWidth: .infinity, minHeight: Space.s7)
-                    .contentShape(Rectangle())
+            Text(composer.draftStatus)
+            Button(AttachSource.photos.title, systemImage: AttachSource.photos.systemImage) { choosingPhotos = true }
+            Button("Checklist", systemImage: "checklist") { insert(.checklist) }
+            Button("Quote", systemImage: "text.quote") { insert(.quote) }
+            Divider()
+            Button(AttachSource.files.title, systemImage: AttachSource.files.systemImage) { importing = true }
+            if composer.model.readerAttachments != nil {
+                Button(AttachSource.reader.title, systemImage: AttachSource.reader.systemImage) { choosingReader = true }
             }
-            .accessibilityLabel("Attachments and draft options")
+            if !composer.showsCopies {
+                Button("Cc/Bcc") { composer.showsCopies = true }
+            }
+            Button("Mention", systemImage: "at") {
+                preview = false
+                editor.view?.becomeFirstResponder()
+                editor.view?.insertText("@")
+            }
+            Divider()
+            Button("Discard draft", systemImage: "trash", role: .destructive) { confirmingDiscard = true }
         }
+    }
+
+    /// From Insert, a list or quote starts with whatever is selected, or empty.
+    private func insert(_ style: MailStyle) {
+        preview = false
+        editor.view?.becomeFirstResponder()
+        editor.apply(style, words: editor.selection)
     }
     #endif
 
