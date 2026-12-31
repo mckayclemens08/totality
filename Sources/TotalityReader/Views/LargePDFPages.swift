@@ -9,6 +9,7 @@ struct LargePDFPages: View {
     private static let coordinateSpaceName = "largePDFScroll"
 
     let pdf: LargePDF
+    var marks: [ReaderMarks.Version] = []
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
@@ -30,7 +31,7 @@ struct LargePDFPages: View {
                 ScrollView {
                     LazyVStack(spacing: Space.s3) {
                         ForEach(0..<pdf.pageCount, id: \.self) { index in
-                            LargePDFPage(pdf: pdf, index: index, width: geometry.size.width, follow: follow)
+                            LargePDFPage(pdf: pdf, index: index, width: geometry.size.width, follow: follow, kept: marks)
                                 .id(index)
                                 .background(
                                     GeometryReader { pageGeometry in
@@ -139,6 +140,7 @@ private struct LargePDFPage: View {
     let index: Int
     let width: CGFloat
     let follow: PDFFollow?
+    let kept: [ReaderMarks.Version]
 
     @State private var image: CGImage?
     @Environment(\.displayScale) private var displayScale
@@ -159,7 +161,7 @@ private struct LargePDFPage: View {
             } else {
                 Rectangle().fill(theme.surface.color)
             }
-            ForEach(Array(marks.enumerated()), id: \.offset) { _, mark in
+            ForEach(Array((ownMarks + marks).enumerated()), id: \.offset) { _, mark in
                 Rectangle()
                     .fill(mark.color)
                     .frame(width: mark.rect.width, height: mark.rect.height)
@@ -187,6 +189,18 @@ private struct LargePDFPage: View {
     private struct Mark {
         let rect: CGRect
         let color: Color
+    }
+
+    private var ownMarks: [Mark] {
+        kept.flatMap { version in
+            version.mark.spots.filter { $0.page == index }.flatMap(\.rects).map { kept in
+                var rect = pdf.viewRect(kept.rect, page: index, width: width)
+                if version.mark.kind == .underline {
+                    rect = CGRect(x: rect.minX, y: rect.maxY - 2, width: rect.width, height: 2)
+                }
+                return Mark(rect: rect, color: PDFMarks.token(version.mark.color, kind: version.mark.kind).color)
+            }
+        }
     }
 
     /// The sentence being read, and its word, wherever they fall on this page.

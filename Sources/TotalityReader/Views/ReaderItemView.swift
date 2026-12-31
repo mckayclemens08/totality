@@ -456,6 +456,8 @@ private struct PDFReader: View {
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
 
+    @State private var locked: LockedPDF?
+    @State private var marks: [ReaderMarks.Version] = []
     @State private var document: PDFDocument?
     @State private var large: LargePDF?
     @State private var file: ReaderFile?
@@ -520,6 +522,8 @@ private struct PDFReader: View {
                     }
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
+            } else if let locked {
+                PDFLockView { await unlock(locked, with: $0) }
             } else {
                 ProgressView("Opening PDF")
                     .font(Typeface.callout)
@@ -546,6 +550,18 @@ private struct PDFReader: View {
         }
     }
 
+    private func mark(_ new: ReaderMark) {
+        Task {
+            if let shown = await model.changeMarks(of: item.id, { $0.add(new) }) { marks = shown }
+        }
+    }
+
+    private func erase(_ revision: UUID) {
+        Task {
+            if let shown = await model.changeMarks(of: item.id, { $0.replace(revision, erased: true) }) { marks = shown }
+        }
+    }
+
     @ViewBuilder private var pages: some View {
         let onPage = { (page: Int) in
             let listen = along?.map.pages.first { $0.index == page }?.start
@@ -554,10 +570,11 @@ private struct PDFReader: View {
         if let document {
             PDFPages(
                 document: document, follow: follow, startPage: startPage, onPage: onPage,
+                marks: marks, onMark: mark, onErase: erase,
                 onAddToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) }
             )
         } else if let large {
-            LargePDFPages(pdf: large, follow: follow, startPage: startPage, onPage: onPage)
+            LargePDFPages(pdf: large, marks: marks, follow: follow, startPage: startPage, onPage: onPage)
         }
     }
 
@@ -576,27 +593,39 @@ private struct PDFReader: View {
                 return
             }
             Self.timing.emitEvent("PDF Document Opened", id: id)
-            guard !opened.isLocked else {
-                problem = ReaderError.passwordProtected.message
+            if opened.isLocked, !(await model.unlock(opened, item: item.id)) {
+                locked = LockedPDF(source: opened, file: file)
                 return
             }
-            let position = await openingPosition(await opening, file: file, pages: opened.pageCount)
-            guard !Task.isCancelled else { return }
-            Self.timing.emitEvent("PDF Locator Resolved", id: id)
-            startPage = position.page
-            openingMap = position.map
-            switch opened {
-            case .whole(let whole): document = whole
-            case .large(let pdf): large = pdf
-            }
-            self.file = file
-            // Listen is likely next, and a long book takes seconds to split. The pages show first.
-            Task { await model.prepareListening(to: item.id) }
+            marks = await model.marks(of: item.id)
+            await show(opened, file: file, opening: await opening)
         } catch let error as ReaderError {
             problem = error.message
         } catch {
             problem = "It may have been damaged, or it may belong to another key."
         }
+    }
+
+    private func unlock(_ waiting: LockedPDF, with password: String) async -> Bool {
+        guard await model.unlock(waiting.source, item: item.id, typed: password) else { return false }
+        marks = await model.marks(of: item.id)
+        await show(waiting.source, file: waiting.file, opening: await model.opening(of: item))
+        locked = nil
+        return true
+    }
+
+    private func show(_ opened: PDFSource, file: ReaderFile, opening: ReadingPlaces.Opening?) async {
+        let position = await openingPosition(opening, file: file, pages: opened.pageCount)
+        guard !Task.isCancelled else { return }
+        startPage = position.page
+        openingMap = position.map
+        switch opened {
+        case .whole(let whole): document = whole
+        case .large(let pdf): large = pdf
+        }
+        self.file = file
+        // Listen is likely next, and a long book takes seconds to split. The pages show first.
+        Task { await model.prepareListening(to: item.id) }
     }
 }
 
@@ -759,7 +788,10 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
 /// A PDF view whose selection menu also offers Add to Tasks (step 4).
 final class ReaderPDFView: PDFView {
     var onAddToTasks: ((String) -> Void)?
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
     var restoreAfterLayout: (() -> Void)?
+    var shownMarks: [ReaderMarks.Version] = []
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -771,7 +803,27 @@ final class ReaderPDFView: PDFView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard builder.system == .context, let onAddToTasks, let words = currentSelection?.string, !words.isEmpty else { return }
+        guard builder.system == .context, let selection = currentSelection, let words = selection.string, !words.isEmpty else { return }
+        if let onMark, let document {
+            let colors = ReaderMark.Color.allCases.map { color in
+                UIAction(title: color.rawValue.capitalized) { _ in
+                    if let mark = PDFMarks.mark(.highlight, color, of: selection, in: document) { onMark(mark) }
+                }
+            }
+            let underline = UIAction(title: "Underline", image: UIImage(systemName: "underline")) { _ in
+                if let mark = PDFMarks.mark(.underline, .blue, of: selection, in: document) { onMark(mark) }
+            }
+            let highlight = UIMenu(title: "Highlight", image: UIImage(systemName: "highlighter"), children: colors)
+            var children: [UIMenuElement] = [highlight, underline]
+            let here = onErase == nil ? [] : PDFMarks.under(selection, marks: shownMarks, in: document)
+            if let onErase, !here.isEmpty {
+                children.append(UIAction(title: "Remove mark", image: UIImage(systemName: "eraser"), attributes: .destructive) { _ in
+                    here.forEach(onErase)
+                })
+            }
+            builder.insertChild(UIMenu(options: .displayInline, children: children), atStartOfMenu: .root)
+        }
+        guard let onAddToTasks else { return }
         let add = UIAction(title: "Add to Tasks", image: UIImage(systemName: "checkmark.circle")) { _ in onAddToTasks(words) }
         builder.insertChild(UIMenu(options: .displayInline, children: [add]), atEndOfMenu: .root)
     }
@@ -782,6 +834,9 @@ private struct PDFPages: UIViewRepresentable {
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
+    var marks: [ReaderMarks.Version] = []
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
     var onAddToTasks: ((String) -> Void)?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
@@ -817,6 +872,10 @@ private struct PDFPages: UIViewRepresentable {
 
     func updateUIView(_ view: PDFView, context: Context) {
         (view as? ReaderPDFView)?.onAddToTasks = onAddToTasks
+        (view as? ReaderPDFView)?.onMark = onMark
+        (view as? ReaderPDFView)?.onErase = onErase
+        (view as? ReaderPDFView)?.shownMarks = marks
+        PDFMarks.show(marks, on: document)
         Self.clearScrolls(in: view)
         // PDFKit adds its scroll view once the document lays out, after this first runs.
         DispatchQueue.main.async { Self.clearScrolls(in: view) }
@@ -845,6 +904,9 @@ private struct PDFPages: NSViewRepresentable {
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
+    var marks: [ReaderMarks.Version] = []
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
     var onAddToTasks: ((String) -> Void)?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
@@ -863,6 +925,7 @@ private struct PDFPages: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        PDFMarks.show(marks, on: document)
         context.coordinator.open = context.environment.openURL
         if view.document !== document { view.document = document }
         context.coordinator.onPage = onPage

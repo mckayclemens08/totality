@@ -131,6 +131,34 @@ public final class ReaderModel {
     }
     /// Where the person stopped in each file, synced as one sealed record (issue 117).
     public var places: ReadingPlaceBook?
+
+    func marks(of item: UUID) async -> [ReaderMarks.Version] {
+        (try? await places?.marks(of: item))?.shown ?? []
+    }
+
+    /// Returns the marks to show, or says it couldn't and leaves what's kept as it was.
+    func changeMarks(of item: UUID, _ change: @Sendable (inout ReaderMarks) -> Void) async -> [ReaderMarks.Version]? {
+        do {
+            guard let places else { return nil }
+            return try await places.changeMarks(of: item, change).shown
+        } catch {
+            notice = "That mark couldn’t be saved. Try again."
+            return nil
+        }
+    }
+
+    /// Unlocks with the password kept with this file, if there is one.
+    func unlock(_ pdf: PDFSource, item: UUID) async -> Bool {
+        guard let password = (try? await places?.marks(of: item))?.password else { return false }
+        return pdf.unlock(password)
+    }
+
+    /// Keeps a password only once it has opened the file.
+    func unlock(_ pdf: PDFSource, item: UUID, typed password: String) async -> Bool {
+        guard pdf.unlock(password) else { return false }
+        _ = try? await places?.changeMarks(of: item) { $0.keep(password: password) }
+        return true
+    }
     /// Docs shared with other Totality users (issue 228), or nil where Messages' rooms aren't linked.
     public var shared: SharedDocsModel? {
         didSet {
@@ -568,13 +596,13 @@ public final class ReaderModel {
 
     public func deleteForever(_ item: ReaderItem) async {
         await change("\(item.displayTitle) couldn't be deleted.") { try await $0.deleteForever(item.id) }
-        await forgetPlaces([item.id])
+        if !trash.contains(where: { $0.item.id == item.id }) { await forgetPlaces([item.id]) }
     }
 
     public func emptyTrash() async {
         let gone = Set(trash.map(\.item.id))
         await change("Recently deleted couldn't be emptied.") { try await $0.emptyTrash() }
-        await forgetPlaces(gone)
+        await forgetPlaces(gone.subtracting(trash.map(\.item.id)))
     }
 
     private func change(_ failure: String, _ work: (ReaderVault) async throws -> Void) async {

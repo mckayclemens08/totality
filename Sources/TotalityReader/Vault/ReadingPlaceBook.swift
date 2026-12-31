@@ -18,6 +18,7 @@ public actor ReadingPlaceBook {
     private let synced: SealedRecordStore<ReadingPlaces>
     private let held: SealedRecordStore<ReadingPlaces>
     private let now: @Sendable () -> Date
+    private let marking: ReaderMarkStore
     private var heldSince: Date?
     private var pending: SealedRecordStore<ReadingPlaces>.Pending?
 
@@ -25,7 +26,22 @@ public actor ReadingPlaceBook {
         // The labels give the records' IDs with the key. Never change them.
         synced = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places", suffix: Self.syncedSuffix, purpose: .readerPlaces)
         held = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places-held", suffix: Self.heldSuffix, purpose: .readerPlaces)
+        marking = ReaderMarkStore(store: store, rootKey: rootKey)
         self.now = now
+    }
+
+    // MARK: Marks and file passwords
+
+    public func marks(of item: UUID) throws -> ReaderMarks { try marking.load(item) }
+
+    /// One change, read and written in one step so two changes on this device can't drop each other.
+    @discardableResult
+    public func changeMarks(of item: UUID, _ change: @Sendable (inout ReaderMarks) -> Void) throws -> ReaderMarks {
+        var marks = try marking.load(item)
+        let before = marks
+        change(&marks)
+        if marks != before { try marking.write(marks) }
+        return marks
     }
 
     /// Both records together: everything this device knows.
@@ -83,6 +99,10 @@ public actor ReadingPlaceBook {
     /// Drops the places of items deleted for good, here and, at the next send, everywhere.
     func forget(_ ids: Set<UUID>) throws {
         guard !ids.isEmpty else { return }
+        for id in ids {
+            let marks = try marking.load(id)
+            if !marks.versions.isEmpty || marks.password != nil { try changeMarks(of: id) { $0.wipe() } }
+        }
         var waiting = (try? held.load()) ?? ReadingPlaces()
         let date = now()
         for id in ids { waiting.removed[id] = max(waiting.removed[id] ?? date, date) }
@@ -95,16 +115,28 @@ public actor ReadingPlaceBook {
 extension ReadingPlaceBook: SyncArea {
     public nonisolated var kinds: Set<ContentKind> { [.readerPlaces] }
 
-    public func sealedObjectIDs() throws -> [UUID] { try synced.ids() }
+    public func sealedObjectIDs() throws -> [UUID] { try synced.ids() + marking.ids() }
 
-    public func sealedHash(of id: UUID) throws -> String? { try synced.object(id)?.hash }
+    public func sealedHash(of id: UUID) throws -> String? { try sealedObject(id)?.hash }
 
-    public func sealedObject(_ id: UUID) throws -> SealedObject? { try synced.object(id) }
+    public func sealedObject(_ id: UUID) throws -> SealedObject? {
+        try marking.object(id) ?? synced.object(id)
+    }
 
-    public func verifiedObject(_ id: UUID) throws -> SealedObject? { try synced.verified(id) }
+    public func verifiedObject(_ id: UUID) throws -> SealedObject? {
+        guard let object = try marking.object(id) else { return try synced.verified(id) }
+        _ = try marking.open(object.meta, id: id)
+        return object
+    }
 
     public func store(_ object: SealedObject, ifLocalHash expected: String?) throws {
-        try synced.take(object, ifLocalHash: expected, pending: &pending)
+        // Only the key says which of the two a new record is.
+        if try marking.has(object.id) || (try? marking.open(object.meta, id: object.id)) != nil {
+            guard object.kind == .readerPlaces else { throw CryptoError.authenticationFailed }
+            try marking.take(object, ifLocalHash: expected)
+        } else {
+            try synced.take(object, ifLocalHash: expected, pending: &pending)
+        }
     }
 
     /// A server's word that the record was deleted can't be proved, and nothing here deletes it, so it stays.
@@ -116,6 +148,8 @@ extension ReadingPlaceBook: SyncArea {
 
     /// The newest place for each item from either side.
     public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
+        // A marks record is merged as it's taken, so nothing has to be remembered here.
+        if try marking.has(local.id) { return .keepRemote }
         pending = try synced.conflict(local: local, remote: remote)
         return .keepRemote
     }

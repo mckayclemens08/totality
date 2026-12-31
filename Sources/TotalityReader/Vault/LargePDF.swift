@@ -22,6 +22,13 @@ enum PDFSource {
         }
     }
 
+    func unlock(_ password: String) -> Bool {
+        switch self {
+        case .whole(let document): document.unlock(withPassword: password)
+        case .large(let pdf): pdf.unlock(password)
+        }
+    }
+
     var pageCount: Int {
         switch self {
         case .whole(let document): document.pageCount
@@ -70,6 +77,10 @@ final class LargePDF: @unchecked Sendable {
     init?(_ source: any ByteSource) {
         guard let provider = Self.provider(source), let document = CGPDFDocument(provider), document.numberOfPages > 0 else { return nil }
         self.document = document
+    }
+
+    func unlock(_ password: String) -> Bool {
+        lock.withLock { document.unlockWithPassword(password) }
     }
 
     var isLocked: Bool {
