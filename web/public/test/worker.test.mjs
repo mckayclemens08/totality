@@ -32,7 +32,9 @@ test('rejects writes', async () => {
 });
 
 test('every site file is allowed', () => {
-  for (const p of ['/', '/styles.css', '/main.js', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/fonts/GeistSerif-Regular.ttf']) assert.ok(PATHS.has(p), p);
+  for (const p of ['/', '/styles.css', '/main.js', '/engine.js', '/statue.bin.gz', '/favicon.svg', '/fonts/Geist-Variable.woff2', '/fonts/GeistMono-Variable.woff2', '/fonts/GeistSerif-Regular.ttf']) assert.ok(PATHS.has(p), p);
+  const config = readFileSync(new URL('../worker/wrangler.toml', import.meta.url), 'utf8');
+  for (const p of ['/engine.js', '/statue.bin.gz']) assert.ok(config.includes(`"usetotality.com${p}"`), p);
 });
 
 test('the art route proxies only the checked-in SVG files', async () => {

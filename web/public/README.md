@@ -11,19 +11,5 @@ The signed-out public site. The signed-in web app is `web/site` at app.usetotali
   Worker in `worker/` runs only on the homepage routes in `worker/wrangler.toml` and serves those files from
   totality-public.pages.dev. Production: `npx -y wrangler@4 pages deploy site --project-name totality-public --branch main`.
   Worker: `cd worker && npx -y wrangler@4 deploy`. A new top-level file needs a route and a PATHS entry.
-- The main button reads "Coming soon to iPhone" (`#get` in `site/index.html`). Swap it for a TestFlight link once one exists.
-
-## Homepage artwork and motion
-
-The phone screens are static HTML scaled to a 402-point canvas using container units.
-They show Friday, January 15, 2027 with illustrations from the December 26 app mockups. The four
-`site/art/ridge-*.svg` paths come from `sky-sun.svg`. CSS draws the sky and sun separately
-so each horizon can move independently. The eclipse fades in a night sky and switches
-between the same two CSS palettes used for system appearance.
-
-Keep SVGs static, local and under 150 kB combined. Give decorative images empty alt text,
-reserve their space in CSS and lazy-load images used only below the hero. The Worker
-route covers `/art/*`, but every file also needs an exact entry in `worker/worker.mjs`.
-Run `npm test` here after editing. Check both appearances at narrow and wide widths,
-with reduced motion on and off. In the still layout all six stops and all three stages
-of the invitation should be readable without scrubbing.
+- `engine.js` draws the marble bust with WebGL 2 from `statue.bin.gz` (a baked mesh). It is the one file the page fetches, so the CSP has
+  `connect-src 'self'`. Without WebGL or the file, the page works without the bust. The bust is Augustus, Musée Saint-Raymond, Toulouse (CC0 scan).
