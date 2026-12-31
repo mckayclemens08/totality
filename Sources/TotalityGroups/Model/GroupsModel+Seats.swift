@@ -53,7 +53,7 @@ extension GroupsModel {
         if let own = ownUsername { taken.insert(own.lowercased()) }
         return groups.filter { $0.room != group.room }.flatMap(\.members)
             .filter { !$0.isInvited && taken.insert($0.username.lowercased()).inserted }
-            .map(\.username).sorted()
+            .map(\.username)
     }
 
     func isInviteExpired(_ username: String, in room: String, now: Date = Date()) -> Bool {

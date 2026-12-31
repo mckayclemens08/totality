@@ -7,11 +7,23 @@ import TotalityUI
 /// Never reads or writes the signed-in account's rooms or network.
 @MainActor
 public enum DebugGroupsPreview {
-    private static func makeModel() -> GroupsModel {
+    static func makeModel(inviting: Bool = false) -> GroupsModel {
         let model = GroupsModel(rooms: PreviewGroupRooms(), defaults: UserDefaults(suiteName: "debug.groups.\(UUID().uuidString)"))
         model.phase = .ready
         model.signSample(as: "mckay")
         model.groups = [sampleGroup]
+        model.inviteTimestamps[sampleGroup.room] = ["river_guide": Date.now.addingTimeInterval(-2 * 86_400)]
+        if inviting {
+            let candidates = sampleGroup.members.filter { ["leo", "ana"].contains($0.username) }
+            model.groups[0].members.removeAll { candidates.contains($0) }
+            model.groups.append(Group(room: "!friends:preview.invalid", name: "Friends", template: .club,
+                                      showStatus: false, channels: [], members: candidates))
+            model.activeInviteLinks[sampleGroup.room] = [
+                StoredCreatedInviteLink(id: "sample", groupRoomId: sampleGroup.room, role: "member", maxUses: 10,
+                                        usesCount: 3, authorityGeneration: 1, expiresAt: .now.addingTimeInterval(7 * 86_400),
+                                        createdAt: .now, originalURL: "https://preview.invalid/invite")
+            ]
+        }
         return model
     }
 
@@ -35,10 +47,10 @@ public enum DebugGroupsPreview {
         members: [
             GroupMember(username: "mckay", role: .owner),
             GroupMember(username: "priya", role: .admin),
+            GroupMember(username: "sam", role: .member, customRole: tripLead),
             GroupMember(username: "leo", role: .member),
             GroupMember(username: "ana", role: .guest),
             GroupMember(username: "river_guide", role: .member, isInvited: true),
-            GroupMember(username: "sam", role: .member, customRole: tripLead),
         ]
     )
         group.roles = GroupRoles(sample: [tripLead])
@@ -49,6 +61,9 @@ public enum DebugGroupsPreview {
         let model = GroupsModel(rooms: PreviewGroupRooms())
         model.docHosts[.reader] = host
         model.applyDebugDocs(state: state, page: page)
+        if page == "access", !model.groups.isEmpty {
+            model.groups[0].members = sampleGroup.members.filter { !$0.isInvited }
+        }
         return model
     }
 
@@ -56,13 +71,16 @@ public enum DebugGroupsPreview {
         if let group = model.group(GroupsModel.debugTrailCrew) {
             GroupDocsView(model: model, group: group, path: .constant([]), chosen: .constant(nil), wikiPage: .constant(nil),
                           directDocument: true)
+                .environment(\.peopleFaces, TrailFaces.shared)
+                .environment(\.personCard, nil)
         }
     }
 
     public static func detents(for page: String) -> Set<PresentationDetent> {
         switch page {
-        case "newgroup": [.fraction(0.75), .large]
-        case "joinlink", "newlink": [.fraction(0.65), .large]
+        case "newgroup", "invite": GroupSheet.create.detents(expanded: false)
+        case "joinlink": GroupSheet.join.detents(expanded: false)
+        case "newlink": [.fraction(0.65), .large]
         default: [.large]
         }
     }
@@ -71,11 +89,17 @@ public enum DebugGroupsPreview {
     public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles"]
 
     @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
-        let model = makeModel()
+        pageContent(page, onDone: onDone)
+            .environment(\.peopleFaces, TrailFaces.shared)
+            .environment(\.personCard, nil)
+    }
+
+    @ViewBuilder private static func pageContent(_ page: String, onDone: @escaping () -> Void) -> some View {
+        let model = makeModel(inviting: page == "invite")
         switch page {
         case "newgroup": newGroupView(onDone: onDone)
         case "joinlink": joinGroupView(onDone: onDone)
-        case "members": GroupMembersView(model: model, group: sampleGroup, onDone: onDone)
+        case "members": NavigationStack { GroupMembersView(model: model, group: sampleGroup) }
         case "invite": GroupInviteSheet(model: model, group: sampleGroup, onDone: onDone)
         case "newlink": NewInviteLinkSheet(model: model, group: sampleGroup, onDone: onDone)
         case "creating": NewGroupView(model: creating(model), name: "Trail Crew") { _ in onDone() }
@@ -106,7 +130,27 @@ public enum DebugGroupsPreview {
     }
 
     public static func handoverView(onDone: @escaping () -> Void) -> some View {
-        NewOwnerView(model: makeModel(), group: sampleGroup, onInvite: onDone, onDone: onDone)
+        let model = makeModel()
+        model.groups[0].members.removeAll { $0.username == "leo" }
+        return NewOwnerView(model: model, group: sampleGroup, onInvite: onDone, onDone: onDone)
+            .environment(\.peopleFaces, TrailFaces.shared)
+    }
+}
+
+@MainActor
+final class TrailFaces: PeopleFaces {
+    static let shared = TrailFaces()
+    func want(_ username: String) {}
+    func photo(of username: String) -> Data? { nil }
+    func shownName(of username: String) -> String {
+        switch username.lowercased() {
+        case "mckay", "dana": "Dana Whitfield"
+        case "priya": "Priya Nair"
+        case "sam": "Sam Okafor"
+        case "leo": "Leo Marsh"
+        case "ana": "Ana Reyes"
+        default: "@"+username
+        }
     }
 }
 
@@ -148,7 +192,9 @@ private final class PreviewGroupRooms: GroupRooms {
     func isChannelRoom(_ room: String) async -> Bool? { false }
     func isDocRoom(_ room: String) async -> Bool? { false }
     func members(of room: String) async throws -> [SharedRoomMember] { [] }
-    func freshMembers(of room: String) async throws -> [SharedRoomMember] { [] }
+    func freshMembers(of room: String) async throws -> [SharedRoomMember] {
+        room == "!trail-crew:preview.invalid" ? [SharedRoomMember(username: "mckay", role: .owner)] : []
+    }
     func history(of room: String) async throws -> SharedRoomHistory {
         SharedRoomHistory(events: [], members: [], isEncrypted: true)
     }

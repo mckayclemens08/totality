@@ -305,6 +305,7 @@ public final class GroupsModel {
     var localPrivateReplies: [UUID: String] = [:]
     var localPrivateInvites: [UUID: SentInvite] = [:]
     /// Decision A3: timestamps for pending invites per group room, holding seats for 7 days.
+    var redeemingLinks = Set<String>()
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore

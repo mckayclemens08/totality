@@ -2424,7 +2424,7 @@ struct RootView: View {
                 if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
             }
             .sheet(isPresented: gate($showingActivity), onDismiss: openActivityTarget) {
-                ActivityView(onOpen: { entry in
+                GroupAwareActivity(model: groups, room: homeGroup, onOpen: { entry in
                     activityTarget = entry.target
                     showingActivity = false
                 }) { showingActivity = false }
@@ -2477,8 +2477,12 @@ struct RootView: View {
                 UnifiedReportSheet(target: .chat(name: "Trail Crew"), onReport: { _ in true }, onClose: { showingReportDebug = false })
             }
             .sheet(item: $groupPageDebug) { page in
-                DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
-                    .presentationDetents(DebugGroupsPreview.detents(for: page.id))
+                if ["newgroup", "invite", "joinlink"].contains(page.id) {
+                    DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
+                } else {
+                    DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
+                        .presentationDetents(DebugGroupsPreview.detents(for: page.id))
+                }
             }
             .sheet(item: $debugDocumentSheet) { sheet in
                 DebugGroupsPreview.documentView(model: sheet.model)

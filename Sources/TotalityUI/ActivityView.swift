@@ -8,6 +8,7 @@ public struct ActivityView: View {
     /// Nil is everything (the bell); a module is that module only (Social's heart).
     private let module: ModuleID?
     private let title: String
+    private let transient: [ActivityLog.Entry]
     private let onOpen: (ActivityLog.Entry) -> Void
     private let onClose: () -> Void
     @State private var filter: Filter = .all
@@ -19,9 +20,10 @@ public struct ActivityView: View {
         case all, mentions, module(ModuleID)
     }
 
-    public init(module: ModuleID? = nil, title: String = "Activity", onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
+    public init(module: ModuleID? = nil, title: String = "Activity", transient: [ActivityLog.Entry] = [], onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
         self.module = module
         self.title = title
+        self.transient = transient
         self.onOpen = onOpen
         self.onClose = onClose
     }
@@ -29,7 +31,17 @@ public struct ActivityView: View {
     private var log: ActivityLog { NotificationHub.shared.activity }
 
     private var scoped: [ActivityLog.Entry] {
-        log.entries.filter { module == nil || $0.module == module }
+        let saved = log.entries.filter { module == nil || $0.module == module }
+        guard !transient.isEmpty else { return saved }
+        // Both sources arrive newest first. Room-only rows never enter the saved log.
+        var remaining = transient[...]
+        var result: [ActivityLog.Entry] = []
+        for entry in saved {
+            while let first = remaining.first, first.date >= entry.date { result.append(remaining.removeFirst()) }
+            result.append(entry)
+        }
+        result.append(contentsOf: remaining)
+        return result
     }
 
     private var shown: [ActivityLog.Entry] {
@@ -145,7 +157,7 @@ public struct ActivityView: View {
         let symbol = ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell"
         let text = entry.shownBody(showsPrivateText: NotificationHub.shared.preferences.showsPrivateText)
         return Button {
-            log.markRead(entry.id)
+            if !transient.contains(where: { $0.id == entry.id }) { log.markRead(entry.id) }
             onOpen(entry)
         } label: {
             HStack(alignment: .top, spacing: Space.s3) {

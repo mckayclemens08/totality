@@ -6,6 +6,9 @@ import TotalityUI
 public struct GroupView: View {
     let model: GroupsModel
     let group: Group
+    @State private var afterHandover = false
+    @State private var showingPeople = false
+    @State private var showingRoles = false
     @State private var sheet: Sheet?
     @State private var calendarRoom: String?
     @State private var docsRoom: String?
@@ -22,7 +25,7 @@ public struct GroupView: View {
     @State private var chosenDocs: Set<String>?
 
     enum Sheet: String, Identifiable {
-        case members, availability, settings, ownerLeave, search, export, deleting, newOwner
+        case availability, settings, ownerLeave, search, export, deleting, newOwner
         var id: String { rawValue }
     }
 
@@ -71,6 +74,12 @@ public struct GroupView: View {
             }
         }
         .modifier(docsRouting)
+        .navigationDestination(isPresented: $showingPeople) {
+            GroupMembersView(model: model, group: group)
+        }
+        .navigationDestination(isPresented: $showingRoles) {
+            GroupRolesView(model: model, group: group)
+        }
         .navigationDestination(item: $wikiPage) { place in
             WikiScreen(model: model, group: group, start: place)
         }
@@ -78,6 +87,10 @@ public struct GroupView: View {
             if model.takeHandoverRequest(for: group) { sheet = .newOwner }
         }
         .sheet(item: $sheet, onDismiss: {
+            if afterHandover {
+                afterHandover = false
+                showingPeople = true
+            }
             if let pendingWiki {
                 self.pendingWiki = nil
                 wikiPage = pendingWiki
@@ -115,8 +128,7 @@ public struct GroupView: View {
                 }
                 .background(Backdrop().ignoresSafeArea())
                 .halfSheet()
-            case .newOwner: NewOwnerView(model: model, group: group, onInvite: { self.sheet = .members }) { self.sheet = nil }
-            case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
+            case .newOwner: NewOwnerView(model: model, group: group, onInvite: { afterHandover = true; self.sheet = nil }) { self.sheet = nil }
             case .availability: GroupAvailabilityView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             case .export: GroupExportView(model: model, group: group) { self.sheet = nil }
@@ -205,7 +217,7 @@ public struct GroupView: View {
             HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
             HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
                 if model.muting != nil { GroupMuteButton(model: model, group: group) }
-                Button("Members", systemImage: "person.2") { sheet = .members }
+                Button("Members", systemImage: "person.2") { showingPeople = true }
                 if model.agentsAvailable(in: group) {
                     Button("Availability", systemImage: "clock") { sheet = .availability }
                 }
@@ -218,6 +230,7 @@ public struct GroupView: View {
                     }
                 }
                 if ownRole?.manages == true {
+                    Button("Roles", systemImage: "person.2.badge.gearshape") { showingRoles = true }
                     Button("Settings", systemImage: "gearshape") { sheet = .settings }
                     Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
                 }

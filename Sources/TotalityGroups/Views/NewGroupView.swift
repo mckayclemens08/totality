@@ -57,6 +57,7 @@ struct NewGroupView: View {
             }
         }
         .interactiveDismissDisabled(model.isWorking)
+        .groupSheet(.create, expanded: model.notice != nil || failed)
     }
 
     private var title: String {
@@ -321,5 +322,31 @@ struct GroupSettingsView: View {
             }
             .task { if model.groupPages != nil, model.articlePages[group.room] == nil { await model.loadArticles(in: live) } }
         }
+    }
+}
+
+enum GroupSheet {
+    case create, invite, join
+
+    func detents(expanded: Bool) -> Set<PresentationDetent> {
+        if expanded { return [.large] }
+        return [.fraction(self == .join ? 0.42 : 0.60), .large]
+    }
+}
+
+private struct GroupSheetSize: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var size
+    let sheet: GroupSheet
+    let expanded: Bool
+
+    func body(content: Content) -> some View {
+        content.presentationDetents(sheet.detents(expanded: expanded || size >= .xxLarge))
+            .presentationDragIndicator(.visible)
+    }
+}
+
+extension View {
+    func groupSheet(_ sheet: GroupSheet, expanded: Bool) -> some View {
+        modifier(GroupSheetSize(sheet: sheet, expanded: expanded))
     }
 }

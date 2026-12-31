@@ -6,7 +6,7 @@ import UIKit
 import AppKit
 #endif
 
-/// Applicant sheet for pasting or opening an invite link, reviewing its decrypted preview, and asking to join.
+/// Applicant sheet for pasting or opening an invite link, seeing which group it opens, and asking to join.
 struct JoinGroupLinkSheet: View {
     private static let requestedMessage =
         "Request sent. Once an admin's phone sends your invite, it appears here and in Messages."
@@ -45,8 +45,8 @@ struct JoinGroupLinkSheet: View {
                             .onSubmit { Task { await reviewLink() } }
                         Button("Paste") {
                             if let pasted = readClipboard() {
-                                linkText = pasted
-                                Task { await reviewLink() }
+                                if pasted == linkText { Task { await reviewLink() } }
+                                else { linkText = pasted }
                             }
                         }
                         .font(Typeface.callout.weight(.semibold))
@@ -55,6 +55,7 @@ struct JoinGroupLinkSheet: View {
                         .touchTarget()
                     }
                     .raisedField()
+                    .disabled(asking || lookingUp)
 
                     if let failureMessage {
                         StateBanner(failureMessage, systemImage: "exclamationmark.circle")
@@ -79,6 +80,7 @@ struct JoinGroupLinkSheet: View {
                 preview = nil
                 sentRequest = nil
                 failureMessage = nil
+                if InviteLink.parse(linkText) != nil { Task { await reviewLink() } }
             }
             .task {
                 if let initialInput, !initialInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -86,11 +88,13 @@ struct JoinGroupLinkSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(asking)
+        .groupSheet(.join, expanded: failureMessage != nil || sentRequest != nil || preview?.isAsked == true)
     }
 
     /// Looks the link up first, then asks to join.
     @ViewBuilder private var bottomButton: some View {
-        if sentRequest == nil, preview?.isAsked != true {
+        if sentRequest == nil, preview?.isAsked != true, failureMessage != OpenedInviteLink.usedUp {
             HeaderPill(asking ? "Joining…" : lookingUp ? "Checking…" : "Join", isProminent: true, expands: true) {
                 Task {
                     if let preview { await sendRequest(preview) } else { await reviewLink() }
@@ -133,13 +137,18 @@ struct JoinGroupLinkSheet: View {
     }
 
     private func reviewLink() async {
+        guard !lookingUp, !asking else { return }
+        let input = linkText
         lookingUp = true
         failureMessage = nil
         sentRequest = nil
         preview = nil
         defer { lookingUp = false }
         do {
-            preview = try await model.lookupInviteLink(from: linkText)
+            let checked = try await model.lookupInviteLink(from: input)
+            guard input == linkText else { return }
+            if checked.isUsedUp { failureMessage = OpenedInviteLink.usedUp }
+            else { preview = checked }
         } catch {
             preview = nil
             failureMessage = GroupInviteServiceError.unusableCodeMessage
@@ -147,6 +156,8 @@ struct JoinGroupLinkSheet: View {
     }
 
     private func sendRequest(_ preview: LookedUpInvitePreview) async {
+        guard !asking, !lookingUp, sentRequest == nil, self.preview == preview,
+              InviteLink.parse(linkText) == preview.parsedLink, !preview.isUsedUp, !preview.isAsked else { return }
         asking = true
         failureMessage = nil
         defer { asking = false }

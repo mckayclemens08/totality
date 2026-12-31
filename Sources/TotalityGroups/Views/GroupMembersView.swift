@@ -7,7 +7,6 @@ import TotalityUI
 struct GroupMembersView: View {
     let model: GroupsModel
     let group: Group
-    let onDone: () -> Void
     @State private var removing: GroupMember?
     @State private var guest: GroupMember?
     /// Whose role or removal is going through. It goes room by room, so it can take a few seconds.
@@ -29,93 +28,95 @@ struct GroupMembersView: View {
     }
 
     private var current: Group { model.group(group.room) ?? group }
-    private var ownRole: GroupRole? { model.ownRole(in: current) }
+    private var ownRole: GroupRole? { model.group(group.room).flatMap { model.ownRole(in: $0) } }
+    private var canInvite: Bool {
+        guard let live = model.group(group.room), !model.stale.contains(live.room), !model.closed else { return false }
+        return model.canInvite(to: live)
+    }
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s4) {
-                    if let notice = model.notice {
-                        StateBanner(notice, systemImage: "exclamationmark.circle")
-                            .onTapGesture { model.notice = nil }
-                    }
-                    LazyVStack(spacing: Space.s3) {
-                        ForEach(joined) { member in
-                            if member.id != joined.first?.id { RowLine() }
-                            row(member)
-                        }
-                    }
-                    .itemCard()
-                    let waiting = current.members.filter(\.isInvited)
-                    if !waiting.isEmpty || !asked.isEmpty || !leaving.isEmpty {
-                        SectionLabel("Invited")
-                        ForEach(waiting) { member in invitedRow(member) }
-                        ForEach(asked, id: \.username) { invite in askedRow(invite) }
-                        ForEach(leaving, id: \.self) { handle in leavingRow(handle) }
-                    }
-                    if model.ownRole(in: current)?.manages == true || model.customRole(in: current)?.people == .inviteAndRemove {
-                        Text("Removing someone keeps what they wrote. They can't read anything sent after.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.s4) {
+                if let notice = model.notice {
+                    StateBanner(notice, systemImage: "exclamationmark.circle")
+                        .onTapGesture { model.notice = nil }
+                }
+                LazyVStack(spacing: Space.s3) {
+                    let members = joined
+                    ForEach(members) { member in
+                        if member.id != members.first?.id { RowLine() }
+                        row(member)
                     }
                 }
-                .padding(Space.s4)
-            }
-            .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("People", close: "Done", onClose: onDone) {
-                if ownRole?.manages == true || model.canInvite(to: current) {
-                    HeaderButton("Invite", systemImage: "plus") { inviting = true }
+                .itemCard()
+                let waiting = current.members.filter(\.isInvited)
+                if !waiting.isEmpty || !asked.isEmpty || !leaving.isEmpty {
+                    SectionLabel("Invited")
+                    ForEach(waiting) { member in invitedRow(member) }
+                    ForEach(asked, id: \.username) { invite in askedRow(invite) }
+                    ForEach(leaving, id: \.self) { handle in leavingRow(handle) }
                 }
             }
-            .sheet(isPresented: $inviting) { GroupInviteSheet(model: model, group: current) { inviting = false } }
-            .sheet(item: $picking) { member in
-                if let ownRole {
-                    RolePickSheet(choices: choices(ownRole), current: GroupsModel.choice(of: member), roles: current.roles) { new in
-                        picking = nil
-                        if new != GroupsModel.choice(of: member) {
-                            give(new, named: choices(ownRole).first { $0.choice == new }?.name ?? "", to: member)
-                        }
-                    } onClose: { picking = nil }
-                    .halfSheet()
-                }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .clippedAboveBar()
+        .clearsBottomBar()
+        .pushedHeader("People") {
+            if canInvite {
+                HeaderButton("Invite", systemImage: "plus") { inviting = true }
+            } else {
+                Text("Ask an admin first").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
-            .sheet(item: $viewing) { member in
-                if let card { card(member.username) { viewing = nil } }
+        }
+        .sheet(isPresented: $inviting) { GroupInviteSheet(model: model, group: current) { inviting = false } }
+        .sheet(item: $picking) { member in
+            if let ownRole {
+                RolePickSheet(choices: choices(ownRole), current: GroupsModel.choice(of: member), roles: current.roles) { new in
+                    picking = nil
+                    if new != GroupsModel.choice(of: member) {
+                        give(new, named: choices(ownRole).first { $0.choice == new }?.name ?? "", to: member)
+                    }
+                } onClose: { picking = nil }
+                .halfSheet()
             }
-            // What was said here is about this page, so it doesn't follow to the next one.
-            .onDisappear { model.notice = nil }
-            .confirmationDialog(
-                removing.map { "Remove @\($0.username)?" } ?? "",
-                isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
-                titleVisibility: .visible
-            ) {
-                if let member = removing {
-                    Button("Remove from \(current.name)", role: .destructive) {
-                        change(member) {
-                            ownRole?.manages == true ? await model.remove(member, from: current) : await model.removeWithRole(member, from: current)
-                        }
+        }
+        .sheet(item: $viewing) { member in
+            if let card { card(member.username) { viewing = nil } }
+        }
+        // What was said here is about this page, so it doesn't follow to the next one.
+        .onDisappear { model.notice = nil }
+        .confirmationDialog(
+            removing.map { "Remove \(shown($0.username))?" } ?? "",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let member = removing {
+                Button("Remove from \(current.name)", role: .destructive) {
+                    change(member) {
+                        ownRole?.manages == true ? await model.remove(member, from: current) : await model.removeWithRole(member, from: current)
                     }
                 }
-            } message: {
-                Text("They leave every channel. What they wrote stays.")
             }
-            .confirmationDialog(
-                giving.map { "Give @\($0.member.username) the \($0.name) role?" } ?? "",
-                isPresented: Binding(get: { giving != nil }, set: { if !$0 { giving = nil } }),
-                titleVisibility: .visible
-            ) {
-                if let giving {
-                    Button("Give role") { change(giving.member) { await model.give(giving.choice, to: giving.member, in: current) } }
-                    Button("Cancel", role: .cancel) {}
-                }
-            } message: {
-                Text(giving?.consequence ?? "")
+        } message: {
+            Text("They leave every channel. What they wrote stays. They can’t read anything sent after.")
+        }
+        .confirmationDialog(
+            giving.map { "Give \(shown($0.member.username)) the \($0.name) role?" } ?? "",
+            isPresented: Binding(get: { giving != nil }, set: { if !$0 { giving = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let giving {
+                Button("Give role") { change(giving.member) { await model.give(giving.choice, to: giving.member, in: current) } }
+                Button("Cancel", role: .cancel) {}
             }
-            .navigationDestination(isPresented: $showingRoles) { GroupRolesView(model: model, group: current) }
-            .sheet(item: $guest) { member in
-                GuestChannelsView(model: model, group: current, member: member) { guest = nil }
-            }
+        } message: {
+            Text(giving?.consequence ?? "")
+        }
+        .navigationDestination(isPresented: $showingRoles) { GroupRolesView(model: model, group: current) }
+        .sheet(item: $guest) { member in
+            GuestChannelsView(model: model, group: current, member: member) { guest = nil }
         }
     }
 
@@ -127,7 +128,7 @@ struct GroupMembersView: View {
         let theme = Theme.current
         let canUndo = (ownRole.map { $0.manages && member.role < $0 } ?? false) || model.canRemove(member, from: current)
         return HStack(spacing: Space.s3) {
-            TileIconSquare("person", color: theme.textSecondary.color)
+            MemberFace(member.username)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(shown(member.username)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Text(model.lapses(member.username, in: current.room) ?? detail(member, stillIn: nil))
@@ -173,7 +174,7 @@ struct GroupMembersView: View {
                 }
                 .buttonStyle(TextPress())
                 .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityLabel("Don’t invite @\(invite.username)")
+                .accessibilityLabel("Don’t invite \(shown(invite.username))")
                 .disabled(model.isWorking)
             }
         }
@@ -188,7 +189,7 @@ struct GroupMembersView: View {
 
     /// "@mckay’s or @dana’s", whose phones can finish what a custom role started.
     private var managers: String {
-        current.members.filter { $0.role.manages && !$0.isInvited }.prefix(3).map { "@\($0.username)’s" }.formatted(.list(type: .or))
+        current.members.filter { $0.role.manages && !$0.isInvited }.prefix(3).map { "\(shown($0.username))’s" }.formatted(.list(type: .or))
     }
 
     private func leavingRow(_ handle: String) -> some View {
@@ -290,7 +291,13 @@ struct GroupMembersView: View {
         // The invitation a link sends gives nothing yet, but Member is what they'll be.
         var parts = [model.isComingByLink(member, in: current) ? GroupRole.member.name : member.roleName]
         if member.isInvited { parts.append("Invited") }
-        if member.username.lowercased() == model.ownUsername?.lowercased() { parts.append("You") }
+        if member.username.lowercased() == model.ownUsername?.lowercased() {
+            #if DEBUG
+            if !(faces is TrailFaces) { parts.append("You") }
+            #else
+            parts.append("You")
+            #endif
+        }
         if current.roles.isLeaving(member.username.lowercased()) {
             parts.append(current.roles.removed[member.username.lowercased()] == nil ? "Becoming a Guest" : "Being removed")
         }
@@ -302,13 +309,23 @@ struct GroupMembersView: View {
     }
 }
 
+struct InvitationDraft {
+    var typed = ""
+    var picked: [String] = []
+
+    mutating func finish(_ username: String, sent: Bool) {
+        guard sent else { return }
+        picked.removeAll { $0 == username }
+        if GroupsModel.handle(typed) == username.lowercased() { typed = "" }
+    }
+}
+
 /// Inviting people: pick or type a username, or hand out a link.
 struct GroupInviteSheet: View {
     let model: GroupsModel
     let group: Group
     let onDone: () -> Void
-    @State private var typed = ""
-    @State private var picked: [String] = []
+    @State private var draft = InvitationDraft()
     @State private var role: GroupRole = .member
     @State private var sending = false
     @State private var makingLink = false
@@ -316,23 +333,30 @@ struct GroupInviteSheet: View {
     @Environment(\.peopleFaces) private var faces
 
     private var current: Group { model.group(group.room) ?? group }
-    private var ownRole: GroupRole? { model.ownRole(in: current) }
+    private var ownRole: GroupRole? { model.group(group.room).flatMap { model.ownRole(in: $0) } }
+    private var canInvite: Bool {
+        guard let live = model.group(group.room), !model.stale.contains(live.room), !model.closed else { return false }
+        return model.canInvite(to: live)
+    }
     private var manages: Bool { ownRole?.manages == true }
 
     private var people: [String] {
-        let query = GroupsModel.handle(typed).lowercased()
+        let query = GroupsModel.handle(draft.typed).lowercased()
+        guard canInvite else { return [] }
         let known = model.inviteCandidates(for: current)
         guard !query.isEmpty else { return known }
         let found = known.filter { $0.lowercased().contains(query) || (faces?.shownName(of: $0).lowercased().contains(query) ?? false) }
         return found.contains { $0.lowercased() == query } ? found : found + [query]
     }
 
-    /// The role a person with a custom role invites people into. They can't choose it.
-    private var fixedJoin: String {
-        switch model.customRole(in: current)?.joinAs {
-        case .guest: GroupRole.guest.name
-        case .role(let id): current.roles.role(id)?.name ?? GroupRole.member.name
-        case .member, nil: GroupRole.member.name
+    var fixedJoin: String? {
+        guard !manages, canInvite, let custom = model.customRole(in: current) else { return nil }
+        switch custom.joinAs {
+        case .guest: return GroupRole.guest.name
+        case .role(let id):
+            guard let role = current.roles.role(id), role.people == .neither else { return GroupRole.guest.name }
+            return role.name
+        case .member: return GroupRole.member.name
         }
     }
 
@@ -341,17 +365,21 @@ struct GroupInviteSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("", text: $typed, prompt: placeholder("Username"))
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                        .raisedField()
-                        .accessibilityLabel("Username")
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
+                        TextField("", text: $draft.typed, prompt: placeholder("Username"))
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            #endif
+                            .autocorrectionDisabled()
+                            .accessibilityLabel("Username")
+                    }
+                    .raisedField()
                     if let notice = model.notice {
                         StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
                     }
-                    let shownPeople = people + picked.filter { !people.contains($0) }
+                    let matches = people
+                    let shownPeople = matches + draft.picked.filter { !matches.contains($0) }
                     if !shownPeople.isEmpty {
                         LazyVStack(spacing: Space.s3) {
                             ForEach(shownPeople, id: \.self) { username in
@@ -361,46 +389,58 @@ struct GroupInviteSheet: View {
                         }
                         .itemCard()
                     }
-                    HStack(spacing: Space.s2) {
-                        Text("Joins as").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
-                        Spacer(minLength: 0)
-                        if manages, let own = ownRole {
-                            Menu {
-                                Picker("Role", selection: $role) {
-                                    ForEach(own.grantable) { Text($0.name).tag($0) }
-                                }
-                            } label: {
-                                Text(role.name).font(Typeface.callout).foregroundStyle(theme.textSecondary.color).touchTarget()
-                            }
-                            .accessibilityLabel("Joins as \(role.name)")
-                        } else {
+                    if let fixedJoin {
+                        HStack(spacing: Space.s2) {
+                            Text("Joins as").font(Typeface.tileRow).foregroundStyle(theme.textPrimary.color)
+                            Spacer(minLength: 0)
                             Text(fixedJoin).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                         }
+                        .itemCard()
                     }
-                    .itemCard()
                     if manages { links }
                 }
                 .padding(Space.s4)
             }
+            .disabled(sending)
             .background(Backdrop().ignoresSafeArea())
             .safeAreaInset(edge: .bottom) {
-                HeaderPill(sending ? "Inviting…" : "Send invites", isProminent: true, expands: true) { send() }
-                    .disabled(model.isWorking || sending || picked.isEmpty)
-                    .padding(Space.s4)
+                if !canInvite {
+                    Text("Ask an admin first").font(Typeface.body).foregroundStyle(theme.textSecondary.color).padding(Space.s4)
+                } else {
+                    HeaderPill(sending ? "Inviting…" : role == .member ? "Send invites" : "Invite as \(role.name)", isProminent: true, expands: true) { send() }
+                        .disabled(model.isWorking || sending || draft.picked.isEmpty)
+                        .padding(Space.s4)
+                }
             }
-            .sheetHeader("Invite", close: "Cancel", isCloseDisabled: sending, onClose: onDone)
-            .task { if manages { model.loadInviteLinks(for: current); await model.refreshInviteLinks(for: current) } }
+            .sheetHeader("Invite", close: "Cancel", isCloseDisabled: sending, onClose: onDone) {
+                if manages, let own = ownRole {
+                    HeaderMenu("Joins as", systemImage: "ellipsis") {
+                        Picker("Joins as", selection: $role) {
+                            ForEach(own.grantable) { Text($0.name).tag($0) }
+                        }
+                    }
+                    .disabled(sending)
+                }
+            }
+            .onChange(of: ownRole) { role = .member }
+            .task(id: manages) {
+                guard manages, model.inviteKeychain != nil else { return }
+                model.loadInviteLinks(for: current)
+                await model.refreshInviteLinks(for: current)
+            }
             .sheet(isPresented: $makingLink) {
                 NewInviteLinkSheet(model: model, group: current) { makingLink = false }.halfSheet()
             }
             .onDisappear { model.notice = nil }
         }
+        .groupSheet(.invite, expanded: draft.picked.count > 2 || people.count > 2 || (model.activeInviteLinks[current.room]?.count ?? 0) > 1 || model.notice != nil)
+        .interactiveDismissDisabled(sending)
     }
 
     private func personRow(_ username: String) -> some View {
-        let isOn = picked.contains(username)
+        let isOn = draft.picked.contains(username)
         return Button {
-            if isOn { picked.removeAll { $0 == username } } else { picked.append(username) }
+            if isOn { draft.picked.removeAll { $0 == username } } else { draft.picked.append(username) }
         } label: {
             HStack(spacing: Space.s3) {
                 MemberFace(username, opens: false)
@@ -441,9 +481,16 @@ struct GroupInviteSheet: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SoftPress())
-                if link.hasEnded != true, let url = model.originalInviteURL(for: link.id) {
+                if model.originalInviteURL(for: link.id) != nil {
                     HeaderPill(copied == link.id ? "Copied" : "Copy") {
-                        copied = Clipboard.copy(url) ? link.id : nil
+                        Task {
+                            guard let value = await model.copyableURL(for: link) else {
+                                copied = nil
+                                model.notice = "This link can’t be copied."
+                                return
+                            }
+                            copied = Clipboard.copy(value) ? link.id : nil
+                        }
                     }
                 }
             }
@@ -452,17 +499,18 @@ struct GroupInviteSheet: View {
     }
 
     private func send() {
+        guard !sending, !draft.picked.isEmpty, canInvite else { return }
         sending = true
         Task {
-            for username in picked {
+            for username in draft.picked {
+                guard canInvite else { break }
                 let sent = manages ? await model.invite(username, as: role, to: current)
                     : await model.inviteWithRole(username, to: current)
-                // What didn't go stays picked, with the reason above.
+                draft.finish(username, sent: sent)
                 guard sent else { break }
-                picked.removeAll { $0 == username }
             }
             sending = false
-            if picked.isEmpty { onDone() }
+            if draft.picked.isEmpty { onDone() }
         }
     }
 }

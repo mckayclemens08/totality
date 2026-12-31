@@ -16,20 +16,26 @@ struct GroupInviteLinksView: View {
     let group: Group
 
     @State private var creating = false
+    @State private var sharing: StoredCreatedInviteLink?
     @State private var revoking: StoredCreatedInviteLink?
     @State private var copiedLinkId: String?
     @State private var errorMessage: String?
 
     var body: some View {
         let theme = Theme.current
-        let links = model.activeInviteLinks[group.room] ?? []
+        let manages = model.group(group.room).flatMap { model.ownRole(in: $0) }?.manages == true
+        let links = manages ? model.activeInviteLinks[group.room] ?? [] : []
 
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 HStack(spacing: Space.s2) {
-                    HeaderPill("New link", systemImage: "plus", isProminent: true) {
-                        errorMessage = nil
-                        creating = true
+                    if manages {
+                        HeaderPill("New link", systemImage: "plus", isProminent: true) {
+                            errorMessage = nil
+                            creating = true
+                        }
+                    } else {
+                        Text("Ask an admin first").font(Typeface.body).foregroundStyle(theme.textSecondary.color)
                     }
                     Spacer(minLength: 0)
                 }
@@ -60,6 +66,15 @@ struct GroupInviteLinksView: View {
         // Again when someone's added, which is when a link has been used.
         .task(id: model.group(group.room)?.members.count) { await model.refreshInviteLinks(for: group) }
         .refreshable { await model.refreshInviteLinks(for: group) }
+        #if os(iOS)
+        .sheet(item: $sharing) { link in
+            if let raw = model.originalInviteURL(for: link.id), let url = URL(string: raw) {
+                SystemShareSheet(items: [url], onDone: { sharing = nil })
+            } else {
+                EmptyCard("This link can’t be shared", systemImage: "lock")
+            }
+        }
+        #endif
         .sheet(isPresented: $creating) {
             NewInviteLinkSheet(model: model, group: group) {
                 creating = false
@@ -107,10 +122,29 @@ struct GroupInviteLinksView: View {
                 .foregroundStyle(theme.textSecondary.color)
 
             HStack(spacing: Space.s2) {
-                if let originalURL, let originalString {
+                if let originalURL {
+                    #if os(iOS)
+                    HeaderPill("Share", systemImage: "square.and.arrow.up", isProminent: true) {
+                        Task {
+                            guard let value = await model.copyableURL(for: link), URL(string: value) == originalURL else {
+                                errorMessage = "This link can’t be shared."
+                                return
+                            }
+                            sharing = link
+                        }
+                    }
+                    #else
                     SharePill(item: originalURL, isProminent: true)
+                    #endif
                     HeaderPill(copiedLinkId == link.id ? "Copied" : "Copy") {
-                        copiedLinkId = Clipboard.copy(originalString) ? link.id : nil
+                        Task {
+                            guard let value = await model.copyableURL(for: link) else {
+                                copiedLinkId = nil
+                                errorMessage = "This link can’t be copied."
+                                return
+                            }
+                            copiedLinkId = Clipboard.copy(value) ? link.id : nil
+                        }
                     }
                 } else {
                     HeaderPill("Copy") {}

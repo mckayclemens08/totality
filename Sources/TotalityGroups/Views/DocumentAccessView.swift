@@ -320,7 +320,7 @@ struct DocumentAccessView: View {
         LazyVStack(spacing: 0) {
             ForEach(rows.indices, id: \.self) { index in
                 let row = rows[index]
-                AccessLine(title: row.title, level: row.level) {
+                AccessLine(title: row.username.map { personName($0, faces) } ?? row.title, level: row.level) {
                     if let username = row.username {
                         MemberFace(username, opens: false)
                     } else {
