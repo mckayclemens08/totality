@@ -3,16 +3,18 @@ import TotalityCore
 import TotalityUI
 
 public struct NewsHomeView: View {
-    private enum Section: String { case today = "Today", search = "Search", saved = "Saved", following = "Following" }
-
     private let model: NewsModel
     private let onClose: () -> Void
     private let onOpen: (ContentRef) -> Void
     private let listenBar: (@MainActor () -> AnyView?)?
-    @State private var section = Section.today
-    @State private var topic = ""
+    @State private var query = ""
+    @State private var searched = ""
     @State private var publisherQuery = ""
     @State private var changingPublishers = Set<URL>()
+    /// The Today list as it was when the person scrolled into it, so a refresh can't move it.
+    @State private var held: [NewsArticle]?
+    /// The words waiting on the person's OK before they leave the phone, and whether they are a whole search.
+    @State private var waiting: (words: String, stories: Bool)?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -35,28 +37,33 @@ public struct NewsHomeView: View {
                 header.padding(.horizontal, Space.s4).padding(.top, Space.s2)
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        if section == .saved || section == .following, let notice = model.notice {
-                            StateBanner(notice, systemImage: "exclamationmark.triangle")
-                        }
-                        switch section {
-                        case .today:
-                            today
-                        case .search:
-                            discover
-                        case .saved:
-                            if model.record.saved.isEmpty {
-                                EmptyCard("Nothing saved yet", systemImage: "bookmark")
-                            }
-                            rows(model.record.saved)
-                        case .following:
-                            sources
+                        if let article = model.reading {
+                            storyPage(article)
+                        } else {
+                            pageContent
                         }
                     }
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s4)
                 }
-                .id(section)
+                .id(model.reading?.url.absoluteString ?? String(describing: model.page))
+                .modifier(ScrolledIn { scrolled in
+                    guard model.reading == nil, model.page == .today else { return }
+                    let stories = model.todayStories
+                    held = scrolled && !stories.isEmpty ? held ?? stories : nil
+                })
                 .refreshable { await reload() }
+            }
+            if model.justHidden != nil {
+                UndoBar("Story hidden", onUndo: { Task { await model.undoHide(); held = nil } },
+                        onDismiss: { model.dismissHidden() })
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s3)
+            }
+            if let article = model.reading {
+                listenButton(article)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s3)
             }
             if let bar = listenBar?() {
                 bar
@@ -65,51 +72,107 @@ public struct NewsHomeView: View {
             }
         }
         .background(Backdrop().ignoresSafeArea())
-        .onHomeShortcut(.savedNews) { section = .saved }
-        .onHomeShortcut(.searchNews) { section = .search }
+        .onHomeShortcut(.savedNews) { show(.saved) }
+        .onHomeShortcut(.searchNews) { show(.search) }
         .foregroundStyle(theme.textPrimary.color)
         .chatShareSheet(item: $chatShare)
-        .task { await model.refreshAhead() }
-        .task { await model.refreshTopStories() }
+        .alert("Search outside Totality?", isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
+            Button("Search") { allowSearch() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(Self.searchDisclosure)
+        }
+        .task {
+            await model.load()
+            await model.refreshAhead()
+        }
+        .task {
+            await model.load()
+            await model.refreshTopStories()
+        }
     }
 
+    static let searchDisclosure = "Your words go to Wikidata and GDELT, not to Totality."
+
+    private func show(_ page: NewsModel.Page) {
+        model.stopReading()
+        held = nil
+        model.page = page
+    }
+
+    @ViewBuilder
     private var header: some View {
-        ModuleHeader(
-            section == .today ? "News" : section.rawValue,
-            backTitle: section == .today ? "Home" : "Back to Today",
-            onBack: { if section == .today { onClose() } else { section = .today } }
-        ) {
-            if section == .today {
+        if let article = model.reading {
+            ModuleHeader(article.source, subtitle: article.date.map { $0.ago(.numeric, unitsStyle: .wide) },
+                         backTitle: "News", onBack: { model.stopReading() }) {
+                saveButton(article)
+                HeaderMenu("More story options", systemImage: "ellipsis") { storyActions(article) }
+            }
+        } else {
+            let page = model.page
+            ModuleHeader(
+                page == .today ? "News" : page == .search ? "Search news" : page == .saved ? "Saved" : "Sources",
+                backTitle: page == .today ? "Home" : "Back to Today",
+                onBack: { if page == .today { onClose() } else { show(.today) } }
+            ) {
                 AskTotalityButton(context: AIAskContext(module: .news))
-                HeaderButton("Search", systemImage: "magnifyingglass") { section = .search }
-                HeaderMenu("More News options", systemImage: "ellipsis") {
-                    Button("Saved", systemImage: "bookmark") { section = .saved }
-                    Button("Sections", systemImage: "list.bullet") { section = .following }
+                if page == .today {
+                    HeaderButton("Search", systemImage: "magnifyingglass") { show(.search) }
+                    HeaderButton("Sources", systemImage: "plus") { show(.sources) }
                 }
-            } else {
-                AskTotalityButton(context: AIAskContext(module: .news))
             }
         }
     }
 
+    @ViewBuilder
+    private var pageContent: some View {
+        if model.page == .saved || model.page == .sources, let notice = model.notice {
+            StateBanner(notice, systemImage: "exclamationmark.triangle")
+        }
+        switch model.page {
+        case .today:
+            today
+        case .search:
+            discover
+        case .saved:
+            if model.record.saved.isEmpty {
+                EmptyCard("Nothing saved yet", systemImage: "bookmark")
+            } else {
+                list(model.record.saved)
+                gdeltCredit(model.record.saved)
+            }
+        case .sources:
+            sources
+        }
+    }
+
     private var today: some View {
-        let articles = model.todayStories
+        let articles = held ?? model.todayStories
         let isLoading = model.loading || model.loadingTopStories
         let failed = model.headlinesFailedWithoutStories
+        let lead = articles.first { article in
+            article.feedURL?.host?.lowercased() != "api.weather.gov" && article.url.host?.lowercased() != "api.weather.gov"
+        }
+        let remaining = articles.filter { $0.id != lead?.id }
         return VStack(alignment: .leading, spacing: Space.s4) {
-            Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
             todayBanners(hasStories: !articles.isEmpty, isLoading: isLoading, failed: failed)
-            if !articles.isEmpty {
-                todayList(articles)
-            } else if isLoading {
-                LoadingCard("News", status: "Getting headlines")
-            } else if !failed && model.notice == nil {
-                EmptyCard("No stories yet", systemImage: "newspaper") {
-                    HeaderPill("Choose publishers", isProminent: true) { section = .following }
+            if let lead { topStory(lead) }
+            HStack(spacing: Space.s2) {
+                FilterPill("For you", isSelected: true) {}
+                FilterPill("Saved", isSelected: false) { show(.saved) }
+                FilterPill("Local", isSelected: false) { show(.sources) }
+            }
+            if !remaining.isEmpty { list(remaining) }
+            if articles.isEmpty {
+                if isLoading || !model.hasAttemptedLoad && model.notice == nil {
+                    LoadingCard("News", status: "Getting headlines")
+                } else if !failed && model.notice == nil {
+                    EmptyCard("What do you read?", systemImage: "newspaper") {
+                        HeaderPill("Choose sources", isProminent: true) { show(.sources) }
+                    }
                 }
             }
+            gdeltCredit(articles)
         }
     }
 
@@ -130,24 +193,11 @@ public struct NewsHomeView: View {
     }
 
     @ViewBuilder
-    private func todayList(_ articles: [NewsArticle]) -> some View {
-        let lead: NewsArticle? = articles.first { article in
-            let feedHost = article.feedURL?.host?.lowercased()
-            let storyHost = article.url.host?.lowercased()
-            return feedHost != "api.weather.gov" && storyHost != "api.weather.gov"
-        }
-        if let lead { story(lead, featured: true) }
+    private func gdeltCredit(_ articles: [NewsArticle]) -> some View {
         if articles.contains(where: { $0.throughGDELT == true }) {
             Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.accent.color)
-        }
-        let remaining = articles.filter { $0.id != lead?.id }
-        if !remaining.isEmpty {
-            if lead != nil {
-                SectionLabel("More stories")
-            }
-            rows(remaining)
         }
     }
 
@@ -156,84 +206,138 @@ public struct NewsHomeView: View {
     }
 
     private func reload() async {
-        switch section {
+        guard model.reading == nil else { return }
+        switch model.page {
         case .today:
+            held = nil
             await model.refreshHeadlines()
         case .search:
-            await model.discover(topic)
-        case .saved, .following:
+            submit()
+        case .saved, .sources:
             await model.load()
         }
     }
 
+    // MARK: Search
+
     private var discover: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SearchBox("Search a topic", text: $topic)
-                .onSubmit { Task { await model.discover(topic) } }
-            Link("Discovery by the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
-                .font(Typeface.caption).foregroundStyle(Theme.current.accent.color)
-            Text("Topics go directly to GDELT.").font(Typeface.caption)
-            if model.discovering {
-                LoadingCard("News", status: "Searching GDELT")
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let followable = publishers(matching: words)
+        let stories = !searched.isEmpty && searched == words && model.discoveryLoaded
+            ? model.discovered : model.matchingLocalArticles(for: words)
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            SearchBox("Publisher or topic", text: $query)
+                .onSubmit { submit() }
+                .onChange(of: words) { _, _ in model.clearPublisherSearch() }
+                .task(id: words) { await suggest(words) }
+            if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
+            if let notice = model.publisherNotice { StateBanner(notice, systemImage: "info.circle") }
+            if !words.isEmpty && !followable.isEmpty {
+                SectionLabel("Publishers")
+                publisherCard(followable)
             }
-            if let notice = model.discoveryNotice { StateBanner(notice, systemImage: "info.circle") }
-            if model.discoveryLoaded && model.discovered.isEmpty && !model.discovering {
+            if model.discovering { LoadingCard("News", status: "Searching GDELT") }
+            if let notice = model.discoveryNotice, searched == words { StateBanner(notice, systemImage: "info.circle") }
+            if !stories.isEmpty {
+                SectionLabel("Stories")
+                list(stories)
+                gdeltCredit(stories)
+            } else if !searched.isEmpty && searched == words && model.discoveryLoaded && !model.discovering {
                 EmptyCard("No stories found", systemImage: "magnifyingglass")
             }
-            rows(model.discovered)
+            Text(Self.searchDisclosure)
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
         }
     }
 
-    private var sources: some View {
-        let query = publisherQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        let publishers = NewsSource.catalog + model.record.sources.filter { source in
-            !NewsSource.catalog.contains { $0.url == source.url }
+    private func submit() {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
+        searched = words
+        Task {
+            if await !model.searchOutside(words) { waiting = (words, true) }
         }
-        let websiteMatch = NewsSource.publisher(query)?.url
-        let local = publishers.filter {
-            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-                || $0.url.host?.localizedCaseInsensitiveContains(query) == true
-                || (websiteMatch != nil && NewsSource.publisher($0.url.absoluteString)?.url == websiteMatch)
+    }
+
+    private func suggest(_ words: String) async {
+        guard words.count >= 3 else { return }
+        do { try await Task.sleep(for: Motion.askingPause) } catch { return }
+        guard !Task.isCancelled else { return }
+        await model.suggestPublishers(words)
+    }
+
+    private func allowSearch() {
+        guard let (words, stories) = waiting else { return }
+        waiting = nil
+        Task {
+            await model.acknowledgeSearch()
+            if stories {
+                await model.searchOutside(words)
+            } else {
+                await model.searchPublishers(words)
+            }
         }
+    }
+
+    // MARK: Sources
+
+    private func publishers(matching words: String) -> [NewsSource] {
+        let local = model.knownPublishers(matching: words)
         var seen = Set(local.map(\.url))
         seen.formUnion(local.compactMap { NewsSource.publisher($0.url.absoluteString)?.url })
-        let matching = local + model.publisherResults.filter { seen.insert($0.url).inserted }
+        return local + model.publisherResults.filter { seen.insert($0.url).inserted }
+    }
+
+    private var sources: some View {
+        let words = publisherQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = publishers(matching: words)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Publisher name search uses Wikidata as you type.")
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-            SearchBox("Publisher name or website", text: $publisherQuery)
-                .submitLabel(.done)
-                .onChange(of: query) { _, _ in model.clearPublisherSearch() }
-                .task(id: query) {
-                    guard query.count >= 3 else { return }
-                    do { try await Task.sleep(for: Motion.askingPause) } catch { return }
-                    guard !Task.isCancelled else { return }
-                    await model.searchPublishers(query)
+            SearchBox("Name or web address", text: $publisherQuery)
+                .onSubmit {
+                    if !model.toldSearch && NewsSource.publisher(words) == nil && !words.isEmpty {
+                        waiting = (words, false)
+                    } else {
+                        Task { await model.searchPublishers(words) }
+                    }
                 }
+                .onChange(of: words) { _, _ in model.clearPublisherSearch() }
+                .task(id: words) { await suggest(words) }
             if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
             if let notice = model.publisherNotice {
                 StateBanner(notice, systemImage: "info.circle")
             } else if matching.isEmpty && !model.searchingPublishers {
                 EmptyCard("No publishers found", systemImage: "magnifyingglass")
             }
-            ForEach(matching) { source in
-                let followed = model.record.sources.contains { $0.url == source.url }
-                HStack(spacing: Space.s2) {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(source.name).font(Typeface.headline)
-                        if source.indexedPublisher == true, let domain = source.url.host, domain != source.name {
-                            Text(domain).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                        }
+            if !matching.isEmpty { publisherCard(matching) }
+        }
+    }
+
+    private func publisherCard(_ publishers: [NewsSource]) -> some View {
+        card(publishers) { source in
+            let followed = model.follows(source)
+            HStack(spacing: Space.s3) {
+                Image(systemName: "newspaper")
+                    .font(Typeface.headline)
+                    .foregroundStyle(Theme.current.surface.color)
+                    .fixedIcon()
+                    .frame(width: Metric.headerButton, height: Metric.headerButton)
+                    .background(Theme.current.pine.color, in: .rect(cornerRadius: Radius.sm))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(source.name).font(Typeface.headline)
+                    if source.indexedPublisher == true, let domain = source.url.host, domain != source.name {
+                        Text(domain).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                     }
-                    Spacer()
-                    HeaderPill(followed ? "Unfollow" : "Follow", isProminent: !followed) {
-                        changeFollowing(source, follow: !followed)
-                    }
-                    .accessibilityLabel(followed ? "Unfollow " + source.name : "Follow " + source.name)
-                    .disabled(changingPublishers.contains(source.url))
                 }
-                .itemCard()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HeaderPill(followed ? "Following" : "Follow", isProminent: !followed) {
+                    changeFollowing(source, follow: !followed)
+                }
+                .accessibilityLabel(followed ? "Unfollow " + source.name : "Follow " + source.name)
+                .disabled(changingPublishers.contains(source.url))
             }
         }
     }
@@ -250,67 +354,177 @@ public struct NewsHomeView: View {
         }
     }
 
-    private func rows(_ articles: some RandomAccessCollection<NewsArticle>) -> some View {
-        LazyVStack(alignment: .leading, spacing: Space.s3) {
-            ForEach(articles) { article in story(article) }
-            if section == .saved && articles.contains(where: { $0.throughGDELT == true }) {
-                Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
-                    .font(Typeface.caption)
-                    .foregroundStyle(Theme.current.accent.color)
+    // MARK: Stories
+
+    /// One card of rows with hairlines between them.
+    private func card<Item: Identifiable, Row: View>(_ items: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(items) { item in
+                if item.id != items.first?.id {
+                    Rectangle().fill(Theme.current.textPrimary.color.opacity(0.08))
+                        .frame(height: Space.hairline)
+                        .accessibilityHidden(true)
+                }
+                row(item).padding(.vertical, Space.s3)
             }
         }
+        .padding(.horizontal, Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
-    private func story(_ article: NewsArticle, featured: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .top, spacing: Space.s2) {
-                Button { onOpen(model.reference(article)) } label: {
-                    HStack(alignment: .top, spacing: Space.s3) {
-                        storyHeadline(article, featured: featured)
-                        if !featured && article.imageURL != nil {
-                            NewsStoryArtwork(article: article, featured: false)
+    private func list(_ articles: [NewsArticle]) -> some View {
+        card(articles) { article in
+            HStack(spacing: Space.s2) {
+                Button { model.read(article) } label: {
+                    HStack(spacing: Space.s3) {
+                        NewsStoryArtwork(article: article, featured: false, homeScene: NewsHomeTile.newsScene(for: article), compact: true)
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            warning(article)
+                            Text(article.title)
+                                .font(Typeface.headline)
+                                .foregroundStyle(Theme.current.textPrimary.color)
+                            Text(byline(article))
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(SoftPress())
-                storySaveButton(article)
+                saveButton(article)
             }
-            if featured && article.imageURL != nil {
-                NewsStoryArtwork(article: article, featured: true)
-                    .onTapGesture { onOpen(model.reference(article)) }
-            }
-        }
-        .padding(.bottom, Space.s3)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Theme.current.textPrimary.color.opacity(0.08))
-                .frame(height: Space.hairline)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
-        }
-        .contextMenu {
-            if chatSharePresenter != nil, let request = article.messageShare {
-                Button("Send in a chat", systemImage: "bubble.left") { chatShare = request }
-            }
-            if model.onListen != nil, model.canListen(to: article) {
-                Button("Listen to summary", systemImage: "headphones") {
-                    model.listenToSummary(of: article)
-                }
-            }
-            AskTotalityMenuButton(context: AIAskContext(
-                id: model.reference(article).id.uuidString, module: .news
-            ))
-            if let source = model.source(for: article) {
-                let followed = model.record.sources.contains { $0.url == source.url }
-                Button(followed ? "Unfollow " + source.name : "Follow " + source.name) {
-                    changeFollowing(source, follow: !followed)
-                }
-                .disabled(changingPublishers.contains(source.url))
-            }
+            .contextMenu { storyActions(article) }
         }
     }
 
-    private func storySaveButton(_ article: NewsArticle) -> some View {
-        let saved = model.record.saved.contains { $0.url == article.url }
+    private func topStory(_ article: NewsArticle) -> some View {
+        Button { model.read(article) } label: {
+            NewsStoryArtwork(article: article, featured: true, homeScene: NewsHomeTile.newsScene(for: article),
+                             fill: Space.s8 * 5)
+                .overlay {
+                    LinearGradient(colors: [Color.black.opacity(0.35), Color.black.opacity(0.35), Color.black.opacity(0.85)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .clipShape(.rect(cornerRadius: Radius.card))
+                }
+                .overlay(alignment: .topLeading) {
+                    Text("Top story").font(Typeface.caption.weight(.semibold)).padding(Space.s4)
+                }
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text(article.title).font(Typeface.title).lineLimit(4)
+                        Text(byline(article)).font(Typeface.caption)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .padding(Space.s4)
+                }
+                // White on the darkened picture, whatever the appearance.
+                .foregroundStyle(Color.white)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .overlay(alignment: .topTrailing) {
+            saveButton(article)
+                .background(.thinMaterial, in: Circle())
+                .padding(Space.s2)
+        }
+        .contextMenu { storyActions(article) }
+    }
+
+    private func byline(_ article: NewsArticle) -> String {
+        article.source + (article.date.map { " · " + $0.ago(.numeric, unitsStyle: .abbreviated) } ?? "")
+    }
+
+    @ViewBuilder
+    private func warning(_ article: NewsArticle) -> some View {
+        if let severity = article.weatherSeverity {
+            Label(severity, systemImage: "exclamationmark.triangle")
+                .font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(severity == "Extreme" || severity == "Severe"
+                    ? Theme.current.danger.color : Theme.current.textSecondary.color)
+        }
+    }
+
+    /// Only what the publisher's feed gave, and a way to their page.
+    private func storyPage(_ article: NewsArticle) -> some View {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            if let notice = model.operationNotice { StateBanner(notice, systemImage: "exclamationmark.triangle") }
+            if article.imageURL != nil || NewsHomeTile.hasSampleScene(article) {
+                NewsStoryArtwork(article: article, featured: true, homeScene: NewsHomeTile.newsScene(for: article),
+                                 fill: Space.s8 * 4)
+            }
+            warning(article)
+            Text(article.title)
+                .font(Typeface.display)
+                .accessibilityAddTraits(.isHeader)
+            if !article.trimmedSummary.isEmpty {
+                Text(article.trimmedSummary).font(Typeface.body)
+            }
+            wideButton("Read it at " + article.source, systemImage: "globe") { onOpen(model.reference(article)) }
+            gdeltCredit([article])
+        }
+    }
+
+    @ViewBuilder
+    private func listenButton(_ article: NewsArticle) -> some View {
+        if model.canListen(to: article) {
+            if model.onListen != nil {
+                wideButton("Listen", systemImage: "play.fill") { model.listenToSummary(of: article) }
+            }
+        } else {
+            Text("This publisher sent no text to listen to.")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func wideButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .frame(maxWidth: .infinity)
+                .padding(Space.s4)
+                .neumorphic(.raised, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(SoftPress())
+    }
+
+    @ViewBuilder
+    private func storyActions(_ article: NewsArticle) -> some View {
+        Button(model.isSaved(article) ? "Remove from Saved" : "Save",
+               systemImage: model.isSaved(article) ? "bookmark.fill" : "bookmark") {
+            Task { await model.toggleSaved(article) }
+        }
+        if model.onListen != nil, model.canListen(to: article) {
+            Button("Listen to summary", systemImage: "play") { model.listenToSummary(of: article) }
+        }
+        if chatSharePresenter != nil, let request = article.messageShare {
+            Button("Send in a chat", systemImage: "square.and.arrow.up") { chatShare = request }
+        }
+        if let source = model.source(for: article) {
+            let followed = model.follows(source)
+            Button(followed ? "Unfollow " + source.name : "Follow " + source.name,
+                   systemImage: followed ? "minus" : "plus") {
+                changeFollowing(source, follow: !followed)
+            }
+            .disabled(changingPublishers.contains(source.url))
+        }
+        AskTotalityMenuButton(context: AIAskContext(id: model.reference(article).id.uuidString, module: .news))
+        Button("Hide", systemImage: "xmark") {
+            held = nil
+            model.stopReading()
+            Task { await model.hide(article) }
+        }
+    }
+
+    private func saveButton(_ article: NewsArticle) -> some View {
+        let saved = model.isSaved(article)
         return Button {
             Task { await model.toggleSaved(article) }
         } label: {
@@ -324,35 +538,23 @@ public struct NewsHomeView: View {
         .buttonStyle(SoftPress())
         .accessibilityLabel(saved ? "Remove from Saved" : "Save article")
     }
+}
 
-    private func storyHeadline(_ article: NewsArticle, featured: Bool) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text(article.source + (article.date.map { " · " + $0.ago(.numeric, unitsStyle: .abbreviated) } ?? ""))
-                .font(Typeface.caption.weight(.semibold))
-                .foregroundStyle(theme.textSecondary.color)
-            if let severity = article.weatherSeverity {
-                Label(severity, systemImage: "exclamationmark.triangle")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(severity == "Extreme" || severity == "Severe" ? theme.danger.color : theme.textSecondary.color)
+/// Says whether the person has scrolled into the list. Before iOS 18 it says nothing.
+private struct ScrolledIn: ViewModifier {
+    let changed: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top > Space.s6
+            } action: { _, scrolled in
+                changed(scrolled)
             }
-            Text(article.title)
-                .font(featured ? Typeface.title : Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            let summary = article.trimmedSummary
-            if featured && !summary.isEmpty {
-                Text(summary)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(4)
-            }
+        } else {
+            content
         }
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
     }
-
 }
 
 /// Encrypted on-device snapshot copy of News' medium Home card (HOME-17).
@@ -479,6 +681,14 @@ public struct NewsHomeTile: View {
 
     func newsThumb(_ article: NewsArticle) -> NewsStoryArtwork {
         NewsStoryArtwork(article: article, featured: false, homeScene: Self.newsScene(for: article))
+    }
+
+    static func hasSampleScene(_ article: NewsArticle) -> Bool {
+        #if DEBUG
+        return DebugSampleAssets.sceneOverride(for: article.id.absoluteString) != nil
+        #else
+        return false
+        #endif
     }
 
     static func newsScene(for article: NewsArticle) -> String {

@@ -6,9 +6,20 @@ import TotalityCore
 @MainActor
 @Observable
 public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvider {
+    /// The page and story in the model, so a visit to the publisher comes back to the same one (NEWS-05).
+    enum Page: Hashable { case today, search, saved, sources }
+    var page = Page.today
+    var reading: NewsArticle?
+    private(set) var justHidden: NewsArticle?
+    /// Keeps the open story's publisher link valid after a refresh drops it from the feeds.
+    private var readingLinks: [UUID: URL] = [:]
+    #if DEBUG
+    /// Sample news stays in memory: nothing is read from the account or asked of a service.
+    var isSample = false
+    #endif
     public nonisolated let module = ModuleID.news
     public nonisolated let kinds: Set<ContentKind> = [.newsArticle]
-    private(set) var record = NewsRecord()
+    var record = NewsRecord()
     private(set) var discovered: [NewsArticle] = []
     var topStories: [NewsArticle] = []
     private(set) var loadingTopStories = false
@@ -49,9 +60,15 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     public func load() async {
         guard active else { return }
+        #if DEBUG
+        if isSample { return }
+        #endif
         do {
             let loaded = try await library.read()
-            if active { record = loaded }
+            if active {
+                record = loaded
+                if topStories.isEmpty { topStories = loaded.top ?? [] }
+            }
         } catch {
             if active { operationNotice = "Your News library couldn’t be opened." }
         }
@@ -63,6 +80,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         record = NewsRecord(sources: [])
         discovered = []
         topStories = []
+        reading = nil
+        justHidden = nil
+        readingLinks = [:]
+        page = .today
         publisherResults = []
         publisherNotice = nil
         await library.close()
@@ -80,6 +101,9 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     }
 
     func refresh(force: Bool = true) async {
+        #if DEBUG
+        if isSample { return }
+        #endif
         guard active, !loading, force || lastRefresh.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
         loading = true
         defer {
@@ -93,7 +117,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         let failed = sources.count - completed.count
         do {
             let result = try await library.update { record in
-                let refreshed = Set(record.sources.filter { completed[$0] != nil }.map(\.url))
+                // A feed that answers with nothing keeps what it gave last time. No weather alerts is real news.
+                let refreshed = Set(record.sources.filter { source in
+                    completed[source].map { !$0.isEmpty || source.url.host == "api.weather.gov" } ?? false
+                }.map(\.url))
                 let fresh = record.sources.flatMap { completed[$0] ?? [] }
                 let cached = record.latest.filter { article in article.feedURL.map { !refreshed.contains($0) } ?? false }
                 record.latest = Self.unique(fresh + cached)
@@ -131,6 +158,9 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     }
 
     func refreshTopStories(force: Bool = false) async {
+        #if DEBUG
+        if isSample { return }
+        #endif
         guard active, !loadingTopStories, !discovering,
               force || lastTopStoriesRequest.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
         lastTopStoriesRequest = now()
@@ -141,10 +171,15 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         }
         do {
             let stories = try await network.discover("")
-            if active && !Task.isCancelled {
-                topStories = Array(Self.unique(stories).prefix(4))
-                topStoriesFailed = false
-            }
+            guard active, !Task.isCancelled else { return }
+            topStoriesFailed = false
+            let top = Array(Self.unique(stories).prefix(4))
+            guard !top.isEmpty else { return }
+            // What was saved last time is read first, so writing the new stories can't lose it.
+            await load()
+            topStories = top
+            // Quietly: keeping them is no reason to clear or raise a notice.
+            if let kept = try? await library.update({ $0.top = top }), active { record = kept }
         } catch {
             if active && !Task.isCancelled { topStoriesFailed = true }
         }
@@ -185,7 +220,69 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         }
     }
 
-    private func matchingLocalArticles(for query: String) -> [NewsArticle] {
+    var toldSearch: Bool { record.toldSearch == true }
+
+    func acknowledgeSearch() async {
+        await change { $0.toldSearch = true }
+    }
+
+    /// Publisher names as the person types: nothing leaves until they have been told where it goes.
+    func suggestPublishers(_ query: String) async {
+        guard toldSearch || NewsSource.publisher(query) != nil else { return }
+        await searchPublishers(query)
+    }
+
+    /// A submitted search. False means they have to be told first, and nothing was sent.
+    @discardableResult
+    func searchOutside(_ query: String) async -> Bool {
+        guard toldSearch else { return false }
+        async let publishers: Void = searchPublishers(query)
+        async let stories: Void = discover(query)
+        _ = await (publishers, stories)
+        return true
+    }
+
+    /// Followed and built-in publishers that match, found on this phone.
+    func knownPublishers(matching query: String) -> [NewsSource] {
+        let all = NewsSource.catalog + record.sources.filter { source in
+            !NewsSource.catalog.contains { $0.url == source.url }
+        }
+        guard !query.isEmpty else { return all }
+        let website = NewsSource.publisher(query)?.url
+        return all.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.url.host?.localizedCaseInsensitiveContains(query) == true
+                || (website != nil && NewsSource.publisher($0.url.absoluteString)?.url == website)
+        }
+    }
+
+    func read(_ article: NewsArticle) {
+        reading = article
+        readingLinks[reference(article).id] = article.url
+    }
+
+    func stopReading() { reading = nil }
+
+    func isSaved(_ article: NewsArticle) -> Bool { record.saved.contains { $0.url == article.url } }
+
+    func follows(_ source: NewsSource) -> Bool { record.sources.contains { $0.url == source.url } }
+
+    func hide(_ article: NewsArticle) async {
+        justHidden = article
+        await change { record in
+            record.hidden = Array(([article.url] + (record.hidden ?? []).filter { $0 != article.url }).prefix(500))
+        }
+    }
+
+    func undoHide() async {
+        guard let article = justHidden else { return }
+        justHidden = nil
+        await change { $0.hidden?.removeAll { $0 == article.url } }
+    }
+
+    func dismissHidden() { justHidden = nil }
+
+    func matchingLocalArticles(for query: String) -> [NewsArticle] {
         let terms = SearchText.terms(in: query)
         guard !terms.isEmpty else { return [] }
         return Self.unique((record.latest + record.saved + topStories).filter { article in
@@ -337,7 +434,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     public func articleURL(for ref: ContentRef) async -> URL? {
         guard active, ref.module == module, ref.kind == .newsArticle, ref.keyRef == .plain else { return nil }
-        let url = searchLinks[ref.id] ?? articles.first(where: { reference($0).id == ref.id })?.url
+        let url = readingLinks[ref.id] ?? searchLinks[ref.id] ?? articles.first(where: { reference($0).id == ref.id })?.url
         guard let url, Self.isPublisherLink(url) else { return nil }
         return url
     }
@@ -356,8 +453,9 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         // The weather service issues one alert per zone, each with its own link but the same words; one
         // is enough (sim walkthrough 2026-12-14: the same advisory three times).
         var headlines = Set<String>()
+        let hidden = Set(record.hidden ?? [])
         let unique = (topStories + record.latest).filter {
-            seen.insert($0.url).inserted && headlines.insert("\($0.source.lowercased())|\($0.title.lowercased())").inserted
+            !hidden.contains($0.url) && seen.insert($0.url).inserted && headlines.insert("\($0.source.lowercased())|\($0.title.lowercased())").inserted
         }
         var publishers = Set<String>()
         var first: [NewsArticle] = []

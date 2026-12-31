@@ -5,6 +5,12 @@ struct NewsRecord: Codable, Sendable {
     var sources = NewsSource.defaults
     var saved: [NewsArticle] = []
     var latest: [NewsArticle] = []
+    // Optional so a record written before these existed still opens. All three stay on this phone, sealed.
+    /// The last top stories that loaded, shown at once next time (GAP-70).
+    var top: [NewsArticle]? = nil
+    var hidden: [URL]? = nil
+    /// The person has been told which services get search words (GAP-47).
+    var toldSearch: Bool? = nil
 }
 
 /// Followed publishers and saved stories, synced sealed as one record per person (NEWS-01, GAP-38).

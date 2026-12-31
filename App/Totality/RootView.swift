@@ -3962,7 +3962,7 @@ struct RootView: View {
             hiking?.applyDebugSample(at: launch.module == .hiking ? launch.scrollPosition : nil)
             health?.applyDebugSample(at: launch.module == .health ? launch.scrollPosition : nil)
             music?.applyDebugSample()
-            news?.applyDebugSample()
+            news?.applyDebugSample(at: launch.module == .news ? launch.scrollPosition : nil)
             clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
             groups?.applyDebugSample()
             // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
