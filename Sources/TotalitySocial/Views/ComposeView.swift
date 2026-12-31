@@ -175,6 +175,7 @@ struct ComposeView: View {
         }
         .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil || video.prepared != nil)
         .onDisappear { if !usingCamera { capture.discard(); video.discard() } }
+        .fullSheet()
     }
 
     private var attachSources: [AttachRow] {

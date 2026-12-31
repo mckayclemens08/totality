@@ -74,6 +74,7 @@ struct DatabaseRowEditor: View {
             }
         }
         .interactiveDismissDisabled(isBusy)
+        .fullSheet()
     }
 
     /// Only the cells the button changed move here, so anything being typed stays.

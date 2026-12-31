@@ -474,6 +474,7 @@ struct DatabaseFormResponder: View {
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy || (!sent && !values.isEmpty))
+        .fullSheet()
     }
 
     @ViewBuilder private var fields: some View {

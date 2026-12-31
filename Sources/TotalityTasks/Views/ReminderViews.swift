@@ -898,6 +898,7 @@ struct PlaceSearch: View {
                 failed = (error as? MKError)?.code != .placemarkNotFound
             }
         }
+        .fullSheet()
     }
 }
 

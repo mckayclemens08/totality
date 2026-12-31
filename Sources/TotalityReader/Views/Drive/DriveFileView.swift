@@ -217,6 +217,7 @@ struct DriveTextEditor: View {
             if drive == nil { conflict = true }
             #endif
         }
+        .fullSheet()
     }
 
     private var page: some View {

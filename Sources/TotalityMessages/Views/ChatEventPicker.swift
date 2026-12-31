@@ -78,5 +78,6 @@ struct ChatEventPicker: View {
                 }
             }.padding(Space.s4)
         }.sheetHeader("Event", onClose: { dismiss() })
+        .fullSheet()
     }
 }

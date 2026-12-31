@@ -76,6 +76,7 @@ public struct ContactSearchSheet: View {
                 .font(Typeface.micro)
                 .foregroundStyle(Theme.current.textSecondary.color)
         }
+        .fullSheet()
     }
 }
 
@@ -546,6 +547,7 @@ struct LinkSheet: View {
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
         }
+        .fullSheet()
     }
 
     private func link() async {

@@ -732,6 +732,7 @@ struct EventEditorView: View {
         } message: {
             Text(model.notice ?? "")
         }
+        .fullSheet()
     }
 
     private var titleCard: some View {
@@ -1195,6 +1196,7 @@ private struct AttachmentPicker: View {
         } message: {
             Text(problem ?? "")
         }
+        .fullSheet()
     }
 
     private func pick(_ ref: ContentRef) {

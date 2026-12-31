@@ -398,6 +398,7 @@ struct DatabaseRuleEditor: View {
             .onChange(of: rule.trigger) { start(rule.trigger) }
         }
         .foregroundStyle(theme.textPrimary.color)
+        .fullSheet()
     }
 
     private var propertyRow: some View {

@@ -84,6 +84,7 @@ public struct ReaderFileSheet: View {
             }
             picking.chosen = nil
         }
+        .fullSheet()
     }
 
     @ViewBuilder private func folderButton(_ place: ReaderPlace) -> some View {
