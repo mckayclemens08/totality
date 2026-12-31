@@ -260,6 +260,9 @@ extension GroupsModel {
     /// Brings the saved copy in line with what was just read. A group or channel that didn't load keeps what it had,
     /// and anything this person can't open any more goes, with what was in it.
     func updateSaved() {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         guard !closed, snapshotStore != nil, savedIsRead else { return }
         var next: [String: SavedGroup] = [:]
         for group in groups {

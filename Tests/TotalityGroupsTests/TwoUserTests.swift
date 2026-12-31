@@ -698,3 +698,80 @@ private struct ExportTwoUserMissing: Error {}
           .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+@MainActor
+@Suite struct OfflineDocsTwoUserTests {
+    @Test func replayRejectsForgedCommentChangesEvenFromOwnerAndRevokedAuthor() throws {
+        let add = try GroupDocCommentPost(text: "Bring the permit").encoded()
+        let replace = try GroupCommentChange(.edit, event: "comment", text: "Forged").encoded()
+        let delete = try GroupCommentChange(.delete, event: "comment").encoded()
+        var history = SharedRoomHistory(events: [
+            .roles(["ana": 100, "sam": 50]),
+            .post(id: "comment", sender: "sam", date: .now, body: add),
+            .post(id: "forge", sender: "ana", date: .now, body: replace),
+            .post(id: "remove", sender: "ana", date: .now, body: delete),
+            .roles(["ana": 100, "sam": 0]),
+            .post(id: "late", sender: "sam", date: .now, body: replace)
+        ], members: [], isEncrypted: true)
+        for id in ["comment", "forge", "remove", "late"] { history.messageTypes[id] = SharedRoomMarker.groupDocComment }
+        let replay = GroupDocReplay.replay(history, owner: "ana")
+        #expect(replay.comments.map(\.text) == ["Bring the permit"])
+        #expect(replay.refused == 3)
+    }
+
+    #if DEBUG
+    @Test func trailNotesAreInMemoryAndNeverOpenARoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        model.snapshotStore = .encrypted(rootKey: try ContentRootKey.generate(), account: "test", baseDirectory: directory)
+        model.savedIsRead = true
+        for page in ["comments", "gfile", "m-comment"] {
+            for state in ["sample", "empty", "failed", "loading", "offline"] {
+                model.applyDebugDocs(state: state, page: page)
+                await model.load()
+                let group = try #require(model.groups.first)
+                model.ensureDocPoolTopUp(in: group)
+                await model.loadDocs(in: group)
+                let history = try #require(model.debugDocHistory)
+                let replay = GroupDocReplay.replay(history, owner: "mckay")
+                #expect(replay.isComplete)
+                #expect(replay.comments.count == (state == "empty" ? 0 : 3))
+                #expect(replay.comments.filter { $0.resolved == true }.count == (state == "empty" ? 0 : 1))
+            }
+        }
+        #expect(rooms.rooms.isEmpty)
+        #expect(rooms.historyReads.isEmpty)
+        #expect(rooms.accessCheckReads.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+    #endif
+}
+
+extension OfflineDocsTwoUserTests {
+    @Test func sampleFixturesAndLaunchArgumentsAreDebugOnly() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for (path, marker) in [
+            ("Sources/TotalityGroups/Model/GroupsDebugSample.swift", "static func trailNotes"),
+            ("Sources/TotalityGroups/Views/GroupDocsView.swift", "private func samplePost"),
+            ("App/Totality/InstantOpenSupport.swift", "let docPages ="),
+            ("App/Totality/RootView.swift", "groups?.applyDebugDocs")
+        ] {
+            let source = try String(contentsOf: repo.appending(path: path), encoding: .utf8)
+            var conditions: [String] = []
+            var found = false
+            for line in source.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#if ") { conditions.append(trimmed) }
+                if trimmed.hasPrefix("#else"), !conditions.isEmpty { conditions[conditions.count - 1] = trimmed }
+                if trimmed.hasPrefix("#endif"), !conditions.isEmpty { conditions.removeLast() }
+                if line.contains(marker) {
+                    found = true
+                    #expect(conditions.contains("#if DEBUG"))
+                }
+            }
+            #expect(found)
+        }
+    }
+}

@@ -139,7 +139,8 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
     public let targetID: UUID?
     public let author: String
     public let date: Date
-    public let text: String
+    public internal(set) var text: String
+    public internal(set) var resolved: Bool?
     /// Who copied it here when the group was handed over. Set only once this device has found the comment it was copied
     /// from; until then `author` is the copier and `date` is when they posted it, as the room says.
     public var copiedBy: String?
@@ -165,10 +166,11 @@ public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
         guard let origin, real.id == origin.event, real.author.lowercased() == origin.author.lowercased(),
               abs(real.date.timeIntervalSince(origin.date)) < 1, real.text == text, real.targetID == targetID else { return self }
         // Copied by themselves: theirs either way.
-        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin)
+        return GroupDocComment(id: id, targetID: targetID, author: real.author, date: real.date, text: text, copiedBy: author, origin: origin, resolved: resolved)
     }
 
-    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil) {
+    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String, copiedBy: String? = nil, origin: Origin? = nil, resolved: Bool? = nil) {
+        self.resolved = resolved
         self.id = id
         self.targetID = targetID
         self.author = author
@@ -188,6 +190,7 @@ public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
     public var author: String
     public var date: Date
     public var text: String
+    public var resolved: Bool?
     /// The comment's own room and event, for others to check it against.
     public var room: String?
     public var event: String?
@@ -199,6 +202,7 @@ public struct GroupDocCopiedComment: Codable, Equatable, Sendable {
         author = comment.author
         date = comment.date
         text = comment.text
+        resolved = comment.resolved
         self.room = origin?.room ?? room
         event = origin?.event ?? comment.id
     }
@@ -280,6 +284,7 @@ public struct GroupDocFile: Equatable, Sendable, Identifiable {
 /// Bridge implemented by `TotalityReader` and `TotalityTasks` and registered on `ModuleRegistry`
 /// so `TotalityGroups` can host group docs and task lists without importing either module.
 public protocol GroupDocHosting: Sendable {
+    @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool
     var docKind: GroupDocKind { get }
 
     /// Builds a preview from a validated doc replay (never stored outside the doc room).
@@ -358,6 +363,7 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool { false }
     @MainActor
     func fillsPage(room: String, replay: GroupDocReplay) -> Bool { false }
 
@@ -526,6 +532,7 @@ public struct GroupDocReplay: Equatable, Sendable {
         var comments: [GroupDocComment] = []
         var accepted = Set<String>()
         var sanitizedEvents: [SharedRoomEvent] = []
+        var deletedComments = Set<String>()
 
         func level(of sender: String) -> Int? {
             levels[sender] ?? levels.first(where: { $0.key.lowercased() == sender.lowercased() })?.value
@@ -572,6 +579,17 @@ public struct GroupDocReplay: Equatable, Sendable {
                     continue
                 }
                 let msgtype = history.messageTypes[eventID]
+                if msgtype == SharedRoomMarker.groupDocComment || msgtype == nil,
+                   let change = GroupCommentChange.decode(body) {
+                    guard !hasUncoveredGap, change.apply(to: &comments, sender: sender, level: senderLevel) else {
+                        refused += 1
+                        continue
+                    }
+                    accepted.insert(eventID)
+                    if change.action == .delete { deletedComments.insert(change.event) }
+                    sanitizedEvents.append(event)
+                    continue
+                }
                 if msgtype == SharedRoomMarker.groupDocComment {
                     guard let comment = GroupDocCommentPost.decode(body) else {
                         refused += 1
@@ -712,7 +730,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                         id: eventID, targetID: copy.targetID, author: sender, date: date, text: copy.text,
                         origin: copy.room.flatMap { room in
                             copy.event.map { GroupDocComment.Origin(room: room, event: $0, author: copy.author, date: copy.date) }
-                        }
+                        }, resolved: copy.resolved
                     ))
                     accepted.insert(eventID)
 
@@ -739,6 +757,14 @@ public struct GroupDocReplay: Equatable, Sendable {
         }
 
         refused += held.count
+        // List hosts also read the sanitized event stream for legacy comments. A deleted
+        // original must not be copied into the next owner's room during handover.
+        if !deletedComments.isEmpty {
+            sanitizedEvents.removeAll {
+                if case .post(let id, _, _, _) = $0 { return deletedComments.contains(id) }
+                return false
+            }
+        }
         var sanitized = SharedRoomHistory(events: sanitizedEvents, members: history.members, isEncrypted: true)
         sanitized.reachedStart = history.reachedStart
         sanitized.messageTypes = history.messageTypes

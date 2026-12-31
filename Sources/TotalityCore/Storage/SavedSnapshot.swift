@@ -54,7 +54,7 @@ public actor SavedSnapshotStore {
     }
 
     /// Saves a Codable value sealed on disk. Runs off the main thread.
-    public func save<T: Codable & Sendable>(_ value: T, key: String) throws {
+    public func save<T: Codable & Sendable>(_ value: T, key: String, whileLocked: Bool = false) throws {
         let plain = try JSONEncoder().encode(value)
         let id = idForKey(key)
         let cipher = try sealer(plain, id)
@@ -65,7 +65,7 @@ public actor SavedSnapshotStore {
         try? excluded.setResourceValues(values)
         let url = fileURL(for: key)
         #if os(iOS)
-        try cipher.write(to: url, options: [.atomic, .completeFileProtection])
+        try cipher.write(to: url, options: [.atomic, whileLocked ? .completeFileProtectionUntilFirstUserAuthentication : .completeFileProtection])
         #else
         try cipher.write(to: url, options: .atomic)
         #endif
@@ -78,6 +78,15 @@ public actor SavedSnapshotStore {
         guard let cipher = try? Data(contentsOf: url),
               let plain = try? opener(cipher, id) else { return nil }
         return try? JSONDecoder().decode(type, from: plain)
+    }
+
+    /// A read-modify-write must never turn a temporarily locked or unreadable file into an empty queue.
+    func existingValue<T: Codable & Sendable>(_ type: T.Type, key: String) throws -> T? {
+        let url = fileURL(for: key)
+        do {
+            let cipher = try Data(contentsOf: url)
+            return try JSONDecoder().decode(type, from: opener(cipher, idForKey(key)))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
     /// Removes one saved snapshot (for example, when a role takes access away).

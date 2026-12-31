@@ -9,6 +9,7 @@ struct GroupFileView<Actions: View>: View {
     let attachment: GroupDocAttachment
     let title: String
     let model: ReaderModel
+    var openComments: (() -> Void)? = nil
     /// What else can be done with it, in the page's one menu.
     @ViewBuilder let actions: Actions
 
@@ -88,6 +89,7 @@ struct GroupFileView<Actions: View>: View {
         PageBar(onBack: { dismiss() }) {
             PageBarTitle(title)
         } trailing: {
+            if let openComments { HeaderButton("Comments", systemImage: "bubble.left", action: openComments) }
             HeaderMenu("More", systemImage: "ellipsis") { menu }
         }
     }
@@ -95,7 +97,7 @@ struct GroupFileView<Actions: View>: View {
     @ViewBuilder private var menu: some View {
         actions
         if case .ready(_, let file) = phase {
-            Button(isAdding ? "Adding…" : "Add to my Reader", systemImage: "books.vertical") { Task { await addToReader(file) } }
+            Button(isAdding ? "Adding…" : "Save to my Reader", systemImage: "books.vertical") { Task { await addToReader(file) } }
                 .disabled(isAdding)
         }
         Button("Save or send the file…", systemImage: "square.and.arrow.up") { savingCopy = true }

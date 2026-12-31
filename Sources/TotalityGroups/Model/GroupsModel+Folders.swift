@@ -7,7 +7,8 @@ import UIKit
 /// A folder someone chose for a group's Docs, from the Reader, a linked Google Drive or this iPhone's files.
 struct GroupFolder: Identifiable, Sendable {
     struct File: Identifiable, Sendable {
-        let id = UUID()
+        var id = UUID()
+        var item: ReaderAttachment?
         /// Where it goes among the folder's others.
         var place = 0.0
         let name: String
@@ -24,6 +25,7 @@ struct GroupFolder: Identifiable, Sendable {
     var files: [File]
     /// Files left out because one of the same name is in that folder of the group's Docs already.
     var known = 0
+    var bookmark: Data?
 
     /// Everything in a folder of the Reader or Google Drive, folders inside it included.
     static func reading(_ place: ReaderPlace, from source: any ReaderAttachmentSource) async throws -> GroupFolder {
@@ -36,7 +38,7 @@ struct GroupFolder: Identifiable, Sendable {
             let page = try await source.wholePage(in: place)
             // One file in Google Drive can be in two places.
             files += page.files.filter { taken.insert($0.id).inserted }.map { item in
-                File(name: item.filename, folder: path) { try await source.copy(item) }
+                File(item: item, name: item.filename, folder: path) { try await source.copy(item) }
             }
             left += page.folders.map { ($0, path + [$0.title]) }
         }
@@ -51,7 +53,7 @@ struct GroupFolder: Identifiable, Sendable {
         let files = found.map { file, folder in
             File(name: file.lastPathComponent, folder: folder) { try await access.copy(file, inside: folder.dropFirst()) }
         }
-        return GroupFolder(name: url.lastPathComponent, files: files)
+        return GroupFolder(name: url.lastPathComponent, files: files, bookmark: try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil))
     }
 
     private static func contents(of url: URL) throws -> [(URL, [String])] {
@@ -121,12 +123,14 @@ struct GroupFolderUpload: Identifiable, Sendable {
     let total: Int
     /// Everything not in the group yet, whether it's on its way or not.
     var left: [GroupFolder.File]
+    var bookmark: Data?
     /// Files that are on the server, sealed, but not in the group's doc yet. Trying again doesn't send them again.
     var sent: [UUID: GroupDocAttachment] = [:]
     /// How much of each file that's on its way has been sent.
     var parts: [UUID: Double] = [:]
     /// Files that couldn't be read where they are, by name.
     var unread: [String] = []
+    var unreadFiles: [GroupFolder.File] = []
     /// Files the group didn't take after several tries. They're offered again once the rest are in.
     var refused: [GroupFolder.File] = []
     /// What was wrong with the last of them.
@@ -150,8 +154,8 @@ struct GroupFolderUpload: Identifiable, Sendable {
     var isWaiting: Bool { !waiting.isEmpty }
     /// How far along it all is, from 0 to 1.
     var progress: Double {
-        let part = left.reduce(0) { $0 + (sent[$1.id] != nil ? 1 : parts[$1.id] ?? 0) }
-        return min(1, (Double(total - left.count) + part) / Double(max(total, 1)))
+        let part = parts.reduce(Double(sent.count)) { $0 + (sent[$1.key] == nil ? $1.value : 0) }
+        return min(1, (Double(done) + part) / Double(max(total, 1)))
     }
 }
 
@@ -184,18 +188,17 @@ extension GroupsModel {
 
     /// The folder without files that are in the group's Docs already, so adding one again carries on where it stopped.
     func withoutKnown(_ folder: GroupFolder, in group: Group) -> GroupFolder {
-        guard case .ready(let rows) = docsLoadState[group.room] else { return folder }
+        let rows: [GroupDocRowItem]
+        if case .ready(let listed) = docsLoadState[group.room] { rows = listed } else { rows = [] }
         struct Place: Hashable { let name: String; let folder: [String] }
-        var here = Dictionary(rows.map { (Place(name: $0.title, folder: $0.preview.folder), 1) }, uniquingKeysWith: +)
+        var here = Set(rows.map { Place(name: $0.title, folder: $0.preview.folder) })
         var folder = folder
         let before = folder.files.count
         folder.files.removeAll {
             // As its copy is named.
             let name = $0.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             let place = Place(name: name, folder: GroupDocAttachment.shownFolder($0.folder))
-            guard let left = here[place], left > 0 else { return false }
-            here[place] = left - 1
-            return true
+            return !here.insert(place).inserted
         }
         folder.known = before - folder.files.count
         return folder
@@ -204,15 +207,25 @@ extension GroupsModel {
     /// Adds the folder's files in turn. What has already been added stays, whatever happens to the rest.
     func addFolder(_ folder: GroupFolder, to group: Group) {
         guard !closed, !isAddingFolder(to: group), !folder.files.isEmpty else { return }
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         guard docUploadState[group.room] == nil else {
             notice = "Another file is still uploading. Try again when it’s done."
             return
         }
-        var upload = GroupFolderUpload(id: folder.id, name: folder.name, total: folder.files.count, left: folder.files)
+        guard folderUploads[group.room] == nil else {
+            notice = "Finish or cancel the previous folder first."
+            return
+        }
+        let folder = withoutKnown(folder, in: group)
+        guard !folder.files.isEmpty else { return }
+        var upload = GroupFolderUpload(id: folder.id, name: folder.name, total: folder.files.count, left: folder.files, bookmark: folder.bookmark)
         // More of a folder that's here already goes in with the rest of it.
         let here = existingFolder(named: folder.name, in: group)
         upload.room = here?.room
         for index in upload.left.indices { upload.left[index].place = (here?.last ?? 0) + Double(index + 1) }
+        cancelledFolderIDs.remove(upload.id)
         folderUploads[group.room] = upload
         startFolder(upload.id, in: group)
     }
@@ -228,31 +241,75 @@ extension GroupsModel {
     }
 
     private func startFolder(_ id: UUID, in group: Group) {
-        folderTasks[group.room] = Task { await addFolderFiles(id, to: group) }
+        #if os(iOS)
+        beginContinuation(id, group: group)
+        #endif
+        folderTasks[group.room] = Task {
+            defer {
+                #if os(iOS)
+                endContinuation(id, success: folderUploads[group.room] == nil && !Task.isCancelled)
+                #endif
+            }
+            guard await checkpoint(id, group), isAdding(id, to: group) else { return }
+            if snapshotStore != nil {
+                do {
+                    try await verifyFolder(in: group)
+                } catch {
+                    guard isAdding(id, to: group) else { return }
+                    folderUploads[group.room]?.problem = Self.describe(error)
+                    folderUploads[group.room]?.isActive = false
+                    return
+                }
+            }
+            guard isAdding(id, to: group) else { return }
+            await addFolderFiles(id, to: group)
+        }
     }
 
     /// Lets the files on their way finish, then waits for Resume.
     func pauseFolder(in group: Group) {
         guard folderUploads[group.room]?.isRunning == true else { return }
+        #if DEBUG
+        if debugDocs {
+            folderUploads[group.room]?.isPaused = true
+            folderUploads[group.room]?.isActive = false
+            folderUploads[group.room]?.problem = "Paused"
+            return
+        }
+        #endif
         folderUploads[group.room]?.isPaused = true
+        if let id = folderUploads[group.room]?.id { Task { _ = await checkpoint(id, group) } }
     }
 
     func retryFolder(in group: Group) {
-        guard let now = folderUploads[group.room], now.problem != nil else { return }
+        guard let now = folderUploads[group.room], !now.isRunning, now.problem != nil || !now.unreadFiles.isEmpty else { return }
         guard docUploadState[group.room] == nil else {
             notice = "Another file is still uploading. Try again when it’s done."
             return
         }
+        folderUploads[group.room]?.left.append(contentsOf: now.unreadFiles)
+        folderUploads[group.room]?.unreadFiles = []
+        folderUploads[group.room]?.unread = []
         folderUploads[group.room]?.problem = nil
         folderUploads[group.room]?.isPaused = false
         folderUploads[group.room]?.isActive = true
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         startFolder(now.id, in: group)
     }
 
     /// Stops the files on their way. What's going into the doc right now still gets there.
     func stopFolder(in group: Group) {
+        if let current = folderUploads[group.room] {
+            cancelledFolderIDs.insert(current.id)
+            #if os(iOS)
+            endContinuation(current.id, success: false)
+            #endif
+        }
         folderUploads[group.room] = nil
         folderTasks.removeValue(forKey: group.room)?.cancel()
+        Task { await clearCheckpoint(group) }
     }
 
     /// Totality is being left. Lets what's going into a group get there, for as long as iOS may allow.
@@ -356,6 +413,7 @@ extension GroupsModel {
                 case .unread(let file):
                     folderUploads[group.room]?.left.removeAll { $0.id == file.id }
                     folderUploads[group.room]?.unread.append(file.name)
+                    folderUploads[group.room]?.unreadFiles.append(file)
                 case .refused(let file, let why):
                     // It's the file, so the rest go on, unless nothing is getting through.
                     inARow += 1
@@ -370,6 +428,7 @@ extension GroupsModel {
                     if let why { problem = why }
                 case .stopped: break
                 }
+                if !(await checkpoint(id, group)) { problem = "Couldn’t save upload progress." }
                 if problem != nil, !isListing { steps.cancelAll() }
             }
         }
@@ -388,11 +447,15 @@ extension GroupsModel {
         if now.problem == nil { now.isPaused = false }
         now.isActive = false
         folderUploads[group.room] = now.problem == nil && now.unread.isEmpty ? nil : now
+        if folderUploads[group.room] == nil { await clearCheckpoint(group) }
+        else { _ = await checkpoint(id, group) }
     }
 
-    /// Something Totality being left lets finish first, for as long as iOS allows. Nothing starts while it's away.
-    private func step<T: Sendable>(_ work: () async throws -> T) async rethrows -> T {
-        await waitToBeInFront()
+    /// In the background only the upload with a live continued-processing grant starts another step.
+    private func step<T: Sendable>(_ id: UUID, _ work: () async throws -> T) async rethrows -> T {
+        while !isInFront, !continuedFolders.contains(id), !closed, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         folderSteps += 1
         defer { folderSteps -= 1 }
         return try await work()
@@ -421,7 +484,7 @@ extension GroupsModel {
             guard isWanted() else { return .stopped }
             let left = timesLeft
             do {
-                plain = try await step { try await file.copy() }
+                plain = try await step(id) { try await file.copy() }
             } catch {
                 guard isWanted() else { return .stopped }
                 // Being left partway says nothing about the file.
@@ -437,7 +500,7 @@ extension GroupsModel {
         goOn(file.id, for: id, in: group)
         guard let copy = plain else { return .stopped }
         do {
-            let draft = try await seal(copy)
+            let draft = try await seal(copy, for: id)
             defer { draft.cleanup() }
             let locations = try await GroupDocAttachmentCrypto.send(draft.sealedFile) { [weak self] fraction in
                 Task { @MainActor in
@@ -452,10 +515,10 @@ extension GroupsModel {
     }
 
     /// The plain copy goes as soon as it's sealed.
-    private func seal(_ copy: URL) async throws -> GroupDocAttachmentCrypto.SealedDraft {
+    private func seal(_ copy: URL, for id: UUID) async throws -> GroupDocAttachmentCrypto.SealedDraft {
         defer { ReaderCopies.remove(copy) }
         let name = copy.lastPathComponent
-        return try await step { try await Task.detached(priority: .userInitiated) { try GroupDocAttachmentCrypto.sealFile(copy, filename: name) }.value }
+        return try await step(id) { try await Task.detached(priority: .userInitiated) { try GroupDocAttachmentCrypto.sealFile(copy, filename: name) }.value }
     }
 
     /// One piece of a sealed file, tried until there's a connection. Anything else wrong with it gets a few tries.
@@ -468,7 +531,7 @@ extension GroupsModel {
             try Task.checkCancellation()
             let left = timesLeft
             do {
-                let location = try await step { try await rooms.uploadEncryptedBlob(piece, progress: progress) }
+                let location = try await step(id) { try await rooms.uploadEncryptedBlob(piece, progress: progress) }
                 goOn(file, for: id, in: group)
                 return location
             } catch {
@@ -525,7 +588,7 @@ extension GroupsModel {
                 var why: String?, isOffline = false
                 if let known = room, let live = self.group(group.room), let doc = live.docs.first(where: { $0.room == known && !$0.pool }), let docID = doc.docID {
                     do {
-                        try await step {
+                        try await step(id) {
                             // Made partway earlier. It's finished before anything else goes in.
                             if pendingIncompleteDocs[known] != nil, await retryIncompleteDoc(doc, in: live) == nil {
                                 throw SharedRoomError.failed(notice ?? "The files couldn’t be added.")
@@ -568,7 +631,8 @@ extension GroupsModel {
                         let new = try initial ?? host.initialPayloads(folder: name, files: attachments, places: places)
                         initial = new
                         if folderUploads[group.room]?.id == id { folderUploads[group.room]?.begun = new }
-                        let made = await step { await makeFileDoc(new.docID, payloads: new.payloads, left: left, isAnotherTry: isAnotherTry, in: group) }
+                        guard await checkpoint(id, group), isAdding(id, to: group) else { return nothing("Couldn’t save upload progress.") }
+                        let made = await step(id) { await makeFileDoc(new.docID, payloads: new.payloads, left: left, isAnotherTry: isAnotherTry, in: group) }
                         // One that's there but not finished has its row, with Try again.
                         room = made ?? self.group(group.room)?.docs.first { $0.docID == new.docID }?.room
                         if folderUploads[group.room]?.id == id { folderUploads[group.room]?.room = room }
@@ -637,5 +701,162 @@ extension GroupsModel {
             try? await Task.sleep(for: folderPause)
         }
         return false
+    }
+}
+
+/// Only stable source identities survive termination. Never persist a temporary plaintext copy.
+struct FolderCheckpoint: Codable, Sendable {
+    struct Entry: Codable, Sendable {
+        let id: UUID
+        let item: ReaderAttachment?
+        let name: String
+        let folder: [String]
+        let place: Double
+    }
+    let id: UUID
+    let name: String
+    let total: Int
+    let remaining: [Entry]
+    let sent: [UUID: GroupDocAttachment]
+    let bookmark: Data?
+    let room: String?
+    let docID: UUID?
+    let payloads: [String]?
+    let paused: Bool
+    let unread: [String]
+    let unreadIDs: Set<UUID>
+    let problem: String?
+
+    init(_ upload: GroupFolderUpload) {
+        id = upload.id
+        name = upload.name
+        total = upload.total
+        unreadIDs = Set(upload.unreadFiles.map(\.id))
+        remaining = (upload.refused + upload.left + upload.unreadFiles).map {
+            Entry(id: $0.id, item: $0.item, name: $0.name, folder: $0.folder, place: $0.place)
+        }
+        sent = upload.sent
+        bookmark = upload.bookmark
+        room = upload.room
+        docID = upload.begun?.docID
+        payloads = upload.begun?.payloads
+        paused = upload.isPaused
+        unread = upload.unread
+        problem = upload.problem
+    }
+
+    func restore(source: (any ReaderAttachmentSource)?) throws -> GroupFolderUpload {
+        var stale = false
+        let root = try bookmark.map {
+            try URL(resolvingBookmarkData: $0, options: .withoutUI, relativeTo: nil, bookmarkDataIsStale: &stale)
+        }
+        let access = root.map(FolderAccess.init)
+        let files = remaining.map { entry in
+            GroupFolder.File(id: entry.id, item: entry.item, place: entry.place, name: entry.name, folder: entry.folder) {
+                if let item = entry.item, let source { return try await source.copy(item) }
+                let path = entry.folder.dropFirst() + [entry.name]
+                guard let root, let access, path.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("/") })
+                else { throw ReaderAttachmentError.changed }
+                let file = path.reduce(root) { $0.appendingPathComponent($1) }
+                return try await access.copy(file, inside: entry.folder.dropFirst())
+            }
+        }
+        var upload = GroupFolderUpload(id: id, name: name, total: total, left: files.filter { !unreadIDs.contains($0.id) }, bookmark: bookmark, sent: sent,
+                                       unread: unread, room: room, problem: paused ? "Paused" : problem,
+                                       isActive: false, isPaused: paused)
+        upload.unreadFiles = files.filter { unreadIDs.contains($0.id) }
+        if let docID, let payloads { upload.begun = (docID, payloads) }
+        return upload
+    }
+}
+
+extension GroupsModel {
+    func checkpoint(_ id: UUID, _ group: Group) async -> Bool {
+        #if DEBUG
+        if debugDocs { return true }
+        #endif
+        guard !closed, let upload = folderUploads[group.room], upload.id == id else { return false }
+        folderContinuations[id]?.report(upload)
+        guard let snapshotStore else { return true }
+        do {
+            try await snapshotStore.saveFolder(upload, room: group.room)
+            return true
+        } catch {
+            if folderUploads[group.room]?.id == id {
+                folderUploads[group.room]?.problem = "Couldn’t save upload progress."
+            }
+            return false
+        }
+    }
+
+    func clearCheckpoint(_ group: Group) async {
+        guard folderUploads[group.room] == nil else { return }
+        #if DEBUG
+        if debugDocs { return }
+        #endif
+        await snapshotStore?.remove(key: "groups.folder." + group.room)
+    }
+
+    func verifyFolder(in group: Group, restoring: GroupFolderUpload? = nil) async throws {
+        let history = try await rooms.historyForAccessCheck(of: group.room)
+        guard let live = readGroup(history, room: group.room), !live.listingIncomplete, canCreateDocs(in: live),
+              let upload = restoring ?? folderUploads[group.room] else { throw SharedRoomError.notAllowed }
+        if let room = upload.room ?? live.docs.first(where: { upload.begun != nil && $0.docID == upload.begun?.docID })?.room {
+            guard let doc = live.docs.first(where: { $0.room == room && !$0.restricted && !$0.pool }),
+                  let own = ownUsername else { throw SharedRoomError.notAllowed }
+            let state = try await readDoc(doc, in: live)
+            guard !state.isClosed, state.replay.sanitizedHistory.members.contains(where: {
+                !$0.isInvited && $0.level >= 50 && $0.username.lowercased() == own.lowercased()
+            }) else { throw SharedRoomError.notAllowed }
+            if restoring != nil { return }
+            guard folderUploads[group.room]?.id == upload.id else { throw CancellationError() }
+            if !state.isComplete {
+                guard let begun = upload.begun, begun.docID == doc.docID else { throw SharedRoomError.notAllowed }
+                pendingIncompleteDocs[room] = PendingIncompleteDoc(room: room, groupRoom: group.room, kind: .reader,
+                    docID: begun.docID, restricted: false, grants: nil, payloads: { _ in begun.payloads }, creator: own)
+            }
+            folderUploads[group.room]?.room = room
+            let host = docHosts[.reader]
+            let listed = await Task.detached {
+                let files = host?.files(room: room, replay: state.replay) ?? []
+                let known = Set(files.map(\.id))
+                let paths = Set(files.map { GroupDocAttachment.shownFolder($0.attachment.folder) + [$0.attachment.filename] })
+                return Set(upload.left.compactMap { file -> UUID? in
+                    if let sent = upload.sent[file.id], known.contains(sent.id) { return file.id }
+                    let name = file.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+                    return paths.contains(GroupDocAttachment.shownFolder(file.folder) + [name]) ? file.id : nil
+                })
+            }.value
+            guard folderUploads[group.room]?.id == upload.id else { throw CancellationError() }
+            folderUploads[group.room]?.left.removeAll { listed.contains($0.id) }
+            for file in listed { folderUploads[group.room]?.sent[file] = nil }
+        }
+    }
+
+    func restoreFolder(in group: Group) async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
+        guard folderUploads[group.room] == nil, let snapshotStore, canCreateDocs(in: group), docHosts[.reader] != nil,
+              let saved = await snapshotStore.load(FolderCheckpoint.self, key: "groups.folder." + group.room),
+              !closed, folderUploads[group.room] == nil else { return }
+        do {
+            let source = readerAttachments
+            guard source != nil || saved.bookmark != nil || saved.remaining.isEmpty else { return }
+            let upload = try await Task.detached { try saved.restore(source: source) }.value
+            guard !closed, folderUploads[group.room] == nil else { return }
+            try await verifyFolder(in: group, restoring: upload)
+            guard !closed, folderUploads[group.room] == nil, !cancelledFolderIDs.contains(upload.id) else { return }
+            folderUploads[group.room] = upload
+            guard folderUploads[group.room]?.id == upload.id, !closed, upload.problem == nil else { return }
+            folderUploads[group.room]?.isActive = true
+            startFolder(upload.id, in: group)
+        } catch { notice = "Couldn’t resume the folder. Check access and reopen Docs." }
+    }
+}
+
+private extension SavedSnapshotStore {
+    func saveFolder(_ upload: GroupFolderUpload, room: String) throws {
+        try save(FolderCheckpoint(upload), key: "groups.folder." + room, whileLocked: true)
     }
 }

@@ -196,6 +196,9 @@ extension GroupsModel {
 
     /// Tops up the doc pool for `shown` off the main thread work path when owned by this device.
     public func ensureDocPoolTopUp(in shown: Group) {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         guard !closed, !isWorking, rooms.unavailableReason == nil else { return }
         let live = group(shown.room) ?? shown
         guard ownRole(in: live) == .owner,
@@ -1145,6 +1148,10 @@ extension GroupsModel {
 
     /// Posts a comment (`SharedRoomMarker.groupDocComment`) into a doc room after verifying `>= 25` live access.
     public func postDocComment(_ text: String, targetID: UUID? = nil, in doc: GroupDoc, group shown: Group) async throws {
+        try await sendCommentBody(GroupDocCommentPost(targetID: targetID, text: text).encoded(), in: doc, group: shown)
+    }
+
+    private func sendCommentBody(_ body: String, in doc: GroupDoc, group shown: Group) async throws {
         try checkNotCopying(shown)
         let state = try await readDoc(doc, in: shown)
         guard !state.isClosed, let own = await rooms.ownUsername else {
@@ -1160,7 +1167,12 @@ extension GroupsModel {
             updateDocAccessLevelInListState(doc.room, to: member.level, in: shown.room)
             throw SharedRoomError.notAllowed
         }
-        let body = try GroupDocCommentPost(targetID: targetID, text: text).encoded()
+        if let change = GroupCommentChange.decode(body) {
+            var comments = state.replay.comments
+            guard !state.replay.hasUncoveredGap, change.apply(to: &comments, sender: own, level: member.level) else {
+                throw SharedRoomError.notAllowed
+            }
+        }
         do {
             try await rooms.post(body, msgtype: SharedRoomMarker.groupDocComment, to: doc.room)
         } catch SharedRoomError.notAllowed {
@@ -1603,6 +1615,7 @@ extension GroupsModel {
                 .sorted { ($0.element.doc.order, $0.element.doc.room, $0.offset) < ($1.element.doc.order, $1.element.doc.room, $1.offset) }
                 .map(\.element)
             docsLoadState[shown.room] = items.isEmpty ? .empty : .ready(items)
+            await restoreFolder(in: liveGroup)
             for (room, change) in read where isCurrent(room) { docChangesRead[room] = here.contains(room) ? change : nil }
             // Whatever came or changed in the meantime.
             if here.contains(where: { docChangesRead[$0] != docChanges[$0, default: 0] }) { await loadChangedDocs(in: shown) }
@@ -1711,6 +1724,10 @@ extension GroupsModel {
         }
         do {
             try await rooms.post(body, msgtype: SharedRoomMarker.groupDoc.messageType, to: doc.room)
+            // Folder review and upload both use this list to skip paths already present.
+            if body == Self.closeBody, member.level >= GroupRole.admin.rawValue {
+                evictDocFromListState(doc.room, in: shown.room)
+            }
         } catch SharedRoomError.notAllowed {
             evictDocFromListState(doc.room, in: shown.room)
             throw SharedRoomError.notAllowed
@@ -1730,7 +1747,9 @@ extension GroupsModel {
     /// Posts a comment (`SharedRoomMarker.groupDocComment`) from a host view, supporting either encoded
     /// `GroupDocCommentPost` JSON or plain comment text.
     public func postDocCommentPayload(_ payload: String, in doc: GroupDoc, group shown: Group) async throws {
-        if let decoded = GroupDocCommentPost.decode(payload) {
+        if GroupCommentChange.decode(payload) != nil {
+            try await sendCommentBody(payload, in: doc, group: shown)
+        } else if let decoded = GroupDocCommentPost.decode(payload) {
             try await postDocComment(decoded.text, targetID: decoded.targetID ?? decoded.taskID, in: doc, group: shown)
         } else {
             try await postDocComment(payload, targetID: nil, in: doc, group: shown)

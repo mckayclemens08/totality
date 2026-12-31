@@ -48,6 +48,7 @@ struct GroupDocsView: View {
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
     @State private var showingAccess = false
+    @State private var showingDocComments = false
     @State private var requests: [GroupDocAccessRequest] = []
     /// What this account asked to see and hasn't been let into.
     @State private var ownRequests: [GroupDocOwnRequest] = []
@@ -661,6 +662,9 @@ struct GroupDocsView: View {
     /// Reads the open doc again after someone else posts in it. A read that overlaps a post from here could
     /// miss that post, so it's read again rather than shown.
     private func refreshOpened(_ room: String) async {
+        #if DEBUG
+        if model.debugDocs { return }
+        #endif
         guard model.docChanges[room] != nil, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
         while !Task.isCancelled, let opened = openedDoc, opened.doc.room == room {
             let sent = postsSent
@@ -713,7 +717,9 @@ struct GroupDocsView: View {
 
     @ViewBuilder
     private func openedMenu(_ opened: OpenedGroupDoc) -> some View {
-        if let row = listedRows.first(where: { $0.id == opened.id }) {
+        if sampleState != nil {
+            Button("Who can open it", systemImage: "eye") { showingAccess = true }
+        } else if let row = listedRows.first(where: { $0.id == opened.id }) {
             docActions(row, fromOpen: true)
         } else {
             if let link = model.link(to: opened.doc, file: opened.file, in: group) {
@@ -738,20 +744,40 @@ struct GroupDocsView: View {
                     }
                     .background(Backdrop())
                     .sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil })
-                } else if fills {
+                } else if fills || opened.doc.docKind == .reader {
                     page(opened).environment(\.groupDocMenu, AnyView(openedMenu(opened)))
                 } else {
                     page(opened).sheetHeader(Self.kindName(opened.doc.docKind), close: "Done", onClose: { openedDoc = nil }) {
+                        HeaderButton("Comments", systemImage: "bubble.left") { showingDocComments = true }
                         HeaderMenu("More", systemImage: "ellipsis") { openedMenu(opened) }
                     }
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                if removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                if (fills || opened.doc.docKind != .reader), removedBy == nil, model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
                     GroupDocAccessLine(model: model, group: model.group(group.room) ?? group, doc: opened.doc,
-                                       isShowingAccess: showingAccess) { showingAccess = true }
+                                       isShowingAccess: showingAccess, open: { showingAccess = true })
                 }
             }
+            .onAppear { model.editingDocs.insert(opened.doc.room) }
+            .onDisappear { model.editingDocs.remove(opened.doc.room) }
+            .sheet(isPresented: $showingDocComments) {
+                NavigationStack {
+                    SwiftUI.Group {
+                        GroupDocCommentsSection(comments: opened.replay.comments, canComment: opened.accessLevel >= 25,
+                                                isBusy: postsUnderway > 0, titled: false) { value in
+                            do {
+                                try await comment(GroupDocCommentPost(text: value).encoded(), in: opened)
+                                return true
+                            } catch { return false }
+                        }.padding(Space.s4)
+                    }.sheetHeader("Comments", onClose: { showingDocComments = false })
+                }.halfSheet()
+            }
+            .environment(\.docSampleState, sampleState)
+            .environment(\.docUsername, model.ownUsername)
+            .environment(\.docCommentLevel, opened.accessLevel)
+            .environment(\.changeDocComment, { payload in try await comment(payload, in: opened) })
             .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
             .navigationDestination(isPresented: $showingAccess) {
                 DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc, isFolder: isFolder(opened),
@@ -760,14 +786,47 @@ struct GroupDocsView: View {
         }
     }
 
+    private func comment(_ payload: String, in opened: OpenedGroupDoc) async throws {
+        #if DEBUG
+        if model.debugDocs { return try samplePost(payload, opened: opened) }
+        #endif
+        try await sending { try await model.postDocCommentPayload(payload, in: opened.doc, group: group) }
+        model.posted(in: opened.doc.room)
+    }
+
+    private func accessLine(_ opened: OpenedGroupDoc) -> AnyView? {
+        let live = model.group(group.room) ?? group
+        guard model.canManageAccess(of: opened.doc, in: live, accessLevel: opened.accessLevel) else { return nil }
+        return AnyView(GroupDocAccessLine(model: model, group: live, doc: opened.doc, isShowingAccess: showingAccess,
+                                         open: { showingAccess = true }, inline: true))
+    }
+
+    private var sampleState: String? {
+        #if DEBUG
+        if model.debugDocs { return model.debugDocState }
+        #endif
+        return nil
+    }
+
+    private var draftStore: SavedSnapshotStore? {
+        #if DEBUG
+        if model.debugDocs { return nil }
+        #endif
+        return model.snapshotStore
+    }
+
     @ViewBuilder
     private func page(_ opened: OpenedGroupDoc) -> some View {
         if let host = host(opened.doc) {
             let postMutation: GroupDocEventPoster = { payload in
+                #if DEBUG
+                if model.debugDocs { return try samplePost(payload, opened: opened) }
+                #endif
                 try await sending { try await model.postDocMutation(payload, in: opened.doc, group: group) }
+                model.posted(in: opened.doc.room)
             }
             let postComment: GroupDocCommentPoster = { payload in
-                try await sending { try await model.postDocCommentPayload(payload, in: opened.doc, group: group) }
+                try await comment(payload, in: opened)
             }
             SwiftUI.Group {
                 if let file = opened.file {
@@ -778,6 +837,10 @@ struct GroupDocsView: View {
                               postMutation: postMutation, postComment: postComment)
                 }
             }
+            .environment(\.groupAccessLine, accessLine(opened))
+            .environment(\.groupDraftStore, draftStore)
+            .environment(\.groupDraftRoom, group.room)
+            .environment(\.docGroupName, group.name)
             .environment(\.groupDocBlobDownloader) { location in
                 try await model.downloadAttachment(from: location)
             }
@@ -793,11 +856,26 @@ struct GroupDocsView: View {
     }
 
     #if DEBUG
+    private func openSample(_ row: GroupDocRowItem) {
+        guard row.title == "Route notes", let history = model.debugDocHistory else { return }
+        openedDoc = OpenedGroupDoc(doc: row.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
+    }
+
+    private func samplePost(_ payload: String, opened: OpenedGroupDoc) throws {
+        guard var history = model.debugDocHistory, model.debugDocState != "offline" else { throw URLError(.notConnectedToInternet) }
+        history = SharedRoomHistory(events: history.events + [.post(id: UUID().uuidString, sender: "mckay", date: .now, body: payload)],
+                                    members: history.members, isEncrypted: true)
+        model.debugDocHistory = history
+        openedDoc = OpenedGroupDoc(doc: opened.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
+    }
+
     /// Opens the page a screenshot asked for, once the made-up list is up.
     private func showDebugPage() {
         guard let page = model.debugDocsPage else { return }
         model.debugDocsPage = nil
         switch page {
+        case "gfile", "comments", "m-comment":
+            if let row = listedRows.first(where: { $0.title == "Route notes" }) { openSample(row) }
         case "gfolder", "m-gdoc": path = ["Uintas trip"]
         case "gselect": chosen = Set(listedRows.filter { $0.title != "Garden plan" && $0.title != "Packing" }.map(\.id))
         case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
@@ -809,6 +887,9 @@ struct GroupDocsView: View {
     #endif
 
     private func open(_ row: GroupDocRowItem) async {
+        #if DEBUG
+        if model.debugDocs { openSample(row); return }
+        #endif
         let needsInternet = "This document needs the internet."
         guard !model.docNeedsInternet(in: group) else {
             openError = needsInternet
@@ -984,7 +1065,7 @@ struct GroupUploadCard: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: Space.s2) {
-                    if folder.problem != nil {
+                    if folder.problem != nil || !folder.unreadFiles.isEmpty {
                         HeaderPill("Try again", isProminent: true) { model.retryFolder(in: group) }
                     }
                     HeaderPill("Dismiss") { model.stopFolder(in: group) }
@@ -1051,6 +1132,7 @@ struct GroupDocAccessLine: View {
     let doc: GroupDoc
     let isShowingAccess: Bool
     let open: () -> Void
+    var inline = false
     @State private var line: String?
 
     static func words(members: GroupDocAccess, guests: GroupDocAccess) -> String {
@@ -1068,11 +1150,17 @@ struct GroupDocAccessLine: View {
     var body: some View {
         SwiftUI.Group {
             if let line {
+                if inline {
+                    Button(action: open) { Label(line, systemImage: "eye").font(Typeface.caption) }
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .accessibilityHint("Who can open it")
+                } else {
                 HeaderPill(line, systemImage: "eye", expands: true, action: open)
                     .background(.regularMaterial, in: Capsule())
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
                     .accessibilityHint("Who can open it")
+                }
             }
         }
         // Read again after the sheet that changes it closes.

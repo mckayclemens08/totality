@@ -353,3 +353,39 @@ struct SharedDocTwoUserTests {
         #expect(links == [URL(string: "https://usetotality.com")!])
     }
 }
+
+extension SharedDocTwoUserTests {
+    @Test func offlineGroupParagraphKeepsBothEditsAfterSealedReplay() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: "dana", baseDirectory: directory)
+        let id = UUID(), block = SharedBlock(order: 1, text: "Meet at the bridge on Friday.")
+        let start = SharedDocPost(kind: .doc, docID: id, title: "Route", blocks: [block])
+        func edit(_ text: String) throws -> String {
+            let changes = DocBlocks.changes(from: [block], to: text, current: [block.id: block])
+            return try SharedDocPost(kind: .blocks, docID: id, blocks: changes).encoded()
+        }
+        let text = "Meet at the bridge on Saturday."
+        let draft = GroupDocDraft(group: "crew", room: "route", docID: id, title: "Route", text: text, payloads: [try edit(text)])
+        try await store.keepDraft(draft)
+        let reopened = SavedSnapshotStore.encrypted(rootKey: key, account: "dana", baseDirectory: directory)
+        let pending = try #require(await reopened.docDrafts()["route"])
+        let history = SharedRoomHistory(events: [
+            .roles(["sam": 100, "dana": 50]),
+            .post(id: "start", sender: "sam", date: .now, body: try start.encoded()),
+            .post(id: "first", sender: "sam", date: .now, body: try edit("Meet at the trailhead on Friday.")),
+            .post(id: "second", sender: "dana", date: .now, body: pending.payloads[0])
+        ], members: [], isEncrypted: true)
+        let replay = GroupDocReplay.replay(history, expectedDocID: id, owner: "sam")
+        let state = SharedDocState.build(room: "route", history: replay.sanitizedHistory)
+        #expect(state.text == "Meet at the trailhead on Saturday.")
+        #expect(state.editors[block.id]?.0 == "dana")
+        let newer = GroupDocDraft(group: "crew", room: "route", docID: id, title: "Route", text: "Keep this too", payloads: [])
+        try await reopened.keepDraft(newer)
+        try await reopened.finishDraft(pending)
+        #expect(await reopened.docDrafts()["route"]?.id == newer.id)
+        let other = SavedSnapshotStore.encrypted(rootKey: key, account: "sam", baseDirectory: directory)
+        #expect(await other.docDrafts().isEmpty)
+    }
+}

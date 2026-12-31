@@ -3755,6 +3755,10 @@ struct RootView: View {
         // After the sample below, every time it's applied.
         defer {
             if launch.module == .groups, let page = launch.scrollPosition {
+                if ["gfile", "comments", "m-comment"].contains(page) {
+                    DebugSampleAssets.page = page
+                    groups?.docHosts[.reader] = ReaderGroupDocHost()
+                }
                 groups?.applyDebugDocs(state: launch.state.rawValue, page: page)
             }
         }
@@ -4062,6 +4066,12 @@ struct RootView: View {
                 try await messages.postApproved(text, to: room)
             }
             groupModel?.docHosts = content.registry.groupDocHosts
+            #if DEBUG
+            if let debugLaunch, debugLaunch.module == .groups, let page = debugLaunch.scrollPosition,
+               ["gfile", "comments", "m-comment"].contains(page) {
+                groupModel?.docHosts[.reader] = ReaderGroupDocHost()
+            }
+            #endif
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
             groupModel?.modelSettings = GroupModelSettingsProvider { [weak model = content.ai] done in
