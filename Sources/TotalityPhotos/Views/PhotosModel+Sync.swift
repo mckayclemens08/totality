@@ -48,7 +48,20 @@ extension PhotosModel {
 
     /// The device's months, newest first, with how many items each, for choosing earlier ones.
     public func syncMonths() async -> [(id: String, count: Int)] {
-        await librarySync?.months() ?? []
+        #if DEBUG
+        if librarySync == nil, debugRoute == "sync" {
+            return [(LibrarySync.month(of: Date(), .current), 480)]
+        }
+        #endif
+        return await librarySync?.months() ?? []
+    }
+
+    func syncProgress(of month: String) async -> (done: Int, total: Int) {
+        #if DEBUG
+        if librarySync == nil, debugRoute == "sync" { return (312, 480) }
+        #endif
+        guard let librarySync, let record = syncRecord else { return (0, 0) }
+        return await librarySync.progress(of: month, record)
     }
 
     private func changeSync(_ change: @Sendable (inout SyncRecord) -> Void) async {

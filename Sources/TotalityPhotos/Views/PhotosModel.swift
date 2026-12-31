@@ -100,6 +100,11 @@ public final class PhotosModel {
     #if DEBUG
     /// The screen a sample picture opens on, from `-at`.
     var debugRoute: String?
+    /// True while Select is on, so the app can hide its bottom bar.
+    public var isSelecting = false
+    /// The sample shows what a build with Google and someone to share with would.
+    var isSampleSelect: Bool { account == nil && debugRoute == "select" }
+    var isSampleAdd: Bool { account == nil && debugRoute == "add" }
     #endif
 
     #if os(macOS)
@@ -413,11 +418,11 @@ public final class PhotosModel {
 
     /// Looks at the pictures that haven't been looked at, such as ones added before search could see into
     /// them. Run only on charge. Each result is sealed and saved with its photo, like a caption.
-    func labelRest(labeler: @Sendable @escaping (Data) -> [String]? = PictureLabels.read) async {
+    func labelRest(labeler: @Sendable @escaping (Data) async -> [String]? = PictureLabels.read) async {
         guard let library else { return }
         for item in items where item.details.labels == nil && item.details.trashed == nil && !item.isWaiting {
             guard !Task.isCancelled, let thumbnail = try? await library.thumbnail(of: item),
-                  let labels = await Task.detached(priority: .utility, operation: { labeler(thumbnail) }).value
+                  let labels = await Task.detached(priority: .utility, operation: { await labeler(thumbnail) }).value
             else { continue }
             await change(item) { $0.labels = labels }
         }
@@ -675,6 +680,10 @@ public final class PhotosModel {
 
     /// The photo at screen size, from its original.
     public func fullImage(_ item: PhotoItem, side: Int) async throws -> CGImage {
+        #if DEBUG
+        // A sample has no originals, so its thumbnail is the whole photo.
+        if library == nil, debugRoute != nil, let sample = thumbnails[item.id] { return sample }
+        #endif
         guard let library else { throw PhotoError.closed }
         let data = try await library.original(of: item)
         let image = await Task.detached(priority: .userInitiated) { PhotoImport.image(from: data, side: side) }.value

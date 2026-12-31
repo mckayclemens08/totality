@@ -1550,7 +1550,8 @@ struct RootView: View {
     }
 
     private func showsModuleBar(_ module: ModuleID) -> Bool {
-        showsMiniPlayer && MainNavTab.showsBar(
+        // Selecting photos, their Share, Album and Delete take the bar's place.
+        !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
             in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls
         )
     }

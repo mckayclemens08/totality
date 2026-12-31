@@ -97,7 +97,7 @@ public struct MusicHomeView: View {
             .picksFiles(isPresented: $showingImporter, types: Self.supportedAudioTypes, multiple: true) { urls in
                 Task { await model.importFiles(urls) }
             }
-            .sheet(isPresented: $showingNowPlaying, onDismiss: {
+            .coversScreen(isPresented: $showingNowPlaying, onDismiss: {
                 finishTrackShare()
                 playPendingSelection()
             }) {
@@ -115,6 +115,7 @@ public struct MusicHomeView: View {
                         Task { await model.play(track, in: queue) }
                     }
                 }
+                .edgeSwipeBack { showingNowPlaying = false }
             }
             .sheet(item: $selectedSpotifyPlaylist, onDismiss: {
                 if let playlist = spotifyPlaylistToPlay {
@@ -539,7 +540,8 @@ public struct MusicHomeView: View {
     // MARK: Library
 
     private var spotifyConnected: Bool {
-        model.connections.contains { $0.provider == .spotify && $0.isConnected }
+        // The sample's services are made up: nothing is asked of them, so none of them can fail.
+        !model.isSample && model.connections.contains { $0.provider == .spotify && $0.isConnected }
     }
 
     @ViewBuilder
@@ -1416,3 +1418,16 @@ private struct YouTubeEmbedWebView: NSViewRepresentable {
     }
 }
 #endif
+
+private extension View {
+    /// The player takes the whole screen on iPhone, with no page edge above it. The Mac has no such cover.
+    func coversScreen<Content: View>(
+        isPresented: Binding<Bool>, onDismiss: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #else
+        sheet(isPresented: isPresented, onDismiss: onDismiss, content: content)
+        #endif
+    }
+}

@@ -42,6 +42,14 @@ extension PhotosModel {
             }
         }
         debugRoute = Self.debugRouteName(route)
+        if debugRoute == "sync" {
+            var record = SyncRecord()
+            record.isOn = true
+            record.start = now
+            let earlier = Calendar.current.date(byAdding: .month, value: -9, to: now) ?? now
+            record.months = [LibrarySync.month(of: earlier, .current)]
+            syncRecord = record
+        }
     }
 
     /// The picture list's names (`photo-search`, `m-album`) and the short ones. A menu can't be forced open,

@@ -84,7 +84,7 @@ public struct PhotosHomeView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     if let selection {
                         SelectionBar(
-                            canShare: model.sender != nil, isEmpty: selection.count == 0,
+                            canShare: model.sender != nil || model.isSampleSelect, isEmpty: selection.count == 0,
                             onShare: { sharingSelection = true }, onAlbum: { choosingAlbum = true },
                             onDelete: { confirmingSelectionDelete = true }
                         )
@@ -109,6 +109,8 @@ public struct PhotosHomeView: View {
                     Text("They go to Recently deleted for \(PhotoLibrary.trashDays) days, on every device.")
                 }
                 .onChange(of: tab) { if tab == .albums { selection = nil } }
+                // The app takes its bottom bar away while this is on.
+                .onChange(of: selection != nil, initial: true) { _, on in model.isSelecting = on }
                 #if os(iOS)
                 // Photos draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
@@ -142,7 +144,7 @@ public struct PhotosHomeView: View {
             Text(model.notice ?? "")
         }
         .sheet(isPresented: $choosingSource, onDismiss: openChosenSource) {
-            AddPhotosSheet(hasCamera: hasCamera, hasGoogle: model.canImportFromGoogle) { chosenSource = $0 }
+            AddPhotosSheet(hasCamera: hasCamera, hasGoogle: model.canImportFromGoogle || model.isSampleAdd) { chosenSource = $0 }
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $usingCamera) {
