@@ -56,6 +56,11 @@ public final class ReaderModel {
     var recentSearches: [String] = []
     /// The last thing deleted, while Undo is offered.
     var recentlyDeleted: ReaderItem?
+    /// Everything one Delete took, so one Undo brings it all back.
+    private(set) var recentlyDeletedBatch: [ReaderItem] = []
+    #if DEBUG
+    var debugRoute: String?
+    #endif
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
     @ObservationIgnored public var goBack: (() -> Void)?
     /// An item another module asked to open. The home screen takes it from here.
@@ -317,6 +322,7 @@ public final class ReaderModel {
             // Links and opened files can arrive from another device with the library.
             await drive?.load()
             await loadJournal()
+            prewarmRecent()
         } catch {
             guard !closed else { return }
             if phase == .ready {
@@ -325,6 +331,19 @@ public final class ReaderModel {
                 phase = .failed
             }
         }
+    }
+
+    /// The last three things read, newest first.
+    var lastReads: [UUID] {
+        library.items.filter { $0.kind != .journal && library.opened[$0.id] != nil }
+            .sorted { library.opened[$0.id]! > library.opened[$1.id]! }
+            .prefix(3).map(\.id)
+    }
+
+    /// Unseals them ahead of the tap, off the main thread.
+    private func prewarmRecent() {
+        let ids = lastReads
+        Task(priority: .utility) { [vault] in await vault.prewarm(ids) }
     }
 
     /// Old Home copies stored titles or omitted opening dates. Rebuild those from
@@ -365,6 +384,31 @@ public final class ReaderModel {
             homeReadingFraction = hero.progress
         }
     }
+
+    #if DEBUG
+    static let debugFolderID = UUID(uuidString: "00000000-0000-0000-0000-000000000102")!
+    static let debugCopyID = UUID(uuidString: "00000000-0000-0000-0000-000000000103")!
+
+    /// Invented content for the screens `-at` opens, in memory only.
+    func applyDebugRoute(_ route: String) {
+        debugRoute = route
+        let now = Date()
+        func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
+            ReaderItem(id: id, kind: kind, title: title, mime: kind == .file ? "application/pdf" : nil, byteCount: 1_000,
+                       createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder)
+        }
+        let original = item(UUID(uuidString: "00000000-0000-0000-0000-000000000104")!, .file, "scan-uintas.pdf")
+        var copy = item(Self.debugCopyID, .file, "scan-uintas.pdf (conflict copy)")
+        copy.conflict = ReaderConflict(original: original.id, copyIsOfflineEdit: true, offlineDevice: ReaderConflict.thisDevice,
+                                       copyEditedAt: now, originalEditedAt: now.addingTimeInterval(-1_680))
+        library = ReaderLibrary(
+            items: library.items + [original, copy, item(UUID(), .note, "Trail notes", folder: Self.debugFolderID),
+                                    item(UUID(), .file, "Permit map", folder: Self.debugFolderID)],
+            folders: [item(Self.debugFolderID, .folder, "Research")]
+        )
+        trash = [TrashedItem(item: item(UUID(), .note, "Old packing list"), deletedAt: now.addingTimeInterval(-86_400 * 3))]
+    }
+    #endif
 
     /// Records a confirmed refresh failure while keeping the live library interactive.
     public func markRefreshFailed() {
@@ -846,6 +890,28 @@ public final class ReaderModel {
                 }
             }
         }
+    }
+
+    func deletedBatch(with item: ReaderItem) -> [ReaderItem] {
+        recentlyDeletedBatch.contains { $0.id == item.id } ? recentlyDeletedBatch : [item]
+    }
+
+    /// Deletes what was selected. What couldn't be deleted stays, and says so.
+    func delete(_ items: [ReaderItem]) async {
+        var done: [ReaderItem] = []
+        for item in items {
+            await delete(item)
+            if recentlyDeleted?.id == item.id { done.append(item) }
+        }
+        recentlyDeletedBatch = done
+        if let last = done.last { recentlyDeleted = last }
+    }
+
+    func undoDelete(_ item: ReaderItem) async {
+        let items = deletedBatch(with: item)
+        recentlyDeleted = nil
+        recentlyDeletedBatch = []
+        for item in items { await restore(item) }
     }
 
     public func delete(_ item: ReaderItem) async {

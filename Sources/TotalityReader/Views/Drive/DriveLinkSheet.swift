@@ -112,6 +112,15 @@ private struct DriveAccountsPage: View {
                                 Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
                             }
                         }
+                        ForEach(model.accounts, id: \.address) { account in
+                            Button {
+                                path.append(DriveRoute(account: account.address, place: .sharedWithMe))
+                            } label: {
+                                Text(model.accounts.count > 1 ? "Shared with me · \(account.address)" : "Shared with me")
+                            }
+                            .disabled(!account.allowsDrive)
+                            .glassGroupRow(.middle)
+                        }
                         Button(model.accounts.isEmpty ? "Connect Google Drive" : "Use Another Google Account") { choose(nil) }
                             .glassGroupRow(model.accounts.isEmpty ? .only : .last)
                     }
@@ -313,7 +322,7 @@ private struct DriveChooserPage: View {
 }
 
 /// How much opened Drive files may take on this device, and a way to clear them.
-private struct DriveCacheSection: View {
+struct DriveCacheSection: View {
     let model: DriveModel
 
     var body: some View {

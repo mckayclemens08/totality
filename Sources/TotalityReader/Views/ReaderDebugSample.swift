@@ -4,6 +4,11 @@ import TotalityUI
 
 extension ReaderModel {
     /// Seeds the approved mockup's sample book (`The Living Mountain`) in memory only.
+    public func applyDebugSample(at route: String?) {
+        applyDebugSample()
+        if let route { applyDebugRoute(route) }
+    }
+
     public func applyDebugSample() {
         skipsAutomaticLoad = true
         let id = UUID(uuidString: "00000000-0000-0000-0000-000000000101")!
