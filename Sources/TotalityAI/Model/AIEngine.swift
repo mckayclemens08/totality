@@ -427,8 +427,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             let promptBundle = Self.buildLLMPrompts(question: question, blocks: contextBlocks, now: now)
             let preservePlayback = await readerIsPlaying()
             try Task.checkCancellation()
+            var onText: (@Sendable (String) -> Void)?
+            if let listener = AskStream.listener { onText = { listener(AskStream.safe($0)) } }
             do {
-                llmAnswer = try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                llmAnswer = try await AskStream.$raw.withValue(onText) {
+                    try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+                }
             } catch LlamaError.modelChanged {
                 if let fallback = await modelStore.verifiedModel(excluding: file.url) {
                     try Task.checkCancellation()

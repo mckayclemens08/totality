@@ -58,6 +58,13 @@ public struct AIHomeView: View {
         return model.messages.filter { $0.conversationID == scopedConversation }
     }
 
+    /// The answer being written in this conversation.
+    private var writing: AIMessage? {
+        guard let partial = model.partial,
+              scopedConversation == nil || partial.conversationID == scopedConversation else { return nil }
+        return partial
+    }
+
     public var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -85,7 +92,7 @@ public struct AIHomeView: View {
                                             emptyGrantState
                                         }
                                     }
-                                    ForEach(visibleMessages) { message in
+                                    ForEach(visibleMessages + (writing.map { [$0] } ?? [])) { message in
                                         messageRow(message)
                                             .id(message.id)
                                     }
@@ -172,6 +179,20 @@ public struct AIHomeView: View {
                             if atBottom, startedAtBottom {
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             }
+                        }
+                        // Words arrive a sentence at a time with no motion, and only someone at the end follows them.
+                        .onChange(of: writing?.text) {
+                            if atBottom, startedAtBottom, writing != nil {
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                            }
+                        }
+                        // VoiceOver hears each new sentence once, the last ones when the answer is in.
+                        .onChange(of: writing) { old, new in
+                            let finished = old.flatMap { old in visibleMessages.last { $0.id == old.id } }
+                            guard let text = (new ?? finished)?.text else { return }
+                            let heard = old?.text ?? ""
+                            guard text.hasPrefix(heard), text.count > heard.count else { return }
+                            AccessibilityNotification.Announcement(String(text.dropFirst(heard.count))).post()
                         }
                         .onChange(of: model.phase) {
                             if !startedAtBottom, model.phase == .ready, !visibleMessages.isEmpty {

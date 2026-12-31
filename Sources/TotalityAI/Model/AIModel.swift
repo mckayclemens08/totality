@@ -25,6 +25,10 @@ public final class AIModel {
             if !checkingSchedules, Self.pendingOccurrences(messages) != Self.pendingOccurrences(oldValue) { alertRevision += 1 }
         }
     }
+    /// The answer being written, as far as it's safe to show. The finished one takes its place and its id.
+    public private(set) var partial: AIMessage?
+    @ObservationIgnored private var turnEphemeral = false
+    static let stoppedNote = "Stopped here."
     public private(set) var localModelStatus: LocalModelStatus
     public var notice: String?
     #if DEBUG
@@ -505,6 +509,14 @@ public final class AIModel {
         // A one-time read never leads to an action. With an item selected, Ask can act on it.
         let proposeSet = summaryOnly || (readOnce && selected != nil) ? [] : grantedProposeModules
         phase = .thinking
+        turnEphemeral = about?.isEphemeral == true
+        let answerID = UUID()
+        let listener: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in
+                self?.show(AIMessage(id: answerID, role: .assistant, text: text, date: now,
+                                     conversationID: conversationID), turn: id)
+            }
+        }
         if !retrying {
             await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
                                 ephemeral: about?.isEphemeral == true)
@@ -515,9 +527,11 @@ public final class AIModel {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { if self.turnID == id { self.finishThinking() } }
-            await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
-                               scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
-                               now: now, conversationID: conversationID)
+            await AskStream.$listener.withValue(listener) {
+                await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
+                                   scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
+                                   now: now, conversationID: conversationID)
+            }
         }
         currentTask = task
         await withTaskCancellationHandler {
@@ -527,12 +541,36 @@ public final class AIModel {
         }
     }
 
+    /// Only ever more of the same answer, so nothing shown is taken away.
+    private func show(_ message: AIMessage, turn: UUID) {
+        guard turnID == turn, !message.text.isEmpty, message.text.count > (partial?.text.count ?? 0),
+              message.text.hasPrefix(partial?.text ?? "") else { return }
+        partial = message
+    }
+
+    /// An answer cut short stays as it was shown, and says it was.
+    private func keepPartial() {
+        guard !closed, var message = partial else { return }
+        partial = nil
+        message.text += "\n\n" + Self.stoppedNote
+        if turnEphemeral { ephemeralMessageIDs.insert(message.id) }
+        messages.append(message)
+        if !turnEphemeral {
+            Task { [weak self] in
+                guard let self, !self.closed else { return }
+                await self.persistMessages()
+            }
+        }
+    }
+
     public func stopThinking() {
+        keepPartial()
         finishThinking()
         permissionRequest = nil
     }
 
     private func finishThinking() {
+        partial = nil
         turnID = nil
         currentTask?.cancel()
         currentTask = nil
@@ -615,6 +653,7 @@ public final class AIModel {
                             sources += items
                             context[module] = items
                             ephemeral = ephemeral || items.contains { $0.isEphemeral == true }
+                            turnEphemeral = ephemeral
                             await recordRead(for: module, items: items, at: now)
                         }
                     }
@@ -638,6 +677,12 @@ public final class AIModel {
                 }
             }
             guard turnID == id, !Task.isCancelled else { return }
+            turnEphemeral = ephemeral
+            // Out of time with words already shown: they stay.
+            if reply.answer == Self.tooSlow, partial != nil {
+                keepPartial()
+                return
+            }
             func allowed(_ proposal: AIProposedAction) -> Bool {
                 let reachable = scope.modules.contains(proposal.module)
                     || (selected != nil && !readOnce && AIProposedActionKind.creating.contains(proposal.kind))
@@ -683,7 +728,7 @@ public final class AIModel {
                                                       summaryOnly: summaryOnly, conversationID: conversationID)
             }
             var message = AIMessage(
-                role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
+                id: partial?.id ?? UUID(), role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
                 sourcesRead: reply.readSummary, proposal: allowedProposal,
                 choices: allowedChoices.isEmpty ? nil : allowedChoices,
                 choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt,
@@ -705,6 +750,7 @@ public final class AIModel {
             }
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
+            keepPartial()
             notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
         }
     }
@@ -1360,6 +1406,7 @@ public final class AIModel {
         message = message.redactingSecrets()
         if ephemeral { ephemeralMessageIDs.insert(message.id) }
         messages.append(message)
+        if partial?.id == message.id { partial = nil }
         if !ephemeral { await persistMessages() }
     }
 
