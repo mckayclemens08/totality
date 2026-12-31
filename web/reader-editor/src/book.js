@@ -2,7 +2,7 @@
 // reach, and the book's own scripts don't run at all. It sets the pages out, marks the sentence Listen
 // is speaking, turns to it, and tells Swift which sentence a tap landed on. It changes no text: the
 // marks are the browser's highlights, drawn over the page.
-import { align, pageText, locate, skippedTags } from "./bookAlign.js";
+import { align, pageText, locate, listenRange, skippedTags } from "./bookAlign.js";
 import { bookStyle } from "./bookStyle.js";
 
 const post = (message) => {
@@ -17,6 +17,8 @@ const state = {
   nodes: [],
   starts: [],
   map: null,
+  text: "",
+  marked: [],
   base: 0,
   mode: "paged",
   // Set while this script scrolls, so the person's own scrolling can be told apart.
@@ -132,6 +134,42 @@ function mark(sentence, word) {
   if (word) CSS.highlights.set("tl-word", new Highlight(word));
 }
 
+const markNames = ["yellow", "blue", "pink", "green", "red", "purple"];
+
+/// Draws the person's own highlights over the page. Like the read-along marks, they change no text.
+function drawMarks() {
+  if (!hasHighlights()) return;
+  for (const name of markNames) {
+    CSS.highlights.delete(`tl-mark-${name}`);
+    const ranges = state.marked
+      .filter((mark) => mark.color === name)
+      .map((mark) => domRange(mark.start, mark.end))
+      .filter(Boolean);
+    if (ranges.length) CSS.highlights.set(`tl-mark-${name}`, new Highlight(...ranges));
+  }
+}
+
+/// The chosen words, and their place in the whole book's text when they're part of it.
+function selection() {
+  const chosen = window.getSelection();
+  if (!chosen || chosen.isCollapsed || !chosen.rangeCount) return null;
+  const words = chosen.toString();
+  const range = chosen.getRangeAt(0);
+  let start = null;
+  let end = null;
+  state.nodes.forEach((node, index) => {
+    if (!range.intersectsNode(node)) return;
+    const from = state.starts[index] + (node === range.startContainer ? range.startOffset : 0);
+    const to = state.starts[index] + (node === range.endContainer ? range.endOffset : node.data.length);
+    if (to <= from) return;
+    start = start === null ? from : start;
+    end = to;
+  });
+  const found = start === null ? null : listenRange(state.map, state.text, start, end);
+  if (!found) return { words };
+  return { words, start: found[0] + state.base, end: found[1] + state.base };
+}
+
 function swipe() {
   let start = null;
   addEventListener("touchstart", (event) => {
@@ -201,6 +239,7 @@ window.totalityBook = {
     state.nodes = textNodes();
     const joined = pageText(state.nodes.map((node) => node.data));
     state.starts = joined.starts;
+    state.text = joined.text;
     state.base = Number(options.base) || 0;
     state.map = typeof options.listen === "string" ? align(options.listen, joined.text) : null;
     if (options.atEnd) {
@@ -237,6 +276,14 @@ window.totalityBook = {
   },
   clear() {
     mark(null, null);
+  },
+  /// `list` holds each highlight's `start`, `end` and `color`, in the whole book's text.
+  marks(list) {
+    state.marked = Array.isArray(list) ? list : [];
+    drawMarks();
+  },
+  selection() {
+    return selection();
   },
 };
 

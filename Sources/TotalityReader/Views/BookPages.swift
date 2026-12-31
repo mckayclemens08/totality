@@ -41,6 +41,11 @@ final class BookPageController: NSObject {
     /// Where the person is: the chapter's path, how far through it from 0 to 1, and the place in Listen's text.
     @ObservationIgnored var onPlace: ((String, Double, Int?) -> Void)?
 
+    /// The person's highlights and notes, at their places in Listen's text.
+    @ObservationIgnored var marks: [TextSpan] = [] {
+        didSet { if marks != oldValue { showMarks() } }
+    }
+
     @ObservationIgnored private(set) var source: BookSource?
     @ObservationIgnored private let files = BookFiles()
     @ObservationIgnored private var rules: WritingRules
@@ -138,6 +143,17 @@ final class BookPageController: NSObject {
         let target = chapter + (next ? 1 : -1)
         guard chapters.indices.contains(target) else { return }
         show(chapter: target, atEnd: !next)
+    }
+
+    private func showMarks() {
+        guard isSetUp else { return }
+        let list = marks.map { ["start": $0.range.location, "end": NSMaxRange($0.range), "color": $0.color.rawValue] as [String: Any] }
+        Task { _ = await call("totalityBook.marks(list)", ["list": list]) }
+    }
+
+    /// The words chosen on the page now.
+    func selection() async -> BookSelection? {
+        BookSelection.parse(await call("return totalityBook.selection()", [:]), length: source?.text.utf16.count ?? 0)
     }
 
     /// Marks what Listen is saying, and turns to it while following, opening its chapter if need be.
@@ -245,6 +261,7 @@ final class BookPageController: NSObject {
             openProgress = 0
             isSetUp = true
             phase = .ready
+            showMarks()
             mark(shown)
         }
     }
@@ -349,26 +366,25 @@ private final class BookRelay: NSObject, WKScriptMessageHandler {
 }
 
 #if os(iOS)
-/// A book's pages, whose selection menu also offers Add to Tasks with the chosen words (step 4).
+/// A book's pages, whose selection menu also offers Highlight, Note, Add to Tasks and Ask. Copy is the system's.
 final class BookWebView: WKWebView {
-    var onAddToTasks: ((String) -> Void)?
+    var offers: [BookAction] = []
+    var onPassage: ((BookAction) -> Void)?
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard builder.system == .context, onAddToTasks != nil else { return }
-        let add = UIAction(title: "Add to Tasks", image: UIImage(systemName: "checkmark.circle")) { [weak self] _ in
-            self?.evaluateJavaScript("window.getSelection().toString()") { result, _ in
-                guard let words = result as? String else { return }
-                self?.onAddToTasks?(words)
-            }
+        guard builder.system == .context, onPassage != nil, !offers.isEmpty else { return }
+        let ours = offers.map { offer in
+            UIAction(title: offer.title, image: UIImage(systemName: offer.symbol)) { [weak self] _ in self?.onPassage?(offer) }
         }
-        builder.insertChild(UIMenu(options: .displayInline, children: [add]), atEndOfMenu: .root)
+        builder.insertChild(UIMenu(options: .displayInline, children: ours), atStartOfMenu: .root)
     }
 }
 
 private struct BookWebViewHost: UIViewRepresentable {
     let webView: WKWebView?
-    var onAddToTasks: ((String) -> Void)?
+    var offers: [BookAction] = []
+    var onPassage: ((BookAction) -> Void)?
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -380,7 +396,8 @@ private struct BookWebViewHost: UIViewRepresentable {
     func updateUIView(_ container: UIView, context: Context) {
         container.backgroundColor = Theme.current.bg.platformColor
         attach(to: container)
-        (webView as? BookWebView)?.onAddToTasks = onAddToTasks
+        (webView as? BookWebView)?.offers = offers
+        (webView as? BookWebView)?.onPassage = onPassage
     }
 
     private func attach(to container: UIView) {
@@ -405,7 +422,8 @@ final class BookWebView: WKWebView {
 
 private struct BookWebViewHost: NSViewRepresentable {
     let webView: WKWebView?
-    var onAddToTasks: ((String) -> Void)?
+    var offers: [BookAction] = []
+    var onPassage: ((BookAction) -> Void)?
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -433,8 +451,15 @@ struct BookPagesReader: View {
     let model: ReaderModel
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
+    var ask: ((String) -> Void)?
+    /// The page's header, with this page's own buttons put in.
+    let header: (AnyView?) -> AnyView
 
     @State private var controller = BookPageController()
+    @State private var session: MarkingSession?
+    @State private var showingMarks = false
+    @State private var opened: ReaderMarks.Version?
+    @Environment(\.dismiss) private var dismiss
     @State private var script: ListenScript?
     @State private var text: String?
     @State private var problem: String?
@@ -501,7 +526,8 @@ struct BookPagesReader: View {
             } else {
                 BookWebViewHost(
                     webView: controller.webView,
-                    onAddToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) }
+                    offers: offers,
+                    onPassage: { action in Task { await choose(action) } }
                 )
                     .overlay {
                         if controller.phase == .starting {
@@ -544,6 +570,24 @@ struct BookPagesReader: View {
         .background(Backdrop())
         .navigationTitle(item.displayTitle)
         .preference(key: ReaderSectionTitle.self, value: chapterName.isEmpty ? nil : chapterName)
+        .pageHeader(onBack: { dismiss() }) {
+            header(session?.marks.isEmpty == false ? AnyView(HeaderButton("Marks", systemImage: "highlighter") {
+                opened = nil
+                showingMarks = true
+            }) : nil)
+        }
+        .sheet(isPresented: $showingMarks, onDismiss: openMark) {
+            MarksSheet(marks: session?.marks ?? [], text: text ?? "", onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
+        }
+        .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
+            if let session {
+                NoteSheet(
+                    draft: draft, replies: draft.thread.map { session.marks.replies(to: $0.mark.id) } ?? [],
+                    onSave: { mark in Task { await session.add(mark) } },
+                    onDelete: { version in Task { await session.erase([version.revision]) } })
+            }
+        }
+        .onChange(of: session?.marks.map(\.revision)) { placeMarks() }
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
         .onChange(of: typeSize) { controller.reflow() }
@@ -573,6 +617,11 @@ struct BookPagesReader: View {
                     return
                 }
                 self.text = source.text.isEmpty ? nil : source.text
+                let id = item.id, model = model
+                let marking = MarkingSession { await model.changeMarks(of: id, $0) }
+                marking.marks = await model.marks(of: id)
+                session = marking
+                placeMarks()
                 controller.onPlace = { path, progress, listen in
                     model.rememberBookPlace(
                         itemID: item.id,
@@ -591,6 +640,52 @@ struct BookPagesReader: View {
                 problem = "It may have been damaged, or it may belong to another key."
             }
         }
+    }
+
+    /// Highlight and Note need words to hold on to, which a book Listen can't read doesn't give.
+    private var offers: [BookAction] {
+        BookAction.allCases.filter { action in
+            switch action {
+            case .highlight, .note: text != nil && session != nil
+            case .addToTasks: model.taskMaker != nil
+            case .ask: ask != nil
+            }
+        }
+    }
+
+    private func choose(_ action: BookAction) async {
+        guard let chosen = await controller.selection() else { return }
+        let held = { (kind: ReaderMark.Kind) -> ReaderMark? in
+            guard let text, let range = chosen.range else { return nil }
+            return ReaderMark.held(kind, over: range, in: text)
+        }
+        switch action {
+        case .highlight:
+            if let made = held(.highlight) { await session?.add(made) } else { model.notice = "These words can’t be marked." }
+        case .note:
+            guard let base = held(.comment) else {
+                model.notice = "These words can’t be marked."
+                return
+            }
+            session?.draft = .note(on: base)
+        case .addToTasks: model.addToTasks(item, quote: chosen.words)
+        case .ask: ask?(chosen.words)
+        }
+    }
+
+    private func placeMarks() {
+        controller.marks = TextSpan.placed(session?.marks ?? [], in: text ?? "")
+    }
+
+    /// Goes to the mark picked on the marks page, and opens it if it's a note. One whose words are gone has
+    /// no place to go.
+    private func openMark() {
+        guard let opened else { return }
+        if let text, let range = opened.mark.anchor?.locate(in: text), let place = controller.source?.place(of: range.location) {
+            controller.isFollowing = false
+            controller.show(chapter: place.chapter, progress: place.progress)
+        }
+        if opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
     }
 
     /// Where the person stopped, or Listen's place when Read along is on and Listen got further.

@@ -162,6 +162,14 @@ final class AppAIToolBridge: AISourceBridge {
             return selection(id, module, task.title, body: details.joined(separator: "\n"), metadata: taskSources(task),
                              reference: SearchHit(module: module, itemID: id, title: task.title))
         case .reader:
+            if ReaderModel.isPassage(id) {
+                // Picked words are all that goes. Once read, there is nothing here, never the whole file.
+                guard let picked = reader.takePassage(id),
+                      let item = reader.items.first(where: { $0.id == picked.item && $0.journal == nil && $0.kind != .journal })
+                else { return nil }
+                return selection(id, module, item.displayTitle, detail: item.typeName, body: picked.text, date: item.updatedAt,
+                                 reference: SearchHit(module: module, itemID: item.id.uuidString, title: item.displayTitle))
+            }
             guard let uuid else { return nil }
             if let item = reader.items.first(where: { $0.id == uuid && $0.journal == nil && $0.kind != .journal }) {
                 guard item.kind == .file || item.kind == .note else { throw AISourceBridgeError.notSupported }

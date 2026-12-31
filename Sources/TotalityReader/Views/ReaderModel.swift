@@ -52,6 +52,15 @@ public final class ReaderModel {
     }
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
+    /// What was last looked for. Kept only while the app runs, so nothing typed is written down.
+    var recentSearches: [String] = []
+    /// The last thing deleted, while Undo is offered.
+    var recentlyDeleted: ReaderItem?
+    /// Everything one Delete took, so one Undo brings it all back.
+    private(set) var recentlyDeletedBatch: [ReaderItem] = []
+    #if DEBUG
+    var debugRoute: String?
+    #endif
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
     @ObservationIgnored public var goBack: (() -> Void)?
     /// An item another module asked to open. The home screen takes it from here.
@@ -122,6 +131,76 @@ public final class ReaderModel {
     }
     /// Where the person stopped in each file, synced as one sealed record (issue 117).
     public var places: ReadingPlaceBook?
+
+    /// Words picked for Ask, each waiting for the one question it was picked for.
+    @ObservationIgnored private var passages: [String: (item: UUID, text: String)] = [:]
+    private static let passagePrefix = "passage:"
+
+    /// Holds picked words for one Ask. The id names that Ask alone, so nothing else can read them, and a
+    /// question carrying it can't be mistaken for one about the whole file.
+    public func keepPassage(_ words: String, of item: ReaderItem) -> String {
+        let id = Self.passagePrefix + UUID().uuidString
+        passages[id] = (item.id, "From “\(item.displayTitle)”\n" + words.prefix(6000))
+        return id
+    }
+
+    public static func isPassage(_ id: String) -> Bool { id.hasPrefix(passagePrefix) }
+
+    /// The words and the item they're from, once. After that there's nothing to read, never the whole file.
+    public func takePassage(_ id: String) -> (item: UUID, text: String)? {
+        passages.removeValue(forKey: id)
+    }
+
+    func marks(of item: UUID) async -> [ReaderMarks.Version] {
+        (try? await places?.marks(of: item))?.shown ?? []
+    }
+
+    /// A new PDF of a file with its marks, or nil after saying why not.
+    func markedCopy(of item: ReaderItem) async -> MarkedCopy? {
+        do {
+            let kept = try await places?.marks(of: item.id)
+            guard let kept, !kept.shown.isEmpty else {
+                notice = "There are no marks to save yet."
+                return nil
+            }
+            let data: Data?
+            if item.mime == "application/pdf" {
+                let original = try ReadableText.whole(try await file(of: item.id))
+                data = MarkedCopyMaker.pdf(original, marks: kept.shown, password: kept.password)
+            } else {
+                data = MarkedCopyMaker.pdf(reading: try await document(of: item.id).plainText, marks: kept.shown)
+            }
+            if let data { return MarkedCopy(data: data, title: item.displayTitle) }
+        } catch {}
+        notice = "A copy with marks couldn’t be made."
+        return nil
+    }
+
+    /// Returns the marks to show, or says it couldn't and leaves what's kept as it was.
+    func changeMarks(of item: UUID, _ change: @Sendable (inout ReaderMarks) -> Void) async -> [ReaderMarks.Version]? {
+        do {
+            guard let places else { return nil }
+            return try await places.changeMarks(of: item, change).shown
+        } catch {
+            notice = "That mark couldn’t be saved. Try again."
+            return nil
+        }
+    }
+
+    /// Unlocks with the password kept with this file, if there is one.
+    func unlock(_ pdf: PDFSource, item: UUID) async -> Bool {
+        guard let password = (try? await places?.marks(of: item))?.password, pdf.unlock(password) else { return false }
+        await vault.keepOpen(password, for: item)
+        return true
+    }
+
+    /// Keeps a password only once it has opened the file.
+    func unlock(_ pdf: PDFSource, item: UUID, typed password: String) async -> Bool {
+        guard pdf.unlock(password) else { return false }
+        _ = try? await places?.changeMarks(of: item) { $0.keep(password: password) }
+        await vault.keepOpen(password, for: item)
+        return true
+    }
     /// Docs shared with other Totality users (issue 228), or nil where Messages' rooms aren't linked.
     public var shared: SharedDocsModel? {
         didSet {
@@ -249,6 +328,8 @@ public final class ReaderModel {
         // What was loaded goes too, so a screen that outlives its account has nothing of it to show.
         library = ReaderLibrary()
         trash = []
+        recentSearches = []
+        recentlyDeleted = nil
         unreadable = 0
         hits = []
         query = ""
@@ -311,6 +392,7 @@ public final class ReaderModel {
             // Links and opened files can arrive from another device with the library.
             await drive?.load()
             await loadJournal()
+            prewarmRecent()
         } catch {
             guard !closed else { return }
             if phase == .ready {
@@ -319,6 +401,19 @@ public final class ReaderModel {
                 phase = .failed
             }
         }
+    }
+
+    /// The last three things read, newest first.
+    var lastReads: [UUID] {
+        library.items.filter { $0.kind != .journal && library.opened[$0.id] != nil }
+            .sorted { library.opened[$0.id]! > library.opened[$1.id]! }
+            .prefix(3).map(\.id)
+    }
+
+    /// Unseals them ahead of the tap, off the main thread.
+    private func prewarmRecent() {
+        let ids = lastReads
+        Task(priority: .utility) { [vault] in await vault.prewarm(ids) }
     }
 
     /// Old Home copies stored titles or omitted opening dates. Rebuild those from
@@ -359,6 +454,31 @@ public final class ReaderModel {
             homeReadingFraction = hero.progress
         }
     }
+
+    #if DEBUG
+    static let debugFolderID = UUID(uuidString: "00000000-0000-0000-0000-000000000102")!
+    static let debugCopyID = UUID(uuidString: "00000000-0000-0000-0000-000000000103")!
+
+    /// Invented content for the screens `-at` opens, in memory only.
+    func applyDebugRoute(_ route: String) {
+        debugRoute = route
+        let now = Date()
+        func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
+            ReaderItem(id: id, kind: kind, title: title, mime: kind == .file ? "application/pdf" : nil, byteCount: 1_000,
+                       createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder)
+        }
+        let original = item(UUID(uuidString: "00000000-0000-0000-0000-000000000104")!, .file, "scan-uintas.pdf")
+        var copy = item(Self.debugCopyID, .file, "scan-uintas.pdf (conflict copy)")
+        copy.conflict = ReaderConflict(original: original.id, copyIsOfflineEdit: true, offlineDevice: ReaderConflict.thisDevice,
+                                       copyEditedAt: now, originalEditedAt: now.addingTimeInterval(-1_680))
+        library = ReaderLibrary(
+            items: library.items + [original, copy, item(UUID(), .note, "Trail notes", folder: Self.debugFolderID),
+                                    item(UUID(), .file, "Permit map", folder: Self.debugFolderID)],
+            folders: [item(Self.debugFolderID, .folder, "Research")]
+        )
+        trash = [TrashedItem(item: item(UUID(), .note, "Old packing list"), deletedAt: now.addingTimeInterval(-86_400 * 3))]
+    }
+    #endif
 
     /// Records a confirmed refresh failure while keeping the live library interactive.
     public func markRefreshFailed() {
@@ -518,13 +638,13 @@ public final class ReaderModel {
 
     public func deleteForever(_ item: ReaderItem) async {
         await change("\(item.displayTitle) couldn't be deleted.") { try await $0.deleteForever(item.id) }
-        await forgetPlaces([item.id])
+        if !trash.contains(where: { $0.item.id == item.id }) { await forgetPlaces([item.id]) }
     }
 
     public func emptyTrash() async {
         let gone = Set(trash.map(\.item.id))
         await change("Recently deleted couldn't be emptied.") { try await $0.emptyTrash() }
-        await forgetPlaces(gone)
+        await forgetPlaces(gone.subtracting(trash.map(\.item.id)))
     }
 
     private func change(_ failure: String, _ work: (ReaderVault) async throws -> Void) async {
@@ -842,6 +962,28 @@ public final class ReaderModel {
         }
     }
 
+    func deletedBatch(with item: ReaderItem) -> [ReaderItem] {
+        recentlyDeletedBatch.contains { $0.id == item.id } ? recentlyDeletedBatch : [item]
+    }
+
+    /// Deletes what was selected. What couldn't be deleted stays, and says so.
+    func delete(_ items: [ReaderItem]) async {
+        var done: [ReaderItem] = []
+        for item in items {
+            await delete(item)
+            if recentlyDeleted?.id == item.id { done.append(item) }
+        }
+        recentlyDeletedBatch = done
+        if let last = done.last { recentlyDeleted = last }
+    }
+
+    func undoDelete(_ item: ReaderItem) async {
+        let items = deletedBatch(with: item)
+        recentlyDeleted = nil
+        recentlyDeletedBatch = []
+        for item in items { await restore(item) }
+    }
+
     public func delete(_ item: ReaderItem) async {
         do {
             for id in try await vault.delete(item.id) {
@@ -849,6 +991,7 @@ public final class ReaderModel {
                 forgetPrepared(id)
             }
             await load()
+            recentlyDeleted = item
         } catch {
             notice = "\(item.displayTitle) couldn't be deleted."
         }

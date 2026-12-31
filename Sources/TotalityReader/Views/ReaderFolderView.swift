@@ -7,7 +7,6 @@ struct ReaderFolderView: View {
     let folder: UUID?
     let model: ReaderModel
     @Binding var path: [ReaderRoute]
-    @Binding var searching: Bool
     let onClose: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.isOffline) private var isOffline
@@ -24,7 +23,6 @@ struct ReaderFolderView: View {
     @State private var linkingDrive = false
     @State private var adding = false
     @State private var pendingAdd: (() -> Void)?
-    @State private var switching = false
     @State private var showingTypography = false
     @State private var importBatch: UUID?
     @State private var importStep: LibraryImportStep?
@@ -35,6 +33,12 @@ struct ReaderFolderView: View {
     @State private var groupFile: ReaderAttachment?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @Environment(\.groupFilePresenter) private var groupFilePresenter
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
+    @State private var movingSelection = false
+    @State private var deletingSelection = false
+    @State private var showingOffline = false
+    @State private var remindDraft: RemindMeDraft?
 
     private static let addButtonClearance = Metric.addButton + Space.s5
 
@@ -55,7 +59,7 @@ struct ReaderFolderView: View {
         // one backdrop runs behind both without a seam (2026-12-02).
         VStack(spacing: 0) {
             header
-            if isTop && !searching && !model.isSearching {
+            if isTop {
                 FilterPills(ReaderFilter.libraryPills, selection: $filter) { $0.title }
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
@@ -81,7 +85,10 @@ struct ReaderFolderView: View {
                     .padding(.vertical, (isOffline || model.libraryRefreshFailed) ? Space.s2 : 0)
                 }
         }
+            .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionBar } }
             .background(Backdrop())
+            .overlay(alignment: .bottom) { undoDelete }
+            .onChange(of: filter) { selected = [] }
             .navigationTitle(title)
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
@@ -119,22 +126,26 @@ struct ReaderFolderView: View {
             } message: { _ in
                 Text("Everything inside stays in Recently deleted for 30 days.")
             }
-            .sheet(isPresented: $switching) {
-                QuickSwitcherView(library: model.library) { entry in
-                    switching = false
-                    if entry.kind == .folder {
-                        path = model.library.path(to: entry.id).map { .folder($0.id) }
-                    } else {
-                        path.append(.item(entry))
-                    }
-                } onSearch: { query in
-                    switching = false
-                    searching = true
-                    model.query = query
-                    path = []
+            .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
+            .sheet(isPresented: $showingOffline) { ReaderOfflineSheet(model: model) }
+            .sheet(item: $remindDraft) { draft in RemindMeSheet(draft: draft) { remindDraft = nil } }
+            .addToTasksSheet(taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
+            .sheet(isPresented: $movingSelection) {
+                ReaderMoveSheet(entries: selectedItems, library: model.library) { destination in
+                    let items = selectedItems
+                    endSelecting()
+                    Task { for item in items { await model.move(item, to: destination) } }
                 }
             }
-            .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
+            .confirmationDialog("Delete the selected folders and everything inside?", isPresented: $deletingSelection, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { deleteSelection() }
+            } message: {
+                Text("Everything inside stays in Recently deleted for 30 days.")
+            }
+            #if DEBUG
+            .onAppear { applyDebugRoute() }
+            .onChange(of: model.debugRoute) { applyDebugRoute() }
+            #endif
             .chatShareSheet(item: $chatShare)
             .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
             .sheet(item: $sharing) { entry in
@@ -153,10 +164,95 @@ struct ReaderFolderView: View {
                 if folder == nil { await model.drive?.load() }
             }
             .sheet(item: $moving) { entry in
-                ReaderMoveSheet(entry: entry, library: model.library) { destination in
+                ReaderMoveSheet(entries: [entry], library: model.library) { destination in
                     Task { await model.move(entry, to: destination) }
                 }
             }
+    }
+
+    /// Only the screen on top presents the sheet, so a document pushed over this list shows its own.
+    private var taskDraft: Binding<TaskDraft?> {
+        Binding(get: { path.last?.opens == folder ? model.taskDraft : nil }, set: { model.taskDraft = $0 })
+    }
+
+    private var selectedItems: [ReaderItem] {
+        (model.library.folders + model.library.items).filter { selected.contains($0.id) && $0.kind != .journal }
+    }
+
+    private func endSelecting() {
+        selecting = false
+        selected = []
+    }
+
+    private func requestDeleteSelection() {
+        if selectedItems.contains(where: { $0.kind == .folder && !model.library.descendants(of: $0.id).isEmpty }) {
+            deletingSelection = true
+        } else {
+            deleteSelection()
+        }
+    }
+
+    private func deleteSelection() {
+        let items = selectedItems
+        endSelecting()
+        Task { await model.delete(items) }
+    }
+
+    private var selectionBar: some View {
+        HStack(spacing: Space.s3) {
+            HeaderPill("Cancel", expands: true) { endSelecting() }
+            HeaderPill("Move", expands: true) { movingSelection = true }.disabled(selected.isEmpty)
+            HeaderPill("Delete", expands: true, isDestructive: true) { requestDeleteSelection() }.disabled(selected.isEmpty)
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+    }
+
+    private func selectionRow(_ item: ReaderItem) -> some View {
+        let isSelected = selected.contains(item.id)
+        return Button {
+            if isSelected { selected.remove(item.id) } else { selected.insert(item.id) }
+        } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.title)
+                    .foregroundStyle(isSelected ? theme.accent.color : theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                ReaderRow(item: item, snippet: detail(for: item), model: model)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    @ViewBuilder private var undoDelete: some View {
+        if let item = model.recentlyDeleted {
+            let count = model.deletedBatch(with: item).count
+            UndoBar(count > 1 ? "Deleted \(count) items" : "Deleted “\(item.displayTitle)”", onUndo: {
+                Task { await model.undoDelete(item) }
+            }, onDismiss: { model.recentlyDeleted = nil })
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s2)
+                .task(id: item.id) {
+                    try? await Task.sleep(for: .seconds(8))
+                    if !Task.isCancelled, model.recentlyDeleted?.id == item.id { model.recentlyDeleted = nil }
+                }
+        }
+    }
+
+    private func retryImport(_ outcome: LibraryImportOutcome) {
+        guard importBatch == nil else { return }
+        let batch = UUID()
+        importBatch = batch
+        Task {
+            await model.importLibraryFiles([outcome.url], into: folder) { _ in } completed: { again in
+                if let index = importOutcomes.firstIndex(where: { $0.id == outcome.id }) {
+                    importOutcomes[index] = LibraryImportOutcome(id: outcome.id, url: again.url, name: again.name, failure: again.failure)
+                }
+            }
+            importBatch = nil
+        }
     }
 
     private func startImport(_ urls: [URL]) {
@@ -164,6 +260,7 @@ struct ReaderFolderView: View {
         let batch = UUID()
         importBatch = batch
         importOutcomes = []
+        showsImportDetails = urls.count > 1
         Task {
             await model.importLibraryFiles(urls, into: folder) { step in
                 guard importBatch == batch, step.index == importOutcomes.count else { return }
@@ -207,33 +304,14 @@ struct ReaderFolderView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, Space.s2)
             .background(Backdrop())
-            .sheet(isPresented: $showsImportDetails) { importDetails }
         }
     }
 
     private var importDetails: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            ModuleHeader("Import results", backTitle: "Close", onBack: { showsImportDetails = false })
-            .padding(.bottom, Space.s1)
-            PageScroll {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    ForEach(importOutcomes) { outcome in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(outcome.name).font(Typeface.headline)
-                            Label(outcome.failure ?? "Added", systemImage: outcome.failure == nil ? "checkmark" : "exclamationmark.triangle")
-                                .font(Typeface.caption)
-                                .foregroundStyle(outcome.failure == nil ? theme.success.color : theme.danger.color)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .topScrollFade()
-        }
-        .foregroundStyle(theme.textPrimary.color)
-        .headerPageInsets()
-        .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 6)
-        .background(Backdrop())
+        ImportPage(
+            outcomes: importOutcomes, step: importStep, isRunning: importBatch != nil,
+            retry: retryImport, onBack: { showsImportDetails = false }
+        )
     }
 
     private var cleanedName: String {
@@ -264,14 +342,25 @@ struct ReaderFolderView: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 ModuleHeader("Add", backTitle: "Close", onBack: { adding = false }) { EmptyView() }
                 .padding(.bottom, Space.s1)
-                addAction("New doc", "doc.badge.plus") { createDoc() }
-                if isTop {
-                    addAction("New article", "newspaper") { Task { _ = await model.openNewArticle() } }
+                GlassGroup {
+                    VStack(spacing: 0) {
+                        addAction("Doc", "doc.text", 5) { createDoc() }
+                        if isTop {
+                            RowLine()
+                            addAction("Article", "newspaper", 2) { Task { _ = await model.openNewArticle() } }
+                        }
+                        RowLine()
+                        addAction("Folder", "folder", 4) { name = ""; namingFolder = true }
+                    }
                 }
-                addAction("New folder", "folder.badge.plus") { name = ""; namingFolder = true }
-                addAction(AttachSource.files.title, AttachSource.files.systemImage) { importing = true }.disabled(importBatch != nil)
-                if model.drive?.isAvailable == true {
-                    addAction(AttachSource.drive.title, AttachSource.drive.systemImage) { linkingDrive = true }
+                GlassGroup {
+                    VStack(spacing: 0) {
+                        addAction("From files", "square.and.arrow.down", 0) { importing = true }.disabled(importBatch != nil)
+                        if model.drive?.isAvailable == true {
+                            RowLine()
+                            addAction("From Google Drive", "folder", 5) { linkingDrive = true }
+                        }
+                    }
                 }
             }
             .headerPageInsets()
@@ -280,55 +369,68 @@ struct ReaderFolderView: View {
         .halfSheet()
     }
 
-    private func addAction(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    private func addAction(_ title: String, _ symbol: String, _ tone: Int, action: @escaping () -> Void) -> some View {
         Button {
             adding = false
             pendingAdd = action
         } label: {
             HStack(spacing: Space.s3) {
-                Image(systemName: symbol).font(Typeface.body).fixedIcon().frame(width: Space.s5).accessibilityHidden(true)
-                Text(title)
+                Image(systemName: symbol)
+                    .font(Typeface.callout)
+                    .foregroundStyle(Theme.light.accentOn.color)
+                    .fixedIcon()
+                    .frame(width: Space.s7, height: Space.s7)
+                    .background(CoverTone.all[tone].color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                    .accessibilityHidden(true)
+                Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: 0)
+                Chevron()
             }
-            .font(Typeface.callout)
-            .frame(maxWidth: .infinity, alignment: .leading).itemCard()
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
     }
 
-    @ViewBuilder private var sortChoices: some View {
-        Picker("Sort by", selection: $sort) {
-            ForEach(ReaderSort.allCases, id: \.self) { order in
-                Text(order.label).tag(order)
-            }
+    /// The More menu of the m-lib mockup.
+    @ViewBuilder private var moreMenu: some View {
+        Button("Select", systemImage: "checkmark") {
+            selected = []
+            selecting = true
         }
-        Button("Text settings", systemImage: "textformat.size") { showingTypography = true }
+        Section("Sort by") {
+            Picker("Sort by", selection: $sort) {
+                ForEach(ReaderSort.allCases, id: \.self) { order in
+                    Text(order.label).tag(order)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        Section("More") {
+            if model.drive?.isAvailable == true {
+                Button("Google Drive", systemImage: "folder") { linkingDrive = true }
+            }
+            Button("Offline", systemImage: "arrow.down.circle") { showingOffline = true }
+            Button("Recently Deleted", systemImage: "trash") { path.append(.trash) }
+            Button("Text settings", systemImage: "textformat.size") { showingTypography = true }
+            AskTotalityMenuButton(context: AIAskContext(module: .reader))
+        }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             ModuleHeader(title, onBack: back) {
                 HeaderButton("Search", systemImage: "magnifyingglass") {
-                    if isTop {
-                        withMotion(Motion.snappy) {
-                            if searching || model.isSearching { model.query = ""; searching = false }
-                            else { searching = true }
-                        }
-                    } else { switching = true }
+                    model.query = ""
+                    path.append(.find(folder))
                 }
-                HeaderMenu("More", systemImage: "ellipsis") {
-                    AskTotalityMenuButton(context: AIAskContext(module: .reader))
-                    Divider()
-                    Button("Quick switcher", systemImage: "bolt") { switching = true }
-                        .keyboardShortcut("p", modifiers: .command)
-                    Divider()
-                    sortChoices
-                }
+                .keyboardShortcut("p", modifiers: .command)
+                HeaderMenu("More", systemImage: "ellipsis") { moreMenu }
                 HeaderButton("Add to the Reader", systemImage: "plus") { adding = true }
             }
-            if isTop && (searching || model.isSearching) {
-                SearchBox("Search titles and text", text: Bindable(model).query)
-            }
             importFeedback
+                .sheet(isPresented: $showsImportDetails) { importDetails }
             if importBatch == nil, let importing = model.importing { ImportBar(progress: importing) }
         }
         .padding(.horizontal, Space.s4)
@@ -352,8 +454,6 @@ struct ReaderFolderView: View {
                 detail: "This device's storage couldn't be read. Close the Reader and try again."
             )
             .statePage()
-        case .ready where isTop && model.isSearching:
-            searchResults
         case .ready where folder != nil && current == nil:
             ReaderMessage(
                 systemImage: "folder.badge.questionmark",
@@ -451,62 +551,6 @@ struct ReaderFolderView: View {
         .buttonStyle(SoftPress())
     }
 
-    private var searchResults: some View {
-        Group {
-            if model.hits.isEmpty, model.driveHits.isEmpty, model.searched != model.query {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.searchFailed {
-                EmptyCard("Search didn't finish", systemImage: "exclamationmark.magnifyingglass") {
-                    HeaderPill("Try again") { Task { await model.search() } }
-                }
-                .statePage()
-            } else if model.hits.isEmpty, model.driveHits.isEmpty {
-                EmptyCard("No matches", systemImage: "magnifyingglass") { searchInsideDrive }
-                    .statePage()
-            } else {
-                let groups = Dictionary(grouping: model.hits) { ReaderFilter.searchGroup(for: $0.item) }
-                List {
-                    ForEach([ReaderFilter.books, .docs, .articles, .journal], id: \.self) { group in
-                        let hits = groups[group] ?? []
-                        let files = model.driveHits.filter { (LibraryEntry.filter(for: $0.entry) ?? .docs) == group }
-                        if !hits.isEmpty || !files.isEmpty {
-                            ListHeading(group.title)
-                            ForEach(Array(hits.enumerated()), id: \.element.id) { index, hit in
-                                NavigationLink(value: ReaderRoute.item(hit.item)) {
-                                    ReaderRow(item: hit.item, snippet: hit.snippet ?? detail(for: hit.item),
-                                              location: model.library.location(of: hit.item), model: model)
-                                }
-                                .glassGroupRow(GlassGroupPosition(index: index, count: hits.count + files.count))
-                            }
-                            ForEach(Array(files.enumerated()), id: \.element.entry.id) { index, found in
-                                let file = LibraryEntry.driveFile(DriveListedFile(account: found.account, folderID: found.folders.first ?? "", entry: found.entry))
-                                // Its folders are read down to it first, so it goes by the search result's own ID.
-                                Button { model.requestedDriveHit = DriveSearcher.itemID(found) } label: {
-                                    ReaderRow(item: file.rowItem, snippet: model.driveDetail(of: file), model: model)
-                                }
-                                .buttonStyle(.plain)
-                                .glassGroupRow(GlassGroupPosition(index: hits.count + index, count: hits.count + files.count))
-                            }
-                        }
-                    }
-                    searchInsideDrive.padding(.top, Space.s2).bareListRow()
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
-            }
-        }
-    }
-
-    /// Asking Google about what's inside files sends it the words, so it's a choice.
-    @ViewBuilder private var searchInsideDrive: some View {
-        if !(model.drive?.links ?? []).isEmpty, model.askedGoogle != model.query {
-            HeaderPill("Search inside Google Drive files", systemImage: "externaldrive") {
-                Task { await model.searchInsideDrive() }
-            }
-        }
-    }
-
     @ViewBuilder private var status: some View {
         if model.unreadable > 0 {
             Label(unreadableText, systemImage: "lock.slash")
@@ -570,7 +614,7 @@ struct ReaderFolderView: View {
                 }
                     .bareListRow()
             }
-            if !shelfFiles.isEmpty {
+            if !shelfFiles.isEmpty, !selecting {
                 ListHeading("On your shelf")
                 shelfGrid
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
@@ -596,6 +640,8 @@ struct ReaderFolderView: View {
     /// One of the library's rows, with what can be done to it. A Drive one is changed in Google Drive.
     @ViewBuilder private func row(_ entry: LibraryEntry, showsLocation: Bool = false, takesDrops: Bool = false) -> some View {
         switch entry {
+        case .item(let item) where selecting && item.kind != .journal:
+            selectionRow(item)
         case .item(let item):
             let link = NavigationLink(value: route(for: item)) {
                 ReaderRow(item: item, snippet: detail(for: item),
@@ -702,22 +748,39 @@ struct ReaderFolderView: View {
         if let item = entry.localItem { path.append(.item(item)) } else { model.requestedItem = entry.id }
     }
 
+    /// The m-item mockup's order.
     @ViewBuilder private func actions(for entry: ReaderItem) -> some View {
+        if entry.canListen {
+            Button("Listen", systemImage: "play.fill") { Task { await model.startListening(to: entry.id) } }
+            Button("Add to Listen queue", systemImage: "text.badge.plus") { Task { await model.addToQueue(entry.id) } }
+        }
+        if entry.kind == .note, model.shared?.isAvailable == true {
+            Button("Share…", systemImage: "square.and.arrow.up") { sharing = entry }
+        }
+        sendActions(for: entry.id)
+        Button("Rename", systemImage: "pencil") {
+            name = entry.title
+            renaming = entry
+        }
+        Button("Move to folder", systemImage: "folder") { moving = entry }
         if entry.kind == .note, let article = entry.article {
             Button(article.publicationID == nil ? "Publish…" : "Publishing…", systemImage: "newspaper") {
                 model.requestedArticleEditor = entry.id
                 model.requestedItem = entry.id
             }
         }
-        Button("Rename", systemImage: "pencil") {
-            name = entry.title
-            renaming = entry
+        if entry.kind == .note || entry.kind == .file {
+            if model.taskMaker != nil {
+                Button("Add to Tasks", systemImage: "checklist") { model.addToTasks(entry, quote: nil) }
+            }
+            Button("Remind me", systemImage: "clock") {
+                remindDraft = RemindMeDraft(
+                    target: NotificationTarget(module: .reader, kind: "item", item: entry.id.uuidString),
+                    title: entry.title.isEmpty ? "Untitled" : entry.title, source: "Reader"
+                )
+            }
+            AskTotalityMenuButton(context: AIAskContext(id: entry.id.uuidString, module: .reader, allowsOneTimeRead: true))
         }
-        Button("Move", systemImage: "folder") { moving = entry }
-        if entry.kind == .note, model.shared?.isAvailable == true {
-            Button("Share…", systemImage: "person.badge.plus") { sharing = entry }
-        }
-        sendActions(for: entry.id)
         Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(entry) }
     }
 
@@ -788,7 +851,7 @@ private struct FolderDropTarget: ViewModifier {
 
 /// Picks where something goes. A folder can't be chosen as its own destination.
 private struct ReaderMoveSheet: View {
-    let entry: ReaderItem
+    let entries: [ReaderItem]
     let library: ReaderLibrary
     let onChoose: (UUID?) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -818,15 +881,16 @@ private struct ReaderMoveSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        let parent = library.parent(of: entry)
+        let parents = Set(entries.map { library.parent(of: $0) })
+        let parent: UUID?? = parents.count == 1 ? parents.first : nil
         NavigationStack {
             List {
-                row("Reader", systemImage: "books.vertical", depth: 0, destination: nil, isEnabled: parent != nil,
+                row("Reader", systemImage: "books.vertical", depth: 0, destination: nil, isEnabled: parent != .some(nil),
                     position: GlassGroupPosition(index: 0, count: choices.count + 1))
                 ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
                     row(
                         choice.folder.displayTitle, systemImage: "folder", depth: choice.depth, destination: choice.folder.id,
-                        isEnabled: parent != choice.folder.id && library.canMove(entry, to: choice.folder.id),
+                        isEnabled: parent != .some(choice.folder.id) && entries.allSatisfy { library.canMove($0, to: choice.folder.id) },
                         position: GlassGroupPosition(index: index + 1, count: choices.count + 1)
                     )
                 }
@@ -835,7 +899,7 @@ private struct ReaderMoveSheet: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .sheetHeader("Move \(entry.displayTitle)", close: "Cancel", onClose: { dismiss() })
+            .sheetHeader(entries.count == 1 ? "Move \(entries[0].displayTitle)" : "Move \(entries.count) items", close: "Cancel", onClose: { dismiss() })
         }
         .tint(theme.accent.color)
     }
@@ -880,3 +944,37 @@ private struct ShelfCover: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+extension ReaderItem {
+    /// Something with words Listen can read: a doc, or a file that isn't a picture, a film or a sound.
+    var canListen: Bool {
+        guard kind == .note || kind == .file else { return false }
+        guard let mime else { return true }
+        return !["image/", "video/", "audio/"].contains { mime.hasPrefix($0) }
+    }
+}
+
+#if DEBUG
+extension ReaderFolderView {
+    /// Opens the screen a mockup shows, for `-show reader -at NAME`.
+    func applyDebugRoute() {
+        guard folder == nil, let route = model.debugRoute else { return }
+        model.debugRoute = nil
+        switch route {
+        case "add-read": adding = true
+        case "importing":
+            let file = URL(fileURLWithPath: "/sample")
+            importOutcomes = (0..<12).map { LibraryImportOutcome(id: $0, url: file, name: "page-\($0 + 1).pdf", failure: nil) }
+                + [LibraryImportOutcome(id: 12, url: file, name: "notes.pages", failure: "Can be kept, opens in Pages"),
+                   LibraryImportOutcome(id: 13, url: file, name: "scan-7.pdf", failure: "The file is damaged")]
+            showsImportDetails = true
+        case "drive-add": linkingDrive = true
+        case "read-search": path = [.find(nil)]
+        case "read-trash": path = [.trash]
+        case "folder": path = [.folder(ReaderModel.debugFolderID)]
+        case "conflict": model.requestedConflict = ReaderModel.debugCopyID
+        default: break
+        }
+    }
+}
+#endif

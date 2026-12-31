@@ -143,10 +143,56 @@ enum BookPage {
 
     static var colours: [String: String] {
         let theme = Theme.current
-        return [
+        var colours = [
             "bg": WritingPage.css(theme.bg), "text": WritingPage.css(theme.textPrimary), "highlight": WritingPage.css(theme.highlight),
             "highlightStrong": WritingPage.css(theme.highlightStrong),
+            // Highlights keep their light colours in dark mode, so their words are dark there too.
+            "markText": WritingPage.css(pdfHighlightTheme.textPrimary),
         ]
+        for color in ReaderMark.Color.allCases {
+            colours["mark-" + color.rawValue] = WritingPage.css(PDFMarks.token(color, kind: .highlight))
+        }
+        return colours
+    }
+}
+
+/// Words chosen on a book's page, and where they are in Listen's text when they're part of it.
+struct BookSelection: Equatable {
+    var words: String
+    var range: NSRange?
+
+    static func parse(_ body: Any?, length: Int) -> BookSelection? {
+        guard let reply = body as? [String: Any], let words = reply["words"] as? String,
+              !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        var range: NSRange?
+        if let start = reply["start"] as? Int, let end = reply["end"] as? Int, start >= 0, end > start, end <= length {
+            range = NSRange(location: start, length: end - start)
+        }
+        return BookSelection(words: words, range: range)
+    }
+}
+
+/// What choosing words on a book's page offers, beside the system's own Copy.
+enum BookAction: CaseIterable {
+    case highlight, note, addToTasks, ask
+
+    var title: String {
+        switch self {
+        case .highlight: "Highlight"
+        case .note: "Note"
+        case .addToTasks: "Add to Tasks"
+        case .ask: "Ask Totality"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .highlight: "highlighter"
+        case .note: "note.text"
+        case .addToTasks: "checkmark.circle"
+        case .ask: "sparkles"
+        }
     }
 }
 

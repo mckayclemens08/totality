@@ -37,7 +37,7 @@ struct SyncSheet: View {
                 }
             }
             if !record.isOn {
-                note("Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. Deleting one here or there never deletes it on the other side. iOS asks first, and you can give access to only some photos.")
+                note("Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. \(BackupText.deleting) iOS asks first, and you can give access to only some photos.")
             }
             if access == .refused {
                 GlassGroup {
@@ -114,7 +114,7 @@ struct SyncSheet: View {
                         }
                     }
                 }
-                note("Encrypted on this iPhone before it’s sent.")
+                note("Encrypted on this iPhone before it’s sent. \(BackupText.deleting)")
             }
         }
         .underGrabber()

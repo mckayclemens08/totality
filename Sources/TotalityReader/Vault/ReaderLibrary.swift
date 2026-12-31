@@ -6,9 +6,9 @@ public enum ReaderSort: String, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .opened: "Recently opened"
-        case .added: "Recently added"
-        case .edited: "Recently edited"
+        case .opened: "Last opened"
+        case .added: "Added"
+        case .edited: "Edited"
         case .name: "Name"
         case .type: "Type"
         }

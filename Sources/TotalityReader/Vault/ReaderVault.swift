@@ -122,6 +122,7 @@ public actor ReaderVault {
         ".opened": .metadata, ".versions": .docVersion, ".versions-sync": .docVersion,
         ".version": .docVersion, ".version-meta": .docVersion,
         ReadingPlaceBook.syncedSuffix: .readerPlaces, ReadingPlaceBook.heldSuffix: .readerPlaces,
+        ReaderMarkStore.suffix: .readerMarks,
     ]
     /// How long anything deleted, here or on another device, stays recoverable.
     public static let trashLifetime: TimeInterval = 30 * 24 * 60 * 60
@@ -132,6 +133,12 @@ public actor ReaderVault {
     private let files: FileBlobStore?
     private let rootKey: ContentRootKey
     private var textCache: [UUID: String] = [:]
+    /// Passwords of the locked PDFs opened since the vault was. Never written here or logged.
+    private var passwords: [UUID: String] = [:]
+    /// The last few reads, unsealed ahead of the tap. Each is used only while the stored sealed bytes are
+    /// still the ones it came from, so it can never be out of date.
+    private var warm: [UUID: (sealed: Data, plain: Data)] = [:]
+    static let mostWarmBytes = 16 * 1024 * 1024
     private var isClosed = false
     private var hashes: [UUID: String] = [:]
     /// Each piece file's size, change time and digest, so a 1 GB file isn't read again on every sync.
@@ -171,6 +178,8 @@ public actor ReaderVault {
     /// sealed under the old key, would be lost when the old key goes.
     public func close() {
         isClosed = true
+        passwords = [:]
+        warm = [:]
         releaseHeld()
     }
 
@@ -765,7 +774,18 @@ public actor ReaderVault {
     }
 
     /// The item's bytes, ready to read a range at a time. Pieces are unsealed only as they're read.
+    /// A locked PDF was opened, so its words can be read until the vault closes.
+    func keepOpen(_ password: String, for id: UUID) {
+        passwords[id] = password
+    }
+
     public func file(of id: UUID) throws -> ReaderFile {
+        let file = try sealedFile(of: id)
+        file.password = passwords[id]
+        return file
+    }
+
+    private func sealedFile(of id: UUID) throws -> ReaderFile {
         if let outside = held[id] { return outside.file }
         if let files, try hasPieces(id) { return ReaderFile(pieces: try piecesReader(try files.location(of: piecesName(id)), id: id)) }
         let data = try openedBody(id)
@@ -786,8 +806,26 @@ public actor ReaderVault {
 
     private func openedBody(_ id: UUID) throws -> Data {
         guard let sealed = try store.read(bodyName(id)) else { throw ReaderError.notFound }
+        if let ready = warm[id], ready.sealed == sealed { return ready.plain }
         return try ContentCipher.open(sealed, key: rootKey.objectKey(for: id, purpose: .content), objectID: id)
     }
+
+    /// Unseals these into memory and lets every other one go. Big files are read a piece at a time anyway.
+    public func prewarm(_ ids: [UUID]) {
+        guard !isClosed else { return }
+        var next: [UUID: (sealed: Data, plain: Data)] = [:]
+        for id in ids.prefix(3) {
+            guard let sealed = try? store.read(bodyName(id)), sealed.count <= Self.mostWarmBytes else { continue }
+            if let ready = warm[id], ready.sealed == sealed {
+                next[id] = ready
+            } else if let plain = try? openedBody(id) {
+                next[id] = (sealed, plain)
+            }
+        }
+        warm = next
+    }
+
+    var warmIDs: Set<UUID> { Set(warm.keys) }
 
     /// Plaintext stays in memory. It is never written outside the sealed blobs. A PDF or a book is read
     /// a page or a part at a time to get it.

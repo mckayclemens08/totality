@@ -19,7 +19,26 @@ enum MusicCoverDecoder {
     }
 }
 
+/// Swiping the full-screen player away.
+enum PlayerSwipe {
+    /// Whether a drag moves the player: mostly downwards, from the top of the page, and not begun on a slider.
+    static func follows(_ translation: CGSize, from start: CGPoint, slider: CGRect, atTop: Bool) -> Bool {
+        atTop && !slider.contains(start) && translation.height > abs(translation.width)
+    }
+
+    /// Whether letting go closes it: dragged a quarter of the way, or flicked past half.
+    static func closes(dragged: CGFloat, predicted: CGFloat, height: CGFloat) -> Bool {
+        height > 0 && dragged > 0 && (dragged > height / 4 || predicted > height / 2)
+    }
+}
+
 struct NowPlayingSheet: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var drag: CGFloat = 0
+    @State private var following: Bool?
+    @State private var atTop = true
+    @State private var height: CGFloat = 0
+    @State private var sliderFrame = CGRect.zero
     @State private var cover: CGImage?
     @Environment(\.displayScale) private var displayScale
     let model: MusicModel
@@ -61,11 +80,18 @@ struct NowPlayingSheet: View {
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s5)
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).minY >= -1 } action: { atTop = $0 }
         }
         #if os(macOS)
         .frame(minWidth: Metric.formWidth, minHeight: Metric.formWidth)
         #endif
+        .scrollDisabled(following == true)
         .background(Backdrop())
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .offset(y: reduceMotion ? 0 : drag)
+        .opacity(reduceMotion && height > 0 ? max(0, 1 - drag / (height / 2)) : 1)
+        .simultaneousGesture(swipeAway)
+        .presentationBackground(.clear)
         .sheet(isPresented: $showingQueue) {
             MusicQueueSheet(model: model, onClose: { showingQueue = false }, onPlay: { track in
                 showingQueue = false
@@ -88,6 +114,27 @@ struct NowPlayingSheet: View {
         } message: {
             Text(model.notice ?? "")
         }
+    }
+
+    private var swipeAway: some Gesture {
+        DragGesture(minimumDistance: Space.s3, coordinateSpace: .global)
+            .onChanged { value in
+                // Decided once, so a scroll that reaches the top doesn't turn into a close.
+                let follows = following ?? PlayerSwipe.follows(value.translation, from: value.startLocation, slider: sliderFrame, atTop: atTop)
+                following = follows
+                if follows { drag = max(0, value.translation.height) }
+            }
+            .onEnded { value in
+                let closes = following == true
+                    && PlayerSwipe.closes(dragged: value.translation.height, predicted: value.predictedEndTranslation.height, height: height)
+                following = nil
+                withAnimation(.easeOut(duration: 0.2)) { drag = closes ? height : 0 } completion: {
+                    guard closes else { return }
+                    var still = Transaction()
+                    still.disablesAnimations = true
+                    withTransaction(still, onClose)
+                }
+            }
     }
 
     private var playerHeader: some View {
@@ -183,6 +230,7 @@ struct NowPlayingSheet: View {
             SeekBar(progress: playing?.progress ?? 0, duration: duration) { value in
                 if model.appleMusicTrack != nil { model.seekAppleMusic(to: value) } else { model.player.seek(to: value) }
             }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sliderFrame = $0 }
 
             HStack(spacing: Space.s2) {
                 Text(MusicTrack.playbackTimeText(currentTime))

@@ -44,6 +44,7 @@ struct ReaderItemView: View {
     @State private var preparingShare = false
     @State private var sharingWithPeople = false
     @State private var remindDraft: RemindMeDraft?
+    @State private var markedCopy: MarkedCopy?
     @State private var readingFocusID = UUID()
     @Environment(\.chatSharePresenter) private var chatSharePresenter
 
@@ -59,13 +60,11 @@ struct ReaderItemView: View {
             if item.kind == .note {
                 NoteEditor(item: item, model: model, readAlong: along, onListen: openListen, readingHeader: { header() }) { readerActions }
             } else if item.mime == "application/pdf" {
-                PDFReader(item: item, model: model, readAlong: along, onListen: openListen)
-                    .pageHeader(onBack: { dismiss() }) { header() }
+                PDFReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             } else if isBook, !plainText {
-                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen)
-                    .pageHeader(onBack: { dismiss() }) { header() }
+                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             } else {
-                FileReader(item: item, model: model, readAlong: along, onListen: openListen) { header($0) }
+                FileReader(item: item, model: model, readAlong: along, onListen: openListen, ask: ask) { header($0) }
             }
         }
         .onChange(of: item.id, initial: true) { _, id in model.beginReading(id, token: readingFocusID) }
@@ -100,10 +99,19 @@ struct ReaderItemView: View {
             }
             if !Task.isCancelled { preparingShare = false }
         }
+        .savesMarkedCopy($markedCopy)
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
         .sheet(item: $remindDraft) { draft in
             RemindMeSheet(draft: draft) { remindDraft = nil }
+        }
+    }
+
+    /// Asks about the words the person picked and nothing else, through the usual approval.
+    private var ask: ((String) -> Void)? {
+        guard let askTotality else { return nil }
+        return { words in
+            askTotality(AIAskContext(id: model.keepPassage(words, of: item), module: .reader, allowsOneTimeRead: true))
         }
     }
 
@@ -131,6 +139,11 @@ struct ReaderItemView: View {
         if let extraActions {
             extraActions
             Divider()
+        }
+        if item.kind == .file {
+            Button("Save a copy with marks", systemImage: "square.and.arrow.down.on.square") {
+                Task { markedCopy = await model.markedCopy(of: item) }
+            }
         }
         if item.journal == nil, !isBorrowed {
             Button("Remind me", systemImage: "bell") {
@@ -194,8 +207,15 @@ private struct FileReader: View {
     let model: ReaderModel
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
+    var ask: ((String) -> Void)?
     /// The page's header, with this page's own buttons put in.
     let header: (AnyView?) -> AnyView
+
+    @State private var session: MarkingSession?
+    @State private var showingMarks = false
+    @State private var opened: ReaderMarks.Version?
+    @State private var spans: [TextSpan] = []
+    @State private var whole = ""
 
     @Environment(\.dismiss) private var dismiss
     @State private var document: ReadableDocument?
@@ -230,7 +250,11 @@ private struct FileReader: View {
                         ScrollView {
                             LazyVStack(alignment: .leading, spacing: Space.s4) {
                                 ForEach(blocks) { block in
-                                    BlockText(block: block)
+                                    BlockText(
+                                        block: block,
+                                        spans: TextSpan.within(spans, offset: block.utf16Offset, length: block.text.utf16.count),
+                                        actions: actions
+                                    )
                                         .id(block.id)
                                         .padding(.top, block.isSectionBreak ? (Space.s5 - Space.s4) : 0)
                                         .background(
@@ -264,6 +288,13 @@ private struct FileReader: View {
                             pendingRestoreBlockID = restore
                             reader.scrollTo(restore, anchor: .top)
                             restoreBlockID = nil
+                        }
+                        .onChange(of: opened?.revision) {
+                            guard let range = opened?.mark.anchor?.locate(in: whole),
+                                  let block = FileBlock.block(at: range.location, in: blocks)
+                            else { return }
+                            pendingRestoreBlockID = nil
+                            reader.scrollTo(block.id, anchor: .top)
                         }
                         .onChange(of: target) {
                             guard let target,
@@ -305,15 +336,39 @@ private struct FileReader: View {
             value: readAlong ? nil : chapters.first { $0.index == currentAnchorBlockID?.section }?.title
         )
         .pageHeader(onBack: { dismiss() }) {
-            header(chapters.count > 1 ? AnyView(HeaderMenu("Chapters", systemImage: "list.bullet") {
-                ForEach(chapters, id: \.index) { chapter in
-                    Button(chapter.title) {
-                        target = chapter.index
-                        self.chapter = chapter.title
+            header(AnyView(HStack(spacing: 0) {
+                if chapters.count > 1 {
+                    HeaderMenu("Chapters", systemImage: "list.bullet") {
+                        ForEach(chapters, id: \.index) { chapter in
+                            Button(chapter.title) {
+                                target = chapter.index
+                                self.chapter = chapter.title
+                            }
+                        }
                     }
                 }
-            }) : nil)
+                if session?.marks.isEmpty == false {
+                    HeaderButton("Marks", systemImage: "highlighter") {
+                        opened = nil
+                        showingMarks = true
+                    }
+                }
+            }))
         }
+        .sheet(isPresented: $showingMarks, onDismiss: {
+            if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
+        }) {
+            MarksSheet(marks: session?.marks ?? [], text: whole, onOpen: { opened = $0 }, copy: { await model.markedCopy(of: item) })
+        }
+        .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
+            if let session {
+                NoteSheet(
+                    draft: draft, replies: draft.thread.map { session.marks.replies(to: $0.mark.id) } ?? [],
+                    onSave: { mark in Task { await session.add(mark) } },
+                    onDelete: { version in Task { await session.erase([version.revision]) } })
+            }
+        }
+        .onChange(of: session?.marks.map(\.revision)) { spans = TextSpan.placed(session?.marks ?? [], in: whole) }
         .task(id: item.id) {
             await load()
         }
@@ -329,6 +384,13 @@ private struct FileReader: View {
             text = loadedText
             blocks = builtBlocks
             totalUTF16Length = total
+            // Block offsets count in this, one newline between blocks.
+            whole = builtBlocks.map(\.text).joined(separator: "\n")
+            let id = item.id, model = model
+            let marking = MarkingSession { await model.changeMarks(of: id, $0) }
+            marking.marks = await model.marks(of: id)
+            spans = TextSpan.placed(marking.marks, in: whole)
+            session = marking
             if let resolved = await model.fileOpening(for: item, document: loadedDocument, listenText: loadedText),
                let initial = FileBlock.block(at: resolved.offset, in: builtBlocks) {
                 currentAnchorBlockID = initial.id
@@ -341,6 +403,18 @@ private struct FileReader: View {
         } catch {
             problem = "It may have been damaged, or it may belong to another key."
         }
+    }
+
+    private var actions: PassageActions {
+        return PassageActions(
+            highlight: { range in
+                if let made = ReaderMark.held(.highlight, over: range, in: whole) { Task { await session?.add(made) } }
+            },
+            note: { range in
+                if let base = ReaderMark.held(.comment, over: range, in: whole) { session?.draft = .note(on: base) }
+            },
+            addToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) },
+            ask: ask)
     }
 
     private func reanchor(with reader: ScrollViewProxy) {
@@ -431,19 +505,26 @@ private struct VisibleFileBlockFramesKey: PreferenceKey {
 
 private struct BlockText: View {
     let block: FileBlock
+    var spans: [TextSpan] = []
+    let actions: PassageActions
     @AppStorage(ReadingTypography.fontKey) private var fontScale = ReadingTypography.defaults.fontScale
     @AppStorage(ReadingTypography.lineKey) private var lineHeight = ReadingTypography.defaults.lineHeight
 
     var body: some View {
-        let theme = Theme.current
         // Serif reading text, as on the canvas, sized and spaced by the reader's own text settings.
         let size = Typeface.readingSize * fontScale
+        #if os(iOS)
+        MarkedText(
+            text: block.text, isHeading: block.isHeading, scale: fontScale,
+            lineSpacing: max(0, size * (lineHeight - 1.2)), spans: spans, actions: actions)
+        #else
         Text(block.text)
             .font(block.isHeading ? Typeface.title : Typeface.reading(scale: fontScale))
-            .foregroundStyle(theme.textPrimary.color)
+            .foregroundStyle(Theme.current.textPrimary.color)
             .lineSpacing(max(0, size * (lineHeight - 1.2)))
             .textSelection(.enabled)
             .accessibilityAddTraits(block.isHeading ? .isHeader : [])
+        #endif
     }
 }
 
@@ -455,7 +536,14 @@ private struct PDFReader: View {
     let model: ReaderModel
     let readAlong: Bool
     var onListen: (() -> Void)? = nil
+    var ask: ((String) -> Void)?
+    let header: (AnyView?) -> AnyView
 
+    @Environment(\.dismiss) private var dismiss
+    @State private var locked: LockedPDF?
+    @State private var session: MarkingSession?
+    @State private var showingMarks = false
+    @State private var opened: ReaderMarks.Version?
     @State private var document: PDFDocument?
     @State private var large: LargePDF?
     @State private var file: ReaderFile?
@@ -502,6 +590,13 @@ private struct PDFReader: View {
                     .modifier(NoTopEdgeEffect())
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         VStack(spacing: Space.s2) {
+                            if let session, session.isMarking {
+                                @Bindable var marking = session
+                                MarkBar(
+                                    tool: $marking.tool, color: $marking.color, width: $marking.width,
+                                    canUndo: session.canUndo, onUndo: { Task { await session.undo() } },
+                                    underlines: large == nil ? nil : $marking.underlines)
+                            }
                             if readAlong, along?.script.sentences.isEmpty == true {
                                 Text("This PDF has no text to follow.")
                                     .font(Typeface.callout)
@@ -512,7 +607,7 @@ private struct PDFReader: View {
                             } else if highlight != nil, !isFollowing {
                                 BackToReading { isFollowing = true }
                             }
-                            if let onListen {
+                            if let onListen, session?.isMarking != true {
                                 HeaderButton("Listen", systemImage: "play.fill", action: onListen)
                             }
                         }
@@ -520,6 +615,8 @@ private struct PDFReader: View {
                     }
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
+            } else if let locked {
+                PDFLockView { await unlock(locked, with: $0) }
             } else {
                 ProgressView("Opening PDF")
                     .font(Typeface.callout)
@@ -529,6 +626,22 @@ private struct PDFReader: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle(item.displayTitle)
+        .pageHeader(onBack: { dismiss() }) { header(markButtons) }
+        .sheet(isPresented: $showingMarks, onDismiss: {
+            if let opened, opened.mark.kind == .comment { session?.draft = .reply(to: opened) }
+        }) {
+            // A copy holds the whole file in memory, which a large PDF is too big for.
+            let copy: (() async -> MarkedCopy?)? = large == nil ? { await model.markedCopy(of: item) } : nil
+            MarksSheet(marks: session?.marks ?? [], onOpen: { opened = $0 }, copy: copy)
+        }
+        .sheet(item: Binding(get: { session?.draft }, set: { session?.draft = $0 })) { draft in
+            if let session {
+                NoteSheet(
+                    draft: draft, replies: draft.thread.map { session.marks.replies(to: $0.mark.id) } ?? [],
+                    onSave: { mark in Task { await session.add(mark) } },
+                    onDelete: { version in Task { await session.erase([version.revision]) } })
+            }
+        }
         .task { await open() }
         // The file may still be loading when this first runs, so it runs again once the data is here.
         .task(id: readAlong && file != nil) {
@@ -546,18 +659,56 @@ private struct PDFReader: View {
         }
     }
 
+    private var markButtons: AnyView? {
+        guard let session, document != nil || large != nil else { return nil }
+        return AnyView(HStack(spacing: 0) {
+            if !session.marks.isEmpty {
+                HeaderButton("Marks", systemImage: "list.bullet.rectangle") {
+                    opened = nil
+                    showingMarks = true
+                }
+            }
+            if session.isMarking {
+                HeaderButton("Done", systemImage: "checkmark") { session.isMarking = false }
+            } else {
+                HeaderButton("Mark up", systemImage: "pencil.tip") { session.isMarking = true }
+            }
+        })
+    }
+
+    private func marking() async -> MarkingSession {
+        let id = item.id, model = model
+        let session = MarkingSession { await model.changeMarks(of: id, $0) }
+        session.marks = await model.marks(of: id)
+        return session
+    }
+
     @ViewBuilder private var pages: some View {
         let onPage = { (page: Int) in
             let listen = along?.map.pages.first { $0.index == page }?.start
             model.remember(.pdf(page: page), listen: listen, for: item.id)
         }
+        let marks = session?.marks ?? []
         if let document {
             PDFPages(
                 document: document, follow: follow, startPage: startPage, onPage: onPage,
-                onAddToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) }
+                marks: marks, onMark: { mark in Task { await session?.add(mark) } },
+                onErase: { revision in Task { await session?.erase([revision]) } },
+                onNote: { mark in
+                    session?.draft = NoteDraft(quote: mark.passage) { words in
+                        var made = mark
+                        made.body = words
+                        return made
+                    }
+                },
+                onAsk: ask,
+                onAddToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) },
+                session: session, goTo: opened
             )
         } else if let large {
-            LargePDFPages(pdf: large, follow: follow, startPage: startPage, onPage: onPage)
+            LargePDFPages(
+                pdf: large, marks: marks, follow: follow, startPage: startPage, onPage: onPage, session: session,
+                goTo: opened)
         }
     }
 
@@ -576,27 +727,39 @@ private struct PDFReader: View {
                 return
             }
             Self.timing.emitEvent("PDF Document Opened", id: id)
-            guard !opened.isLocked else {
-                problem = ReaderError.passwordProtected.message
+            if opened.isLocked, !(await model.unlock(opened, item: item.id)) {
+                locked = LockedPDF(source: opened, file: file)
                 return
             }
-            let position = await openingPosition(await opening, file: file, pages: opened.pageCount)
-            guard !Task.isCancelled else { return }
-            Self.timing.emitEvent("PDF Locator Resolved", id: id)
-            startPage = position.page
-            openingMap = position.map
-            switch opened {
-            case .whole(let whole): document = whole
-            case .large(let pdf): large = pdf
-            }
-            self.file = file
-            // Listen is likely next, and a long book takes seconds to split. The pages show first.
-            Task { await model.prepareListening(to: item.id) }
+            session = await marking()
+            await show(opened, file: file, opening: await opening)
         } catch let error as ReaderError {
             problem = error.message
         } catch {
             problem = "It may have been damaged, or it may belong to another key."
         }
+    }
+
+    private func unlock(_ waiting: LockedPDF, with password: String) async -> Bool {
+        guard await model.unlock(waiting.source, item: item.id, typed: password) else { return false }
+        session = await marking()
+        await show(waiting.source, file: waiting.file, opening: await model.opening(of: item))
+        locked = nil
+        return true
+    }
+
+    private func show(_ opened: PDFSource, file: ReaderFile, opening: ReadingPlaces.Opening?) async {
+        let position = await openingPosition(opening, file: file, pages: opened.pageCount)
+        guard !Task.isCancelled else { return }
+        startPage = position.page
+        openingMap = position.map
+        switch opened {
+        case .whole(let whole): document = whole
+        case .large(let pdf): large = pdf
+        }
+        self.file = file
+        // Listen is likely next, and a long book takes seconds to split. The pages show first.
+        Task { await model.prepareListening(to: item.id) }
     }
 }
 
@@ -637,6 +800,7 @@ var pdfHighlightTheme: Theme {
 @MainActor
 private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
     var open: OpenURLAction?
+    weak var session: MarkingSession?
     private var follow: PDFFollow?
     private var shown: ReadAlongHighlight?
     private var shownTheme: Theme?
@@ -744,9 +908,11 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
 
     /// A tap on a sentence. A tap on a link is the link's, and a tap on blank page does nothing.
     fileprivate func tapped(at point: CGPoint, in view: PDFView) {
-        guard let follow, let page = view.page(for: point, nearest: false) else { return }
+        guard let page = view.page(for: point, nearest: false) else { return }
         let onPage = view.convert(point, to: page)
         guard page.annotation(at: onPage)?.url == nil else { return }
+        if let index = view.document?.index(for: page), session?.tapped(onPage, page: index) == true { return }
+        guard let follow else { return }
         let character = page.characterIndex(at: onPage)
         guard character != NSNotFound, let document = view.document,
               let offset = follow.map.offset(page: document.index(for: page), character: character)
@@ -759,7 +925,65 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
 /// A PDF view whose selection menu also offers Add to Tasks (step 4).
 final class ReaderPDFView: PDFView {
     var onAddToTasks: ((String) -> Void)?
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
     var restoreAfterLayout: (() -> Void)?
+    var shownMarks: [ReaderMarks.Version] = []
+    var onNote: ((ReaderMark) -> Void)?
+    var onAsk: ((String) -> Void)?
+    weak var session: MarkingSession?
+    var goneTo: UUID?
+    private var drag: (page: PDFPage, points: [CGPoint])?
+    private let line = CAShapeLayer()
+    private lazy var pen: UIPanGestureRecognizer = {
+        let pen = UIPanGestureRecognizer(target: self, action: #selector(penMoved))
+        pen.maximumNumberOfTouches = 1
+        addGestureRecognizer(pen)
+        line.fillColor = nil
+        line.lineCap = .round
+        line.lineJoin = .round
+        layer.addSublayer(line)
+        return pen
+    }()
+
+    /// While drawing or erasing, one finger marks and two scroll.
+    func setDrawing(_ drawing: Bool) {
+        pen.isEnabled = drawing
+        func scrolls(in view: UIView) {
+            for sub in view.subviews {
+                (sub as? UIScrollView)?.panGestureRecognizer.minimumNumberOfTouches = drawing ? 2 : 1
+                scrolls(in: sub)
+            }
+        }
+        scrolls(in: self)
+    }
+
+    @objc private func penMoved(_ pen: UIPanGestureRecognizer) {
+        let place = pen.location(in: self)
+        switch pen.state {
+        case .began:
+            guard let page = page(for: place, nearest: true), let session else { return }
+            drag = (page, [convert(place, to: page)])
+            let path = UIBezierPath()
+            path.move(to: place)
+            line.path = path.cgPath
+            line.lineWidth = session.width * scaleFactor
+            line.strokeColor = session.tool == .draw ? PDFMarks.ink(session.color).platformColor.cgColor : nil
+        case .changed:
+            guard let page = drag?.page, let current = line.path?.mutableCopy() else { return }
+            drag?.points.append(convert(place, to: page))
+            current.addLine(to: place)
+            line.path = current
+        case .ended:
+            line.path = nil
+            guard let drag, let index = document?.index(for: drag.page), let session else { return }
+            self.drag = nil
+            Task { await session.dragged(drag.points, page: index) }
+        default:
+            line.path = nil
+            drag = nil
+        }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -771,9 +995,42 @@ final class ReaderPDFView: PDFView {
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
-        guard builder.system == .context, let onAddToTasks, let words = currentSelection?.string, !words.isEmpty else { return }
-        let add = UIAction(title: "Add to Tasks", image: UIImage(systemName: "checkmark.circle")) { _ in onAddToTasks(words) }
-        builder.insertChild(UIMenu(options: .displayInline, children: [add]), atEndOfMenu: .root)
+        guard builder.system == .context, let selection = currentSelection, let words = selection.string, !words.isEmpty else { return }
+        if let onMark, let document {
+            let colors = ReaderMark.Color.allCases.map { color in
+                UIAction(title: color.rawValue.capitalized) { _ in
+                    if let mark = PDFMarks.mark(.highlight, color, of: selection, in: document) { onMark(mark) }
+                }
+            }
+            let underline = UIAction(title: "Underline", image: UIImage(systemName: "underline")) { _ in
+                if let mark = PDFMarks.mark(.underline, .blue, of: selection, in: document) { onMark(mark) }
+            }
+            let highlight = UIMenu(title: "Highlight", image: UIImage(systemName: "highlighter"), children: colors)
+            var children: [UIMenuElement] = [highlight, underline]
+            if let onNote {
+                children.append(UIAction(title: "Note", image: UIImage(systemName: "note.text")) { _ in
+                    if var mark = PDFMarks.mark(.highlight, .yellow, of: selection, in: document) {
+                        mark.kind = .comment
+                        onNote(mark)
+                    }
+                })
+            }
+            let here = onErase == nil ? [] : PDFMarks.under(selection, marks: shownMarks, in: document)
+            if let onErase, !here.isEmpty {
+                children.append(UIAction(title: "Remove mark", image: UIImage(systemName: "eraser"), attributes: .destructive) { _ in
+                    here.forEach(onErase)
+                })
+            }
+            builder.insertChild(UIMenu(options: .displayInline, children: children), atStartOfMenu: .root)
+        }
+        var more: [UIMenuElement] = []
+        if let onAddToTasks {
+            more.append(UIAction(title: "Add to Tasks", image: UIImage(systemName: "checkmark.circle")) { _ in onAddToTasks(words) })
+        }
+        if let onAsk {
+            more.append(UIAction(title: "Ask Totality", image: UIImage(systemName: "sparkles")) { _ in onAsk(words) })
+        }
+        if !more.isEmpty { builder.insertChild(UIMenu(options: .displayInline, children: more), atEndOfMenu: .root) }
     }
 }
 
@@ -782,7 +1039,14 @@ private struct PDFPages: UIViewRepresentable {
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
+    var marks: [ReaderMarks.Version] = []
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
+    var onNote: ((ReaderMark) -> Void)?
+    var onAsk: ((String) -> Void)?
     var onAddToTasks: ((String) -> Void)?
+    var session: MarkingSession?
+    var goTo: ReaderMarks.Version?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
 
@@ -817,6 +1081,23 @@ private struct PDFPages: UIViewRepresentable {
 
     func updateUIView(_ view: PDFView, context: Context) {
         (view as? ReaderPDFView)?.onAddToTasks = onAddToTasks
+        (view as? ReaderPDFView)?.onMark = onMark
+        (view as? ReaderPDFView)?.onErase = onErase
+        (view as? ReaderPDFView)?.shownMarks = marks
+        if let reader = view as? ReaderPDFView {
+            reader.onNote = onNote
+            reader.onAsk = onAsk
+            reader.session = session
+            if goTo == nil { reader.goneTo = nil }
+            reader.setDrawing(session?.isMarking == true && (session?.tool == .draw || session?.tool == .erase))
+            if let goTo, reader.goneTo != goTo.revision, let index = goTo.mark.spots.first?.page,
+               let page = document.page(at: index) {
+                reader.goneTo = goTo.revision
+                reader.go(to: page)
+            }
+        }
+        context.coordinator.session = session
+        PDFMarks.show(marks, on: document)
         Self.clearScrolls(in: view)
         // PDFKit adds its scroll view once the document lays out, after this first runs.
         DispatchQueue.main.async { Self.clearScrolls(in: view) }
@@ -845,7 +1126,14 @@ private struct PDFPages: NSViewRepresentable {
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
+    var marks: [ReaderMarks.Version] = []
+    var onMark: ((ReaderMark) -> Void)?
+    var onErase: ((UUID) -> Void)?
+    var onNote: ((ReaderMark) -> Void)?
+    var onAsk: ((String) -> Void)?
     var onAddToTasks: ((String) -> Void)?
+    var session: MarkingSession?
+    var goTo: ReaderMarks.Version?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
 
@@ -863,6 +1151,8 @@ private struct PDFPages: NSViewRepresentable {
     }
 
     func updateNSView(_ view: PDFView, context: Context) {
+        context.coordinator.session = session
+        PDFMarks.show(marks, on: document)
         context.coordinator.open = context.environment.openURL
         if view.document !== document { view.document = document }
         context.coordinator.onPage = onPage

@@ -1,0 +1,78 @@
+import CoreText
+import Foundation
+import PDFKit
+import Testing
+import TotalityCore
+@testable import TotalityReader
+
+@MainActor
+struct LargePDFMarkingTests {
+    private let password = "made-up-pdf-word"
+
+    /// One page with a line of words, locked when asked.
+    private func pdf(locked: Bool = false) throws -> Data {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 200, height: 200)
+        let info = locked
+            ? [kCGPDFContextUserPassword as String: password, kCGPDFContextOwnerPassword as String: password] as CFDictionary
+            : nil
+        let consumer = try #require(CGDataConsumer(data: data))
+        let context = try #require(CGContext(consumer: consumer, mediaBox: &box, info))
+        context.beginPDFPage(nil)
+        context.textPosition = CGPoint(x: 20, y: 100)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 12, nil)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
+            string: "Keep the canister shut",
+            attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font])), context)
+        context.endPDFPage()
+        context.closePDF()
+        return data as Data
+    }
+
+    @Test func draggingOverALargePagesWordsMarksThemOnThatPage() async throws {
+        let large = try #require(LargePDF(try pdf()))
+        let text = try #require(large.textPage(0))
+        var record = ReaderMarks(item: UUID())
+        let session = MarkingSession { change in
+            change(&record)
+            return record.shown
+        }
+        session.isMarking = true
+        session.tool = .highlight
+        let drag = [CGPoint(x: 21, y: 104), CGPoint(x: 190, y: 104)]
+        await session.dragged(drag, page: 7, words: text.page)
+        session.underlines = true
+        await session.dragged(drag, page: 7, words: text.page)
+        #expect(session.marks.map(\.mark.kind) == [.highlight, .underline])
+        #expect(session.marks.allSatisfy { $0.mark.passage.contains("canister") && $0.mark.spots.map(\.page) == [7] })
+    }
+
+    @Test func marksSitOnALargePageAsItIsShown() throws {
+        let large = try #require(LargePDF(try pdf()))
+        let spot = PageSpot(page: 0, rects: [MarkRect(CGRect(x: 20, y: 100, width: 50, height: 10))])
+        var record = ReaderMarks(item: UUID())
+        _ = record.add(ReaderMark(kind: .underline, color: .blue, spots: [spot], passage: "Keep"))
+        _ = record.add(.ink(InkStroke(points: [CGPoint(x: 0, y: 200), CGPoint(x: 100, y: 200)], width: 2), on: 0, color: .red))
+        _ = record.add(.typed("Bring it", at: CGRect(x: 10, y: 10, width: 80, height: 20), on: 0, color: .red))
+        _ = record.add(ReaderMark(kind: .comment, color: .yellow, spots: [spot], passage: "Keep", body: "Why"))
+        // Twice as wide as the page, so everything doubles and is measured from the top.
+        let shown = LargePageMarks(record.shown, page: 0, to: large.viewTransform(page: 0, width: 400))
+        #expect(shown.fills.map(\.rect) == [CGRect(x: 40, y: 198, width: 100, height: 2), CGRect(x: 40, y: 180, width: 100, height: 20)])
+        #expect(shown.lines.map(\.points) == [[CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0)]])
+        #expect(shown.lines.first?.width == 4)
+        #expect(shown.words.map(\.text) == ["Bring it"] && shown.words.first?.size == 28)
+        #expect(shown.notes.count == 1)
+        #expect(LargePageMarks(record.shown, page: 1, to: .identity).fills.isEmpty)
+    }
+
+    @Test func aLockedPDFsWordsAreReadOnlyOnceItIsOpened() async throws {
+        let vault = ReaderVault(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        let data = try pdf(locked: true)
+        let id = try await vault.importFile(data, filename: "permit.pdf").id
+        await #expect(throws: ReaderError.passwordProtected) { try await vault.text(of: id) }
+        await vault.keepOpen(password, for: id)
+        #expect(try await vault.text(of: id).contains("canister"))
+        #expect(PDFSource.open(try await vault.file(of: id), wholeLimit: 1)?.isLocked == false)
+        await vault.close()
+    }
+}

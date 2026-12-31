@@ -13,3 +13,9 @@ test("in dark mode a book that asks for black text doesn't get it, and in light 
   assert.match(bookStyle(dark), /body \*[^{]*\{ color: #f5f5f5 !important;/);
   assert.doesNotMatch(bookStyle({ ...dark, dark: false }), /color: [^;]*!important/);
 });
+
+test("highlights take the colours the app sends", () => {
+  const style = bookStyle({ colours: { "mark-yellow": "#ffee00", markText: "#000000" } });
+  assert.match(style, /::highlight\(tl-mark-yellow\) \{ background-color: #ffee00; color: #000000; \}/);
+  assert.doesNotMatch(style, /tl-mark-blue/);
+});

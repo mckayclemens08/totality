@@ -90,6 +90,21 @@ private func linked() async throws -> (FakeDrive, DriveSetup) {
         #expect(fake.searches.isEmpty)
     }
 
+    @Test("Typing in the search field asks Google nothing")
+    @MainActor func typingStaysOnThisDevice() async throws {
+        let (fake, setup) = try await linked()
+        let vault = try newVault()
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        model.drive = DriveModel(drive: setup.drive, vault: vault, settings: UserDefaults(suiteName: "typing-\(UUID())")!)
+        await model.load()
+        let asked = (fake.listings.count, fake.searches.count)
+        for words in ["t", "ta", "tagus", "essay"] {
+            model.query = words
+            await model.search()
+        }
+        #expect(fake.listings.count == asked.0 && fake.searches.count == asked.1)
+    }
+
     @Test("Results are capped")
     func capped() async throws {
         let (fake, setup) = try await linked()

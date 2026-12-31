@@ -50,6 +50,8 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// Where the person stopped in each Reader file, as one synced record, and the places not yet sent to it.
     /// Its own purpose, so a place record can't pass for an item or for Drive's record.
     case readerPlaces = "reader-places"
+    /// One Reader file's marks and its PDF password. Its own purpose, so it can't pass for a place record.
+    case readerMarks = "reader-marks"
     /// A Reader file sealed in pieces with `ChunkedCipher` (issue 124), so it opens a piece at a time. Its
     /// own purpose, so a piece file can't pass for a single-piece body, or for a photo's video.
     case readerPieces = "reader-pieces"
