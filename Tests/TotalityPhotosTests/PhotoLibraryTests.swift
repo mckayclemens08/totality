@@ -158,11 +158,12 @@ func samplePhoto(width: Int = 1_600, height: Int = 1_200, taken: String = "2026:
 }
 
 func newLibrary(
-    account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock()
+    account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock(),
+    labeler: @escaping @Sendable (Data) -> [String]? = { _ in [] }
 ) throws -> (PhotoLibrary, FileBlobStore) {
     let cache = try cache ?? FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-\(UUID().uuidString)"))
     return (PhotoLibrary(account: account, rootKey: key, cache: cache, rows: RowsClient(fake: rows, account: account),
-                         store: StoreClient(fake: store, account: account), clock: { clock.now }), cache)
+                         store: StoreClient(fake: store, account: account), clock: { clock.now }, labeler: labeler), cache)
 }
 
 /// A clock the tests move on.

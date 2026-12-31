@@ -3,6 +3,9 @@ import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
+#if os(iOS)
+import UIKit
+#endif
 
 /// The Photos screens' state. Thumbnails are opened on the device and kept in memory only.
 @MainActor
@@ -219,6 +222,10 @@ public final class PhotosModel {
         await upload()
         await loadSync()
         startSync()
+        #if os(iOS)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        if [.charging, .full].contains(UIDevice.current.batteryState) { await labelRest() }
+        #endif
     }
 
     private func loadListing() async -> Bool {
@@ -402,6 +409,18 @@ public final class PhotosModel {
         let caption = trimmed.isEmpty ? nil : String(trimmed.prefix(PhotoDetails.captionLimit))
         guard caption != current(item)?.details.caption else { return }
         await change(item) { $0.caption = caption }
+    }
+
+    /// Looks at the pictures that haven't been looked at, such as ones added before search could see into
+    /// them. Run only on charge. Each result is sealed and saved with its photo, like a caption.
+    func labelRest(labeler: @Sendable @escaping (Data) -> [String]? = PictureLabels.read) async {
+        guard let library else { return }
+        for item in items where item.details.labels == nil && item.details.trashed == nil && !item.isWaiting {
+            guard !Task.isCancelled, let thumbnail = try? await library.thumbnail(of: item),
+                  let labels = await Task.detached(priority: .utility, operation: { labeler(thumbnail) }).value
+            else { continue }
+            await change(item) { $0.labels = labels }
+        }
     }
 
     public func set(_ item: PhotoItem, in album: PhotoAlbum, _ included: Bool) async {

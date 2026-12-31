@@ -94,10 +94,15 @@ public actor PhotoLibrary {
     /// overwritten by the copy already on its way.
     private var sending: Set<UUID> = []
 
+    /// Looks at a new picture on this device, for search.
+    private let labeler: @Sendable (Data) -> [String]?
+
     public init(
         account: String, rootKey: ContentRootKey, cache: FileBlobStore, rows: any PhotoRows, store: any SealedStore,
-        clock: @escaping @Sendable () -> Date = { Date() }
+        clock: @escaping @Sendable () -> Date = { Date() },
+        labeler: (@Sendable (Data) -> [String]?)? = nil
     ) {
+        self.labeler = labeler ?? { PictureLabels.read($0) }
         self.account = account
         sealer = PhotoSealer(rootKey: rootKey)
         self.cache = cache
@@ -214,10 +219,11 @@ public actor PhotoLibrary {
         let prepared = try PhotoImport.prepare(data)
         let id = UUID()
         let added = wholeSeconds(clock())
-        let details = PhotoDetails(
+        var details = PhotoDetails(
             id: id, owner: account, original: UUID(), thumbnail: UUID(), added: added, taken: prepared.taken,
             width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
         )
+        details.labels = labeler(prepared.thumbnail)
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(data, .original, of: id), as: "\(name).waiting-original")
@@ -349,6 +355,7 @@ public actor PhotoLibrary {
         )
         details.media = .video
         details.duration = prepared.duration
+        details.labels = labeler(prepared.thumbnail)
         let name = id.uuidString.lowercased()
         do {
             try sealer.sealMovie(file, to: cache.location(of: "\(name).waiting-video"), of: id)
@@ -385,6 +392,7 @@ public actor PhotoLibrary {
         details.motion = UUID()
         details.motionByteCount = motionBytes
         details.duration = duration
+        details.labels = labeler(prepared.thumbnail)
         let name = id.uuidString.lowercased()
         do {
             try cache.write(try sealer.seal(still, .original, of: id), as: "\(name).waiting-original")

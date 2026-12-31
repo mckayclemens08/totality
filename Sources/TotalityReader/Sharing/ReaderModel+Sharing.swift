@@ -6,14 +6,14 @@ extension ReaderModel {
     /// live in one shared doc, and moves the solo note to Recently Deleted. Returns the room.
     public func share(_ item: ReaderItem, with people: [String: SharedRole]) async -> String? {
         guard let shared, item.kind == .note else { return nil }
-        let opened: (item: ReaderItem, text: String)
+        let opened: (item: ReaderItem, text: String, photos: [NotePhoto])
         do {
-            opened = try await loadMarkdown(item.id)
+            opened = try await loadWritingNote(item.id)
         } catch {
             notice = "\(item.displayTitle) couldn't be opened to share."
             return nil
         }
-        guard let room = await shared.share(title: opened.item.title, text: opened.text, with: people) else {
+        guard let room = await shared.share(title: opened.item.title, text: opened.text, photos: opened.photos, with: people) else {
             if let message = shared.notice {
                 notice = message
                 shared.notice = nil
@@ -45,6 +45,37 @@ extension ReaderModel {
         guard let item = await newNote() else { return nil }
         guard await saveNote(item.id, title: title, body: text) else { return nil }
         return item
+    }
+
+    /// The same, with the photos the words show, for a doc still open to this person. Photos that can't be
+    /// fetched never stop the words from being kept: the notice says how many are missing.
+    @discardableResult
+    func keepPrivateCopy(of room: String, title: String, text: String) async -> ReaderItem? {
+        let (photos, missing) = await shared?.photos(in: room, shownBy: text) ?? ([], 0)
+        guard let item = await keepPrivateCopy(title: title, text: text) else { return nil }
+        var lost = missing
+        if !photos.isEmpty {
+            let kept = await saveNote(item.id, title: title, body: text, mime: nil, basedOn: item.updatedAt, baseBody: text, photos: photos)
+            if kept == nil { lost += photos.count }
+        }
+        if lost > 0 { shared?.notice = "\(lost) \(lost == 1 ? "photo" : "photos") couldn’t be saved with it." }
+        return item
+    }
+
+    /// Keeps a doc before this person leaves it or stops sharing it. The first time a photo can't be fetched
+    /// it says so and returns false. Asked again, it goes ahead with what there is, so one bad photo can't
+    /// keep a doc shared for ever.
+    func keepBeforeLeaving(_ doc: SharedDocState) async -> Bool {
+        guard let shared else { return false }
+        if !shared.toldOfMissingPhotos.contains(doc.room) {
+            let missing = await shared.photos(in: doc.room, shownBy: doc.text).missing
+            if missing > 0 {
+                shared.toldOfMissingPhotos.insert(doc.room)
+                shared.notice = "\(missing) \(missing == 1 ? "photo" : "photos") couldn’t be fetched to save, so nothing changed. Do it again to go ahead without \(missing == 1 ? "it" : "them")."
+                return false
+            }
+        }
+        return await keepPrivateCopy(of: doc.room, title: doc.title, text: doc.text) != nil
     }
 }
 

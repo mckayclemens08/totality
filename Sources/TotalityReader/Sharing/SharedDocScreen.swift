@@ -53,7 +53,8 @@ struct SharedDocScreen: View {
                                     // What's on the page, not the doc as it was when the menu opened.
                                     let latest = shared.doc(room) ?? doc
                                     let mine = canEdit && base != nil
-                                    if await model.keepPrivateCopy(title: mine ? title : latest.title, text: mine ? editor.text : latest.text) != nil {
+                                    if await model.keepPrivateCopy(of: room, title: mine ? title : latest.title, text: mine ? editor.text : latest.text) != nil,
+                                       shared.notice == nil {
                                         shared.notice = "Saved to the top of your Reader."
                                     }
                                 }
@@ -107,6 +108,12 @@ struct SharedDocScreen: View {
                 try? await Task.sleep(for: Self.settlePause)
                 guard !Task.isCancelled else { return }
                 await catchUp()
+            }
+            .task(id: PhotosShown(isReady: base != nil, photos: canEdit ? doc?.shownPhotos.map(\.id) ?? [] : [])) {
+                guard base != nil, canEdit, let doc, !doc.shownPhotos.isEmpty else { return }
+                _ = await shared.photos(in: room, shownBy: doc.text)
+                guard !Task.isCancelled else { return }
+                editor.usePhotos(shared.openedPhotos(in: room))
             }
             .onDisappear {
                 Task { await leave() }
@@ -189,7 +196,7 @@ struct SharedDocScreen: View {
                         .foregroundStyle(theme.textPrimary.color)
                     statusLine
                     ForEach(doc.visibleBlocks) { block in
-                        SharedBlockText(text: block.text)
+                        SharedDocBlockView(block: block, room: room, shared: shared)
                     }
                 }
                 .padding(Space.s4)
@@ -213,7 +220,7 @@ struct SharedDocScreen: View {
         postedTitle = doc.title
         guard canEdit else { return }
         await editor.start()
-        editor.load(doc.text, docs: model.docTitles)
+        editor.load(doc.text, docs: model.docTitles, photos: shared.openedPhotos(in: room))
         base = doc.visibleBlocks
         savedRevision = editor.revision
     }
@@ -228,7 +235,7 @@ struct SharedDocScreen: View {
             return
         }
         let name = "\(last?.displayTitle ?? "Shared doc") (not sent)"
-        if await model.keepPrivateCopy(title: name, text: editor.text) != nil {
+        if await model.keepPrivateCopy(of: room, title: name, text: editor.text) != nil {
             savedRevision = editor.revision
             model.notice = "Your latest changes weren't sent. They're kept as “\(name)” at the top of your Reader."
         }
@@ -289,6 +296,12 @@ struct SharedDocScreen: View {
         }
         self.base = doc.visibleBlocks
     }
+}
+
+/// Which photos an open doc needs, so they're fetched again only when that changes.
+private struct PhotosShown: Equatable {
+    let isReady: Bool
+    let photos: [UUID]
 }
 
 /// One block of a doc for reading: a heading, or a paragraph with its inline Markdown.
