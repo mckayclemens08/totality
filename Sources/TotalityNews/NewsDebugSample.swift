@@ -30,7 +30,6 @@ extension NewsModel {
         record.sources = ["Canyon Post", "High Desert News", "Slow Travel", "Field Notes", "Night Sky Weekly", "Utah Avalanche Center"].map {
             NewsSource(name: $0, url: URL(string: "https://example.com/" + $0.replacingOccurrences(of: " ", with: "-"))!)
         }
-        record.toldSearch = true
         reading = nil
         switch page {
         case "newssearch": (self.page, debugQuery) = (.search, "avalanche")

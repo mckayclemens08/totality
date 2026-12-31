@@ -76,22 +76,13 @@ struct NewsStage8Tests {
         #expect(news.record.latest.map(\.title) == ["one"])
     }
 
-    @Test func noSearchWordsLeaveUntilThePersonHasBeenToldOnce() async throws {
+    @Test func theFirstSearchGoesOutWithNoQuestionFirst() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        let key = try ContentRootKey.generate()
         let network = Network()
-        let news = try model(network, key)
+        let news = try model(network, try .generate())
         await news.load()
-        await news.suggestPublishers("avalanche")
-        #expect(await !news.searchOutside("avalanche"))
-        #expect(await network.asked.isEmpty)
-        await news.acknowledgeSearch()
-        #expect(await news.searchOutside("avalanche"))
+        await news.searchOutside("avalanche")
         #expect(await network.asked.sorted() == ["publishers:avalanche", "stories:avalanche"])
-
-        let later = try model(network, key)
-        await later.load()
-        #expect(later.toldSearch)
     }
 
     @Test func oneSearchServiceFailingSaysSoAndKeepsWhatTheOtherFound() async throws {
@@ -100,9 +91,8 @@ struct NewsStage8Tests {
         let network = Network()
         let news = try model(network, try .generate())
         await news.load()
-        await news.acknowledgeSearch()
         await network.failPublishers()
-        #expect(await news.searchOutside("avalanche"))
+        await news.searchOutside("avalanche")
         #expect(news.publisherNotice != nil)
         #expect(news.discovered.map(\.title) == ["one"])
         await network.fail()

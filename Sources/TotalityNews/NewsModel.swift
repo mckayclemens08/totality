@@ -229,26 +229,16 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         }
     }
 
-    var toldSearch: Bool { record.toldSearch == true }
-
-    func acknowledgeSearch() async {
-        await change { $0.toldSearch = true }
-    }
-
-    /// Publisher names as the person types: nothing leaves until they have been told where it goes.
+    /// Publisher names as the person types; the line under the field says where the words go.
     func suggestPublishers(_ query: String) async {
-        guard toldSearch || NewsSource.publisher(query) != nil else { return }
         await searchPublishers(query)
     }
 
-    /// A submitted search. False means they have to be told first, and nothing was sent.
-    @discardableResult
-    func searchOutside(_ query: String) async -> Bool {
-        guard toldSearch else { return false }
+    /// A submitted search.
+    func searchOutside(_ query: String) async {
         async let publishers: Void = searchPublishers(query)
         async let stories: Void = discover(query)
         _ = await (publishers, stories)
-        return true
     }
 
     /// Followed and built-in publishers that match, found on this phone.

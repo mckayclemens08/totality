@@ -13,8 +13,6 @@ public struct NewsHomeView: View {
     @State private var changingPublishers = Set<URL>()
     /// The Today list as it was when the person scrolled into it, so a refresh can't move it.
     @State private var held: [NewsArticle]?
-    /// The words waiting on the person's OK before they leave the phone, and whether they are a whole search.
-    @State private var waiting: (words: String, stories: Bool)?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -82,12 +80,6 @@ public struct NewsHomeView: View {
         .onHomeShortcut(.searchNews) { show(.search) }
         .foregroundStyle(theme.textPrimary.color)
         .chatShareSheet(item: $chatShare)
-        .alert("Search outside Totality?", isPresented: Binding(get: { waiting != nil }, set: { if !$0 { waiting = nil } })) {
-            Button("Search") { allowSearch() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.searchDisclosure)
-        }
         .task {
             await model.load()
             await model.refreshAhead()
@@ -126,7 +118,16 @@ public struct NewsHomeView: View {
 
     static let listSpace = "news-list"
 
+    /// Standing under the field is how the person is told, before the first word leaves; nothing asks.
     static let searchDisclosure = "Your words go to Wikidata and GDELT, not to Totality."
+
+    private var disclosure: some View {
+        Text(Self.searchDisclosure)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
 
     private func show(_ page: NewsModel.Page) {
         model.stopReading()
@@ -266,6 +267,7 @@ public struct NewsHomeView: View {
                 .onSubmit { submit() }
                 .onChange(of: words) { _, _ in model.clearPublisherSearch() }
                 .task(id: words) { await suggest(words) }
+            disclosure
             if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
             if let notice = model.publisherNotice { StateBanner(notice, systemImage: "info.circle") }
             if !words.isEmpty && !followable.isEmpty {
@@ -281,11 +283,6 @@ public struct NewsHomeView: View {
             } else if !searched.isEmpty && searched == words && model.discoveryLoaded && !model.discovering {
                 EmptyCard("No stories found", systemImage: "magnifyingglass")
             }
-            Text(Self.searchDisclosure)
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
         }
     }
 
@@ -293,9 +290,7 @@ public struct NewsHomeView: View {
         let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { return }
         searched = words
-        Task {
-            if await !model.searchOutside(words) { waiting = (words, true) }
-        }
+        Task { await model.searchOutside(words) }
     }
 
     private func suggest(_ words: String) async {
@@ -303,19 +298,6 @@ public struct NewsHomeView: View {
         do { try await Task.sleep(for: Motion.askingPause) } catch { return }
         guard !Task.isCancelled else { return }
         await model.suggestPublishers(words)
-    }
-
-    private func allowSearch() {
-        guard let (words, stories) = waiting else { return }
-        waiting = nil
-        Task {
-            await model.acknowledgeSearch()
-            if stories {
-                await model.searchOutside(words)
-            } else {
-                await model.searchPublishers(words)
-            }
-        }
     }
 
     // MARK: Sources
@@ -332,15 +314,10 @@ public struct NewsHomeView: View {
         let matching = publishers(matching: words)
         return VStack(alignment: .leading, spacing: Space.s3) {
             SearchBox("Name or web address", text: $publisherQuery)
-                .onSubmit {
-                    if !model.toldSearch && NewsSource.publisher(words) == nil && !words.isEmpty {
-                        waiting = (words, false)
-                    } else {
-                        Task { await model.searchPublishers(words) }
-                    }
-                }
+                .onSubmit { Task { await model.searchPublishers(words) } }
                 .onChange(of: words) { _, _ in model.clearPublisherSearch() }
                 .task(id: words) { await suggest(words) }
+            disclosure
             if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
             if let notice = model.publisherNotice {
                 StateBanner(notice, systemImage: "info.circle")
