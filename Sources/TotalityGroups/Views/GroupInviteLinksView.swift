@@ -176,7 +176,7 @@ struct NewInviteLinkSheet: View {
                             Picker("Can be used", selection: $maxUses) {
                                 ForEach(GroupInviteMaxUses.allCases) { Text($0.label).tag($0) }
                             }
-                        } label: { row("Can be used", maxUses.label) }
+                        } label: { row("Can be used", maxUses == .one ? "Once" : "\(maxUses.label) times") }
                     }
                     .itemCard()
 

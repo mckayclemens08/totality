@@ -258,7 +258,10 @@ public struct GroupRoles: Codable, Hashable, Sendable {
 
     #if DEBUG
     /// Roles for the sample screens.
-    init(sample list: [GroupCustomRole]) { self.list = list }
+    init(sample list: [GroupCustomRole]) {
+        self.list = list
+        supports = ["mckay", "priya"]
+    }
     #endif
 
     public func role(_ id: UUID?) -> GroupCustomRole? { id.flatMap { id in list.first { $0.id == id } } }

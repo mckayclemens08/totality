@@ -18,6 +18,12 @@ struct NewGroupView: View {
 
     func dismissSheet() { onDone(nil) }
 
+    init(model: GroupsModel, name: String = "", onDone: @escaping (String?) -> Void) {
+        self.model = model
+        self.onDone = onDone
+        _draftName = State(initialValue: name)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -110,7 +116,7 @@ struct NewGroupView: View {
     private func templateCard(_ option: GroupTemplate) -> some View {
         let theme = Theme.current
         let (icon, color): (String, Color) = switch option {
-        case .workplace: ("briefcase", theme.blue.color)
+        case .workplace: ("rectangle.stack", theme.blue.color)
         case .family: ("house", theme.clay.color)
         case .club: ("person.3", theme.plum.color)
         case .empty: ("plus", theme.textSecondary.color)

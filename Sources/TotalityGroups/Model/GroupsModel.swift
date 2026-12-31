@@ -1159,6 +1159,8 @@ public final class GroupsModel {
 
     #if DEBUG
     /// Halfway through making a group, for the sample screens.
+    func signSample(as username: String) { ownUsername = username }
+
     func showSampleCreation(_ name: String) {
         var setup = Setup(name: name, template: .club, showStatus: false)
         setup.room = "!sample:totality"

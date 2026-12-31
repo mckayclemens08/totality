@@ -10,6 +10,7 @@ public enum DebugGroupsPreview {
     private static func makeModel() -> GroupsModel {
         let model = GroupsModel(rooms: PreviewGroupRooms(), defaults: UserDefaults(suiteName: "debug.groups.\(UUID().uuidString)"))
         model.phase = .ready
+        model.signSample(as: "mckay")
         model.groups = [sampleGroup]
         return model
     }
@@ -77,8 +78,9 @@ public enum DebugGroupsPreview {
         case "members": GroupMembersView(model: model, group: sampleGroup, onDone: onDone)
         case "invite": GroupInviteSheet(model: model, group: sampleGroup, onDone: onDone)
         case "newlink": NewInviteLinkSheet(model: model, group: sampleGroup, onDone: onDone)
-        case "creating": NewGroupView(model: creating(model)) { _ in onDone() }
-        case "joining": GroupJoiningView(name: "Wasatch Book Club", onBack: onDone) {}.padding(Space.s4).background(Backdrop().ignoresSafeArea())
+        case "creating": NewGroupView(model: creating(model), name: "Trail Crew") { _ in onDone() }
+        case "joining": GroupJoiningView(name: "Wasatch Book Club", onBack: onDone) {}.padding(Space.s4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
         case "role", "m-roles":
             NavigationStack { RoleEditorView(model: model, group: sampleGroup, role: tripLead, isNew: false) {} }
         case "viewas": NavigationStack { RoleViewAsView(group: sampleGroup, role: tripLead, name: tripLead.name) }
@@ -96,7 +98,7 @@ public enum DebugGroupsPreview {
     }
 
     public static func newGroupView(onDone: @escaping () -> Void) -> some View {
-        NewGroupView(model: makeModel()) { _ in onDone() }
+        NewGroupView(model: makeModel(), name: "Trail Crew") { _ in onDone() }
     }
 
     public static func joinGroupView(onDone: @escaping () -> Void) -> some View {
