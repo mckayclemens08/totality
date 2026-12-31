@@ -130,6 +130,17 @@ public final class ActivityLog {
         save()
     }
 
+    /// Retain the event ID for deduplication. An answered request now opens the person.
+    public func resolveRequest(_ id: String, profile: NotificationTarget) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].target.kind == "request", entries[index].module == profile.module,
+              entries[index].target.item == profile.item, profile.kind == "profile", profile.owner == owner else { return }
+        let old = entries[index]
+        entries[index] = Entry(id: id, module: old.module, kind: old.kind, title: old.title,
+                               body: old.body, target: profile, date: old.date, read: true, isPrivate: old.isPrivate)
+        save()
+    }
+
     public func markRead(_ id: String) {
         guard let index = entries.firstIndex(where: { $0.id == id }), !entries[index].read else { return }
         entries[index].read = true

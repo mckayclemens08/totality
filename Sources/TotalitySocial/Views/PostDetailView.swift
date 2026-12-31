@@ -239,6 +239,9 @@ struct PostDetailView: View {
     private func article(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s5) {
+            if !post.media.isEmpty {
+                PostMediaView(model: model, post: post, photoHeight: Space.s8 * 3)
+            }
             ArticleHeading(title: post.headline, subtitle: post.articleSubtitle)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.s3) {
@@ -246,14 +249,13 @@ struct PostDetailView: View {
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 0)
                     articleListen(post)
+                    articleFollow(post)
                 }
                 VStack(alignment: .leading, spacing: Space.s3) {
                     authorLink(post, forArticle: true)
                     articleListen(post)
+                    articleFollow(post)
                 }
-            }
-            if !post.media.isEmpty {
-                PostMediaView(model: model, post: post, photoHeight: 190)
             }
             VStack(alignment: .leading, spacing: Space.s4) {
                 ArticleMarkdown(post.body)
@@ -262,6 +264,13 @@ struct PostDetailView: View {
                 postNotes(post)
             }
             .likesOnDoubleTap { Task { await model.like(post) } }
+        }
+    }
+
+    @ViewBuilder
+    private func articleFollow(_ post: SocialPost) -> some View {
+        if post.isArticle, post.audience == .everyone, post.author != model.me {
+            ArticleFollowMenu(model: model, handle: post.author)
         }
     }
 
@@ -322,9 +331,6 @@ struct PostDetailView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             PostFooter(model: model, post: post, showsAuthor: false, showsGroup: false, showsAudience: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
-            if post.isArticle, post.audience == .everyone, post.author != model.me {
-                ArticleSubscribeButton(model: model, handle: post.author)
-            }
             if let url = post.publicArticleURL {
                 HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: url) }
             }
@@ -626,6 +632,7 @@ struct PostDetailView: View {
             }
             return
         }
+        if model.usesHomeSample { return }
         #endif
         do {
             let loaded = try await model.comments(on: post)

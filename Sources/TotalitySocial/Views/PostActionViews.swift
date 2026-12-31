@@ -178,13 +178,13 @@ struct PostMoreMenu: View {
     }
 }
 
-private struct PostMenuLabel: LabelStyle {
+struct PostMenuLabel: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack { configuration.title; Spacer(); configuration.icon }
     }
 }
 
-private struct PostMenuButton: ButtonStyle {
+struct PostMenuButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(Typeface.body)
             .foregroundStyle(configuration.role == .destructive ? Theme.current.danger.color : Theme.current.textPrimary.color)

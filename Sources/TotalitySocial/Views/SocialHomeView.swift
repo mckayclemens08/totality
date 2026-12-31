@@ -130,10 +130,13 @@ public struct SocialHomeView: View {
             activityTarget = nil
             Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }
         }) {
-            ActivityView(module: .social, title: "Social activity", onOpen: { entry in
-                activityTarget = entry.target
-                showingActivity = false
-            }) { showingActivity = false }
+            #if DEBUG
+            if model.usesHomeSample {
+                SocialDebugAlerts(model: model, page: "activity") { showingActivity = false }
+            } else { activityList }
+            #else
+            activityList
+            #endif
         }
         .sheet(isPresented: $composing, onDismiss: openPublishedPost) {
             ComposeView(model: model, onPublished: { post in
@@ -187,6 +190,13 @@ public struct SocialHomeView: View {
             onOpen: open,
             onSharedRoom: handleSharedRoom
         ))
+    }
+
+    private var activityList: some View {
+        ActivityView(selected: .social, onOpen: { entry in
+            activityTarget = entry.target
+            showingActivity = false
+        }) { showingActivity = false }
     }
 
     private struct RequestedNavObservers: ViewModifier {
@@ -295,12 +305,15 @@ public struct SocialHomeView: View {
         switch page {
         case "soc-following": model.feed = .following
         case "soc-friends": model.feed = .following; friendsOnly = true
+        case "profile", "m-follow", "m-profile": open(.profile("ana_reyes"))
+        case "profile-me": if let me = model.me { open(.profile(me)) }
+        case "follows": if let me = model.me { open(.people(me, followers: true)) }
         case "saved": open(.saved)
         case "findpeople": open(.findPeople)
         case "tag": open(.tag("wasatch"))
         case "soc-privacy": showingPrivacy = true
         case "compose": composing = true
-        case "post": if let post = model.forYou.first { open(.post(post.id)) }
+        case "post", "article": if let post = model.forYou.first { open(.post(post.id)) }
         case "m-post": sampleMenu = model.forYou.first
         case "story": if let ring = model.storyRings.first(where: { $0.author == "ana_reyes" }) { watching = StoryWatch(rings: model.storyRings, author: ring.author) }
         case "story-new": newStory = true
@@ -513,7 +526,17 @@ struct PostGrid: View {
 
     @ViewBuilder private func card(_ post: SocialPost) -> some View {
         if !model.deletedPostIDs.contains(post.id), model.setAside?.post.id != post.id {
-            GridCard(model: model, post: post, layout: layout) { onOpen(post) }
+            Group {
+                if layout == .otherProfile, !typeSize.isAccessibilitySize, let photo = post.photos.first, post.video == nil {
+                    Button { onOpen(post) } label: {
+                        Color.clear.aspectRatio(1, contentMode: .fit)
+                            .overlay { PostPhoto(model: model, item: photo.gridPhoto, side: 600) }
+                            .clipShape(RoundedRectangle(cornerRadius: Space.s1))
+                    }.buttonStyle(SoftPress()).accessibilityLabel(post.headline.isEmpty ? "Photo" : post.headline)
+                } else {
+                    GridCard(model: model, post: post, layout: layout) { onOpen(post) }
+                }
+            }
             .modifier(PostHold(model: model, post: post))
             .task(id: post.id) { await model.checkEditing(post) }
             .onAppear { onShow(post) }

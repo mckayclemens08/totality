@@ -12,7 +12,7 @@ extension SocialModel {
     }
 
     func checkEditing(_ post: SocialPost) async {
-        guard !keepsPostVersions, post.audience == .everyone, post.author == me, post.bluesky == nil else { return }
+        guard !usesHomeSample, !keepsPostVersions, post.audience == .everyone, post.author == me, post.bluesky == nil else { return }
         keepsPostVersions = await server.keepsPostVersions()
     }
 
