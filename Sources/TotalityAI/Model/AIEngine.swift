@@ -238,6 +238,14 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         await runner.unload()
     }
 
+    /// Ask just opened: the installed model is loaded before the first question, unless Apple's model answers.
+    func prepare() async {
+        guard !(AIEngineChoice.chosen() == .apple && AppleModel.isReady) else { return }
+        let since = await runner.unloads
+        guard let file = await modelStore.verifiedModel() else { return }
+        await runner.prepare(file, since: since)
+    }
+
     /// Free text from the installed model, for answers from chosen sources. Nil when no verified model is on
     /// this phone.
     func generateText(system: String, user: String) async throws -> String? {

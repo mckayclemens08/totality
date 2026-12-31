@@ -84,17 +84,24 @@ public actor LlamaRunner {
         llama_backend_init()
     }()
 
-    private var model: LoadedLlamaModel?
-    private var loadedFile: VerifiedGGUF?
-    private var loadGeneration = UUID()
+    private let loader = LoadOnce<VerifiedGGUF, LoadedLlamaModel>()
+    /// Counts unloads, so getting ready that began before one loads nothing after it.
+    private(set) var unloads = 0
     private let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
 
     public init() {}
 
-    public func unload() {
-        model = nil
-        loadedFile = nil
-        loadGeneration = UUID()
+    public func unload() async {
+        unloads += 1
+        await loader.drop()
+    }
+
+    /// Loads the weights ahead of the first question, when the phone has room for them.
+    func prepare(_ file: VerifiedGGUF, since: Int) async {
+        let bytes = (try? file.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        guard since == unloads, AskPhone.current().mayLoadEarly(modelBytes: bytes) else { return }
+        _ = Self.backendInitOnce
+        _ = try? await ensureModel(for: file)
     }
 
     func generate(
@@ -140,12 +147,13 @@ public actor LlamaRunner {
 
     private func ensureModel(for file: VerifiedGGUF) async throws -> LoadedLlamaModel {
         guard GGUFFileIdentity(at: file.url) == file.identity else { throw LlamaError.modelChanged }
-        if let model, loadedFile == file {
-            return model
+        return try await loader.value(for: file) { [queue] in
+            try await Self.load(file, on: queue)
         }
-        unload()
-        let generation = loadGeneration
-        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
+    }
+
+    private static func load(_ file: VerifiedGGUF, on queue: DispatchQueue) async throws -> LoadedLlamaModel {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
             queue.async {
                 var params = llama_model_default_params()
                 #if targetEnvironment(simulator)
@@ -167,10 +175,6 @@ public actor LlamaRunner {
                 }
             }
         }
-        guard generation == loadGeneration else { throw CancellationError() }
-        model = loaded
-        loadedFile = file
-        return loaded
     }
 
     private static func runInference(

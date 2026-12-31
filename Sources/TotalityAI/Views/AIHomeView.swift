@@ -229,7 +229,9 @@ public struct AIHomeView: View {
         .task {
             guard canUse() else { return }
             await model.load()
-            guard canUse(), !Task.isCancelled, autoSummarize, !didSummarize else { return }
+            guard canUse(), !Task.isCancelled else { return }
+            Task { await model.prepare() }
+            guard autoSummarize, !didSummarize else { return }
             didSummarize = true
             await model.summarize(initialAbout, conversationID: scopedConversation)
         }

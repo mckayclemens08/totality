@@ -206,6 +206,12 @@ public final class AIModel {
         grants = merged
     }
 
+    /// Gets the model ready when Ask opens.
+    public func prepare() async {
+        guard !closed, let local = engine as? LocalOpenModelEngine else { return }
+        await local.prepare()
+    }
+
     public func close() async {
         closed = true
         stopThinking()
