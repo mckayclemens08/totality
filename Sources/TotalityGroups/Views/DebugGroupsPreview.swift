@@ -278,7 +278,9 @@ public enum DebugGroupsPreview {
     }
 
     private static func eventPage() -> some View {
-        GroupEventDetail(model: calendarModel(state: pageState), group: talkingGroup, id: sampleEvent)
+        let model = calendarModel(state: pageState)
+        model.placeForecaster = { PreviewForecasts() }
+        return GroupEventDetail(model: model, group: talkingGroup, id: sampleEvent)
     }
 
     private static let sampleTopic = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
@@ -411,5 +413,26 @@ private final class PreviewGroupRooms: GroupRooms {
     func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
     func lastMembershipEvent(of username: String, in room: String) async throws -> String? { nil }
     func isGroupInvite(for invite: SharedRoomInvite) async -> Bool { false }
+}
+
+/// Invented weather for the sample event.
+private struct PreviewForecasts: PlaceForecastProvider {
+    let module = ModuleID.weather
+    let kinds: Set<ContentKind> = []
+
+    func forecast(on date: Date, in display: Calendar) async -> DayForecast? { nil }
+
+    func cachedHour(for location: PlaceForecastLocation, at date: Date) async -> HourForecast? {
+        HourForecast(temperature: 28, conditions: "Clear", systemImage: "cloud.sun")
+    }
+
+    func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
+        let day = DayForecast(day: date, place: "Lake Blanche", high: 31, low: 18, unit: "°F", conditions: "Snow", systemImage: "cloud.snow", chance: 80)
+        return .ready(PlaceForecast(day: day, temperature: 28, currentConditions: "Clear", updatedAt: date, isCached: true))
+    }
+
+    func checkPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
+        await cachedPlaceForecast(for: location, on: date, in: display)
+    }
 }
 #endif

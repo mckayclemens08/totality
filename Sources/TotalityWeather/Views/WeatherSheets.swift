@@ -201,7 +201,7 @@ struct PlaceCard: View {
         .frame(maxWidth: .infinity, minHeight: Metric.headerButton * 3, alignment: .leading)
         .background {
             ZStack {
-                WeatherSky(forecast?.sky(at: Date()) ?? SkyScene(.cloudy))
+                WeatherSky(forecast?.sky(at: Date()) ?? SkyScene(.cloudy), snowCap: false)
                 SkyTone.shade.color
             }
         }

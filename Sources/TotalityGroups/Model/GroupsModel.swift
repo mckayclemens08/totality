@@ -319,6 +319,8 @@ public final class GroupsModel {
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
+    /// Whatever module knows the weather, for an event's page. The app sets it.
+    @ObservationIgnored public var placeForecaster: (@MainActor () -> (any PlaceForecastProvider)?)?
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
     /// never imports Calendar. Nil when no calendar can be read.
     @ObservationIgnored public var busyTimes: (@MainActor (Date, Date) async -> [DateInterval]?)?

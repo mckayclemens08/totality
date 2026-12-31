@@ -266,10 +266,21 @@ public struct AirQuality: Codable, Equatable, Sendable {
     public var pm25: Double?
     public var pollen: [Pollen]
 
-    public init(usIndex: Int?, pm25: Double?, pollen: [Pollen]) {
+    /// The worst the source expects on one day.
+    public struct Day: Codable, Equatable, Sendable {
+        public var date: Date
+        public var usIndex: Int?
+        public var pollen: [Pollen]
+    }
+
+    /// Today and the days after, where the source gives them.
+    public var days: [Day]?
+
+    public init(usIndex: Int?, pm25: Double?, pollen: [Pollen], days: [Day]? = nil) {
         self.usIndex = usIndex
         self.pm25 = pm25
         self.pollen = pollen
+        self.days = days
     }
 
     /// The US index's band, such as "Good".

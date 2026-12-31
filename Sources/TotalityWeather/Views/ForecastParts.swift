@@ -48,6 +48,8 @@ struct HourColumn: View {
             Text(label)
                 .font(Typeface.tileLabel)
                 .foregroundStyle(SkyTone.ink.color)
+                .lineLimit(1)
+                .fixedSize()
             Image(systemName: hour.condition.systemImage(isDaylight: hour.isDaylight))
                 .symbolRenderingMode(.monochrome)
                 .foregroundStyle(SkyTone.ink.color)
@@ -129,7 +131,7 @@ struct WeatherHero: View {
         .frame(maxWidth: .infinity, minHeight: typeSize.isAccessibilitySize ? nil : Metric.weatherHero, alignment: .topLeading)
         .background {
             ZStack {
-                WeatherSky(forecast.sky(at: now))
+                WeatherSky(forecast.sky(at: now), snowCap: !typeSize.isAccessibilitySize)
                 LinearGradient(colors: [SkyTone.shade.color, SkyTone.shade.color.opacity(0)], startPoint: .top, endPoint: .center)
             }
         }
@@ -331,10 +333,37 @@ enum WeatherMetric: String, CaseIterable, Identifiable {
         case .uv: return first + daily { $0.uvMax.map { "\(Int($0.rounded())) · \(WeatherHomeView.uvWords($0))" } }
         case .sunset: return daily { $0.sunset.map { WeatherClock.time($0, in: forecast.zone) } }
         case .air:
-            return first + (forecast.air?.pm25.map { [(label: "Fine particles (PM2.5)", value: "\(Int($0.rounded())) µg/m³")] } ?? [])
+            let particles = forecast.air?.pm25.map { [(label: "Fine particles (PM2.5)", value: "\(Int($0.rounded())) µg/m³")] } ?? []
+            return first + particles + comingAir(forecast, at: date)
         case .pollen:
-            return (forecast.air?.pollen ?? []).map { (label: $0.name, value: $0.grains > 0 ? $0.level : "None") }
+            let today = (forecast.air?.pollen ?? []).map { (label: $0.name, value: $0.grains > 0 ? $0.level : "None") }
+            return today + comingAir(forecast, at: date)
         }
+    }
+
+    /// A line for each day after today that the air source gave a figure for.
+    private func comingAir(_ forecast: Forecast, at date: Date) -> [(label: String, value: String)] {
+        let calendar = forecast.calendar
+        let today = calendar.startOfDay(for: date)
+        return (forecast.air?.days ?? []).filter { calendar.startOfDay(for: $0.date) > today }.compactMap { day in
+            let value: String?
+            if self == .air {
+                value = day.usIndex.map { index in
+                    [String(index), AirQuality(usIndex: index, pm25: nil, pollen: []).category].compactMap { $0 }.joined(separator: " · ")
+                }
+            } else if day.pollen.isEmpty {
+                value = nil
+            } else {
+                let top = day.pollen.filter { $0.grains > 0 }.max { $0.grains < $1.grains }
+                value = top.map { "\($0.name) · \($0.level)" } ?? "None"
+            }
+            return value.map { (WeatherClock.day(day.date, in: forecast.zone, today: date), $0) }
+        }
+    }
+
+    /// Air and pollen open only when there are coming days to show. The others always do.
+    func opens(_ forecast: Forecast, at date: Date) -> Bool {
+        self == .air || self == .pollen ? !comingAir(forecast, at: date).isEmpty : true
     }
 }
 

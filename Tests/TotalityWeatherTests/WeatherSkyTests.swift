@@ -48,6 +48,30 @@ struct WeatherSkyTests {
         #expect(SkyScene(skyName: "sky-thunder").weather == .thunder)
     }
 
+    @Test func theSavedTileKeepsThePartlyCloudyNight() {
+        #expect(SkyScene(skyName: WeatherHomeTile.skyName(for: .partlyCloudy, isDaylight: false)) == SkyScene(.partlyCloudy, isNight: true))
+        #expect(SkyScene(skyName: WeatherHomeTile.skyName(for: .cloudy, isDaylight: false)) == SkyScene(.cloudy, isNight: true))
+        #expect(SkyScene(skyName: WeatherHomeTile.skyName(for: .partlyCloudy, isDaylight: true)) == SkyScene(.partlyCloudy))
+    }
+
+    /// Air and pollen open a line for each coming day the source gave, and don't open without one.
+    @Test func airOpensOnlyWithComingDays() throws {
+        let noon = Int(friday.timeIntervalSince1970)
+        let json = #"{"timezone":"GMT","current":{"us_aqi":42},"hourly":{"time":[\#(noon),\#(noon + 86_400),\#(noon + 90_000),\#(noon + 172_800)],"us_aqi":[40,55,120,null],"grass_pollen":[1,null,61,null]}}"#
+        var forecast = sampleForecast()
+        forecast.timeZone = "GMT"
+        forecast.air = try AirQualitySource.parse(Data(json.utf8))
+        let units = WeatherUnits(temperature: .fahrenheit, speed: .mph)
+        #expect(forecast.air?.days?.count == 2)
+        #expect(WeatherMetric.air.opens(forecast, at: friday))
+        #expect(WeatherMetric.air.lines(forecast, units: units, at: friday).last?.value == "120 · Unhealthy for some")
+        #expect(WeatherMetric.pollen.lines(forecast, units: units, at: friday).last?.value == "Grass · High")
+        forecast.air?.days = nil
+        #expect(!WeatherMetric.air.opens(forecast, at: friday))
+        #expect(!WeatherMetric.pollen.opens(forecast, at: friday))
+        #expect(WeatherMetric.wind.opens(forecast, at: friday))
+    }
+
     /// White words sit on the upper sky, under the shade, and the hours on the near hill.
     @Test func whiteTextReadsOverEverySky() {
         func luminance(_ hex: UInt32, under shade: Double) -> Double {

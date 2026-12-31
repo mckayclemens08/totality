@@ -159,6 +159,8 @@ public struct AirQualitySource: Sendable {
             .init(name: "latitude", value: String(format: "%.2f", coordinate.latitude)),
             .init(name: "longitude", value: String(format: "%.2f", coordinate.longitude)),
             .init(name: "current", value: (["us_aqi", "pm2_5"] + pollenNames.map(\.field)).joined(separator: ",")),
+            .init(name: "hourly", value: (["us_aqi"] + pollenNames.map(\.field)).joined(separator: ",")),
+            .init(name: "forecast_days", value: "5"),
             .init(name: "timezone", value: "auto"),
             .init(name: "timeformat", value: "unixtime"),
         ]
@@ -179,8 +181,30 @@ public struct AirQualitySource: Sendable {
         return AirQuality(
             usIndex: (current["us_aqi"] as? NSNumber)?.intValue,
             pm25: (current["pm2_5"] as? NSNumber)?.doubleValue,
-            pollen: pollen
+            pollen: pollen,
+            days: days(object)
         )
+    }
+
+    /// The highest of each figure in each day's hours, by the place's own days. Hours without a figure are
+    /// skipped, and so is a day with none.
+    private static func days(_ object: [String: Any]) -> [AirQuality.Day] {
+        guard let hourly = object["hourly"] as? [String: Any], let times = hourly["time"] as? [NSNumber] else { return [] }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = (object["timezone"] as? String).flatMap(TimeZone.init(identifier:)) ?? .gmt
+        let hoursByDay = Dictionary(grouping: times.indices) { index in
+            calendar.startOfDay(for: Date(timeIntervalSince1970: times[index].doubleValue))
+        }
+        return hoursByDay.keys.sorted().compactMap { start in
+            func highest(_ field: String) -> Double? {
+                guard let values = hourly[field] as? [Any] else { return nil }
+                return (hoursByDay[start] ?? []).compactMap { $0 < values.count ? (values[$0] as? NSNumber)?.doubleValue : nil }.max()
+            }
+            let index = highest("us_aqi").map { Int($0) }
+            let pollen = pollenNames.compactMap { field, name in highest(field).map { AirQuality.Pollen(name: name, grains: $0) } }
+            guard index != nil || !pollen.isEmpty else { return nil }
+            return AirQuality.Day(date: start.addingTimeInterval(12 * 3600), usIndex: index, pollen: pollen)
+        }
     }
 }
 

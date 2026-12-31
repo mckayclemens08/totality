@@ -39,6 +39,18 @@ extension WeatherModel {
         phase = .ready
     }
 
+    /// The page with nothing saved, still arriving, unreadable or without a connection, for photographing.
+    public func applyDebugState(_ state: String) {
+        debugState = state
+        switch state {
+        case "empty": (places, forecasts, selected, phase) = ([], [:], nil, .ready)
+        case "failed": phase = .failed
+        case "loading": phase = .loading
+        case "offline": applyDebugSample()
+        default: break
+        }
+    }
+
     private static func sample(
         at now: Date, zone: String, temps: [Double], condition: (Int) -> WeatherCondition, daylight: Bool, alerts: [WeatherAlert]
     ) -> Forecast {
@@ -63,7 +75,10 @@ extension WeatherModel {
                                     windMax: 18, humidity: 45)
             },
             alerts: alerts,
-            air: AirQuality(usIndex: 38, pm25: 7, pollen: [AirQuality.Pollen(name: "Grass", grains: 0)]),
+            air: AirQuality(usIndex: 38, pm25: 7, pollen: [AirQuality.Pollen(name: "Grass", grains: 0)],
+                            days: (1...4).map { day in
+                                AirQuality.Day(date: now.addingTimeInterval(Double(day) * 86_400), usIndex: 30 + day * 9, pollen: [])
+                            }),
             source: "Apple Weather"
         )
     }

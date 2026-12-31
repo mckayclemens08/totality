@@ -35,6 +35,9 @@ public struct SkyScene: Equatable, Sendable {
     public init(skyName: String) {
         switch skyName {
         case "sky-night": self.init(.clear, isNight: true)
+        case "sky-night-partly": self.init(.partlyCloudy, isNight: true)
+        case "sky-night-cloud": self.init(.cloudy, isNight: true)
+        case "sky-partly": self.init(.partlyCloudy)
         case "sky-sunset": self.init(.clear, isDusk: true)
         case "sky-cloud": self.init(.cloudy)
         case "sky-fog": self.init(.fog)
@@ -46,6 +49,8 @@ public struct SkyScene: Equatable, Sendable {
     }
 
     private var isGrey: Bool { [.cloudy, .fog, .rain, .snow, .thunder].contains(weather) }
+
+    var hasWeatherInFront: Bool { [.fog, .rain, .snow, .thunder].contains(weather) }
 
     /// The sky from the top down.
     public var sky: [ColorToken] {
@@ -91,24 +96,26 @@ private func scatter(_ index: Int, _ salt: Int) -> Double {
 /// at 30 frames a second at most, and is still with Reduce Motion, in Low Power Mode and when off screen.
 public struct WeatherSky: View {
     private let scene: SkyScene
+    private let snowCap: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShown = false
     @State private var isScrolledAway = false
     @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
 
-    public init(_ scene: SkyScene) {
+    /// Pass `snowCap: false` where words lie across the far ridge, which white snow would hide.
+    public init(_ scene: SkyScene, snowCap: Bool = true) {
         self.scene = scene
+        self.snowCap = snowCap
     }
 
     private var isStill: Bool { reduceMotion || lowPower }
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isStill || !isShown || isScrolledAway || scenePhase != .active)) { timeline in
-            Canvas { context, size in
-                let time = isStill ? 0 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 86_400)
-                draw(in: &context, size: size, time: time)
-            }
+        ZStack {
+            moving(drawBehind)
+            SkyGround(scene: scene, snowCap: snowCap)
+            if scene.hasWeatherInFront { moving(drawInFront) }
         }
         .onAppear { isShown = true }
         .onDisappear { isShown = false }
@@ -119,12 +126,22 @@ public struct WeatherSky: View {
         .accessibilityHidden(true)
     }
 
-    private func draw(in context: inout GraphicsContext, size: CGSize, time: Double) {
-        guard size.width > 0, size.height > 0 else { return }
+    private func moving(_ draw: @escaping (inout GraphicsContext, CGSize, Double) -> Void) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isStill || !isShown || isScrolledAway || scenePhase != .active)) { timeline in
+            Canvas { context, size in
+                guard size.width > 0, size.height > 0 else { return }
+                let time = isStill ? 0 : timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 86_400)
+                draw(&context, size, time)
+            }
+        }
+    }
+
+    /// Everything behind the ground: the sky, what's in it and the clouds.
+    private func drawBehind(in context: inout GraphicsContext, size: CGSize, time: Double) {
         let w = size.width, h = size.height
         let all = Path(CGRect(origin: .zero, size: size))
         context.fill(all, with: .linearGradient(
-            Gradient(colors: scene.sky.map(\.color)), startPoint: .zero, endPoint: CGPoint(x: 0, y: h * 0.8)
+            Gradient(colors: scene.sky.map(\.color)), startPoint: .zero, endPoint: CGPoint(x: 0, y: h * 0.6)
         ))
         if scene.showsStars { stars(&context, size: size, time: time) }
         if scene.showsSun || scene.showsMoon { disc(&context, size: size, time: time) }
@@ -139,9 +156,10 @@ public struct WeatherSky: View {
             }
         }
         clouds(&context, size: size, time: time)
-        for (layer, tone) in scene.hills.enumerated() {
-            context.fill(Self.hill(layer, in: size), with: .color(tone.color))
-        }
+    }
+
+    /// What falls or hangs in front of the ground.
+    private func drawInFront(in context: inout GraphicsContext, size: CGSize, time: Double) {
         switch scene.weather {
         case .rain: rain(&context, size: size, time: time, count: 70)
         case .thunder: rain(&context, size: size, time: time, count: 90)
@@ -149,23 +167,6 @@ public struct WeatherSky: View {
         case .fog: fog(&context, size: size, time: time)
         default: break
         }
-    }
-
-    /// Rolling ground: the far one carries one broad peak, and every line is a smooth curve.
-    static func hill(_ layer: Int, in size: CGSize) -> Path {
-        let base = [0.66, 0.74, 0.84][layer]
-        let swell = [0.035, 0.03, 0.022][layer]
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: size.height))
-        for step in 0...48 {
-            let x = Double(step) / 48
-            let roll = sin(x * (5.2 + Double(layer) * 1.7) + Double(layer) * 2.1) + 0.5 * sin(x * 11.3 + Double(layer))
-            let peak = layer == 0 ? 0.16 * exp(-pow((x - 0.68) / 0.16, 2)) : 0
-            path.addLine(to: CGPoint(x: x * size.width, y: size.height * (base - swell * roll - peak)))
-        }
-        path.addLine(to: CGPoint(x: size.width, y: size.height))
-        path.closeSubpath()
-        return path
     }
 
     private func glow(_ context: inout GraphicsContext, at point: CGPoint, radius: CGFloat, _ color: Color) {
@@ -177,8 +178,9 @@ public struct WeatherSky: View {
 
     private func disc(_ context: inout GraphicsContext, size: CGSize, time: Double) {
         let tone = scene.showsMoon ? SkyTone.moon : SkyTone.sun
-        let centre = CGPoint(x: size.width * 0.66, y: size.height * (scene.isDusk ? 0.55 : 0.42))
-        let radius = min(size.width, size.height) * (scene.showsMoon ? 0.09 : 0.12)
+        // Low enough that the middle ridge's peak stands in front of it.
+        let centre = CGPoint(x: size.width * 0.6, y: size.height * (scene.showsMoon ? 0.44 : (scene.isDusk ? 0.5 : 0.48)))
+        let radius = min(size.width, size.height) * (scene.showsMoon ? 0.075 : 0.105)
         glow(&context, at: centre, radius: radius * (3 + 0.15 * sin(time / 3)), tone.color.opacity(0.45))
         context.fill(Path(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)),
                      with: .color(tone.color))
@@ -245,6 +247,61 @@ public struct WeatherSky: View {
             let colors = [SkyTone.ink.color.opacity(0), SkyTone.ink.color.opacity(0.16), SkyTone.ink.color.opacity(0)]
             context.fill(Path(band), with: .linearGradient(Gradient(colors: colors), startPoint: CGPoint(x: 0, y: band.minY), endPoint: CGPoint(x: 0, y: band.maxY)))
         }
+    }
+}
+
+/// The three ridges. Nothing here moves, so it's drawn once for a size and kept while the sky moves around it.
+struct SkyGround: View {
+    let scene: SkyScene
+    let snowCap: Bool
+
+    /// Each ridge line's height down the picture at 49 even steps across, taken from the approved drawing:
+    /// far, then the one with the mountain, then the near one.
+    static let ridges: [[Double]] = [
+        [0.569, 0.561, 0.548, 0.538, 0.540, 0.528, 0.516, 0.519, 0.525, 0.518, 0.520, 0.530, 0.528, 0.537, 0.552, 0.553, 0.565,
+         0.574, 0.574, 0.583, 0.604, 0.616, 0.614, 0.603, 0.596, 0.594, 0.590, 0.593, 0.599, 0.589, 0.578, 0.569, 0.565,
+         0.555, 0.555, 0.572, 0.581, 0.590, 0.603, 0.601, 0.591, 0.588, 0.596, 0.596, 0.586, 0.595, 0.593, 0.587, 0.576],
+        [0.645, 0.638, 0.640, 0.638, 0.640, 0.643, 0.629, 0.615, 0.613, 0.610, 0.605, 0.601, 0.602, 0.605, 0.610, 0.622, 0.637,
+         0.645, 0.645, 0.635, 0.624, 0.618, 0.610, 0.616, 0.610, 0.591, 0.565, 0.545, 0.533, 0.501, 0.492, 0.499, 0.504,
+         0.509, 0.511, 0.522, 0.540, 0.556, 0.563, 0.572, 0.583, 0.606, 0.622, 0.631, 0.629, 0.626, 0.630, 0.633, 0.640],
+        [0.651, 0.650, 0.645, 0.638, 0.633, 0.622, 0.608, 0.596, 0.593, 0.597, 0.603, 0.605, 0.611, 0.616, 0.626, 0.642, 0.651,
+         0.652, 0.652, 0.660, 0.662, 0.671, 0.681, 0.683, 0.682, 0.685, 0.684, 0.685, 0.684, 0.677, 0.674, 0.672, 0.671,
+         0.679, 0.682, 0.679, 0.680, 0.679, 0.684, 0.685, 0.680, 0.673, 0.666, 0.665, 0.668, 0.668, 0.670, 0.669, 0.669],
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            for (layer, tone) in scene.hills.enumerated() {
+                let path = Self.ridge(layer, in: size)
+                context.fill(path, with: .color(tone.color))
+                guard snowCap, layer == 0, scene.weather == .snow else { continue }
+                // Snow lies along the top of the far ridge and fades down its side.
+                let top = path.boundingRect.minY
+                context.fill(path, with: .linearGradient(
+                    Gradient(colors: [SkyTone.ink.color.opacity(scene.isNight ? 0.6 : 0.9), SkyTone.ink.color.opacity(0)]),
+                    startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: top + size.height * 0.1)
+                ))
+            }
+        }
+    }
+
+    /// A ridge as one smooth line through the midpoints of its steps, closed along the bottom.
+    static func ridge(_ layer: Int, in size: CGSize) -> Path {
+        let heights = ridges[layer]
+        let points = heights.enumerated().map { index, height in
+            CGPoint(x: size.width * Double(index) / Double(heights.count - 1), y: size.height * height)
+        }
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: size.height))
+        path.addLine(to: points[0])
+        for (point, next) in zip(points.dropFirst(), points.dropFirst(2)) {
+            path.addQuadCurve(to: CGPoint(x: (point.x + next.x) / 2, y: (point.y + next.y) / 2), control: point)
+        }
+        path.addLine(to: points[points.count - 1])
+        path.addLine(to: CGPoint(x: size.width, y: size.height))
+        path.closeSubpath()
+        return path
     }
 }
 

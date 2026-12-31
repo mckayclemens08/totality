@@ -40,7 +40,7 @@ public struct WeatherHomeView: View {
         .edgeSwipeBack(onClose)
         .onHomeShortcut(.addPlace, ready: model.phase == .ready) { showsPlaces = true }
         .task {
-            if model.phase == .loading { await model.load() }
+            if model.phase == .loading, model.debugState != "loading" { await model.load() }
             guard !Task.isCancelled else { return }
             openRequests()
             #if DEBUG
@@ -269,13 +269,16 @@ public struct WeatherHomeView: View {
         return LazyVGrid(columns: columns, spacing: Space.s3) {
             ForEach(WeatherMetric.allCases) { metric in
                 if let reading = metric.reading(forecast, today: today, units: model.units, at: date) {
-                    Button {
-                        openMetric = MetricChoice(metric: metric, forecast: forecast, date: date)
-                    } label: {
-                        DetailCard(metric.title, reading.value, detail: reading.detail, systemImage: metric.systemImage)
+                    let card = DetailCard(metric.title, reading.value, detail: reading.detail, systemImage: metric.systemImage)
+                    if metric.opens(forecast, at: date) {
+                        Button {
+                            openMetric = MetricChoice(metric: metric, forecast: forecast, date: date)
+                        } label: { card }
+                        .buttonStyle(SoftPress())
+                        .accessibilityHint("Shows the coming days")
+                    } else {
+                        card
                     }
-                    .buttonStyle(SoftPress())
-                    .accessibilityHint("Shows the coming days")
                 }
             }
         }

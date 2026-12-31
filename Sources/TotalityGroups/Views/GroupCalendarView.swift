@@ -248,6 +248,10 @@ struct GroupEventDetail: View {
                         if item.post.askAnswers == true { answers(item) }
                         if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                         facts(item)
+                        if let place = item.post.place, let start = item.post.begins, let end = item.post.ends,
+                           let provider = model.placeForecaster?() {
+                            GroupEventWeather(place: place, start: start, end: end, provider: provider)
+                        }
                     }
                     .font(Typeface.body)
                     .frame(maxWidth: .infinity, alignment: .leading)

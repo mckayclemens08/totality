@@ -55,6 +55,8 @@ public final class WeatherModel {
     public var requestedPlace: UUID?
     public var requestedAlert: String?
     var notice: String?
+    /// Which state a debug route asked to see. Never set in a release build.
+    @ObservationIgnored var debugState: String?
     #if DEBUG
     /// A mockup id to open once, from `-show weather -at`.
     var debugPage: String?
@@ -201,6 +203,7 @@ public final class WeatherModel {
 
     /// The line to show when the last refresh didn't work, in Weather's own words.
     public var problemLine: String? {
+        if debugState == "offline" { return "You're offline. This forecast is from 9:00 AM." }
         guard let problem = refresher.problem else { return nil }
         if problem == Refresher.offlineLine {
             guard let updatedAt else { return "You're offline. Weather will show once you're back online." }

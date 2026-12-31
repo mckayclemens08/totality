@@ -3881,7 +3881,7 @@ struct RootView: View {
         switch launch.state {
         case .normal, .offline:
             // `.offline` flows through `effectiveIsOffline` -> `@Environment(\.isOffline)`
-            break
+            if launch.state == .offline && launch.module == .weather { weather?.applyDebugState("offline") }
         case .sample:
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
@@ -3924,6 +3924,7 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
             case .clock: clock?.applyDebugState("empty")
+            case .weather: weather?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -3949,6 +3950,7 @@ struct RootView: View {
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
             case .clock: clock?.applyDebugState("failed")
+            case .weather: weather?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -3959,6 +3961,7 @@ struct RootView: View {
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
             case .clock: clock?.applyDebugState("loading")
+            case .weather: weather?.applyDebugState("loading")
             default: break
             }
         }
@@ -4255,6 +4258,7 @@ struct RootView: View {
                 open = nil
                 homeGroup = room
             }
+            groupModel?.placeForecaster = { [registry = content.registry] in registry.placeForecaster }
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources
