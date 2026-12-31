@@ -78,6 +78,12 @@ extension HealthModel {
         return own + found.filter { !ownIDs.contains($0.id) }
     }
 
+    /// The sheet's search. Nil means the person has to be told who gets their words first, and nothing was sent.
+    func searchOutside(_ query: String) async throws -> [FoodItem]? {
+        guard toldFoodSearch else { return nil }
+        return try await searchFoods(query)
+    }
+
     public func lookUpBarcode(_ code: String) async throws -> FoodItem? {
         guard let foods else { throw FoodLookupError.unavailable }
         return try await foods.barcode(code)

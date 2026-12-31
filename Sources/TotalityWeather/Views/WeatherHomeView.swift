@@ -255,7 +255,7 @@ public struct WeatherHomeView: View {
 
         details(forecast, today: today, at: date)
 
-        footer(forecast)
+        footer(forecast, shown: shown)
     }
 
     /// A forecast over an hour old says when it's from.
@@ -296,7 +296,7 @@ public struct WeatherHomeView: View {
         }
     }
 
-    private func footer(_ forecast: Forecast) -> some View {
+    private func footer(_ forecast: Forecast, shown: WeatherModel.Shown) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
             Label(model.privacyLine, systemImage: "lock")
@@ -314,9 +314,9 @@ public struct WeatherHomeView: View {
                 }
                     .underline()
                     .buttonStyle(TextPress())
-                if forecast.air != nil || !forecast.alerts.isEmpty {
+                if let extras = model.extraCredits(forecast, for: shown) {
                     Text("·")
-                    Text(forecast.alerts.isEmpty ? "Air quality: Open-Meteo" : "Alerts: National Weather Service")
+                    Text(extras).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(Typeface.micro)

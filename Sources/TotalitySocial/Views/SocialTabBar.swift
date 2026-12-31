@@ -85,11 +85,12 @@ struct SavedPostsView: View {
                     .foregroundStyle(Theme.current.textSecondary.color)
                 if !model.savedLoaded && model.saved.isEmpty {
                     LoadingGrid()
-                } else if shown.isEmpty {
+                } else if shown.isEmpty, filter != .all || model.savedFromBluesky.isEmpty {
                     EmptyFeed(systemImage: "bookmark", title: filter == .all ? "Nothing saved yet" : "No saved \(filter.rawValue.lowercased()) yet")
                 } else {
-                    PostSquares(model: model, posts: shown) { open(.post($0.id)) }
+                    if !shown.isEmpty { PostSquares(model: model, posts: shown) { open(.post($0.id)) } }
                 }
+                if filter == .all { SavedFromBlueskyList(links: model.savedFromBluesky) }
             }
             .padding(Space.s4)
         }
@@ -122,11 +123,16 @@ struct PostSquares: View {
                             }
                         }
                         .background(theme.highlight.color)
+                        .overlay(alignment: .bottomLeading) {
+                            if post.bluesky != nil {
+                                PhotoChip { Text("Bluesky") }.padding(Space.s1)
+                            }
+                        }
                         .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(SoftPress())
-                .accessibilityLabel("\(Handle.display(post.author)): \(post.headline)")
+                .accessibilityLabel("\(Handle.display(post.author))\(post.bluesky == nil ? "" : ", from Bluesky"): \(post.headline)")
             }
         }
     }

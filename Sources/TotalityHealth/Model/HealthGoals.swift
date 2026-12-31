@@ -189,6 +189,8 @@ public struct HealthSettings: Codable, Equatable, Sendable {
     public var body: BodyDetails?
     /// When these were last changed, so the newer of two devices' copies wins.
     public var updatedAt: Date
+    /// Set once this account has been told where the words of a food search go.
+    public var toldFoodSearch: Bool?
 
     public init(goals: HealthGoals = .starting, goalsSet: Bool = false, body: BodyDetails? = nil, updatedAt: Date = .distantPast) {
         self.goals = goals
@@ -197,7 +199,7 @@ public struct HealthSettings: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case goals, goalsSet, body, updatedAt }
+    private enum CodingKeys: String, CodingKey { case goals, goalsSet, body, updatedAt, toldFoodSearch }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -206,5 +208,6 @@ public struct HealthSettings: Codable, Equatable, Sendable {
         body = try c.decodeIfPresent(BodyDetails.self, forKey: .body)
         // Saved on this iPhone before sync, which didn't keep a time.
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
+        toldFoodSearch = try c.decodeIfPresent(Bool.self, forKey: .toldFoodSearch)
     }
 }

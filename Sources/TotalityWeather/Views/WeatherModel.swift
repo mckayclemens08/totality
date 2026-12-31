@@ -163,6 +163,19 @@ public final class WeatherModel {
         return forecasts[shown.key]?.forecast
     }
 
+    /// What else is on the page and who it came from. The National Weather Service is named wherever its US
+    /// warnings show or could, and nowhere outside the United States.
+    func extraCredits(_ forecast: Forecast, for shown: Shown) -> String? {
+        let coordinate = places.first { $0.id.uuidString == shown.key }?.coordinate
+            ?? (shown.isHere ? here ?? forecasts[ForecastCache.here]?.coordinate : nil)
+        var credits: [String] = []
+        if forecast.air != nil { credits.append("Air quality: Open-Meteo") }
+        if service.alerts != nil, coordinate?.rough.isInUnitedStates == true {
+            credits.append("Alerts: National Weather Service")
+        }
+        return credits.isEmpty ? nil : credits.joined(separator: " · ")
+    }
+
     /// The reverse geocoder names the city, while the saved coordinate is usually its centre.
     private func savedPlace(matching name: String, near coordinate: Coordinate) -> WeatherPlace? {
         let origin = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
