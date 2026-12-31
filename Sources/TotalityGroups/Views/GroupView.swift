@@ -42,6 +42,8 @@ public struct GroupView: View {
     /// Whether Docs is showing a folder or choosing, with a header of its own.
     private var isFullPage: Bool { docsRoom == group.room && (!docPath.isEmpty || chosenDocs != nil) }
 
+    static func opensCalendar(_ requested: String?, in room: String) -> Bool { requested == room }
+
     /// Chat always. Another tab shows when it has something in it, this person can add there,
     /// or it's the one open. What isn't known yet counts as something.
     static func shownTabs(docs: Bool, calendar: Bool, forum: Bool, agents: Bool, open: String) -> [String] {
@@ -89,6 +91,10 @@ public struct GroupView: View {
             }
         }
         .modifier(docsRouting)
+        // A reminder or a search result names an event: its tab has to be up to open it.
+        .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
+            if Self.opensCalendar(model.requestedCalendarEvent?.group, in: group.room) { openTab.wrappedValue = "Calendar" }
+        }
         .navigationDestination(isPresented: $showingSettings) {
             GroupSettingsView(model: model, group: group) { page in
                 switch page {
@@ -178,6 +184,13 @@ public struct GroupView: View {
                 if model.showingForum == group.room {
                     Picker("Sort topics", selection: Binding(get: { model.forumSort }, set: { model.forumSort = $0 })) {
                         ForEach([Forum.Filter.popular, .new, .unanswered], id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }
+                if calendarRoom == group.room, model.calendars[group.room] != nil {
+                    Toggle(isOn: Binding(get: { !model.mutedLayers.contains(group.room) }, set: { on in
+                        Task { await model.setReminders(on, group: group.room) }
+                    })) {
+                        Label("Event reminders", systemImage: "bell.badge")
                     }
                 }
                 if model.agentsAvailable(in: group) {

@@ -130,13 +130,13 @@ enum DateFieldText {
 }
 
 /// One month as rows of seven, starting on the calendar's own first weekday.
-struct MonthGrid: Equatable {
-    let first: Date
+public struct MonthGrid: Equatable {
+    public let first: Date
     /// Nil where a week starts before the month or runs past it.
-    let days: [Date?]
+    public let days: [Date?]
 
     /// `aligned` puts each day under its weekday. A day with no year has none.
-    init(containing date: Date, calendar: Calendar, aligned: Bool = true) {
+    public init(containing date: Date, calendar: Calendar, aligned: Bool = true) {
         let month = calendar.dateInterval(of: .month, for: date) ?? DateInterval(start: date, duration: 0)
         first = month.start
         let lead = aligned ? (calendar.component(.weekday, from: month.start) - calendar.firstWeekday + 7) % 7 : 0
@@ -147,7 +147,7 @@ struct MonthGrid: Equatable {
         days = cells
     }
 
-    static func weekdays(_ calendar: Calendar) -> [String] {
+    public static func weekdays(_ calendar: Calendar) -> [String] {
         let names = calendar.veryShortStandaloneWeekdaySymbols
         let shift = calendar.firstWeekday - 1
         return Array(names[shift...] + names[..<shift])

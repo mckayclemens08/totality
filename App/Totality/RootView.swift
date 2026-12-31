@@ -3812,6 +3812,7 @@ struct RootView: View {
                     messages.requestedChat = "sample-gchat"
                     bringUp(.messages)
                 } else if DebugGroupsPreview.samplePages.contains(page) {
+                    DebugGroupsPreview.pageState = requestedDebugLaunch?.state.rawValue ?? launch.state.rawValue
                     if groupPageDebug == nil { groupPageDebug = DebugGroupPage(id: page) }
                 } else if page == documentPage, let request = requestedDebugLaunch {
                     DebugSampleAssets.page = page

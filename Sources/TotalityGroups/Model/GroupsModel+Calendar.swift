@@ -59,7 +59,11 @@ extension GroupsModel: GroupEventSource {
               let current = calendars[group.room] else { throw SharedRoomError.notAllowed }
         try checkNotCopying(group)
         if let id = post.id, post.kind == .cancel || current.items[id] != nil {
-            guard let item = current.items[id], role.manages || item.author == ownUsername else {
+            // Asked of the room as it is now: what's on screen may be from before a change of role.
+            let members = try await rooms.members(of: group.room)
+            guard let item = current.items[id], let own = ownUsername,
+                  let level = members.first(where: { $0.username == own })?.level,
+                  let now = GroupRole(level: level), now >= .member, now.manages || item.author == own else {
                 throw SharedRoomError.notAllowed
             }
         }

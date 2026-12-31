@@ -24,6 +24,25 @@ public struct ShareMenuItems: View {
     }
 }
 
+/// Sends or saves a file that's made only when it's asked for.
+public struct ShareFileRow<Item: Transferable>: View {
+    private let item: Item
+    private let title: String
+    private let name: String
+
+    public init(_ title: String, item: Item, name: String) {
+        self.title = title
+        self.item = item
+        self.name = name
+    }
+
+    public var body: some View {
+        ShareLink(item: item, preview: SharePreview(name)) {
+            Label(title, systemImage: "square.and.arrow.up")
+        }
+    }
+}
+
 /// The share menu behind one pill or toolbar button.
 public struct ShareMenu<Label: View>: View {
     private let items: ShareMenuItems

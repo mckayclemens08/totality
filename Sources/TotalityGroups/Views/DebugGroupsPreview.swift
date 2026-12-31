@@ -89,9 +89,10 @@ public enum DebugGroupsPreview {
     /// The pages over Trail Crew, for `-show groups -at <page>`. Nil for any other name.
     public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles",
                                                    "group", "m-group", "m-channel", "gmute", "gsearch", "removed",
-                                                   "gsettings", "gleave", "gdelete", "gexport", "garticles", "gforum", "topic", "m-topic"]
+                                                   "gsettings", "gleave", "gdelete", "gexport", "garticles", "gforum", "topic", "m-topic",
+                                                   "gcal", "gevent"]
 
-    public static let fullPages: Set<String> = ["group", "m-group", "m-channel", "gforum", "gsettings", "garticles", "removed"]
+    public static let fullPages: Set<String> = ["group", "m-group", "m-channel", "gforum", "gsettings", "garticles", "removed", "gcal", "gevent"]
 
     @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
         pageContent(page, onDone: onDone)
@@ -114,6 +115,8 @@ public enum DebugGroupsPreview {
         case "removed": GroupRemovedView(model: removedModel(), room: sampleGroup.room, onClose: onDone)
             .padding(Space.s4).frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
         case "topic", "m-topic": topicPage()
+        case "gcal": calendarPage()
+        case "gevent": eventPage()
         case "newgroup": newGroupView(onDone: onDone)
         case "joinlink": joinGroupView(onDone: onDone)
         case "members": NavigationStack { GroupMembersView(model: model, group: sampleGroup) }
@@ -174,6 +177,56 @@ public enum DebugGroupsPreview {
             GroupView(model: model, group: talkingGroup).padding(Space.s4)
                 .frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
         }
+    }
+
+    /// What `-as` asked for, which the calendar pages draw.
+    public static var pageState = "sample"
+    static let sampleEvent = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+
+    /// Trail Crew with two made-up events in the days ahead. Memory only.
+    static func calendarModel(state: String, now: Date = .now) -> GroupsModel {
+        let model = talking()
+        let room = talkingGroup.room
+        let calendar = Calendar.current
+        func event(_ id: UUID, _ title: String, days: Int, hour: Int, minute: Int, place: String, going: Int, maybe: Int) -> GroupCalendar.Item {
+            let day = calendar.date(byAdding: .day, value: days, to: calendar.startOfDay(for: now)) ?? now
+            let start = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) ?? day
+            let link = ContentRef(module: .messages, kind: .post, id: UUID(),
+                                  keyRef: .room(roomID: "!general:preview.invalid", eventID: "$channel"),
+                                  preview: .init(title: "#general"))
+            var item = GroupCalendar.Item(id: id, author: "dana", created: now, post: CalendarPost(
+                kind: .event, id: id, title: title, start: start, end: start.addingTimeInterval(7200), allDay: false,
+                place: place, link: (try? JSONEncoder().encode(link)).map { String(decoding: $0, as: UTF8.self) },
+                remindMinutes: 60, askAnswers: true))
+            item.answers = ["mckay": .going]
+            for number in 1..<going { item.answers["going\(number)"] = .going }
+            for number in 0..<maybe { item.answers["maybe\(number)"] = .maybe }
+            return item
+        }
+        let events = [event(sampleEvent, "Dawn hike", days: 1, hour: 6, minute: 30, place: "Lake Blanche trailhead", going: 5, maybe: 1),
+                      event(UUID(), "Gear swap", days: 5, hour: 18, minute: 0, place: "Sam’s garage", going: 3, maybe: 0)]
+        model.visibleLayers = [room]
+        switch state {
+        case "loading": model.phase = .loading
+        case "failed": model.calendarFailures.insert(room)
+        case "empty": model.calendars[room] = GroupCalendar()
+        default: model.calendars[room] = GroupCalendar(saved: events, reported: [:])
+        }
+        return model
+    }
+
+    private static func calendarPage() -> some View {
+        let model = calendarModel(state: pageState)
+        // Names no event, so it only brings up the tab.
+        model.requestedCalendarEvent = (group: talkingGroup.room, event: "")
+        return NavigationStack {
+            ScrollView { GroupView(model: model, group: talkingGroup).padding(Space.s4) }
+                .background(Backdrop().ignoresSafeArea())
+        }
+    }
+
+    private static func eventPage() -> some View {
+        GroupEventDetail(model: calendarModel(state: pageState), group: talkingGroup, id: sampleEvent)
     }
 
     private static let sampleTopic = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!

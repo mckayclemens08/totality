@@ -81,9 +81,7 @@ struct BookExport: View {
     var body: some View {
         Group {
             if let book {
-                ShareLink(item: book, preview: SharePreview(book.filename)) {
-                    Label("Send or save", systemImage: "square.and.arrow.up")
-                }
+                ShareFileRow("Send or save", item: book, name: book.filename)
             } else if failed {
                 ReaderMessage(systemImage: "doc", title: "This book couldn’t be opened", retry: { attempt += 1 })
             } else { ProgressView() }
