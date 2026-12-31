@@ -53,6 +53,12 @@ struct Stage2AlertsSyncTests {
         let down = try await engineB.sync()
         #expect(down.downloaded == 1)
         #expect(try await bookB.load()?.asDictionary["google-acc:cal:evt1"] == [15, 60])
+        // Removed on one, removed on the other, and syncing again brings nothing back.
+        _ = try await bookA.save(GoogleEventAlerts(entries: ["google-acc:cal:evt1": .init(minutes: [], updatedAt: now.addingTimeInterval(60))]))
+        _ = try await engineA.sync()
+        _ = try await engineB.sync()
+        _ = try await engineB.sync()
+        #expect(try await bookB.load()?.asDictionary.isEmpty == true)
 
         let bookOther = GoogleEventAlertsBook(store: Stage2CalStore(), rootKey: otherKey)
         let engineOther = SyncEngine(areas: [bookOther], remote: remote, state: Stage2CalState())

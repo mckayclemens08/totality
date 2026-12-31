@@ -578,6 +578,8 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
     public var result: String?
     public var outcome: Outcome
     public let source: SearchHit?
+    /// Something left this phone. Optional, so older entries and older builds read on.
+    public var sent: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -588,8 +590,10 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
         what: String,
         result: String? = nil,
         outcome: Outcome = .info,
-        source: SearchHit? = nil
+        source: SearchHit? = nil,
+        sent: Bool? = nil
     ) {
+        self.sent = sent
         self.id = id
         self.date = date
         self.moduleName = moduleName

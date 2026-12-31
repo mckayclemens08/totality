@@ -53,3 +53,16 @@ struct BlockedGroupsSheet: View {
         }
     }
 }
+
+#if DEBUG
+/// Two made-up blocked groups for `-show social -at soc-blockedgroups`. Nothing reaches the server.
+struct SampleBlockedGroups: PublicGroupDirectory {
+    func searchPublicGroups(_ query: String) async throws -> [PublicGroupCard] { [] }
+    func blockPublicGroup(_ id: UUID) async throws {}
+    func blockedPublicGroups() async throws -> [BlockedPublicGroup] {
+        [BlockedPublicGroup(id: UUID(), name: "Crypto Signals"), BlockedPublicGroup(id: UUID(), name: "Night Sellers")]
+    }
+    func unblockPublicGroup(_ id: UUID) async throws {}
+    func reportPublicGroup(_ id: UUID, reason: String) async throws {}
+}
+#endif

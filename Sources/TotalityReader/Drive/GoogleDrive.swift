@@ -1,13 +1,14 @@
 import Foundation
 import TotalityCore
 
-/// One Drive folder the person linked into the Reader. Only these, and what's inside them, ever show in
-/// the Reader (issue 102).
+/// A folder or individual file linked into the Reader. File links use their own ID as the listing key.
 public struct DriveLink: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let account: String
     public let folderID: String
     public var name: String
     public let linkedAt: Date
+    /// A single-file root lists exactly this entry. Never grant access to its parent.
+    public internal(set) var file: DriveEntry?
 
     public init(account: String, folderID: String, name: String, linkedAt: Date) {
         self.account = account.lowercased()
@@ -17,6 +18,11 @@ public struct DriveLink: Codable, Equatable, Hashable, Sendable, Identifiable {
     }
 
     public var id: String { account + "/" + folderID }
+
+    func detail(multipleAccounts: Bool) -> String {
+        let kind = file == nil ? "Folder, mixed into your library" : "File"
+        return multipleAccounts ? kind + " · " + account : kind
+    }
 }
 
 /// One folder's contents as Drive last listed them, kept sealed so the folder opens instantly.
@@ -133,6 +139,11 @@ public actor GoogleDrive {
         return try await api.list(place, foldersOnly: true, accessToken: token)
     }
 
+    func choices(in place: DrivePlace, account: String) async throws -> [DriveEntry] {
+        let (api, token) = try await reader(account)
+        return try await api.list(place, foldersOnly: false, accessToken: token)
+    }
+
     // MARK: Links
 
     /// The linked folders of every Google account still connected, in the order they were linked.
@@ -154,10 +165,23 @@ public actor GoogleDrive {
     public func link(_ folder: DriveEntry, account: String) throws -> DriveLink {
         guard !isClosed else { throw ReaderError.closed }
         guard folder.isFolder, DriveAPI.isID(folder.id) else { throw DriveProblem.unexpected }
+        return try addLink(folder, account: account)
+    }
+
+    @discardableResult
+    func linkFile(_ entry: DriveEntry, account: String) throws -> DriveLink {
+        guard !isClosed else { throw ReaderError.closed }
+        guard !entry.isFolder, DriveAPI.isID(entry.id) else { throw DriveProblem.unexpected }
+        return try addLink(entry, account: account)
+    }
+
+    private func addLink(_ folder: DriveEntry, account: String) throws -> DriveLink {
         var state = try loadState()
-        let link = DriveLink(account: account, folderID: folder.id, name: folder.name, linkedAt: now())
+        var link = DriveLink(account: account, folderID: folder.id, name: folder.name, linkedAt: now())
+        if !folder.isFolder { link.file = folder }
         if let index = state.links.firstIndex(where: { $0.id == link.id }) {
             state.links[index].name = folder.name
+            state.links[index].file = link.file
         } else {
             state.links.append(link)
         }
@@ -187,8 +211,13 @@ public actor GoogleDrive {
     /// read, or when it's no longer inside a linked folder.
     public func kept(_ folderID: String, account: String) throws -> DriveListing? {
         let state = try loadState()
-        guard reachable(in: state).contains(Self.key(account, folderID)),
-              let id = state.listings[Self.key(account, folderID)], let plain = try open(id)
+        let key = Self.key(account, folderID)
+        guard reachable(in: state).contains(key) else { return nil }
+        if state.listings[key] == nil, let link = state.links.first(where: { $0.id == key }),
+           let file = link.file, !file.isFolder, file.id == folderID {
+            return DriveListing(account: link.account, folderID: folderID, entries: [file], readAt: link.linkedAt)
+        }
+        guard let id = state.listings[Self.key(account, folderID)], let plain = try open(id)
         else { return nil }
         let listing = try JSONDecoder().decode(DriveListing.self, from: plain)
         guard listing.account == account.lowercased(), listing.folderID == folderID else { return nil }
@@ -201,7 +230,14 @@ public actor GoogleDrive {
     public func refresh(_ folderID: String, account: String) async throws -> DriveListing {
         guard try reachable(in: loadState()).contains(Self.key(account, folderID)) else { throw DriveProblem.notFound }
         let (api, token) = try await reader(account)
-        let entries = try await api.list(.folder(id: folderID, name: ""), foldersOnly: false, accessToken: token)
+        let entries: [DriveEntry]
+        if try loadState().links.contains(where: { $0.id == Self.key(account, folderID) && $0.file != nil }) {
+            let entry = try await api.entry(folderID, accessToken: token)
+            guard entry.id == folderID, !entry.isFolder else { throw DriveProblem.notFound }
+            entries = [entry]
+        } else {
+            entries = try await api.list(.folder(id: folderID, name: ""), foldersOnly: false, accessToken: token)
+        }
         let listing = DriveListing(account: account.lowercased(), folderID: folderID, entries: entries, readAt: now())
         // Unlinked while Google was answering: nothing is kept.
         var state = try loadState()

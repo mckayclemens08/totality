@@ -247,7 +247,7 @@ public struct ClockHomeTile: View {
                 Text(ClockMath.until(next.date, from: now))
                     .font(Typeface.tileDetail.weight(.semibold)).foregroundStyle(theme.accent.color)
             } else {
-                Text("No alarms yet").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                Text(model.blockedNote ?? "No alarms yet").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
             }
         }
     }
@@ -297,7 +297,7 @@ public struct ClockHomeTile: View {
             let parts = cityTime(city, at: now, calendar: model.calendar)
             ClockMediumCard(
                 value: next.map { HomeTime.compact($0.date, in: model.calendar) } ?? HomeTime.compact(now, in: model.calendar),
-                primaryLabel: next.map { alarmLabel($0.date, from: now) },
+                primaryLabel: next.map { alarmLabel($0.date, from: now) } ?? model.blockedNote,
                 secondaryLabel: "\(city.name) \(parts.time) \(parts.suffix)",
                 valueLabel: next.map { "Next alarm \($0.alarm.label)" } ?? "Alarms",
                 onTapValue: { open(.alarms, row: next?.alarm.id) },
@@ -320,6 +320,12 @@ public struct ClockHomeTile: View {
                         }
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 2) {
+                        if let note = model.blockedNote {
+                            Text(note)
+                                .font(.custom("Geist", size: 15, relativeTo: .subheadline).weight(.semibold))
+                                .foregroundStyle(theme.danger.color)
+                                .lineLimit(1)
+                        }
                         if let next {
                             let label = alarmLabel(next.date, from: now)
                             Text(label)

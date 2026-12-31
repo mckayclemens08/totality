@@ -33,6 +33,12 @@ extension SocialModel {
             .sorted { $0.feedDate > $1.feedDate }
     }
 
+    /// The Following and Friends pills. What you've posted that hasn't gone yet sits on top.
+    func followingPosts(friendsOnly: Bool) -> [SocialPost] {
+        waitingPosts.filter { !friendsOnly || $0.audience != .everyone }
+            + (friendsOnly ? following.filter { $0.audience != .everyone } : mixedFollowing)
+    }
+
     func loadBluesky() async {
         guard let turn = await blueskyAccess(recheck: true) else { return }
         do {

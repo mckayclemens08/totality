@@ -70,7 +70,7 @@ public struct ModuleHeader<Trailing: View>: View {
     private var name: some View {
         VStack(spacing: 0) {
             Text(title)
-                .font(Typeface.screenTitle)
+                .font(subtitle == nil ? Typeface.screenTitle : Typeface.headline)
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle {

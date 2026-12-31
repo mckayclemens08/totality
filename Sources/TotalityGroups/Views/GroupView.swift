@@ -36,6 +36,8 @@ public struct GroupView: View {
     }
 
     @Environment(\.isOffline) private var isOffline
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var invitingPeople = false
 
     private var ownRole: GroupRole? { model.ownRole(in: group) }
 
@@ -91,10 +93,16 @@ public struct GroupView: View {
             }
         }
         .modifier(docsRouting)
+        .sheet(isPresented: $invitingPeople) {
+            GroupInviteSheet(model: model, group: model.group(group.room) ?? group) { invitingPeople = false }
+        }
         // A reminder or a search result names an event: its tab has to be up to open it.
         .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
             if Self.opensCalendar(model.requestedCalendarEvent?.group, in: group.room) { openTab.wrappedValue = "Calendar" }
         }
+        #if DEBUG
+        .onAppear { if model.debugOpensAsk == group.room { openTab.wrappedValue = "Agents" } }
+        #endif
         .navigationDestination(isPresented: $showingSettings) {
             GroupSettingsView(model: model, group: group) { page in
                 switch page {
@@ -171,10 +179,12 @@ public struct GroupView: View {
                 Text(group.name)
                     .font(Typeface.display)
                     .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                 Text(summary)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: Space.s2)
             HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
@@ -306,6 +316,11 @@ public struct GroupView: View {
                     HeaderPill("Try again", isProminent: true) { Task { await model.load() } }
                 }
             case .ready:
+                if model.isJustYou(group) {
+                    EmptyCard("It’s just you so far", systemImage: "person.3") {
+                        HeaderPill("Invite people", isProminent: true) { invitingPeople = true }
+                    }
+                }
                 if channels.isEmpty && closed.isEmpty && group.roles.requests.isEmpty {
                     EmptyCard(group.channels.contains { $0.kind == .text } ? "No channels for you yet" : "No channels yet",
                               systemImage: "number")
@@ -392,7 +407,8 @@ public struct GroupView: View {
                         Text(line)
                             .font(count > 0 ? Typeface.caption.weight(.semibold) : Typeface.caption)
                             .foregroundStyle(count > 0 ? theme.textPrimary.color : theme.textSecondary.color)
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: typeSize.isAccessibilitySize)
                     }
                 }
                 Spacer(minLength: Space.s2)

@@ -4,6 +4,7 @@ import TotalityUI
 
 /// One event, with edit and delete actions for Totality events and editable Google events.
 struct EventDetailView: View {
+    @State private var invitingGuests = false
     let entry: CalendarEntry
     let model: CalendarModel
     let onOpen: (ContentRef) -> Void
@@ -172,7 +173,8 @@ struct EventDetailView: View {
             if let google {
                 if google.repeats {
                     Button("This event", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
-                    Button("All events", role: .destructive) { deleteGoogle(google, .allOccurrences) }
+                    Button("This and later", role: .destructive) { deleteGoogle(google, .thisAndLater) }
+                    Button("All", role: .destructive) { deleteGoogle(google, .allOccurrences) }
                 } else {
                     Button("Delete", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
                 }
@@ -184,6 +186,11 @@ struct EventDetailView: View {
             Button("OK", role: .cancel) { googleProblem = nil }
         } message: {
             Text(googleProblem ?? "")
+        }
+        .sheet(isPresented: $invitingGuests) {
+            if let occurrence {
+                CalendarGuestsSheet(model: model, eventID: occurrence.event.id) { invitingGuests = false }
+            }
         }
         .sheet(isPresented: $editing) {
             if let occurrence {
@@ -199,8 +206,9 @@ struct EventDetailView: View {
         .confirmationDialog("Delete this event?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             if let occurrence {
                 if occurrence.event.repeatRule != nil {
-                    Button("This event only", role: .destructive) { delete(occurrence, .thisOccurrence) }
-                    Button("All of them", role: .destructive) { delete(occurrence, .allOccurrences) }
+                    Button("This event", role: .destructive) { delete(occurrence, .thisOccurrence) }
+                    Button("This and later", role: .destructive) { delete(occurrence, .thisAndLater) }
+                    Button("All", role: .destructive) { delete(occurrence, .allOccurrences) }
                 } else {
                     Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
                 }
@@ -273,6 +281,13 @@ struct EventDetailView: View {
     @ViewBuilder private var details: some View {
         if calendarName != nil || alarmSet != nil {
             GlassGroup {
+                if let occurrence, occurrence.event.inviteUID == nil, model.invitationMailer != nil {
+                    let count = occurrence.event.guests?.count ?? 0
+                    Button { invitingGuests = true } label: {
+                        SettingsRow("Guests", value: count == 0 ? "None" : "\(count)", hasChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if occurrence != nil || google != nil {
                     let alerts = alertNames
                     detailRow("Alerts", alerts.isEmpty ? (google == nil ? "None" : "None set here") : alerts.joined(separator: ", "))
@@ -479,6 +494,9 @@ struct EventEditorView: View {
     /// Where a new event goes. Nil is Totality's own calendar, the default (issue 88, decision 9).
     @State private var target: GoogleTarget?
     @State private var pending: GoogleChange?
+    /// Waiting for Continue, when later changed occurrences would be set back.
+    @State private var reverting: GoogleChange?
+    @State private var countingLater = false
     @State private var choosingGoogleScope = false
     @State private var choosingScope = false
     @State private var attaching = false
@@ -661,7 +679,7 @@ struct EventEditorView: View {
                             }
                             if !isGoogle {
                                 Button(.reader) { attaching = true }
-                                if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
+                                if calendarCalls != nil || draft.callRoomID != nil {
                                     Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
                                         choosingCallChat = true
                                     }
@@ -708,12 +726,20 @@ struct EventEditorView: View {
             .tint(theme.accent.color)
         }
         .confirmationDialog("Change which events?", isPresented: $choosingScope, titleVisibility: .visible) {
-            Button("This event only") { finish(.thisOccurrence) }
-            Button("All of them") { finish(.allOccurrences) }
+            Button("This event") { finish(.thisOccurrence) }
+            Button("This and later") { finish(.thisAndLater) }
+            Button("All") { finish(.allOccurrences) }
         }
         .confirmationDialog("Change which events?", isPresented: $choosingGoogleScope, titleVisibility: .visible) {
             Button("This event") { askGoogle(.thisOccurrence) }
-            Button("All events") { askGoogle(.allOccurrences) }
+            Button("This and later") { askGoogle(.thisAndLater) }
+            Button("All") { askGoogle(.allOccurrences) }
+        }
+        .alert(GoogleCalendarProblem.revertWarning(reverting?.reverting ?? 0), isPresented: Binding(
+            get: { reverting != nil }, set: { if !$0 { reverting = nil } }
+        ), presenting: reverting) { change in
+            Button("Continue") { pending = change }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $pending) { change in
             NavigationStack {
@@ -783,7 +809,19 @@ struct EventEditorView: View {
     private func askGoogle(_ scope: EditScope) {
         guard let google else { return }
         // After Google said the event changed, the newer version is the one to save over.
-        pending = model.googleChange(draft, editing: model.latest(google), scope: scope)
+        let key = model.latest(google)
+        guard var change = model.googleChange(draft, editing: key, scope: scope) else { return }
+        guard scope == .thisAndLater else {
+            pending = change
+            return
+        }
+        guard !countingLater else { return }
+        countingLater = true
+        Task {
+            change.reverting = await model.changedLater(key)
+            countingLater = false
+            if change.reverting > 0 { reverting = change } else { pending = change }
+        }
     }
 
     private func finish(_ scope: EditScope) {

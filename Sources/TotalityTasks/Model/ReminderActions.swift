@@ -144,4 +144,12 @@ public protocol TaskReminderScheduling: Sendable {
     func requestNotifications() async -> Bool
     /// Asks for "Always", only when the first place reminder is made (owner, 2026-11-18).
     func requestAlwaysLocation() async
+    /// How many of what was last handed over the iPhone isn't holding yet.
+    func waitingReminders(planned: Int, places: Int) async -> Int
+}
+
+extension TaskReminderScheduling {
+    public func waitingReminders(planned: Int, places: Int) async -> Int {
+        max(0, planned - TaskReminderPlanner.budget) + max(0, places - TaskReminderPlanner.placeLimit)
+    }
 }

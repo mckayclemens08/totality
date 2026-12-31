@@ -43,12 +43,16 @@ extension [ReaderMarks.Version] {
     }
 }
 
+extension String {
+    var readerQuote: String { split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+}
+
 extension ReaderMarks.Version {
     /// The first line in the marks list.
     var title: String {
         if let body = mark.body, !body.isEmpty { return body }
         if mark.kind == .ink { return "Drawing, page \((mark.spots.first?.page ?? 0) + 1)" }
-        return mark.passage.isEmpty ? mark.kind.rawValue.capitalized : mark.passage
+        return mark.passage.isEmpty ? mark.kind.rawValue.capitalized : mark.passage.readerQuote
     }
 
     /// The second line. `text` is the doc or book as it reads now, for marks held to words.

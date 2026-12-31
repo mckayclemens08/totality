@@ -7,6 +7,7 @@ import TotalityUI
 extension ReaderModel {
     /// Seeds the approved mockup's sample book (`The Living Mountain`) in memory only.
     public func applyDebugSample(at route: String?, showsFrontPage: Bool = false, bookState: String = "sample") {
+        journalSample = route.flatMap { Self.journalRoutes.contains($0) ? JournalSample(route: $0, state: bookState) : nil }
         debugBookRoute = nil
         debugBookState = bookState
         applyDebugSample()
@@ -101,7 +102,7 @@ struct DebugPDF {
     let file: ReaderFile
     var marks: ReaderMarks
 
-    init(locked: Bool) {
+    init(locked: Bool, drawing: Bool = false) {
         let id = UUID(uuidString: "00000000-0000-0000-0000-000000000105")!
         let now = Date()
         item = ReaderItem(
@@ -133,6 +134,15 @@ struct DebugPDF {
             return CGPoint(x: 180 + 90 * cos(turn), y: 440 + 30 * sin(turn))
         }
         _ = marks.add(.ink(InkStroke(points: ring, width: InkStroke.thin), on: 2, color: .red), as: UUID())
+        if let start = mark("Store food", .red)?.spots.first?.rects.first?.rect,
+           let end = mark("trailhead.", .red)?.spots.first?.rects.last?.rect {
+            let bounds = CGRect(x: 22, y: end.minY - 6, width: 316, height: start.maxY - end.minY + 12)
+            let oval = (0...64).map { step in
+                let angle = Double(step) * .pi / 32
+                return CGPoint(x: bounds.midX + bounds.width / 2 * cos(angle), y: bounds.midY + bounds.height / 2 * sin(angle))
+            }
+            _ = marks.add(.ink(InkStroke(points: oval, width: InkStroke.thin), on: drawing ? 0 : 3, color: .red))
+        }
     }
 
     /// Where a phrase is in a page's words, however its lines wrapped.
@@ -172,6 +182,62 @@ struct DebugPDF {
         }
         context.closePDF()
         return data as Data
+    }
+}
+#endif
+
+#if DEBUG
+/// Isolated from the account even when a sample page is edited.
+struct JournalSample {
+    let route: String
+    let state: String
+    let today: ReaderItem
+    var listing: JournalListing
+    var texts: [UUID: String] = [:]
+
+    init(route: String, state: String) {
+        self.route = route
+        self.state = state
+        let page = Self.item(25)
+        today = page
+        listing = .empty
+        guard state != "empty" else { return }
+        for day in [1, 2, 3, 5, 8, 9] + Array(14...25) {
+            let text: String = switch day {
+            case 25: "Quiet morning. Snow on the porch rail, coffee, the first page of the permit still warm from the printer.\n\nDana says bring layers. I will bring too many."
+            case 22: "Long drive back. Leo asleep by Evanston, radio down low."
+            case 9: "First snow that stayed"
+            default: "Walked to the trailhead before breakfast."
+            }
+            _ = save(day == 25 ? page : Self.item(day), text)
+        }
+        _ = save(Self.item(24, about: "2026-12-22"), "He says he wasn’t asleep.")
+    }
+
+    static func item(_ number: Int, about: String? = nil) -> ReaderItem {
+        let day = String(format: "2026-12-%02d", number)
+        let date = JournalClock.noon(of: day, zone: .current)!
+        return ReaderItem(id: UUID(), kind: .journal, title: "Journal", mime: nil, byteCount: 0,
+                          createdAt: date, updatedAt: date, listenPosition: 0,
+                          journal: JournalStamp(day: day, zone: TimeZone.current.identifier, about: about,
+                                                closedAt: number < 25 ? date : nil))
+    }
+
+    mutating func save(_ draft: ReaderItem, _ text: String) -> ReaderItem {
+        var item = draft
+        item.byteCount = text.utf8.count
+        texts[item.id] = text
+        var entries = listing.entries
+        var notes = listing.notes
+        if let day = item.journal?.about {
+            notes[day, default: []].removeAll { $0.id == item.id }
+            notes[day, default: []].append(item)
+        } else {
+            entries.removeAll { $0.id == item.id }
+            entries.append(item)
+        }
+        listing = JournalListing(entries: entries, notes: notes)
+        return item
     }
 }
 #endif

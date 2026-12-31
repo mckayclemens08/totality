@@ -18,8 +18,9 @@ struct MonthView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
                 grid
+                if model.selectedDay == model.today { tomorrowRow }
                 selectedDay
-                if model.selectedDay == model.today { front }
+                if model.selectedDay == model.today { comingUp }
             }
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s4)
@@ -35,23 +36,12 @@ struct MonthView: View {
         let days = model.month.monthGrid(in: model.display)
         let weeks = stride(from: 0, to: days.count, by: 7).map { Array(days[$0..<min($0 + 7, days.count)]) }
         return VStack(spacing: Space.s1) {
-            #if os(iOS)
-            // The month's name and its week, as on the canvas; Today when another day is chosen.
-            HStack(spacing: Space.s2) {
-                Text(model.title.uppercased())
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
+            if model.showsWeekNumber {
+                Text("Week \(model.selectedWeek)")
+                    .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: Space.s2)
-                if model.isShowingToday {
-                    GlassChip("Week \(model.selectedWeek)")
-                } else {
-                    HeaderPill("Today") { withMotion(Motion.snappy) { model.showToday() } }
-                }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.bottom, Space.s2)
-            #endif
             HStack(spacing: 0) {
                 ForEach(Array(model.weekdayLetters.enumerated()), id: \.offset) { _, name in
                     Text(name)
@@ -83,7 +73,7 @@ struct MonthView: View {
     }
 
     @ViewBuilder private var selectedDay: some View {
-        let entries = model.entries(on: model.selectedDay)
+        let entries = model.listing(on: model.selectedDay)
         if entries.isEmpty, model.unreadable == 0 {
             if !model.refreshFailed || !model.events.isEmpty {
                 EmptyCard(
@@ -99,78 +89,53 @@ struct MonthView: View {
     }
 
     private func populatedDay(_ entries: [CalendarEntry]) -> some View {
-        let theme = Theme.current
         let next = model.nextEntry?.id
-        return GlassGroup {
-            Text(model.heading(for: model.selectedDay).uppercased())
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.top, Space.s2)
+        return VStack(spacing: Space.s2) {
             if entries.isEmpty {
                 Text("No events can be shown for this day.")
                     .font(Typeface.tileRow)
-                    .foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle(Theme.current.textSecondary.color)
                     .padding(.vertical, Space.s3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(entries) { entry in
-                EventTile(entry: entry, isNext: entry.id == next, now: model.selectedDay == model.today ? model.currentDate : nil)
-                    .tappable { onOpen(entry) }
+                EventTile(
+                    entry: entry, isNext: entry.id == next, detail: model.detail(of: entry),
+                    status: model.selectedDay == model.today ? model.standing(of: entry, isNext: entry.id == next) : nil
+                )
+                .tappable { onOpen(entry) }
             }
         }
     }
 }
 
 extension MonthView {
-    /// Under today: tomorrow, the free time left, and what's next after that, as the canvas's front shows.
-    @ViewBuilder var front: some View {
+    /// One line under the month: tomorrow, and the free time left today.
+    var tomorrowRow: some View {
         let theme = Theme.current
-        SideBySide {
-            tomorrowTile
-            if let free = model.freeToday {
-                StatTile("Free today", value: Self.duration(free), detail: "between events")
-            } else {
-                StatTile("Free today", value: "All of it", detail: "nothing on", isNumber: false)
+        return SideBySide {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                Text("Tomorrow").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text(model.tomorrowLine).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
             }
-        }
-        if let coming = model.comingUp {
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text("COMING UP")
-                    .font(Typeface.tileLabel)
-                    .tracking(Typeface.tileLabelTracking)
-                    .foregroundStyle(theme.textSecondary.color)
-                Text(coming.entry.title)
-                    .font(Typeface.tileRow.weight(.medium))
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(2)
-                    .padding(.top, Space.s1)
-                Text(model.written(coming.day, .dateTime.weekday(.wide).month(.wide).day()))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .accessibilityElement(children: .combine)
-            .tappable { onOpen(coming.entry) }
+            Text(model.freeTodayLine)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.textPrimary.color)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .tappable { model.choose(model.tomorrow) }
     }
 
-    private var tomorrowTile: some View {
-        let entries = model.tomorrowEntries
-        let first = entries.filter { !$0.isAllDay }.min { $0.start < $1.start }
-        let word = entries.count == 1 ? "event" : "events"
-        let detail: String
-        if entries.isEmpty {
-            detail = "nothing on"
-        } else if let first {
-            detail = "\(word) · first at \(first.start.formatted(date: .omitted, time: .shortened))"
-        } else {
-            detail = "\(word) · all day"
+    /// What's next after tomorrow, under today's events, as the canvas's front shows.
+    @ViewBuilder var comingUp: some View {
+        if let coming = model.comingUp {
+            EventTile(entry: coming.entry, isNext: false, detail: model.written(coming.day, .dateTime.weekday(.wide).month(.abbreviated).day()))
+                .tappable { onOpen(coming.entry) }
         }
-        return StatTile("Tomorrow", value: "\(entries.count)", detail: detail)
-            .tappable { model.choose(model.tomorrow) }
     }
 
     /// "3h 20m", or "45m" under an hour.
@@ -193,22 +158,26 @@ private struct DayCell: View {
         let theme = Theme.current
         let isToday = day == model.today
         let isSelected = day == model.selectedDay
-        let entries = model.entries(on: day)
+        let entries = model.timeline(on: day)
         VStack(spacing: Space.s1) {
             Text("\(day.day)")
                 .font(isToday ? Typeface.headline : Typeface.body)
-                .foregroundStyle(isToday ? theme.accentOn.color : theme.textPrimary.color)
+                .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .frame(minWidth: Space.s6, minHeight: Space.s6)
                 .background {
-                    if isToday {
-                        Circle().fill(theme.accent.color)
-                    } else if isSelected {
+                    if isToday, !isSelected {
                         Circle().fill(theme.highlight.color)
                     }
                 }
             marks(entries)
+        }
+        .padding(.vertical, Space.s1)
+        .background {
+            if isSelected {
+                Capsule().fill(theme.accent.color).frame(width: Space.s7)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: Space.s7, alignment: .top)
         .accessibilityElement(children: .ignore)
@@ -237,7 +206,7 @@ private struct DayCell: View {
         HStack(spacing: Space.s1 / 2) {
             ForEach(entries.prefix(Self.mostMarks)) { _ in
                 Circle()
-                    .fill(theme.textSecondary.color)
+                    .fill(day == model.selectedDay ? theme.accentOn.color : theme.gold.color)
                     .frame(width: Space.s1, height: Space.s1)
             }
         }

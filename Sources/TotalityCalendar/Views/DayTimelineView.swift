@@ -13,6 +13,10 @@ struct DayTimelineView: View {
     let model: CalendarModel
     let onOpen: (CalendarEntry) -> Void
     let onNew: (CalendarDay, Int) -> Void
+    /// A time dragged out, in minutes from midnight.
+    let onSpan: (CalendarDay, Int, Int) -> Void
+    /// Goes up each time the menu's Now is chosen.
+    var nowRequest = 0
 
     private var days: [CalendarDay] {
         model.visibleDays
@@ -31,6 +35,9 @@ struct DayTimelineView: View {
 
     var body: some View {
         VStack(spacing: Space.s2) {
+            if days.count == 1, !model.unplanned.isEmpty {
+                UnplannedTray(model: model, day: days[0])
+            }
             if days.count > 1 { headings }
             allDayRow
             ScrollViewReader { proxy in
@@ -40,7 +47,7 @@ struct DayTimelineView: View {
                         ForEach(days, id: \.self) { day in
                             DayColumn(
                                 day: day, model: model, hourHeight: Self.hourHeight, hours: Self.hours, days: days,
-                                onOpen: onOpen, onNew: { onNew(day, $0) }
+                                onOpen: onOpen, onNew: { onNew(day, $0) }, onSpan: { onSpan(day, $0, $1) }
                             )
                         }
                     }
@@ -50,23 +57,13 @@ struct DayTimelineView: View {
                 }
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
                 .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if days.contains(model.today) {
-                        HeaderPill("Now", systemImage: "clock") {
-                            withMotion(Motion.smooth) { proxy.scrollTo(currentHour, anchor: .center) }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .padding(.horizontal, Space.s4)
-                        .padding(.vertical, Space.s1)
-                    }
+                .onChange(of: nowRequest) {
+                    withMotion(Motion.smooth) { proxy.scrollTo(currentHour, anchor: .center) }
                 }
                 .topScrollFade()
             }
             // An hour is one height whatever the text size, so its words stop growing where they'd be cut off.
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            if days.count == 1, !model.unplanned.isEmpty {
-                UnplannedTray(model: model, day: days[0])
-            }
         }
         .task(id: days) { await model.loadLinked(days: days) }
     }
@@ -151,7 +148,31 @@ private struct DayColumn: View {
     let days: [CalendarDay]
     let onOpen: (CalendarEntry) -> Void
     let onNew: (Int) -> Void
+    let onSpan: (Int, Int) -> Void
     @State private var dropHour: Int?
+    @State private var span: (from: Int, to: Int)?
+
+    /// Hold, then drag, to make an event as long as the drag.
+    private func stretch(from hour: Int) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                guard case .second(true, let drag?) = value else { return }
+                span = minutes(of: drag, from: hour)
+            }
+            .onEnded { value in
+                span = nil
+                guard case .second(true, let drag?) = value, abs(drag.translation.height) > Space.s2 else { return }
+                let chosen = minutes(of: drag, from: hour)
+                onSpan(chosen.from, chosen.to)
+            }
+    }
+
+    private func minutes(of drag: DragGesture.Value, from hour: Int) -> (from: Int, to: Int) {
+        let start = hour * 60 + Int(drag.startLocation.y / hourHeight * 60)
+        let end = start + Int(drag.translation.height / hourHeight * 60)
+        return (max(0, min(start, end)), min(24 * 60, max(start, end)))
+    }
 
     private func open(_ entry: CalendarEntry) {
         if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
@@ -179,6 +200,7 @@ private struct DayColumn: View {
                         .background(dropHour == hour ? theme.accent.color.opacity(Glass.chip) : Color.clear)
                         .accessibilityLabel("New event on \(model.written(day, .dateTime.weekday(.wide).month(.wide).day())) at \(hour):00")
                         .tappable { onNew(hour) }
+                        .gesture(stretch(from: hour))
                         // A task dragged from the tray gets this time (step 4).
                         .dropDestination(for: String.self) { ids, location in
                             guard let id = ids.first else { return false }
@@ -188,10 +210,17 @@ private struct DayColumn: View {
                         } isTargeted: { dropHour = $0 ? hour : (dropHour == hour ? nil : dropHour) }
                     }
                 }
+                if let span {
+                    RoundedRectangle(cornerRadius: Radius.sm)
+                        .fill(theme.accent.color.opacity(Glass.chip))
+                        .frame(height: max(position(span.to - span.from), Space.s2))
+                        .offset(y: position(span.from))
+                        .allowsHitTesting(false)
+                }
                 ForEach(blocks) { block in
                     let width = geometry.size.width / CGFloat(block.columns)
                     let height = position(block.endMinute - block.startMinute)
-                    TimelineTile(entry: block.entry, isNext: block.entry.id == next)
+                    TimelineTile(entry: block.entry, isNext: block.entry.id == next, detail: model.detail(of: block.entry))
                     .padding(Space.s1 / 2)
                     .frame(width: width, height: height)
                     // A short block answers a finger-sized tap around it.
@@ -229,66 +258,20 @@ private struct DayColumn: View {
 private struct TimelineTile: View {
     let entry: CalendarEntry
     let isNext: Bool
+    let detail: String
 
-    private var isOwn: Bool {
-        if case .own = entry.source { true } else { false }
-    }
-
-    private var isLinked: Bool {
-        if case .linked = entry.source { true } else { false }
+    private var isTask: Bool {
+        if case .linked(let item) = entry.source { item.module != nil } else { false }
     }
 
     var body: some View {
-        if isLinked { linked } else { event }
-    }
-
-    /// A task with a time: lighter than an event, with a tick ring, so the two never look alike.
-    private var linked: some View {
-        let theme = Theme.current
-        return HStack(alignment: .top, spacing: Space.s1) {
-            Image(systemName: "circle")
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.top, Space.s1 / 2)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(entry.title)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                Text(["Task", entry.location.isEmpty ? nil : entry.location].compactMap { $0 }.joined(separator: " · "))
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .padding(.horizontal, Space.s2)
-        .padding(.vertical, Space.s1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipped()
-        .background(theme.surface.color.opacity(0.5), in: RoundedRectangle(cornerRadius: Radius.sm))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Task: \(entry.title)")
-        .accessibilityHint("Opens it in Tasks")
-    }
-
-    private var event: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: 0) {
-            Text(entry.title)
-                .font(Typeface.caption.weight(.semibold))
-                .foregroundStyle(isNext ? theme.accent.color : isOwn ? theme.textPrimary.color : theme.textSecondary.color)
-            if !entry.location.isEmpty {
-                Text(entry.location)
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .padding(.horizontal, Space.s2)
-        .padding(.vertical, Space.s1)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .clipped()
-        .eventSurface(isOwn: isOwn, in: RoundedRectangle(cornerRadius: Radius.sm))
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(isNext ? "Next event" : "")
+        EventRowCard(entry: entry, detail: detail, isCompact: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .clipped()
+            .background(entry.fillColor(Theme.current), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(isNext ? "Next event" : "")
+            .accessibilityHint(isTask ? "Opens where it lives" : "")
     }
 }
 
@@ -301,8 +284,8 @@ private struct UnplannedTray: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(day == model.today ? "Today, no time yet · drag one onto the day" : "No time yet · drag one onto the day")
-                .font(Typeface.caption)
+            Text("Not planned yet, drag to a time")
+                .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
@@ -320,7 +303,7 @@ private struct UnplannedTray: View {
                         }
                         .padding(.horizontal, Space.s3)
                         .padding(.vertical, Space.s2)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .background(theme.textPrimary.color.opacity(Glass.chip), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                         .draggable(item.id) {
                             Text(item.title).font(Typeface.caption).padding(Space.s2)
                         }
@@ -332,7 +315,8 @@ private struct UnplannedTray: View {
             }
             .scrollClipDisabled()
         }
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .padding(.horizontal, Space.s4)
-        .padding(.bottom, Space.s2)
     }
 }

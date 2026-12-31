@@ -20,6 +20,7 @@ final class WritingEditorController: NSObject {
 
     private static let startupLimit: Duration = .seconds(12)
 
+    var privateJournal = false
     private(set) var phase = Phase.starting
     /// Goes up whenever newer text has arrived, so the screen knows there's something to save.
     private(set) var revision = 0
@@ -96,6 +97,7 @@ final class WritingEditorController: NSObject {
         view.uiDelegate = self
         view.allowsLinkPreview = false
         #if os(iOS)
+        view.privateJournal = privateJournal
         view.isOpaque = false
         // Clear, so the page sits on the backdrop.
         view.backgroundColor = .clear
@@ -541,6 +543,27 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 
 #if os(iOS)
 final class WritingWebView: WKWebView {
+    var privateJournal = false
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        if privateJournal, builder.system == .context {
+            builder.remove(menu: .share)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard privateJournal else { return }
+        func disableDragging(_ view: UIView) {
+            for case let drag as UIDragInteraction in view.interactions where drag.isEnabled {
+                drag.isEnabled = false
+            }
+            for child in view.subviews { disableDragging(child) }
+        }
+        disableDragging(scrollView)
+    }
+
     /// The app's own bar rides above the keyboard, so the system's Previous, Next and Done row stays away.
     override var inputAccessoryView: UIView? { nil }
 }

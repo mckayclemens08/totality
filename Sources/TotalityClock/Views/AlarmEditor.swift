@@ -174,15 +174,7 @@ struct AlarmEditor: View {
         }
     }
 
-    private var updatedAlarm: ClockAlarm {
-        var saved = alarm
-        let parts = model.calendar.dateComponents([.hour, .minute], from: time)
-        saved.hour = parts.hour ?? saved.hour
-        saved.minute = parts.minute ?? saved.minute
-        if saved.date != nil { saved.date = time }
-        saved.isOn = true
-        return saved
-    }
+    private var updatedAlarm: ClockAlarm { alarm.retimed(to: time, in: model.calendar) }
 
     private func save() {
         let saved = updatedAlarm

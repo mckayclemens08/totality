@@ -138,4 +138,114 @@ struct Stage2AlarmsSyncTests {
         #expect(scheduler.scheduled[alarmKeep.id]?.minute == 45)
         #expect(model.alarms.first { $0.id == alarmKeep.id }?.isOn == true)
     }
+
+    private final class Ringing: AlarmScheduling, @unchecked Sendable {
+        var scheduled: [UUID: ClockAlarm] = [:]
+        var allowed: AlarmAccess = .allowed
+        var ringsAsAlarm: Bool { true }
+        func access() async -> AlarmAccess { allowed }
+        func requestAccess() async -> AlarmAccess { allowed }
+        func schedule(_ alarm: ClockAlarm, sound: String?) async throws {
+            scheduled[alarm.id] = alarm.isOn ? alarm : nil
+        }
+        func cancelAlarm(_ id: UUID) async { scheduled[id] = nil }
+        func start(_ timer: RunningTimer, sound: String?, at now: Date) async throws {}
+        func pause(_ timer: RunningTimer) async {}
+        func cancelTimer(_ id: UUID) async {}
+        func bedtimeReminder(_ sleep: SleepSchedule?) async {}
+        func keepOnly(_ ids: Set<UUID>) async -> Set<UUID> { [] }
+        func cancelEverything() async {}
+    }
+
+    @Test @MainActor func aBackupOnAnotherPhoneStartsWithEverythingOff() async throws {
+        let store = Stage2ClockStore()
+        let key = try ContentRootKey.generate()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        func open(_ hardware: String, _ ringing: Ringing) async -> ClockModel {
+            let model = ClockModel(book: ClockBook(store: store, rootKey: key), scheduler: ringing, now: { now })
+            model.hardwareID = { hardware }
+            await model.load()
+            return model
+        }
+        let first = await open("phone-one", Ringing())
+        let alarm = ClockAlarm(hour: 6, minute: 0, label: "Train")
+        await first.save(alarm)
+        await first.save(SleepSchedule(isOn: true))
+
+        // The same phone again keeps them on.
+        let ringing = Ringing()
+        let again = await open("phone-one", ringing)
+        #expect(again.alarms.first?.isOn == true && ringing.scheduled[alarm.id] != nil)
+
+        let other = Ringing()
+        let restored = await open("phone-two", other)
+        #expect(restored.alarms.first?.isOn == false)
+        #expect(restored.alarms.first?.fromOtherDevice == true)
+        #expect(restored.device.sleep.isOn == false && restored.device.sleep.fromOtherDevice == true)
+        #expect(other.scheduled.isEmpty)
+        // It stays on once turned on here, after a restart too.
+        await restored.setOn(alarm.id, true)
+        #expect(await open("phone-two", Ringing()).alarms.first?.isOn == true)
+    }
+
+    @Test @MainActor func changingAnOffAlarmsTimeLeavesItOff() async throws {
+        let ringing = Ringing()
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let model = ClockModel(book: ClockBook(store: Stage2ClockStore(), rootKey: try .generate()), scheduler: ringing, now: { now })
+        await model.load()
+        let off = ClockAlarm(hour: 6, minute: 0, isOn: false)
+        await model.save(off.retimed(to: now, in: model.calendar))
+        #expect(model.alarms.first?.isOn == false)
+        #expect(ringing.scheduled.isEmpty)
+    }
+
+    @Test @MainActor func alarmsThatCannotRingAreNeverShownAsSet() async throws {
+        let ringing = Ringing()
+        let model = ClockModel(book: ClockBook(store: Stage2ClockStore(), rootKey: try .generate()), scheduler: ringing)
+        await model.load()
+        await model.save(ClockAlarm(hour: 6, minute: 0))
+        model.alarmsAllowed = { true }
+        #expect(model.nextAlarm != nil && model.blockedNote == nil)
+        model.alarmsAllowed = { false }
+        #expect(model.nextAlarm == nil && model.blockedNote != nil)
+        model.alarmsAllowed = { true }
+        ringing.allowed = .denied
+        await model.refreshAccess()
+        #expect(model.nextAlarm == nil && model.blockedNote != nil)
+    }
+
+    @Test @MainActor func anotherPhonesOwnSoundSurvivesAChangeHere() async throws {
+        let book = ClockBook(store: Stage2ClockStore(), rootKey: try .generate())
+        let now = Date(timeIntervalSince1970: 1_760_000_000)
+        let theirs = ClockSound.own(UUID())
+        var alarm = ClockAlarm(hour: 6, minute: 0, sound: theirs, updatedAt: now)
+        _ = try await book.saveSyncedAlarms(ClockAlarmsRecord(alarms: [alarm]))
+        let model = ClockModel(book: book, scheduler: Ringing(), now: { now.addingTimeInterval(60) })
+        await model.load()
+        alarm = try #require(model.alarms.first)
+        alarm.label = "Changed"
+        await model.save(alarm)
+        #expect(try await book.loadAlarmsRecord()?.alarms.first?.sound == theirs)
+        #expect(try await book.loadAlarmsRecord()?.alarms.first?.label == "Changed")
+    }
+}
+
+@Suite struct LinkedAlarmTests {
+    private final class Removed: @unchecked Sendable { var ids: [UUID] = [] }
+
+    @Test("Only the alarms still to ring that came from that task are found, and removal goes to the Clock")
+    func madeFromATask() async throws {
+        let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
+        let source = TaskSource(module: .tasks, itemID: "task-1", title: "Train")
+        let ahead = ClockAlarm(hour: 6, minute: 0, date: Date().addingTimeInterval(3600), source: source)
+        let past = ClockAlarm(hour: 6, minute: 0, date: Date().addingTimeInterval(-3600), source: source)
+        let other = ClockAlarm(hour: 7, minute: 0)
+        try await book.save(ClockDevice(alarms: [ahead, past, other]))
+        let removed = Removed()
+        let module = ClockModule(book: book, removeAlarm: { removed.ids.append($0) }) { _ in throw CancellationError() }
+        #expect(await module.alarms(madeFrom: .tasks, itemID: "task-1") == [ahead.id])
+        #expect(await module.alarms(madeFrom: .tasks, itemID: "task-2").isEmpty)
+        await module.removeAlarm(ahead.id)
+        #expect(removed.ids == [ahead.id])
+    }
 }

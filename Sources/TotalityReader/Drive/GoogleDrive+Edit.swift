@@ -11,6 +11,24 @@ public enum DriveSave: Equatable, Sendable {
 }
 
 extension GoogleDrive {
+    /// Read the version being compared without writing the draft to Drive. Recheck the revision
+    /// after the download so the review never labels one version with another version’s date.
+    func reviewVersion(of file: DriveOpenedFile) async throws -> DriveOpenedFile {
+        let original = try editable(file)
+        let (api, token) = try await reader(file.account)
+        let entry = try await api.entry(original.id, accessToken: token)
+        guard entry.id == original.id, entry.isEditableText else { throw DriveProblem.notAllowed }
+        guard (entry.size ?? 0) <= ReaderFile.wholeLimit else { throw DriveProblem.tooLarge }
+        let data = try await api.download(entry, exportingAs: nil, accessToken: token)
+        guard data.count <= ReaderFile.wholeLimit else { throw DriveProblem.tooLarge }
+        let checked = try await api.entry(original.id, accessToken: token)
+        guard checked == entry else { throw DriveProblem.unexpected }
+        _ = try editable(file)
+        try replace(entry, in: file.folderID, account: file.account)
+        return DriveOpenedFile(entry: entry, account: file.account, folderID: file.folderID, data: data,
+                               mime: file.mime, version: entry.version, modifiedAt: entry.modifiedAt)
+    }
+
     /// Saves text back over a file opened from a linked folder, as a new Drive revision. Unless `overwrite`,
     /// it first checks Drive's version is still the one opened, and stops if it isn't: a save never
     /// replaces someone else's change without the person saying so.
@@ -40,9 +58,18 @@ extension GoogleDrive {
     public func saveCopy(_ text: String, of file: DriveOpenedFile) async throws -> DriveEntry {
         let entry = try editable(file)
         let (api, token) = try await reader(file.account)
+        let single = file.folderID == entry.id
+        var parent = file.folderID
+        if single {
+            parent = try await api.parents(of: entry.id, accessToken: token).first ?? "root"
+            _ = try editable(file)
+        }
         let created = try await api.create(
-            named: Self.copyName(entry.name), in: file.folderID, data: Data(text.utf8), mime: entry.mime, accessToken: token
+            named: Self.copyName(entry.name), in: parent, data: Data(text.utf8), mime: entry.mime, accessToken: token
         )
+        if single, try reachableFolder(Self.key(file.account, file.folderID)) {
+            try linkFile(created, account: file.account)
+        }
         _ = try? await refresh(file.folderID, account: file.account)
         return created
     }
@@ -67,9 +94,15 @@ extension GoogleDrive {
     /// Puts what Drive now says about a file into the folder's kept listing.
     private func replace(_ entry: DriveEntry, in folderID: String, account: String) throws {
         let key = Self.key(account, folderID)
-        guard let listing = try kept(folderID, account: account), let id = try loadState().listings[key] else { return }
+        guard let listing = try kept(folderID, account: account) else { return }
+        var state = try loadState()
+        let id = state.listings[key] ?? UUID()
         let entries = listing.entries.map { $0.id == entry.id ? entry : $0 }
         try seal(JSONEncoder().encode(DriveListing(account: listing.account, folderID: folderID, entries: entries, readAt: listing.readAt)), id: id)
+        if state.listings[key] == nil {
+            state.listings[key] = id
+            try saveState(state)
+        }
     }
 
     // MARK: Disconnecting

@@ -917,3 +917,101 @@ extension OfflineDocsTwoUserTests {
         #expect(!member.canInvite(to: group))
     }
 }
+
+/// Stage 5: the group's Ask page. Two people, one group, a fake server.
+@MainActor
+@Suite("Group Ask sharing: two users")
+struct GroupAskSharingTwoUserTests {
+    private func pair() async throws -> (FakeRooms, owner: GroupsModel, member: GroupsModel, room: String, DateInterval) {
+        let rooms = FakeRooms()
+        rooms.me = "mckay"
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms, defaults: UserDefaults(suiteName: "ask.\(UUID().uuidString)")!)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        rooms.me = "mckay"
+        await owner.load()
+        let window = DateInterval(start: FreeBusy.quarterHour(atOrAfter: Date().addingTimeInterval(86_400)), duration: 4 * 3600)
+        return (rooms, owner, member, room, window)
+    }
+
+    private func ask(_ title: String, _ rooms: FakeRooms, _ owner: GroupsModel, _ member: GroupsModel, _ room: String,
+                     _ window: DateInterval) async throws -> AgentJob {
+        rooms.me = "mckay"
+        try await owner.startAgentJob(title: title, window: window, minutes: 30, people: ["priya"], includeMe: false,
+                                      in: try #require(owner.group(room)))
+        rooms.me = "priya"
+        await member.load()
+        let theirs = try #require(member.group(room))
+        let known = member.agentJobs(in: theirs) + member.agentRequests(in: theirs) + Array(member.agentBoards[room]?.jobs.values ?? [:].values)
+        return try #require(known.first { $0.title == title })
+    }
+
+    @Test("A request answered twice sends once, and the other person gets busy blocks with no names")
+    func answeredTwice() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in
+            try? await Task.sleep(for: .milliseconds(50))
+            return [DateInterval(start: window.start, duration: 3600)]
+        }
+        var logged: [AgentActivity] = []
+        member.onAgentActivity = { logged.append($0) }
+        let job = try await ask("Gear swap", rooms, owner, member, room, window)
+        let group = try #require(member.group(room))
+        async let first: Void = member.answer(job, with: .once, in: group)
+        async let second: Void = member.answer(job, with: .once, in: group)
+        _ = try await (first, second)
+        #expect(member.agentActivity.filter { $0.kind == .shared }.count == 1)
+        #expect(logged.map(\.logLine) == ["Shared busy times with Trail Crew"])
+        rooms.me = "mckay"
+        await owner.load()
+        let theirs = try #require(owner.group(room))
+        let answered = try #require(owner.agentJobs(in: theirs).first)
+        #expect(answered.replies["priya"] == [DateInterval(start: window.start, duration: 3600)])
+        #expect(owner.openings(for: answered).first?.free == 1)
+        #expect(owner.openings(for: answered).allSatisfy { $0.slot.start >= window.start.addingTimeInterval(3600) && $0.slot.end <= window.end })
+    }
+
+    @Test("The group's switch shares busy times only while it's on, and turning it off mid-read sends nothing")
+    func switchGrantsAndRevokes() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in [] }
+        let first = try await ask("One", rooms, owner, member, room, window)
+        let group = try #require(member.group(room))
+        #expect(member.grant(for: group) == nil)
+        #expect(member.agentRequests(in: group).map(\.id) == [first.id])
+        await member.setStandingShare(true, in: group)
+        #expect(member.grant(for: group) != nil)
+        #expect(member.agentRequests(in: group).isEmpty)
+
+        // Revoked while the calendar is still being read.
+        member.busyTimes = { [weak member] _, _ in
+            member?.revokeGrant(room)
+            return []
+        }
+        let sharedBefore = member.agentActivity.filter { $0.kind == .shared }.count
+        _ = try await ask("Two", rooms, owner, member, room, window)
+        #expect(member.grant(for: group) == nil)
+        #expect(member.agentRequests(in: group).map(\.title) == ["Two"])
+        #expect(member.agentActivity.filter { $0.kind == .shared }.count == sharedBefore)
+
+        await member.setStandingShare(false, in: group)
+        #expect(member.agentActivity.filter { $0.kind == .revoked }.count == 1)
+    }
+
+    @Test("Focusing and event names never go into an automatic answer")
+    func focusStaysOut() async throws {
+        let (rooms, owner, member, room, window) = try await pair()
+        member.busyTimes = { _, _ in [] }
+        member.focusingUntil = { window.end }
+        await member.setStandingShare(true, in: try #require(member.group(room)))
+        _ = try await ask("Quiet", rooms, owner, member, room, window)
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+        #expect(owner.agentJobs(in: group).first?.replies["priya"] == [])
+    }
+}

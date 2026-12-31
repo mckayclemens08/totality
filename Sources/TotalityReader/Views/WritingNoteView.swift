@@ -7,7 +7,7 @@ import UIKit
 
 /// A doc open for writing: its title, the writing page, and the format bar. Opens and saves through the
 /// same path the Reader always has, and converts an older doc to Markdown the first time it opens.
-struct NoteEditor<ReaderActions: View>: View {
+struct NoteEditor<ReaderActions: View, TitleActions: View>: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
@@ -15,6 +15,10 @@ struct NoteEditor<ReaderActions: View>: View {
     /// The header every reading page has, for Read along.
     let readingHeader: () -> AnyView
     @ViewBuilder let readerActions: () -> ReaderActions
+    /// The doc's own actions under its title, after Rename and Tags.
+    @ViewBuilder let titleActions: () -> TitleActions
+    /// Everything about other people. Nil where the doc isn't the person's to share.
+    var onShare: (() -> Void)? = nil
 
     private struct Draft: Equatable {
         var title: String
@@ -35,6 +39,13 @@ struct NoteEditor<ReaderActions: View>: View {
     @State private var savedText: String?
     @State private var isSaving = false
     @State private var failed = false
+    /// The last save didn't land. The words stay on the page.
+    @State private var saveFailed = false
+    @State private var couldNotSaveFirst = false
+    @State private var foldedHeadings: Set<Int> = []
+    /// What a button in Writing settings does once the sheet is gone.
+    @State private var afterSettings: (() -> Void)?
+    @AppStorage("reader.writing.showsCounts") private var showsCounts = false
     /// The read-only copy an older doc was converted from, until the person says the new one is right.
     @State private var keptOriginal: UUID?
     @State private var linkAddress = ""
@@ -49,6 +60,11 @@ struct NoteEditor<ReaderActions: View>: View {
     @State private var showsCrossRef = false
     @State private var showsDocLink = false
     @State private var showsBacklinks = false
+    /// Nil until counted, and the card stays off the page until there's something in it.
+    @State private var linkedFrom: String?
+    /// The tag that was tapped on the page, which its list opens on.
+    @State private var startTag: String?
+    @FocusState private var renaming: Bool
     @State private var showsTags = false
     @State private var showsCommands = false
     @State private var showsPhotoChooser = false
@@ -168,34 +184,30 @@ struct NoteEditor<ReaderActions: View>: View {
                 readingHeader()
             } else {
                 PageBar(onBack: { dismiss() }) {
-                    Text(saveStatus)
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .lineLimit(1)
+                    titleMenu
                 } trailing: {
+                    if let onShare {
+                        HeaderButton("Share", systemImage: "person.2", action: onShare)
+                    }
                     HeaderMenu("More doc actions", systemImage: "ellipsis") {
                         if saved != nil {
-                            Section("Writing tools") {
-                                Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
-                                Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
-                                Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
-                                Button("Linked from", systemImage: "link") { showsBacklinks = true }
-                                Button("Tags", systemImage: "number") { showsTags = true }
-                                Button("Export", systemImage: "square.and.arrow.up") { showsExport = true }
-                                Button("Version history", systemImage: "clock.arrow.circlepath") {
-                                    Task {
-                                        await editor.flush()
-                                        await save()
-                                        showsVersions = true
-                                    }
+                            Button("Outline", systemImage: "list.bullet") { showsOutline.toggle() }
+                            Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
+                            Button("Versions", systemImage: "clock") {
+                                Task {
+                                    if await savedNow() { showsVersions = true } else { couldNotSaveFirst = true }
                                 }
-                                Toggle("Markdown source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: settings.sourceMode)
-                                Toggle("Focus mode", isOn: settings.focus)
-                                Toggle("Typewriter scrolling", isOn: settings.typewriter)
-                                Button("Writing settings and targets", systemImage: "slider.horizontal.3") { showsSettings = true }
                             }
+                            Button("Listen", systemImage: "play.fill") { listen() }
+                            Toggle("Focus", systemImage: "eye", isOn: settings.focus)
+                            Button("Writing settings", systemImage: "gearshape") { showsSettings = true }
+                            Button("Export", systemImage: "square.and.arrow.down") { showsExport = true }
+                            if model.publishArticle != nil, item.journal == nil {
+                                Button("Publish", systemImage: "globe") { openArticle() }
+                            }
+                        } else {
+                            readerActions()
                         }
-                        Section { readerActions() }
                     }
                 }
             }
@@ -210,11 +222,33 @@ struct NoteEditor<ReaderActions: View>: View {
                     #endif
                 },
                 onFold: { heading in editor.run("fold", heading.from) },
-                onClose: { showsOutline = false }
+                onClose: { showsOutline = false },
+                folded: $foldedHeadings
             )
             .halfSheet()
             .inspectorColumnWidth(min: 220, ideal: 280, max: 360)
         }
+    }
+
+    /// The doc's name, which opens the doc's own menu, as Apple's apps do.
+    private var titleMenu: some View {
+        Menu {
+            Button("Rename", systemImage: "pencil") { renaming = true }
+            Button("Tags", systemImage: "number") { startTag = nil; showsTags = true }
+            titleActions()
+        } label: {
+            HStack(spacing: Space.s1) {
+                PageBarTitle(title.isEmpty ? item.displayTitle : title, detail: saveStatus == "Saved" ? nil : saveStatus)
+                Image(systemName: "chevron.down")
+                    .font(Typeface.micro)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(saved == nil)
     }
 
     private func sheets(_ view: some View) -> some View {
@@ -228,19 +262,29 @@ struct NoteEditor<ReaderActions: View>: View {
                 }
             )
         }
-        .sheet(isPresented: $showsSettings) {
+        .sheet(isPresented: $showsSettings, onDismiss: {
+            let action = afterSettings
+            afterSettings = nil
+            action?()
+        }) {
             WritingSettingsSheet(
                 settings: settings,
                 dailyTarget: Binding(get: { goals.dailyTarget }, set: { goals.dailyTarget = $0; goals.save(to: model.goalDefaults) }),
-                style: Binding(get: { editor.style }, set: { editor.run("style", $0.rawValue) }),
+                style: editor.style,
+                words: editor.stats.words,
+                showsCounts: $showsCounts,
                 docTarget: docTarget,
                 onDocTarget: { target in
                     Task { if await model.setWordTarget(target, of: item.id) { docTarget = target } }
-                }
+                },
+                onCitations: { closeSettings { showsCite = true } }
             )
         }
         .sheet(isPresented: $showsCite) {
-            CitationPicker(references: references) { reference in editor.run("cite", reference.id) }
+            CitationPicker(
+                references: references,
+                style: Binding(get: { editor.style }, set: { editor.run("style", $0.rawValue) })
+            , onNewSource: { urls in Task { await model.importFiles(urls) } }) { reference in editor.run("cite", reference.id) }
         }
         .sheet(isPresented: $showsCrossRef) {
             CrossReferencePicker(
@@ -279,7 +323,7 @@ struct NoteEditor<ReaderActions: View>: View {
             Text(photoNotice ?? "")
         }
         .sheet(isPresented: $showsTags) {
-            TagBrowserSheet(model: model, currentItem: item)
+            TagBrowserSheet(model: model, currentItem: item, startTag: startTag)
         }
         .sheet(isPresented: $showsExport) {
             ExportSheet(
@@ -299,6 +343,10 @@ struct NoteEditor<ReaderActions: View>: View {
         }
         .sheet(isPresented: $showsVersions) {
             VersionHistorySheet(item: item, model: model) { await reload() }
+        }
+        .alert("Writing hasn’t saved", isPresented: $couldNotSaveFirst) {
+            Button("Try again") { Task { if await savedNow() { showsVersions = true } else { couldNotSaveFirst = true } } }
+            Button("Cancel", role: .cancel) {}
         }
         .alert(
             "No doc called “\(missingLink ?? "")”",
@@ -361,7 +409,24 @@ struct NoteEditor<ReaderActions: View>: View {
             else { return }
             Task { await reload() }
         }
+        .task(id: item.id) {
+            let links = (try? await model.indexedBacklinks(to: item.id))?.count ?? 0
+            linkedFrom = LinkedFromCard.label(links: links, sameTitled: model.duplicateTitleSiblings(of: item).count)
+        }
         .onChange(of: saved != nil) {
+            #if DEBUG
+            if saved != nil, ReaderModel.writingRoutes.contains(model.debugPDFRoute ?? "") {
+                switch model.debugPDFRoute {
+                case "outline": showsOutline = true
+                case "writing": showsSettings = true
+                case "cite": showsCite = true
+                case "versions": showsVersions = true
+                case "export": showsExport = true
+                default: break
+                }
+                model.debugPDFRoute = nil
+            }
+            #endif
             if saved != nil && model.requestedArticleEditor == item.id {
                 model.requestedArticleEditor = nil
                 showsArticle = true
@@ -402,11 +467,13 @@ struct NoteEditor<ReaderActions: View>: View {
             if saved != nil {
                 TextField("Title", text: $title, prompt: .prompt("Title"))
                     .font(Typeface.display)
+                    .focused($renaming)
                     .textFieldStyle(.plain)
                     .foregroundStyle(theme.textPrimary.color)
                     .padding(.horizontal, Space.s4)
                     .padding(.top, Space.s3)
-                if !focus, editor.phase == .ready {
+                if !focus, editor.phase == .ready,
+                   WritingReveal.counts(enabled: showsCounts, docTarget: docTarget, dailyTarget: goals.dailyTarget) {
                     WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals, editedAt: version)
                 } else if let version {
                     Text("Edited \(version.ago())")
@@ -415,16 +482,35 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.horizontal, Space.s4)
                 }
             }
-            if saved != nil, model.publishArticle != nil {
+            if saved != nil, !focus {
+                let tags = WikiLinks.tags(in: editor.text)
+                if !tags.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: Space.s2) {
+                            ForEach(tags, id: \.self) { tag in
+                                Button {
+                                    startTag = WikiLinks.tagKey(tag)
+                                    showsTags = true
+                                } label: {
+                                    Text("#" + tag.drop { $0 == "#" })
+                                        .font(Typeface.caption.weight(.medium))
+                                        .foregroundStyle(theme.textPrimary.color)
+                                        .padding(.horizontal, Space.s3)
+                                        .padding(.vertical, Space.s1)
+                                        .background(theme.chip.color, in: Capsule())
+                                        .touchTarget()
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, Space.s4)
+                    }
+                }
+            }
+            if saved != nil, articleDraft != nil, model.publishArticle != nil {
                 HStack(spacing: Space.s2) {
                     FilterPill("Writing", isSelected: !showsArticle) { editor.focus() }
-                    FilterPill("Article", isSelected: showsArticle) {
-                        Task {
-                            await editor.flush()
-                            await save()
-                            showsArticle = true
-                        }
-                    }
+                    FilterPill("Article", isSelected: showsArticle) { openArticle() }
                     Spacer()
                 }
                 .padding(.horizontal, Space.s4)
@@ -444,6 +530,12 @@ struct NoteEditor<ReaderActions: View>: View {
                         .font(Typeface.tileLabel)
                 }
                 .foregroundStyle(theme.textSecondary.color)
+                .padding(.horizontal, Space.s4)
+            }
+            if saveFailed {
+                ProblemCard("Writing hasn’t saved", systemImage: "exclamationmark.circle", detail: "Your draft is still here.") {
+                    HeaderPill("Try again") { Task { await editor.flush(); await save() } }
+                }
                 .padding(.horizontal, Space.s4)
             }
             if showsFind {
@@ -468,6 +560,10 @@ struct NoteEditor<ReaderActions: View>: View {
                             .background(Backdrop())
                     }
                 }
+            if let linkedFrom, !focus {
+                LinkedFromCard(value: linkedFrom) { showsBacklinks = true }
+                    .padding(.horizontal, Space.s4)
+            }
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.s2) {
@@ -501,45 +597,80 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.bottom, Space.s2)
                     }
                 } else if saved != nil, editor.phase == .ready {
-                    HStack(spacing: Space.s2) {
-                        HeaderButton("Listen", systemImage: "play.fill") {
-                            Task {
-                                await editor.flush()
-                                await save()
-                                guard draft == saved else { return }
-                                await model.openListenPlayer(for: item.id)
-                            }
+                    WritingToolRow(controller: editor, onInsert: { showsCommands = true }) {
+                        ForEach(1...3, id: \.self) { level in
+                            Button("Heading \(level)") { editor.run("heading", level) }
                         }
-                        WritingFormatBar(
-                            controller: editor,
-                            sourceMode: settings.sourceMode,
-                            compact: true,
-                            onCommands: { showsCommands = true },
-                            onCite: { showsCite = true },
-                            onCrossRef: { showsCrossRef = true },
-                            onDocLink: { showsDocLink = true }
-                        )
+                        Button("Numbered list") { editor.run("numbered") }
+                        Button("Callout") { editor.run("callout") }
+                        Button("Code block") { editor.run("codeBlock") }
+                        Button("Divider") { editor.run("divider") }
+                        Button("Footnote") { editor.run("footnote") }
+                        Button("Cite") { showsCite = true }
+                        Button("Cross-reference") { showsCrossRef = true }
+                        Button("Link to a doc") { showsDocLink = true }
+                        Toggle("Markdown source", isOn: settings.sourceMode)
+                        Button("Undo") { editor.run("undo") }
+                        Button("Redo") { editor.run("redo") }
+                        #if os(iOS)
+                        Button("Hide keyboard") { editor.run("blur") }
+                        #endif
                     }
-                    .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s2)
                 }
             }
         }
     }
 
+    private func listen() {
+        Task {
+            await editor.flush()
+            await save()
+            guard draft == saved else { return }
+            await model.openListenPlayer(for: item.id)
+        }
+    }
+
+    private func openArticle() {
+        Task {
+            await editor.flush()
+            await save()
+            showsArticle = true
+        }
+    }
+
+    private func closeSettings(then action: @escaping () -> Void) {
+        afterSettings = action
+        showsSettings = false
+    }
+
+    /// Waits out a save already running. False when the words on the page aren't kept.
+    private func savedNow() async -> Bool {
+        await editor.flush()
+        while isSaving {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return await save() && draft == saved
+    }
+
     private func reload() async {
         do {
             // The navigation value can be out of date, so only its ID is trusted.
             let opened = try await model.loadWritingNote(item.id)
-            photos = opened.photos
-            editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles, photos: photos)
-            title = opened.item.title
+            // Words that never saved come back, and save against the version they were written on.
+            let unsaved = model.unsavedNotes[item.id]
+            photos = unsaved?.photos ?? opened.photos
+            let text = unsaved?.text ?? opened.text
+            editor.load(text, settings: settings.wrappedValue, docs: model.docTitles, photos: photos)
+            foldedHeadings = []
+            title = unsaved?.title ?? opened.item.title
             articleDraft = opened.item.article
             docTarget = opened.item.wordTarget
             keptOriginal = opened.item.keptOriginalID
-            saved = Draft(title: opened.item.title, revision: editor.revision)
-            savedText = opened.text
-            version = opened.item.updatedAt
+            saved = Draft(title: title, revision: editor.revision - (unsaved == nil ? 0 : 1))
+            savedText = unsaved == nil ? opened.text : unsaved?.base
+            version = unsaved?.version ?? opened.item.updatedAt
+            saveFailed = unsaved != nil
             await loadReferences(sendToPage: true)
         } catch {
             failed = true
@@ -572,6 +703,8 @@ struct NoteEditor<ReaderActions: View>: View {
         while let saved, let version, draft != saved {
             let current = draft
             let outgoingText = editor.text
+            // Held before the write, so leaving while it's failing still keeps them.
+            model.unsavedNotes[item.id] = UnsavedNote(title: current.title, text: outgoingText, base: savedText, version: version, photos: photos)
             switch await model.saveNote(item.id, title: current.title, body: outgoingText, mime: MarkdownText.mime,
                                         basedOn: version, baseBody: savedText, photos: photos) {
             case .saved(let item):
@@ -608,10 +741,15 @@ struct NoteEditor<ReaderActions: View>: View {
             case .keptAsCopy:
                 // The model opens the copy. Matching here stops this editor making another one.
                 self.saved = current
+                saveFailed = false
+                model.unsavedNotes[item.id] = nil
                 return true
             case nil:
+                saveFailed = true
                 return false
             }
+            saveFailed = false
+            model.unsavedNotes[item.id] = nil
         }
         return true
     }
@@ -697,6 +835,7 @@ struct ConversionNotice: View {
 /// pages. It brings what its buttons open, so none of them can be left doing nothing.
 struct WritingBar: View {
     let controller: WritingEditorController
+    var journal = false
     var compact = false
     var beginGroupEdit: (() -> Void)? = nil
 
@@ -721,7 +860,9 @@ struct WritingBar: View {
                     controller.dismissSlash()
                 }
             }
-            if let beginGroupEdit {
+            if journal {
+                groupTools({})
+            } else if let beginGroupEdit {
                 groupTools(beginGroupEdit)
             } else {
                 WritingFormatBar(controller: controller, compact: compact) { showsCommands = true }
@@ -751,20 +892,39 @@ struct WritingBar: View {
     }
 
     private func groupTools(_ begin: @escaping () -> Void) -> some View {
+        WritingToolRow(controller: controller, begin: begin, onInsert: { showsCommands = true }) {
+            ForEach(1...3, id: \.self) { level in
+                Button("Heading \(level)") { begin(); controller.run("heading", level) }
+            }
+            Button("Numbered list") { begin(); controller.run("numbered") }
+            Button("Footnote") { begin(); controller.run("footnote") }
+            if journal {
+                Button("Callout") { controller.run("callout") }
+                Button("Code block") { controller.run("codeBlock") }
+                Button("Divider") { controller.run("divider") }
+            }
+            Button("Undo") { begin(); controller.run("undo") }
+            Button("Redo") { begin(); controller.run("redo") }
+            #if os(iOS)
+            Button("Hide keyboard") { controller.run("blur") }
+            #endif
+        }
+    }
+}
+
+/// The plain row of writing buttons: Insert, formatting, and the common marks.
+struct WritingToolRow<Formatting: View>: View {
+    let controller: WritingEditorController
+    var begin: () -> Void = {}
+    let onInsert: () -> Void
+    @ViewBuilder let formatting: () -> Formatting
+
+    var body: some View {
         let format = controller.format
         return HStack(spacing: 0) {
-            tool("Insert block", "plus") { begin(); showsCommands = true }
+            tool("Insert block", "plus") { begin(); onInsert() }
             Menu {
-                ForEach(1...3, id: \.self) { level in
-                    Button("Heading \(level)") { begin(); controller.run("heading", level) }
-                }
-                Button("Numbered list") { begin(); controller.run("numbered") }
-                Button("Footnote") { begin(); controller.run("footnote") }
-                Button("Undo") { begin(); controller.run("undo") }
-                Button("Redo") { begin(); controller.run("redo") }
-                #if os(iOS)
-                Button("Hide keyboard") { controller.run("blur") }
-                #endif
+                formatting()
             } label: {
                 Image(systemName: "textformat").frame(maxWidth: .infinity, minHeight: Metric.headerButton)
             }.accessibilityLabel("Formatting")

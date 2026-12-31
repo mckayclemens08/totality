@@ -75,7 +75,10 @@ extension ReaderModel {
         let contents = library.contents(of: folder, sortedBy: sort)
         let linked = folder == nil ? (drive?.links ?? []) + (drive?.elsewhere ?? []) : []
         guard !linked.isEmpty else { return (contents.folders + contents.items).map(LibraryEntry.item) }
-        return sorted(contents.folders.map(LibraryEntry.item) + linked.map(LibraryEntry.driveFolder), by: sort)
+        return sorted(contents.folders.map(LibraryEntry.item) + linked.map { link in
+            if let file = link.file { return LibraryEntry.driveFile(DriveListedFile(account: link.account, folderID: file.id, entry: file)) }
+            return .driveFolder(link)
+        }, by: sort)
             + contents.items.map(LibraryEntry.item)
     }
 
@@ -92,7 +95,7 @@ extension ReaderModel {
     func frontEntries(sortedBy sort: ReaderSort) -> [LibraryEntry] {
         let contents = library.contents(of: nil, sortedBy: sort)
         var rows = (contents.folders + contents.items).map(LibraryEntry.item)
-        rows += ((drive?.links ?? []) + (drive?.elsewhere ?? [])).map(LibraryEntry.driveFolder)
+        rows += ((drive?.links ?? []) + (drive?.elsewhere ?? [])).filter { $0.file == nil }.map(LibraryEntry.driveFolder)
         for recent in drive?.recent ?? [] where !recent.isFolder {
             if let file = drive?.files.first(where: { $0.account == recent.account && $0.entry.id == recent.id }) {
                 rows.append(.driveFile(file))
@@ -138,7 +141,7 @@ extension ReaderModel {
             if let problem = drive.problem(link.folderID, account: link.account), !problem.isPassing { return problem.message }
             if drive.needsAllowing.contains(link.account) { return DriveProblem.notAllowed.message }
             return "Google Drive · Not end-to-end encrypted"
-        case .driveFile(let file): return "\(file.entry.detail) · Google Drive"
+        case .driveFile(let file): return "Google Drive · Not end-to-end encrypted · \(file.entry.detail)"
         case .driveRecent(_, let needsConnecting):
             return needsConnecting ? "Google Drive · Connect to see" : "Google Drive · Not end-to-end encrypted"
         }

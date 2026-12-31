@@ -50,7 +50,8 @@ import TotalityCore
     }
 
     /// Many at once used to leave each other waiting for good.
-    @Test(.timeLimit(.minutes(1))) func manyPicturesAtOnceAllFinish() async throws {
+    // Usually 5 seconds. On a busy Mac, Apple's recognizer can stall for two minutes before it answers.
+    @Test(.timeLimit(.minutes(4))) func manyPicturesAtOnceAllFinish() async throws {
         let space = CGColorSpaceCreateDeviceRGB()
         let context = try #require(CGContext(data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))

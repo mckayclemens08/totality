@@ -231,7 +231,7 @@ struct RootView: View {
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
         let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
-        let readerFixture = request.module == .reader && ReaderModel.bookRoutes.contains(request.scrollPosition ?? "")
+        let readerFixture = request.module == .reader && (ReaderModel.bookRoutes.contains(request.scrollPosition ?? "") || ReaderModel.journalRoutes.contains(request.scrollPosition ?? ""))
             && request.state != .sample
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
@@ -526,10 +526,16 @@ struct RootView: View {
     private var calendarConnectionsBody: some View {
         mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
+            .environment(\.calendarAlertsEditor, calendarAlertsEditor)
             .environment(\.calendarCalls, calendarCalls)
             .onChange(of: ObjectIdentifier(mail.current)) {
                 if case .email = calendarPresentation?.content { calendarPresentation = nil }
             }
+    }
+
+    private var calendarAlertsEditor: CalendarAlertsEditor? {
+        guard let calendar else { return nil }
+        return { onDone in AnyView(DefaultAlertsSheet(model: calendar, onDone: onDone)) }
     }
 
     private var calendarHandoffs: CalendarHandoffs {
@@ -559,6 +565,14 @@ struct RootView: View {
             chooseWeatherPlace: {
                 guard contentSession == session, open == .calendar, calendarPresentation == nil, let weather else { return }
                 calendarPresentation = CalendarPresentation(content: .weatherPlaces(weather))
+            },
+            freeTimeShares: {
+                guard contentSession == session else { return [] }
+                return groups?.agentGrants.map { FreeTimeShare(id: $0.group, name: $0.groupName) } ?? []
+            },
+            stopSharingFreeTime: { room in
+                guard contentSession == session else { return }
+                groups?.revokeGrant(room)
             }
         )
     }
@@ -1555,8 +1569,9 @@ struct RootView: View {
     }
 
     private func showsModuleBar(_ module: ModuleID) -> Bool {
-        // Selecting photos, their Share, Album and Delete take the bar's place.
-        !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
+        // Open reading pages and photo selections each supply their own bottom controls.
+        if module == .reader, reader?.showsLibraryBar == false { return false }
+        return !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
             in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls,
             inSocialList: social?.showsListNavigation ?? true
         )
@@ -2240,10 +2255,16 @@ struct RootView: View {
             }
         case .ai:
             if let ai {
-                AIHomeView(model: ai, onOpenActivitySource: { source in
-                    guard self.ai === ai else { return }
-                    show(source)
-                }, onClose: closeModule)
+                SwiftUI.Group {
+                    if showsDebugAskLog {
+                        AIActivityView(model: ai, onDone: closeModule)
+                    } else {
+                        AIHomeView(model: ai, onOpenActivitySource: { source in
+                            guard self.ai === ai else { return }
+                            show(source)
+                        }, onClose: closeModule)
+                    }
+                }
                 .onAppear { AppTiming.shared.end(module: .ai) }
             } else {
                 contentMessage { open = nil }
@@ -3786,6 +3807,17 @@ struct RootView: View {
         }
     }
 
+    /// `-show ai -at asklog` draws the activity log over made-up entries in memory.
+    private var showsDebugAskLog: Bool {
+        #if DEBUG
+        guard let request = requestedDebugLaunch, request.module == .ai, request.scrollPosition == "asklog" else { return false }
+        AIActivityView.useDebugSample(state: request.state.rawValue)
+        return true
+        #else
+        return false
+        #endif
+    }
+
     private func applyMailFixture(_ launch: DebugScreenLaunch) {
         guard launch.module == .mail else { mail.current.applyDebugSample(); return }
         switch requestedDebugLaunch?.state {
@@ -3846,6 +3878,7 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
+            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition) }
             tasks?.applyDebugSample()
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
@@ -4026,6 +4059,7 @@ struct RootView: View {
                 }
             }
             reader = content.reader
+            content.reader.clearJournalSearchResults = { searchModel?.reset() }
             content.reader.publishArticle = { submission in
                 if social == nil { social = makeSocial() }
                 guard let social else { throw SocialError.signedOut }
@@ -4080,6 +4114,7 @@ struct RootView: View {
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
             content.hiking.eventMaker = content.calendar
+            content.calendar.invitationMailer = MailInvitationMailer(account: mail)
             #if os(iOS)
             HikeActivitySetup.wire(content.hiking)
             SiriMessages.model = messages
@@ -4151,6 +4186,9 @@ struct RootView: View {
             #endif
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
+            groupModel?.onAgentActivity = { [weak ai = content.ai] entry in
+                Task { await ai?.noteGroupActivity(entry.logLine, sent: entry.leftThePhone, at: entry.date) }
+            }
             groupModel?.modelSettings = GroupModelSettingsProvider { [weak model = content.ai] done in
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
@@ -4264,6 +4302,7 @@ struct RootView: View {
                 showingOutbox = false
             }
             NotificationsSetup.connect(calendar: content.calendar)
+            Outbox.shared.register(content.calendar, for: .calendar)
             NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader, ai: content.ai, health: content.health)
             #endif
             // A pull also brings in the person's other devices. The app already syncs with them on

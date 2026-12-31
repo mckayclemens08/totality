@@ -171,6 +171,13 @@ public struct TasksHomeView: View {
         .setAlarmSheet(Binding(get: { model.alarmDraft }, set: { model.alarmDraft = $0 }), maker: model.alarmMaker) { made in
             model.notice = made.line
         }
+        .confirmationDialog(
+            model.alarmQuestion?.title ?? "", isPresented: alarmAsked, titleVisibility: .visible
+        ) {
+            Button("Delete, keep the alarm") { Task { await model.answerAlarmQuestion(keepAlarms: true) } }
+            Button("Delete both", role: .destructive) { Task { await model.answerAlarmQuestion(keepAlarms: false) } }
+            Button("Cancel", role: .cancel) { model.cancelAlarmQuestion() }
+        }
         .alert("Tasks", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {
@@ -240,6 +247,11 @@ public struct TasksHomeView: View {
         }
     }
 
+    private var alarmAsked: Binding<Bool> {
+        // A button's own answer is taken first; this only closes the question after a tap outside.
+        Binding(get: { model.alarmQuestion != nil }, set: { _ in })
+    }
+
     private var noticeShown: Binding<Bool> {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
@@ -284,6 +296,7 @@ public struct TasksHomeView: View {
                     }
                 }
             }
+            if ready, model.waitingReminders > 0 { WaitingRemindersLine(count: model.waitingReminders) }
             if ready {
                 // The canvas's controls (2026-12-02): what's due, then the list showing as one solid
                 // button that opens the others, and New beside it.

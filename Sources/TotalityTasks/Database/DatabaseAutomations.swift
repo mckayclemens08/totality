@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import TotalityCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// When a scheduled rule runs, in the person's own time zone: every day, or one day a week.
 public struct DBSchedule: Codable, Equatable, Sendable {
@@ -244,11 +247,34 @@ public final class DatabaseAutomations {
 
     private static let deviceIDKey = "database.automations.deviceID"
 
-    private static func stableDeviceID(defaults: UserDefaults = .standard) -> String {
-        if let existing = defaults.string(forKey: deviceIDKey), !existing.isEmpty { return existing }
+    private static let hardwareIDKey = "database.automations.hardwareID"
+
+    /// A backup carries the saved ID to another iPhone, which would then run the same rules. `hardware`
+    /// isn't carried, so a different one makes a new ID, and the rules stay with the old iPhone.
+    static func stableDeviceID(defaults: UserDefaults, hardware: String?) -> String {
+        let kept = defaults.string(forKey: hardwareIDKey)
+        let same = hardware == nil || kept == nil || kept == hardware
+        if let hardware { defaults.set(hardware, forKey: hardwareIDKey) }
+        if same, let existing = defaults.string(forKey: deviceIDKey), !existing.isEmpty { return existing }
         let created = UUID().uuidString
         defaults.set(created, forKey: deviceIDKey)
         return created
+    }
+
+    private static func hardwareID() -> String? {
+        #if os(iOS)
+        UIDevice.current.identifierForVendor?.uuidString
+        #else
+        nil
+        #endif
+    }
+
+    /// The iPhone a rule runs on, for one that isn't this one. Older rules saved "this iPhone" as the
+    /// name, which only meant the iPhone that saved it.
+    public func otherDeviceName(_ rule: DBAutomation) -> String {
+        guard let name = rule.executionDevice, !name.isEmpty, name.lowercased() != "this iphone", name.lowercased() != "this device"
+        else { return "another device" }
+        return name
     }
 
     public init(
@@ -256,7 +282,7 @@ public final class DatabaseAutomations {
         deviceID: String? = nil
     ) {
         self.folder = folder
-        self.currentDeviceID = deviceID ?? Self.stableDeviceID()
+        self.currentDeviceID = deviceID ?? Self.stableDeviceID(defaults: .standard, hardware: Self.hardwareID())
     }
 
     public func open(owner: String) {
