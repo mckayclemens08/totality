@@ -7,15 +7,20 @@ struct TaskListView: View {
     @Bindable var model: TasksModel
     let bucket: TaskBucket
     @Binding var openTask: UUID?
+    @Binding var query: String
+    let splitToday: Bool
+    let showProgress: Bool
+    var ask: [TaskReview] = []
+    var cancelReview: (ContentRef) async throws -> Void = { _ in }
+    @State private var editingReminders: TaskItem?
+    @Environment(\.taskSelection) private var selection
     /// Shared lists, for Assigned to me at the top of Today (step 6).
     var shared: SharedListsModel? = nil
-    var onOpenShared: (String, UUID) -> Void = { _, _ in }
+    var onOpenShared: (String, UUID?) -> Void = { _, _ in }
     let onAddToday: () -> Void
     let onSeeUpcoming: () -> Void
-    // Set from the Today options menu in the header.
-    @AppStorage("tasks.splitToday") private var splitToday = false
     @State private var scheduling: ScheduleTarget?
-    @State private var query = ""
+
 
     var body: some View {
         let theme = Theme.current
@@ -34,10 +39,14 @@ struct TaskListView: View {
             }
             content
             Color.clear
-                .frame(height: Space.s6)
+                .frame(height: selection?.isOn == true ? Space.s8 + Space.s5 : Space.s6)
                 .plainRow()
         }
         .listStyle(.plain)
+        .clearsBottomBar()
+        .sheet(item: $editingReminders) { task in
+            RemindersSheet(model: model, taskID: task.id) { editingReminders = nil }
+        }
         // Clear, over the page's one backdrop: a second one here drew its own seam (2026-12-02).
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
@@ -61,10 +70,15 @@ struct TaskListView: View {
     }
 
     @ViewBuilder private var today: some View {
-        let tasks = model.tasks(in: .today)
+        let tasks = model.todayRows
         let progress = model.progress
-        if let shared, !shared.assignedToMe.isEmpty {
-            AssignedToMeSection(shared: shared, model: model, onOpen: onOpenShared)
+        if selection?.isOn == true {
+            EmptyView()
+        } else if let shared, shared.assignedToMe.isEmpty {
+            SharedListsSection(shared: shared) { onOpenShared($0, nil) }.plainRow()
+        } else if let shared {
+            ForEach(shared.invites) { InviteCard(shared: shared, invite: $0).plainRow() }
+            AssignedToMeSection(shared: shared, model: model, onOpen: { onOpenShared($0, $1) })
                 .padding(.bottom, Space.s3)
                 .plainRow()
         }
@@ -82,32 +96,38 @@ struct TaskListView: View {
             .padding(.top, Space.s2)
             .padding(.bottom, Space.s3)
             .plainRow()
-            emptyTodayStats.plainRow()
+            if showProgress { emptyTodayStats.plainRow() }
         }
-        if !progress.isEmpty {
-            TodayProgressView(progress: progress)
-                .padding(.vertical, Space.s3)
-                .plainRow()
-        }
-        if !tasks.isEmpty {
-            if splitToday {
-                ForEach(TodayPart.allCases) { part in
-                    let inPart = tasks.filter { TaskRules.part(of: $0) == part }
-                    if !inPart.isEmpty {
-                        if let name = part.name { SectionHeading(text: name).plainRow() }
-                        rows(inPart)
+        let parts = TodayPart.allCases.filter { part in tasks.contains { TaskRules.part(of: $0) == part } }
+        if splitToday && selection?.isOn != true {
+            ForEach(parts) { part in
+                HStack {
+                    if let title = part.name {
+                        Text(title.replacingOccurrences(of: "This ", with: "").capitalized)
+                            .font(Typeface.title).accessibilityAddTraits(.isHeader)
                     }
-                }
-            } else {
-                rows(tasks)
+                    Spacer()
+                    if part == parts.first && showProgress { ring(progress) }
+                }.padding(.vertical, Space.s2).plainRow()
+                rows(tasks.filter { TaskRules.part(of: $0) == part })
             }
+        } else {
+            if showProgress && !progress.isEmpty && selection?.isOn != true { ring(progress).plainRow() }
+            rows(tasks)
         }
         // Nothing done and nothing due would read "0 of 0", so the tile waits for something to count.
-        if model.weekTally.of > 0 {
+        if showProgress && model.weekTally.of > 0 && selection?.isOn != true {
             WeekTile(byDay: model.doneByDay, tally: model.weekTally)
                 .padding(.top, Space.s4)
                 .plainRow()
         }
+    }
+
+    private func ring(_ progress: TodayProgress) -> some View {
+        HStack(spacing: Space.s2) {
+            TotalityUI.ProgressRing(progress: progress.fraction, diameter: Space.s6)
+            Text(progress.count).font(Typeface.caption)
+        }.accessibilityElement(children: .ignore).accessibilityLabel(progress.spoken)
     }
 
     private var emptyTodayStats: some View {
@@ -122,11 +142,12 @@ struct TaskListView: View {
     @ViewBuilder private var upcoming: some View {
         let days = model.upcoming
         let later = model.later
-        if days.allSatisfy(\.isEmpty), later.isEmpty {
+        let reminders = model.tasks.filter { !$0.isCompleted && !$0.reminders.isEmpty }
+        if days.allSatisfy(\.isEmpty), later.isEmpty, reminders.isEmpty, ask.isEmpty {
             EmptyList(bucket: .upcoming).plainRow()
         }
-        ForEach(days) { day in
-            SectionHeading(text: TaskText.heading(day.day, today: model.today, in: model.calendar), isQuiet: day.isEmpty)
+        ForEach(days.filter { !$0.isEmpty }) { day in
+            SectionHeading(text: TaskText.day(day.day, today: model.today, in: model.calendar))
                 .plainRow()
             ForEach(day.events) { event in
                 EventLine(event: event, calendar: model.calendar).plainRow()
@@ -138,14 +159,54 @@ struct TaskListView: View {
             SectionHeading(text: "Later").plainRow()
             rows(later)
         }
+        if !reminders.isEmpty {
+            SectionHeading(text: "Reminders you set").plainRow()
+            ForEach(Array(reminders.enumerated()), id: \.element.id) { index, task in
+                Button { editingReminders = task } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "bell").foregroundStyle(Theme.current.gold.color)
+                        VStack(alignment: .leading) {
+                            Text(task.displayTitle)
+                            if let next = task.reminders.compactMap({ $0.fireDate(for: task, in: model.calendar) }).min() {
+                                Text(next.formatted(date: .abbreviated, time: .shortened)).font(Typeface.caption)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.padding(.vertical, Space.s3)
+                }.buttonStyle(.plain).glassGroupRow(GlassGroupPosition(index: index, count: reminders.count))
+            }
+        }
+        if !ask.isEmpty {
+            SectionHeading(text: "Ask will do").plainRow()
+            ForEach(ask) { review in
+                HStack {
+                    Image(systemName: "sparkles").foregroundStyle(Theme.current.plum.color)
+                    VStack(alignment: .leading) {
+                        Text(review.ref.preview.title)
+                        Text(review.date.formatted(date: .abbreviated, time: .shortened)).font(Typeface.caption)
+                    }
+                    Spacer()
+                    HeaderPill("Cancel") {
+                        Task {
+                            do { try await cancelReview(review.ref) }
+                            catch { model.notice = "Couldn’t cancel that schedule. Try again." }
+                        }
+                    }
+                }.itemCard().plainRow()
+            }
+        }
     }
 
     @ViewBuilder private var logbook: some View {
         let days = model.logbook(matching: query)
-        SearchBox("Search the Logbook", text: $query)
+        SearchBox("Search finished tasks", text: $query)
             .padding(.top, Space.s2)
             .padding(.bottom, Space.s2)
             .plainRow()
+        if showProgress {
+            Text("\(model.weekTally.done) done this week").font(Typeface.headline).itemCard().plainRow()
+        }
         if days.isEmpty {
             if query.isEmpty {
                 EmptyList(bucket: .logbook).plainRow()
@@ -157,10 +218,7 @@ struct TaskListView: View {
                     .plainRow()
             }
         }
-        ForEach(days) { day in
-            SectionHeading(text: TaskText.heading(day.day, today: model.today, in: model.calendar)).plainRow()
-            rows(day.tasks)
-        }
+        rows(days.flatMap(\.tasks))
     }
 
     private func rows(_ tasks: [TaskItem]) -> some View {
@@ -168,7 +226,7 @@ struct TaskListView: View {
     }
 }
 
-/// Tasks as rows of one glass card in a list: tap to open the task, swipe right to complete or left to schedule,
+/// Tasks as rows of one glass card in a list: tap to open the task, swipe right to complete or left to delete,
 /// long press to pick several, and drag by the handle onto a list or above another task.
 struct TaskRows: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -188,7 +246,8 @@ struct TaskRows: View {
                 onTap: { openTask = task.id },
                 showsList: showsList, showsDay: bucket == nil, hasOwnCard: false
             )
-            .dropsTask(above: task, in: tasks, model: model, selection: selection)
+            .taskDrag(task.id, selection: selection, enabled: bucket != .logbook)
+            .dropsTask(above: task, in: tasks, model: model, selection: selection, project: !showsList)
             // A long press opens this menu, and holding and moving drags instead, as everywhere on iOS.
             .contextMenu {
                 if let selection, !selection.isOn {
@@ -198,7 +257,7 @@ struct TaskRows: View {
                     Button("Select several", systemImage: "checkmark.circle") {
                         withMotion(Motion.snappy) { selection.start(with: task.id) }
                     }
-                    Button(model.isDone(task.id) ? "Not done" : "Complete", systemImage: "checkmark") {
+                    Button(model.isDone(task.id) ? "Reopen" : "Complete", systemImage: "checkmark") {
                         Task { await model.toggle(task.id) }
                     }
                     Button("Schedule", systemImage: "calendar") { scheduling = ScheduleTarget(id: task.id, kind: .when) }
@@ -221,11 +280,14 @@ struct TaskRows: View {
                 Button {
                     Task { await model.toggle(task.id) }
                 } label: {
-                    Label(model.isDone(task.id) ? "Not done" : "Complete", systemImage: "checkmark")
+                    Label(model.isDone(task.id) ? "Reopen" : "Complete", systemImage: "checkmark")
                 }
                 .tint(Theme.current.success.color)
             }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    Task { await model.delete(tasks: [task.id]) }
+                }
                 Button {
                     scheduling = ScheduleTarget(id: task.id, kind: .when)
                 } label: {
@@ -246,7 +308,7 @@ struct SectionHeading: View {
         let theme = Theme.current
         Text(text)
             .font(Typeface.callout)
-            .foregroundStyle(isQuiet ? theme.textSecondary.color : theme.textPrimary.color)
+            .foregroundStyle(isQuiet ? theme.textTertiary.color : theme.textSecondary.color)
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s1)
             .accessibilityAddTraits(.isHeader)
@@ -261,21 +323,16 @@ struct EventLine: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s2) {
-            Capsule()
-                .fill(theme.highlightStrong.color)
-                .frame(width: Space.s1 - Space.s1 / 4, height: Space.s4)
-                .accessibilityHidden(true)
-            Text(when)
-                .font(Typeface.caption)
-                .monospacedDigit()
-                .foregroundStyle(theme.textSecondary.color)
-            Text(event.title)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            Capsule().fill(theme.teal.color).frame(width: Space.s1)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(event.title).font(Typeface.body.weight(.medium))
+                Text(when).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer()
         }
-        .padding(.vertical, Space.s1 / 2)
+        .padding(Space.s2)
+        .background(theme.chip.color, in: RoundedRectangle(cornerRadius: Radius.sm))
+        .padding(.bottom, Space.s3)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Calendar: \(event.title), \(when)")
     }
@@ -343,5 +400,17 @@ struct WeekTile: View {
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Done this week, \(tally.done) of \(tally.of)")
+    }
+}
+
+
+public struct TaskReview: Identifiable {
+    public let ref: ContentRef
+    public let date: Date
+    public var id: UUID { ref.id }
+
+    public init(ref: ContentRef, date: Date) {
+        self.ref = ref
+        self.date = date
     }
 }

@@ -12,6 +12,12 @@ struct SharedListScreen: View {
     @State var openTask: UUID?
     @State private var sheet: Sheet?
     @State private var adding = false
+    @State private var chooseTask = false
+    @State private var commentTask: SharedTask?
+    @State private var comment = ""
+    @State private var ordering = false
+    @State private var showMenu = false
+    @State private var leaving = false
     @State private var renaming = false
     @State private var newName = ""
     @Environment(\.chatSharePresenter) private var chatSharePresenter
@@ -29,7 +35,7 @@ struct SharedListScreen: View {
                 VStack(spacing: 0) {
                     header(list)
                     ScrollView {
-                        VStack(alignment: .leading, spacing: Space.s3) {
+                        LazyVStack(alignment: .leading, spacing: Space.s3) {
                             ForEach(Array(list.sections.enumerated()), id: \.offset) { _, section in
                                 sectionView(list, heading: section.heading, tasks: section.tasks)
                             }
@@ -37,11 +43,8 @@ struct SharedListScreen: View {
                                 EmptyCard(list.isComplete ? "No tasks yet" : "Waiting for a copy from someone who can edit this list",
                                           systemImage: list.isComplete ? "checklist" : "clock")
                             }
-                            if let last = lastActivity(list) {
-                                Text(last)
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
-                            }
+                            activity(list)
+                            if list.isEncrypted { EncryptedLabel() }
                             if list.unreadable > 0, !list.isComplete {
                                 Label("\(list.unreadable) \(list.unreadable == 1 ? "change" : "changes") from before you joined can't be opened on this device.", systemImage: "lock.trianglebadge.exclamationmark")
                                     .font(Typeface.caption)
@@ -54,9 +57,28 @@ struct SharedListScreen: View {
                     .topScrollFade()
                     .refreshable { await shared.refresh() }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if shared.canEdit(room), list.isComplete {
-                        AddButton("New task") { adding = true }.padding(Space.s4)
+                .safeAreaInset(edge: .bottom) {
+                    if list.isComplete, !list.isClosed {
+                        HStack(spacing: Space.s2) {
+                            if shared.canEdit(room) {
+                                HeaderButton("New task", systemImage: "plus") { adding = true }
+                            }
+                            if !list.liveTasks.isEmpty {
+                                HeaderPill("Comment", systemImage: "bubble.left", expands: true) { chooseTask = true }
+                            }
+                        }.padding(Space.s4)
+                    }
+                }
+                .clearsBottomBar()
+                .confirmationDialog("Comment on", isPresented: $chooseTask) {
+                    ForEach(list.liveTasks) { task in
+                        Button(task.task.displayTitle) { comment = ""; commentTask = task }
+                    }
+                }
+                .confirmationDialog(list.displayName, isPresented: $showMenu) { listMenu(list) }
+                .confirmationDialog("Leave this list?", isPresented: $leaving) {
+                    Button("Leave list", role: .destructive) {
+                        Task { if await shared.leave(room) { onBack() } }
                     }
                 }
             } else {
@@ -79,6 +101,30 @@ struct SharedListScreen: View {
         }
         .motion(Motion.smooth, value: openTask)
         .chatShareSheet(item: $chatShare)
+        .onAppear {
+            #if DEBUG
+            if model.samplePage == "m-slist" { showMenu = true }
+            #endif
+        }
+        .onChange(of: shared.list(room) == nil) {
+            if shared.list(room) == nil {
+                sheet = nil
+                openTask = nil
+                commentTask = nil
+                adding = false
+                renaming = false
+                comment = ""
+            }
+        }
+        .sheet(item: $commentTask) { task in
+            CommentSheet(text: $comment) { send in
+                commentTask = nil
+                if send {
+                    let body = comment
+                    Task { if await shared.comment(body, on: task.id, in: room) { comment = "" } }
+                }
+            }
+        }
         .alert("Rename list", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
@@ -100,34 +146,35 @@ struct SharedListScreen: View {
     }
 
     private func header(_ list: SharedListState) -> some View {
-        let people = list.members.filter { !$0.isInvited }.map(\.username).sorted { a, _ in a == shared.own }
-        return VStack(spacing: Space.s3) {
-            ModuleHeader(list.displayName, backTitle: "Back", onBack: onBack) {
-                if shared.canEdit(room), list.isComplete {
-                    HeaderButton("Rename", systemImage: "pencil") {
-                        newName = list.displayName
-                        renaming = true
-                    }
-                }
-                HeaderButton("People", systemImage: "person.2") { sheet = .people }
-                if shared.isOwner(room) {
-                    HeaderButton("Share", systemImage: "person.badge.plus") { sheet = .share }
-                }
-            }
-            .padding(.bottom, Space.s1)
-            FaceStack(shared: shared, people: people, diameter: Space.s6)
-            if list.isEncrypted { EncryptedLabel() }
-            if chatSharePresenter != nil, list.isEncrypted, !list.isClosed,
-               let id = list.list?.id, let own = shared.own, list.member(own)?.isInvited == false,
-               let link = SharedRoomLink(kind: .list, room: room, item: id) {
-                TileButton("Send in a chat", systemImage: "bubble.left") {
-                    chatShare = ShareRequest(roomLink: link, title: list.displayName)
-                }
+        let joined = list.members.filter { !$0.isInvited }
+        let detail = joined.allSatisfy { $0.role.canEdit } ? "Everyone can edit" : (shared.canEdit(room) ? "Can edit" : "View only")
+        return PageBar(onBack: onBack) {
+            PageBarTitle(list.displayName, detail: detail)
+        } trailing: {
+            HeaderButton("People", systemImage: "person.2") { sheet = .people }
+            HeaderMenu("More", systemImage: "ellipsis") { listMenu(list) }
+        }.headerPageInsets()
+    }
+
+    @ViewBuilder private func listMenu(_ list: SharedListState) -> some View {
+        if shared.canEdit(room), list.isComplete {
+            Button("Rename", systemImage: "pencil") { newName = list.displayName; renaming = true }
+            Button(ordering ? "Done ordering" : "Put in order", systemImage: "arrow.up.arrow.down") { ordering.toggle() }
+        }
+        Button("View or edit", systemImage: "eye") { sheet = .people }
+        if shared.isOwner(room) {
+            Button("Share", systemImage: "person.badge.plus") { sheet = .share }
+        }
+        if chatSharePresenter != nil, list.isEncrypted, !list.isClosed,
+           let id = list.list?.id, let own = shared.own, list.member(own)?.isInvited == false,
+           let link = SharedRoomLink(kind: .list, room: room, item: id) {
+            Button("Send in a chat", systemImage: "bubble.left") {
+                chatShare = ShareRequest(roomLink: link, title: list.displayName)
             }
         }
-        .padding(.horizontal, Space.s4)
-        .headerTop()
-        .padding(.bottom, Space.s4)
+        Button("Leave list", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+            if shared.isOwner(room) { sheet = .people } else { leaving = true }
+        }
     }
 
     @ViewBuilder private func sectionView(_ list: SharedListState, heading: TaskList.Heading?, tasks: [SharedTask]) -> some View {
@@ -143,24 +190,67 @@ struct SharedListScreen: View {
             }
             .padding(.top, Space.s3)
         }
-        ForEach(tasks) { task in
-            SharedTaskRow(shared: shared, list: list, task: task, model: model) { openTask = task.id }
-                .reorderable(task.id, enabled: shared.canEdit(room)) { moved in
-                    Task { await shared.move(moved, onto: task.id, in: room) }
+        if !tasks.isEmpty {
+            GlassGroup {
+                ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { Divider() }
+                    HStack {
+                        SharedTaskRow(shared: shared, list: list, task: task, model: model) { openTask = task.id }
+                        if ordering && shared.canEdit(room) {
+                            HeaderButton("Move up", systemImage: "arrow.up") {
+                                guard index > 0 else { return }
+                                Task { await shared.move(task.id, onto: tasks[index - 1].id, in: room) }
+                            }.disabled(index == 0)
+                        }
+                    }
+                    .reorderable(task.id, enabled: shared.canEdit(room)) { moved in
+                        Task { await shared.move(moved, onto: task.id, in: room) }
+                    }
                 }
+            }
         }
     }
 
-    private func lastActivity(_ list: SharedListState) -> String? {
-        guard let last = list.activity.last(where: { $0.kind != .added }), let task = list.tasks[last.taskID] else { return nil }
-        return SharedActivityText.line(last, title: task.task.displayTitle, shared: shared) + " · " + last.date.ago()
+    @ViewBuilder private func activity(_ list: SharedListState) -> some View {
+        let changes = list.activity.filter { $0.kind != .added }
+        if !changes.isEmpty || !list.comments.isEmpty {
+            SectionLabel("Activity")
+            GlassGroup {
+                ForEach(changes.reversed()) { entry in
+                    HStack(spacing: Space.s3) {
+                        SharedFace(shared: shared, username: entry.actor)
+                        Text(SharedActivityText.line(entry, title: list.tasks[entry.taskID]?.task.displayTitle, shared: shared))
+                        Spacer()
+                        Text(entry.date, style: .time).font(Typeface.caption)
+                    }.padding(.vertical, Space.s3)
+                    Divider()
+                }
+                ForEach(list.comments.reversed().filter { list.tasks[$0.taskID]?.removed == false }) { entry in
+                    Button { openTask = entry.taskID } label: {
+                        HStack(spacing: Space.s3) {
+                            SharedFace(shared: shared, username: entry.author)
+                            Text("\(shared.shortName(of: entry.author)): “\(entry.text)”")
+                                .multilineTextAlignment(.leading)
+                            Spacer()
+                            Text(entry.date, style: .time).font(Typeface.caption)
+                        }.padding(.vertical, Space.s3).contentShape(Rectangle())
+                    }.buttonStyle(SoftPress())
+                    Divider()
+                }
+            }
+        }
     }
 }
 
 /// Words for what happened.
 @MainActor enum SharedActivityText {
     static func line(_ activity: SharedActivity, title: String?, shared: SharedListsModel) -> String {
-        let who = shared.shortName(of: activity.actor)
+        describe(activity, title: title, who: shared.shortName(of: activity.actor)) {
+            $0 == shared.own ? "you" : shared.shortName(of: $0)
+        }
+    }
+
+    static func describe(_ activity: SharedActivity, title: String?, who: String, name: (String) -> String) -> String {
         let what = title.map { " “\($0)”" } ?? " this"
         switch activity.kind {
         case .added: return "\(who) added\(what)"
@@ -170,7 +260,7 @@ struct SharedListScreen: View {
         case .removed: return "\(who) removed\(what)"
         case .assigned(let to):
             guard let to else { return "\(who) unassigned\(what)" }
-            return "\(who) assigned\(what) to \(to == shared.own ? "you" : shared.shortName(of: to))"
+            return "\(who) assigned\(what) to \(name(to))"
         }
     }
 }
@@ -185,6 +275,9 @@ struct SharedTaskScreen: View {
     @State private var commenting = false
     @State private var draft = ""
     @State private var assigning = false
+    @State private var dating = false
+    @State private var date = Date()
+    @State private var removing = false
     @State private var renaming = false
     @State private var newTitle = ""
     @Environment(\.chatSharePresenter) private var chatSharePresenter
@@ -211,10 +304,11 @@ struct SharedTaskScreen: View {
                                 renaming = true
                             }
                             Button("Assign", systemImage: "person.crop.circle.badge.plus") { assigning = true }
-                            Button("Remove from the list", systemImage: "trash", role: .destructive) {
-                                onBack()
-                                Task { await shared.remove(task: taskID, from: room) }
+                            Button("Date", systemImage: "calendar") {
+                                date = task.task.when?.start(in: model.calendar) ?? model.now
+                                dating = true
                             }
+                            Button("Remove from the list", systemImage: "trash", role: .destructive) { removing = true }
                         }
                     }
                 }
@@ -237,6 +331,9 @@ struct SharedTaskScreen: View {
             guard gone else { return }
             commenting = false
             assigning = false
+            dating = false
+            renaming = false
+            removing = false
             onBack()
         }
         .overlay(alignment: .bottom) {
@@ -261,6 +358,20 @@ struct SharedTaskScreen: View {
         .sheet(isPresented: $assigning) {
             AssignSheet(shared: shared, room: room, taskID: taskID) { assigning = false }
         }
+        .confirmationDialog("Remove this task for everyone?", isPresented: $removing) {
+            Button("Remove", role: .destructive) { Task { await shared.remove(task: taskID, from: room) } }
+        }
+        .sheet(isPresented: $dating) {
+            NavigationStack {
+                ScrollView {
+                    DateTimeField("Date", selection: $date, displayedComponents: .date).look(.month)
+                    HeaderPill("No date") { setDate(nil) }
+                }.padding(Space.s4).background(Backdrop())
+                    .sheetHeader("Date", close: "Cancel", onClose: { dating = false }) {
+                        HeaderPill("Set", isProminent: true) { setDate(TaskDay(date, in: model.calendar)) }
+                    }
+            }
+        }
         .alert("Rename task", isPresented: $renaming) {
             TextField("Task", text: $newTitle)
             Button("Cancel", role: .cancel) {}
@@ -271,6 +382,16 @@ struct SharedTaskScreen: View {
             }
         }
         .chatShareSheet(item: $chatShare)
+    }
+
+    private func setDate(_ day: TaskDay?) {
+        dating = false
+        Task {
+            await shared.change(taskID, in: room) {
+                $0.when = day
+                if day == nil { $0.time = nil; $0.isEvening = false }
+            }
+        }
     }
 
     private func content(_ list: SharedListState, _ task: SharedTask) -> some View {

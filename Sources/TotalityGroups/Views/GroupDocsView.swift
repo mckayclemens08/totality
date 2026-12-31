@@ -880,15 +880,16 @@ struct GroupDocsView: View {
 
     #if DEBUG
     private func openSample(_ row: GroupDocRowItem) {
-        guard row.title == "Route notes", let history = model.debugDocHistory else { return }
+        let sample = row.doc.docKind == .list ? model.debugListHistory : (row.title == "Route notes" ? model.debugDocHistory : nil)
+        guard let history = sample else { return }
         openedDoc = OpenedGroupDoc(doc: row.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
     }
 
     private func samplePost(_ payload: String, opened: OpenedGroupDoc) throws {
-        guard var history = model.debugDocHistory, model.debugDocState != "offline" else { throw URLError(.notConnectedToInternet) }
+        guard var history = (opened.doc.docKind == .list ? model.debugListHistory : model.debugDocHistory), model.debugDocState != "offline" else { throw URLError(.notConnectedToInternet) }
         history = SharedRoomHistory(events: history.events + [.post(id: UUID().uuidString, sender: "mckay", date: .now, body: payload)],
                                     members: history.members, isEncrypted: true)
-        model.debugDocHistory = history
+        if opened.doc.docKind == .list { model.debugListHistory = history } else { model.debugDocHistory = history }
         openedDoc = OpenedGroupDoc(doc: opened.doc, replay: .replay(history, owner: "mckay"), accessLevel: 100)
     }
 

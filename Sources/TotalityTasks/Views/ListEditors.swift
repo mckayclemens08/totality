@@ -124,7 +124,7 @@ struct SmartListEditor: View {
     @State private var typingTagFor: UUID?
     @State private var typedTag = ""
 
-    private static let dayChoices: [Int?] = [0, 1, 3, 7, 14, 30, nil]
+    private static let dayChoices: [Int?] = [-1, 0, 1, 3, 7, 14, 30, nil]
 
     var body: some View {
         let theme = Theme.current
@@ -141,7 +141,7 @@ struct SmartListEditor: View {
             HStack(spacing: Space.s2) {
                 Text("Match")
                 ForEach(SmartRules.Match.allCases, id: \.self) { match in
-                    FilterPill(match.rawValue, isSelected: rules.match == match) {
+                    FilterPill(match == .all ? "All of these" : "Any of these", isSelected: rules.match == match) {
                         withMotion(Motion.snappy) { rules.match = match }
                     }
                     .accessibilityLabel("Match \(match.rawValue) rules")
@@ -305,6 +305,7 @@ struct SmartListEditor: View {
 
     private func daysName(_ days: Int?) -> String {
         switch days {
+        case -1: "before today"
         case nil: "is set"
         case 0: "is today or earlier"
         case 1: "is within 1 day"

@@ -221,6 +221,7 @@ struct RootView: View {
     @State private var calendarSnapshot: CalendarSnapshot?
     @State private var callsListOverride: CallsListState?
     #if DEBUG
+    @State private var taskSample: TasksSample?
     @State private var requestedDebugLaunch = DebugScreenLaunch.parse()
     // Use the isolated sample launch path for saved-state pictures, including its
     // account, background-job and snapshot-write guards.
@@ -235,7 +236,7 @@ struct RootView: View {
             && request.state != .sample
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
-        guard readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        guard (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -2154,6 +2155,49 @@ struct RootView: View {
         let model: ObjectIdentifier?
     }
 
+    private var taskReviews: [TaskReview] {
+        guard let ai else { return [] }
+        func review(_ id: UUID, _ title: String, _ date: Date) -> TaskReview {
+            TaskReview(ref: ContentRef(module: .ai, kind: .aiMemory, id: id, keyRef: .crk(objectID: id),
+                                       preview: .init(title: title)), date: date)
+        }
+        var rows = ai.schedules.followUps.filter { $0.status == .watching }.map { review($0.id, $0.subject, $0.deadline) }
+        for item in ai.schedules.reviews {
+            var due = item.firstDue
+            if item.repeatsWeekly {
+                let after = max(Date(), item.handledThrough ?? .distantPast)
+                let weeks = max(0, Calendar.current.dateComponents([.weekOfYear], from: due, to: after).weekOfYear ?? 0)
+                due = Calendar.current.date(byAdding: .weekOfYear, value: weeks, to: due) ?? due
+                if due <= after { due = Calendar.current.date(byAdding: .weekOfYear, value: 1, to: due) ?? due }
+            } else if item.handledThrough != nil { continue }
+            rows.append(review(item.id, item.title, due))
+        }
+        return rows.sorted { $0.date < $1.date }
+    }
+
+    @ViewBuilder private var liveTasksScreen: some View {
+            if let tasks {
+                TasksHomeView(model: tasks, shared: sharedLists, reviews: taskReviews, cancelReview: { ref in
+                    guard let bridge = registry?.handler(for: ref) as? TaskScheduleBridge else { throw ContentSetup.SignedOut() }
+                    try await bridge.cancel(ref)
+                }, onClose: closeModule)
+                    .onAppear { if tasks.phase == .ready { AppTiming.shared.end(module: .tasks) } }
+                    // Someone was asked in, joined or left.
+                    .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
+                    .onChange(of: tasks.phase) { _, phase in
+                        if phase == .ready {
+                            AppTiming.shared.end(module: .tasks)
+                            saveModuleSnapshot(.tasks)
+                        }
+                    }
+                    .onChange(of: tasks.refreshFailed) { _, failed in
+                        if failed { Haptics.play(.fail) }
+                    }
+            } else {
+                contentMessage { open = nil }
+            }
+    }
+
     @ViewBuilder
     private func module(_ id: ModuleID) -> some View {
         switch id {
@@ -2203,23 +2247,15 @@ struct RootView: View {
                 contentMessage { open = nil }
             }
         case .tasks:
-            if let tasks {
-                TasksHomeView(model: tasks, shared: sharedLists, onClose: closeModule)
-                    .onAppear { if tasks.phase == .ready { AppTiming.shared.end(module: .tasks) } }
-                    // Someone was asked in, joined or left.
-                    .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
-                    .onChange(of: tasks.phase) { _, phase in
-                        if phase == .ready {
-                            AppTiming.shared.end(module: .tasks)
-                            saveModuleSnapshot(.tasks)
-                        }
-                    }
-                    .onChange(of: tasks.refreshFailed) { _, failed in
-                        if failed { Haptics.play(.fail) }
-                    }
-            } else {
-                contentMessage { open = nil }
-            }
+            #if DEBUG
+            if let taskSample {
+                TasksHomeView(model: taskSample.model, shared: taskSample.shared, onClose: closeModule)
+            } else if debugLaunch?.module == .tasks && debugLaunch?.state == .sample {
+                SkeletonList(rows: 6)
+            } else { liveTasksScreen }
+            #else
+            liveTasksScreen
+            #endif
         case .clock:
             if let clock {
                 ClockHomeView(model: clock, onClose: closeModule)
@@ -3870,6 +3906,8 @@ struct RootView: View {
                         DebugSampleAssets.page = page
                         groups?.docHosts[.reader] = ReaderGroupDocHost()
                     }
+                    groups?.docHosts[.list] = TasksGroupDocHost()
+                    if groups?.debugListHistory == nil { groups?.debugListHistory = try? TasksSample.packingHistory() }
                     groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
                 }
             }
@@ -3891,7 +3929,13 @@ struct RootView: View {
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
             if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample") }
-            tasks?.applyDebugSample()
+            if launch.module == .tasks {
+                if taskSample == nil {
+                    taskSample = TasksSample(page: launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample")
+                }
+            } else {
+                tasks?.applyDebugSample()
+            }
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()

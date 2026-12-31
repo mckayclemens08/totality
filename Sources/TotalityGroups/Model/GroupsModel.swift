@@ -109,6 +109,7 @@ public final class GroupsModel {
     /// The Docs list is made up for a screenshot, so nothing reads over it.
     @ObservationIgnored var debugDocs = false
     @ObservationIgnored var debugDocsPage: String?
+    @ObservationIgnored public var debugListHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocHistory: SharedRoomHistory?
     @ObservationIgnored var debugDocState = ""
     func debugSignIn(as username: String) { ownUsername = username }

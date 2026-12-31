@@ -63,3 +63,46 @@ import TotalityCore
         #expect(try await TaskVault(store: store, rootKey: key).everything().tasks.map(\.title) == ["Check the ropes"])
     }
 }
+
+@MainActor @Suite struct Stage7ListTwoUserTests {
+    @Test func emptyAssignmentListSurvivesRoleChangesUntilRevoked() async throws {
+        let server = FakeServer()
+        let owner = SharedListsModel(rooms: server.device(for: "userone"))
+        let member = SharedListsModel(rooms: server.device(for: "usertwo"))
+        await owner.refresh()
+        let list = TaskList(name: "Packing", kind: .project, createdAt: agreed)
+        let room = try #require(await owner.share(list, tasks: [], with: ["usertwo": .viewer]))
+        await member.refresh()
+        #expect(member.assignedToMe.isEmpty && member.invites.count == 1)
+        await member.accept(try #require(member.invites.first))
+        #expect(member.list(room) != nil && member.assignedToMe.isEmpty)
+        #expect(!(await member.add("Tent", to: room)))
+        await owner.setRole(.editor, for: "usertwo", in: room)
+        await member.refresh()
+        #expect(await member.add("Tent", to: room))
+        #expect(await member.add("Fuel", to: room))
+        let rows = try #require(member.list(room)?.liveTasks)
+        try #require(rows.count == 2)
+        await member.move(rows[1].id, onto: rows[0].id, in: room)
+        await member.rename(room, to: "Cabin")
+        await member.change(rows[0].id, in: room) { $0.title = "Shelter"; $0.when = day(2026, 12, 26) }
+        await member.assign(rows[0].id, in: room, to: "usertwo")
+        #expect(await member.comment("Packed", on: rows[0].id, in: room))
+        await owner.refresh()
+        let saved = try #require(owner.list(room))
+        #expect(saved.displayName == "Cabin" && saved.liveTasks.map(\.task.title) == ["Fuel", "Shelter"])
+        #expect(saved.tasks[rows[0].id]?.task.when == day(2026, 12, 26))
+        #expect(saved.comments.last?.text == "Packed" && !saved.activity.isEmpty)
+        await owner.setRole(.viewer, for: "usertwo", in: room)
+        await member.refresh()
+        #expect(member.assignedToMe.isEmpty && !member.canEdit(room))
+        await member.rename(room, to: "Denied")
+        #expect(member.list(room)?.displayName == "Cabin")
+        let link = try #require(SharedRoomLink(kind: .list, room: room, item: list.id))
+        await owner.remove("usertwo", from: room)
+        await #expect(throws: SharedRoomError.notAllowed) { try await member.linkedCard(link, opening: true) }
+        #expect(member.list(room) == nil)
+        #expect(!(await member.comment("Late", on: rows[0].id, in: room)))
+        #expect(server.sentMessages.isEmpty)
+    }
+}

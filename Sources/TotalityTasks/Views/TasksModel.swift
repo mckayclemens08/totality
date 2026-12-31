@@ -45,7 +45,7 @@ public final class TasksModel {
     /// Tasks that wouldn't open on this device.
     public private(set) var unreadable = 0
     /// Upcoming's events, from the calendar, held in memory only.
-    public private(set) var events: [AgendaItem] = []
+    public internal(set) var events: [AgendaItem] = []
     /// The moment the screens count days from. Moves forward with each refresh.
     public private(set) var now: Date
     public private(set) var lastCompleted: Completion?
@@ -161,6 +161,8 @@ public final class TasksModel {
     @ObservationIgnored private var closed = false
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
+    var samplePage: String?
+    var sampleReviews: [TaskReview] = []
     #endif
 
     public func load() async {
@@ -217,7 +219,8 @@ public final class TasksModel {
 
     public func count(_ bucket: TaskBucket) -> Int {
         if bucket == .upcoming {
-            return upcoming.reduce(later.count) { count, day in
+            let days = TaskRules.upcoming(from: tasks, events: events, today: today, in: calendar)
+            return days.reduce(TaskRules.later(from: tasks, today: today, in: calendar).count) { count, day in
                 count + day.events.count + day.tasks.count + day.deadlines.count
             }
         }
@@ -549,6 +552,16 @@ public enum TaskDestination: Hashable, Sendable {
 // MARK: - Step 2: areas, projects, smart lists, moving, several at once, and undoable delete
 
 extension TasksModel {
+    var finishedProjects: [TaskList] {
+        lists.filter { $0.kind == .project && $0.status != .active }
+            .sorted { ($0.order, $0.displayName) < ($1.order, $1.displayName) }
+    }
+
+    var todayRows: [TaskItem] {
+        tasks.filter { TaskRules.countsToday($0, today: today, in: calendar) }
+            .sorted { ($0.order, $0.createdAt) < ($1.order, $1.createdAt) }
+    }
+
     public var areas: [TaskList] { ListRules.areas(in: lists) }
     public var smartLists: [TaskList] { ListRules.smartLists(in: lists) }
 
@@ -681,16 +694,29 @@ extension TasksModel {
         }
     }
 
-    /// Puts a dragged task just above another, taking its heading when they share a project.
-    public func place(_ id: UUID, before target: UUID, in shown: [TaskItem]) async {
-        guard id != target, let index = shown.firstIndex(where: { $0.id == target }) else { return }
-        let above = shown[..<index].last { $0.id != id }
-        let order = above.map { ($0.order + shown[index].order) / 2 } ?? shown[index].order - 1
-        let targetTask = shown[index]
-        await change(id) { task in
-            task.order = order
-            if task.listID == targetTask.listID, task.listID != nil { task.headingID = targetTask.headingID }
+    /// A drop from above goes below the target, so the last position is reachable.
+    func drop(_ id: UUID, onto target: UUID, in shown: [TaskItem], project: Bool) async {
+        guard let destination = shown.firstIndex(where: { $0.id == target }), id != target,
+              let moving = tasks.first(where: { $0.id == id }) else { return }
+        var rows = shown.filter { $0.id != id }
+        guard let index = rows.firstIndex(where: { $0.id == target }) else { return }
+        let downward = shown.firstIndex(where: { $0.id == id }).map { $0 < destination } ?? false
+        rows.insert(moving, at: downward ? index + 1 : index)
+        let heading = shown[destination].headingID
+        let slots = rows.map(\.order).sorted()
+        let distinct = Set(slots).count == slots.count
+        for (offset, row) in rows.enumerated() {
+            let order = distinct ? slots[offset] : Double(offset + 1)
+            await change(row.id) { task in
+                task.order = order
+                if project && row.id == id && task.listID == shown[destination].listID { task.headingID = heading }
+            }
         }
+    }
+
+    /// Explicit insertion before a row, including into another heading.
+    public func place(_ id: UUID, before target: UUID, in shown: [TaskItem]) async {
+        await drop(id, onto: target, in: shown.filter { $0.id != id }, project: true)
     }
 
     // MARK: Several at once
