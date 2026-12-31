@@ -68,9 +68,7 @@ struct MarkedText: UIViewRepresentable {
             .paragraphStyle: style,
         ])
         for span in spans where NSMaxRange(span.range) <= styled.length {
-            styled.addAttribute(.backgroundColor, value: PDFMarks.token(span.color, kind: .highlight).platformColor, range: span.range)
-            // Highlights keep their light colours in dark mode, so their words are dark there too.
-            styled.addAttribute(.foregroundColor, value: pdfHighlightTheme.textPrimary.platformColor, range: span.range)
+            styled.addAttribute(.backgroundColor, value: PDFMarks.highlight(span.color, theme: Theme.current).platformColor, range: span.range)
         }
         if view.attributedText != styled { view.attributedText = styled }
         view.accessibilityTraits = isHeading ? .header : .staticText

@@ -78,6 +78,10 @@ struct MarksSheet: View {
     let onOpen: (ReaderMarks.Version) -> Void
     /// Makes the copy with marks, which is then saved from here, over this sheet.
     var copy: (() async -> MarkedCopy?)?
+    var tooLarge = false
+    @State private var making = false
+    @State private var failed = false
+    private var copyTitle: String { making ? "Preparing…" : MarkedCopy.title(tooLarge: tooLarge) }
     @State private var made: MarkedCopy?
 
     @Environment(\.dismiss) private var dismiss
@@ -100,10 +104,16 @@ struct MarksSheet: View {
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Space.s4))
                     }
                     if let copy, !marks.isEmpty {
-                        Button("Save a copy with marks") { Task { made = await copy() } }
-                            .frame(maxWidth: .infinity, minHeight: Space.s6)
-                            .neumorphic(.raised, in: Capsule())
-                            .buttonStyle(.plain)
+                        HeaderPill(copyTitle, expands: true, primaryText: true) {
+                            making = true
+                            Task {
+                                made = await copy()
+                                making = false
+                                failed = made == nil
+                            }
+                        }
+                        .disabled(tooLarge || making)
+                        if failed && !tooLarge { Text("A copy with marks couldn’t be made.").font(Typeface.callout) }
                     }
                 }
                 .foregroundStyle(theme.textPrimary.color)
@@ -124,7 +134,7 @@ struct MarksSheet: View {
             HStack(spacing: Space.s3) {
                 Capsule().fill(PDFMarks.ink(version.mark.color).color).frame(width: Space.s1)
                 VStack(alignment: .leading, spacing: Space.hairline) {
-                    Text(version.title).font(Typeface.headline).lineLimit(2)
+                    Text(version.title).font(Typeface.headline).lineLimit(1)
                     Text(version.detail(replies: marks.replies(to: version.mark.id).count, text: text))
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
@@ -176,7 +186,7 @@ extension ReaderMark {
 extension NoteDraft {
     /// A first note on words.
     static func note(on base: ReaderMark) -> NoteDraft {
-        NoteDraft(quote: base.passage) { words in
+        NoteDraft(quote: base.passage, color: base.color) { words in
             var made = base
             made.body = words
             return made
@@ -213,8 +223,8 @@ struct NoteSheet: View {
                     if !draft.quote.isEmpty {
                         HStack(spacing: Space.s3) {
                             Capsule().fill(PDFMarks.ink(draft.color).color).frame(width: Space.s1)
-                            Text(draft.quote)
-                                .font(Typeface.callout)
+                            Text(draft.quote.readerQuote)
+                                .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
                         .fixedSize(horizontal: false, vertical: true)
@@ -238,14 +248,10 @@ struct NoteSheet: View {
                     TextField(draft.thread == nil ? draft.title : "Reply", text: $words, axis: .vertical)
                         .lineLimit(3...)
                         .raisedField()
-                    Button {
+                    HeaderPill("Save", isProminent: true, expands: true) {
                         onSave(draft.make(typed))
                         dismiss()
-                    } label: {
-                        Text("Save").frame(maxWidth: .infinity, minHeight: Space.s6)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(theme.textPrimary.color)
                     .disabled(typed.isEmpty)
                 }
                 .font(Typeface.body)

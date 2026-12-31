@@ -1,9 +1,89 @@
 import Foundation
+import LocalAuthentication
+
+enum JournalAction: String, CaseIterable {
+    case search = "Search", listen = "Listen", export = "Export"
+
+    var icon: String {
+        switch self {
+        case .search: "magnifyingglass"
+        case .listen: "play.fill"
+        case .export: "square.and.arrow.up"
+        }
+    }
+}
+
+struct JournalDraft {
+    let item: ReaderItem
+    let text: String
+    let base: String?
+}
+
+@MainActor
+enum JournalExport {
+    static func authenticate() async -> Bool {
+        let context = LAContext()
+        // Face ID alone where there is one. A device without it asks with Touch ID or the passcode,
+        // so it can still export.
+        var policy = LAPolicy.deviceOwnerAuthentication
+        if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil), context.biometryType == .faceID {
+            context.localizedFallbackTitle = ""
+            policy = .deviceOwnerAuthenticationWithBiometrics
+        }
+        return (try? await context.evaluatePolicy(policy,
+            localizedReason: "Export a readable copy of your private journal.")) == true
+    }
+
+    static func manuscript(confirmed: Bool, authenticate: () async -> Bool,
+                           read: () async -> String) async -> String? {
+        guard confirmed, await authenticate(), !Task.isCancelled else { return nil }
+        return await read()
+    }
+}
 
 /// The journal's side of the Reader's model (issue 128).
 extension ReaderModel {
-    /// Reads the journal again. A failure here leaves the library usable and says so on the journal row.
+    func listenToJournal(_ item: ReaderItem, text: String) {
+        guard !closed, !isJournalSample, item.kind == .journal,
+              let track = ListenTrack(id: item.id, title: item.displayTitle, text: text,
+                                      startOffset: item.listenPosition) else { return }
+        if listen.current?.id != item.id || listen.current?.script.fingerprint != track.script.fingerprint {
+            listen.play(track)
+        }
+        showsListenPlayer = true
+    }
+
+    func setJournalInHome(_ allowed: Bool) async {
+        #if DEBUG
+        if journalSample != nil { journalInHome = allowed; return }
+        #endif
+        do {
+            try await vault.setJournalInHome(allowed)
+            journalInHome = allowed
+            if !allowed { clearJournalSearchResults?() }
+        } catch {
+            notice = "The search setting couldn’t be saved. Try again."
+        }
+    }
+
+    var isJournalSample: Bool {
+        #if DEBUG
+        journalSample != nil
+        #else
+        false
+        #endif
+    }
+
     func loadJournal() async {
+        #if DEBUG
+        if let sample = journalSample {
+            journal = sample.listing
+            journalLoaded = true
+            journalTodayWords = DocVersions.words(sample.texts[sample.today.id] ?? "")
+            return
+        }
+        #endif
+        journalInHome = await vault.journalInHome
         do {
             journal = try await vault.journal()
             let today = try await vault.journalToday()
@@ -18,28 +98,48 @@ extension ReaderModel {
 
     /// Today's entry, kept or not yet written.
     func journalToday() async throws -> ReaderItem {
-        try await vault.journalToday()
+        #if DEBUG
+        if let sample = journalSample { return sample.today }
+        #endif
+        return try await vault.journalToday()
     }
 
     func journalNote(under day: String) async throws -> ReaderItem {
-        try await vault.journalNote(under: day)
+        #if DEBUG
+        if journalSample != nil { return JournalSample.item(25, about: day) }
+        #endif
+        return try await vault.journalNote(under: day)
     }
 
     public func journalText(of id: UUID) async throws -> String {
-        try await vault.journalText(of: id)
+        #if DEBUG
+        if let sample = journalSample { return sample.texts[id] ?? "" }
+        #endif
+        return try await vault.journalText(of: id)
     }
 
     /// Saves from the journal's editor. A day that ended while the person was typing is refused, and
     /// what they typed is kept as a note under today, so nothing is lost.
     func saveJournal(_ draft: ReaderItem, text: String, basedOn: Date, baseText: String? = nil) async -> NoteSave? {
+        #if DEBUG
+        if let kept = journalSample?.save(draft, text) {
+            await loadJournal()
+            return .saved(kept)
+        }
+        #endif
+        guard !closed else { return nil }
+        let pending = JournalDraft(item: draft, text: text, base: baseText)
+        journalDrafts[draft.id] = pending
         do {
             let result = try await vault.saveJournal(draft, body: text, basedOn: basedOn, baseBody: baseText)
+            if journalDrafts[draft.id]?.text == text { journalDrafts[draft.id] = nil }
             await loadJournal()
             return result
         } catch ReaderError.journalClosed {
             if !text.isEmpty, let today = try? await vault.journalToday(), let day = draft.journal?.about ?? draft.journal?.day,
                let note = try? await vault.journalNote(under: day, now: Date(), zone: TimeZone(identifier: today.journal?.zone ?? "") ?? .current),
                case .saved(let kept)? = try? await vault.saveJournal(note, body: text, basedOn: note.updatedAt) {
+                if journalDrafts[draft.id]?.text == text { journalDrafts[draft.id] = nil }
                 notice = "That day ended, so what you'd just written was kept as a note under it."
                 await loadJournal()
                 return .keptAsCopy(kept)
@@ -60,7 +160,10 @@ extension ReaderModel {
     }
 
     var journalStreak: Int {
-        JournalClock.streak(days: journal.days, today: JournalClock.day(of: Date(), in: .current))
+        #if DEBUG
+        if let day = journalSample?.today.journal?.day { return JournalClock.streak(days: journal.days, today: day) }
+        #endif
+        return JournalClock.streak(days: journal.days, today: JournalClock.day(of: Date(), in: .current))
     }
 
     /// The journal, or the days from `first` to `last`, as one Markdown manuscript for export: each day
@@ -80,7 +183,7 @@ extension ReaderModel {
                 if !open.text.isEmpty { section.append(open.text) }
             } else if let entry = journal.entries.first(where: { $0.journal?.day == day }) {
                 do {
-                    let text = try await vault.journalText(of: entry.id)
+                    let text = try await journalText(of: entry.id)
                     if !text.isEmpty { section.append(text) }
                 } catch {
                     section.append(Self.unreadableEntry)
@@ -88,7 +191,7 @@ extension ReaderModel {
             }
             for note in journal.notes[day] ?? [] {
                 guard let added = note.journal?.day else { continue }
-                let text = (try? await vault.journalText(of: note.id)) ?? Self.unreadableEntry
+                let text = (try? await journalText(of: note.id)) ?? Self.unreadableEntry
                 guard !text.isEmpty else { continue }
                 let quoted = text.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
                 section.append("> **Added \(JournalClock.short(added)):**\n>\n\(quoted)")

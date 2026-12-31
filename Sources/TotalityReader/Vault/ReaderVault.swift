@@ -880,6 +880,7 @@ public actor ReaderVault {
     public func delete(_ id: UUID) throws -> [UUID] {
         guard !isClosed else { throw ReaderError.closed }
         guard held[id] == nil else { throw ReaderError.notFound }
+        guard try existing(id)?.kind != .journal else { throw ReaderError.journalIsPrivate }
         let inside = (try? item(id).kind) == .folder ? try library().descendants(of: id).map(\.id) : []
         for target in inside + [id] {
             // The record goes first, so a crash can't lose the fact that this was deleted on purpose.
@@ -1021,6 +1022,28 @@ public actor ReaderVault {
         textCache[id] = nil
         hashes[id] = nil
         digests[id] = nil
+    }
+
+    // Home searches the vault on demand. No journal words go into a second index.
+    private var journalPreference: String {
+        rootKey.derivedID(from: "reader-home-journal").uuidString + ".local"
+    }
+
+    var journalInHome: Bool {
+        !isClosed && (try? store.read(journalPreference)) == Data([1])
+    }
+
+    func setJournalInHome(_ allowed: Bool) throws {
+        guard !isClosed else { throw ReaderError.closed }
+        if allowed { try store.write(Data([1]), as: journalPreference) }
+        else {
+            try store.delete(journalPreference)
+            textCache.removeAll()
+        }
+    }
+
+    func homeSearch(_ query: String) throws -> [ReaderSearchHit] {
+        try search(query, includeJournal: journalInHome)
     }
 
     /// Every word must appear in the title or text. Files with no readable text match on title only.

@@ -5,6 +5,7 @@ import TotalityUI
 /// Picks a reference to cite. The list comes from every reference library in the Reader.
 struct CitationPicker: View {
     let references: [References.Summary]
+    var style: Binding<WritingStyle>? = nil
     let onPick: (References.Summary) -> Void
 
     @State private var query = ""
@@ -25,6 +26,15 @@ struct CitationPicker: View {
         let shown = self.shown
         NavigationStack {
             VStack(spacing: 0) {
+                if let style {
+                    HStack(spacing: Space.s2) {
+                        ForEach(WritingStyle.allCases) { choice in
+                            FilterPill(choice.name, isSelected: style.wrappedValue == choice) { style.wrappedValue = choice }
+                        }
+                        Spacer()
+                    }
+                    .padding([.horizontal, .top], Space.s4)
+                }
                 if references.isEmpty {
                     ReaderMessage(
                         systemImage: "books.vertical",
@@ -41,15 +51,22 @@ struct CitationPicker: View {
                                 onPick(reference)
                                 dismiss()
                             } label: {
-                                VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(reference.title.isEmpty ? reference.id : reference.title)
-                                        .font(Typeface.body)
+                                HStack(spacing: Space.s3) {
+                                    Image(systemName: "book")
                                         .foregroundStyle(theme.textPrimary.color)
-                                        .lineLimit(2)
-                                    Text([reference.author, reference.year, "@" + reference.id].filter { !$0.isEmpty }.joined(separator: " · "))
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                        .lineLimit(1)
+                                        .frame(width: Metric.headerButton, height: Metric.headerButton)
+                                        .background(theme.chip.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                                        .accessibilityHidden(true)
+                                    VStack(alignment: .leading, spacing: Space.s1) {
+                                        Text(Self.heading(reference))
+                                            .font(Typeface.headline)
+                                            .foregroundStyle(theme.textPrimary.color)
+                                            .lineLimit(2)
+                                        Text(reference.title.isEmpty ? "@" + reference.id : reference.title)
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                            .lineLimit(2)
+                                    }
                                 }
                             }
                             .glassGroupRow(GlassGroupPosition(reference, in: shown))
@@ -61,8 +78,16 @@ struct CitationPicker: View {
                 }
             }
             .background(Backdrop())
-            .sheetHeader("Cite", close: "Cancel", onClose: { dismiss() })
+            .sheetHeader("Citation", onClose: { dismiss() })
         }
+    }
+}
+
+extension CitationPicker {
+    /// "Shepherd, N. (1977)", or whatever of that the entry has.
+    static func heading(_ reference: References.Summary) -> String {
+        let author = reference.author.isEmpty ? "@" + reference.id : reference.author
+        return reference.year.isEmpty ? author : "\(author) (\(reference.year))"
     }
 }
 

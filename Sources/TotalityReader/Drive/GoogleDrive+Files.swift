@@ -109,7 +109,7 @@ extension GoogleDrive {
         let key = Self.key(account, fileID)
         let folderKey = Self.key(account, folderID)
 
-        if let kept = try keptFile(key, matching: entry) {
+        if limit > 0, let kept = try keptFile(key, matching: entry) {
             try noteOpened(entry, account: account)
             return DriveOpenedFile(
                 entry: entry, account: account, folderID: folderID, file: kept, mime: kind.opensAs,
@@ -187,7 +187,7 @@ extension GoogleDrive {
             state.files[key] = nil
         }
         // One file bigger than the whole allowance is shown, not kept.
-        guard data.count <= limit else {
+        guard limit > 0, data.count <= limit else {
             try saveState(state)
             return
         }
@@ -249,7 +249,7 @@ extension GoogleDrive {
                 mime: mime, bytes: size, openedAt: now(), pieces: true
             )
             try saveState(Self.evicting(state, to: limit, keeping: key, cache: files))
-            if !(try reachableFolder(folderKey)) { try forgetKept(key) }
+            if !(try reachableFolder(folderKey)) || limit == 0 { try forgetKept(key) }
             return ReaderFile(pieces: try ChunkedCipher.Reader(file: url, key: piecesKey(blob), objectID: blob, keepChunks: ReaderFile.piecesKept))
         } catch {
             try? files.delete(name)

@@ -16,14 +16,17 @@ enum PDFMarks {
 
     nonisolated static func token(_ color: ReaderMark.Color, kind: ReaderMark.Kind) -> ColorToken {
         // Pages keep their own light colours in dark mode.
-        let theme = pdfHighlightTheme
+        return highlight(color, kind: kind, theme: pdfHighlightTheme)
+    }
+
+    nonisolated static func highlight(_ color: ReaderMark.Color, kind: ReaderMark.Kind = .highlight, theme: Theme) -> ColorToken {
         return switch color {
         case .yellow: theme.highlightYellow
         case .blue: kind == .underline ? ContentTone.purple : theme.highlightBlue
         case .pink: theme.highlightPink
         case .green: kind == .underline ? ContentTone.green : theme.highlightGreen
-        case .red: ContentTone.red
-        case .purple: ContentTone.purple
+        case .red: kind == .highlight || kind == .comment ? theme.highlightPink : ContentTone.redInk
+        case .purple: kind == .highlight || kind == .comment ? theme.highlightBlue : ContentTone.purple
         }
     }
 
@@ -34,7 +37,7 @@ enum PDFMarks {
         case .blue: pdfHighlightTheme.highlightBlue
         case .pink: pdfHighlightTheme.highlightPink
         case .green: ContentTone.green
-        case .red: ContentTone.red
+        case .red: ContentTone.redInk
         case .purple: ContentTone.purple
         }
     }

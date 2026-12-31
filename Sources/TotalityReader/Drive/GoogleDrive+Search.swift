@@ -62,6 +62,10 @@ extension GoogleDrive {
             var paths: [String: [String]?] = [:]
             for (entry, parents) in found {
                 guard Self.readerMime(for: entry) != nil else { continue }
+                if state.links.contains(where: { $0.account == account && $0.file?.id == entry.id }) {
+                    hits.append(DriveSearchHit(account: account, entry: entry, folders: [entry.id], byContents: true))
+                    continue
+                }
                 for parent in parents {
                     if let path = await path(from: parent, account: account, readable: readable, api: api, token: token, known: &paths, lookups: &lookups) {
                         hits.append(DriveSearchHit(account: account, entry: entry, folders: path, byContents: true))

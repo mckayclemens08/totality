@@ -4,9 +4,29 @@ import PDFKit
 import SwiftUI
 import TotalityUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import Darwin
+#endif
 
 /// A new PDF carrying this person's marks, for saving outside Totality. The kept file isn't touched.
 struct MarkedCopy: FileDocument, Equatable {
+    static var outputBudget: Int {
+        #if os(iOS)
+        // Leave room for Quartz, the exporter and the visible reader.
+        min(Int(os_proc_available_memory() / 4), 512 * 1024 * 1024)
+        #else
+        512 * 1024 * 1024
+        #endif
+    }
+
+    static func tooLarge(_ item: ReaderItem, budget: Int = outputBudget) -> Bool {
+        item.mime == "application/pdf" && item.byteCount > ReaderFile.wholeLimit && item.byteCount > budget
+    }
+
+    static func title(tooLarge: Bool) -> String {
+        tooLarge ? "Too large to save a copy with marks" : "Save a copy with marks"
+    }
+
     static let readableContentTypes = [UTType.pdf]
     var data: Data
     var name: String
@@ -50,6 +70,102 @@ enum MarkedCopyMaker {
         return document.dataRepresentation(options: [
             PDFDocumentWriteOption.userPasswordOption: password, PDFDocumentWriteOption.ownerPasswordOption: password,
         ])
+    }
+
+    /// Flatten each page and its marks directly into the destination. A PDF note icon by itself
+    /// loses the conversation when flattened, so include the complete threads as text at the end.
+    static func largePDF(_ source: LargePDF, marks: [ReaderMarks.Version], password: String?,
+                         budget: Int = MarkedCopy.outputBudget, exceeded: () -> Void = {}) async -> Data? {
+        guard !source.isLocked, !source.encrypted || password != nil, budget > 0 else { return nil }
+        let info = password.map {
+            [kCGPDFContextUserPassword as String: $0, kCGPDFContextOwnerPassword as String: $0] as CFDictionary
+        }
+        let output = PDFExporter.Output(limit: budget)
+        defer { if output.exceedsLimit { exceeded() } }
+        var box = page
+        guard let consumer = output.consumer(),
+              let context = CGContext(consumer: consumer, mediaBox: &box, info) else { return nil }
+        let threads = whole(marks)
+        let byPage = Dictionary(grouping: threads.flatMap { version in
+            version.mark.spots.map { (version.mark, $0) }
+        }, by: { $0.1.page })
+        for index in 0..<source.pageCount {
+            guard !Task.isCancelled, !output.exceedsLimit else { return nil }
+            #if os(iOS)
+            guard os_proc_available_memory() > ReaderFile.wholeLimit else {
+                exceeded()
+                return nil
+            }
+            #endif
+            let drawn = autoreleasepool {
+                guard var boxes = source.copyBoxes(of: index) else { return false }
+                context.beginPDFPage([
+                    kCGPDFContextMediaBox as String: Data(bytes: &boxes.media, count: MemoryLayout<CGRect>.size),
+                    kCGPDFContextCropBox as String: Data(bytes: &boxes.crop, count: MemoryLayout<CGRect>.size),
+                ] as CFDictionary)
+                defer { context.endPDFPage() }
+                guard source.drawForCopy(index, into: context) else { return false }
+                for (mark, spot) in byPage[index] ?? [] {
+                    draw(mark, at: spot, into: context)
+                }
+                return true
+            }
+            guard drawn else { return nil }
+            await Task.yield()
+        }
+        let notes = threads.listed.compactMap { version -> String? in
+            let mark = version.mark
+            guard mark.kind == .comment, let body = mark.body else { return nil }
+            return "Page \((mark.spots.first?.page ?? 0) + 1) · \(mark.passage.readerQuote)\n\(body)"
+        }
+        if !notes.isEmpty {
+            guard let appendix = pdf(reading: notes.joined(separator: "\n\n"), marks: []),
+                  let document = PDFDocument(data: appendix) else { return nil }
+            for index in 0..<document.pageCount {
+                guard let sheet = document.page(at: index), !output.exceedsLimit else { return nil }
+                context.beginPDFPage(nil)
+                sheet.draw(with: .mediaBox, to: context)
+                context.endPDFPage()
+            }
+        }
+        context.closePDF()
+        guard !output.exceedsLimit, !Task.isCancelled else { return nil }
+        return output.data
+    }
+
+    /// The range-backed PDF has no PDFKit page to attach annotations to.
+    private static func draw(_ mark: ReaderMark, at spot: PageSpot, into context: CGContext) {
+        guard mark.parent == nil else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        let ink = PDFMarks.ink(mark.color).platformColor.cgColor
+        switch mark.kind {
+        case .ink:
+            guard let stroke = mark.stroke, !stroke.points.isEmpty else { return }
+            context.setStrokeColor(ink)
+            context.setLineWidth(stroke.width)
+            context.setLineCap(.round)
+            context.setLineJoin(.round)
+            context.addLines(between: stroke.points)
+            context.strokePath()
+        case .text:
+            guard let box = spot.rects.first?.rect, let body = mark.body else { return }
+            let words = NSAttributedString(string: body, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Geist-Regular" as CFString, 14, nil),
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): ink,
+            ])
+            let setter = CTFramesetterCreateWithAttributedString(words)
+            context.textMatrix = .identity
+            CTFrameDraw(CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: box, transform: nil), nil), context)
+        case .highlight, .comment, .underline:
+            context.setBlendMode(.multiply)
+            context.setFillColor(PDFMarks.token(mark.color, kind: mark.kind).platformColor.cgColor)
+            for rect in spot.rects {
+                var box = rect.rect
+                if mark.kind == .underline { box.size.height = InkStroke.thin }
+                context.fill(box)
+            }
+        }
     }
 
     private static let page = CGRect(x: 0, y: 0, width: 612, height: 792)
