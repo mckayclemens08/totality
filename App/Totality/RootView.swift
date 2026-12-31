@@ -74,7 +74,7 @@ struct RootView: View {
 
     private struct CalendarPresentation: Identifiable {
         enum Content {
-            case invite(Data)
+            case invite(Data, CalendarFileSender)
             case appointment(String, AppointmentSource)
             case email(EventEmailDraft, MailModel)
             case weatherPlaces(WeatherModel)
@@ -541,9 +541,10 @@ struct RootView: View {
     private var calendarHandoffs: CalendarHandoffs {
         guard let session = contentSession else { return CalendarHandoffs() }
         return CalendarHandoffs(
-            reviewInvite: { data in
-                guard contentSession == session, open == .mail, calendar != nil, calendarPresentation == nil else { return false }
-                calendarPresentation = CalendarPresentation(content: .invite(data))
+            reviewInvite: { data, sender in
+                guard contentSession == session, open == .mail || open == .messages, calendar != nil,
+                      calendarPresentation == nil else { return false }
+                calendarPresentation = CalendarPresentation(content: .invite(data, sender))
                 return true
             },
             draftAppointment: { text, source in
@@ -556,6 +557,17 @@ struct RootView: View {
                 guard contentSession == session, open == .calendar, messages.requestAppointmentSource(source) else { return false }
                 bringUp(.messages)
                 return true
+            },
+            openMail: { ref in
+                guard contentSession == session, open == .calendar else { return "Mail isn’t available right now." }
+                let target = NotificationTarget(module: .mail, kind: "message", item: ref.id.uuidString, event: ref.id.uuidString)
+                switch await mail.current.open(target, request: UUID()) {
+                case .opened:
+                    bringUp(.mail)
+                    return nil
+                case .gone: return "This mail is gone"
+                default: return "Mail isn’t available right now."
+                }
             },
             composeEventEmail: { draft in
                 guard contentSession == session, open == .calendar, calendarPresentation == nil else { return false }
@@ -579,9 +591,9 @@ struct RootView: View {
 
     @ViewBuilder private func calendarSheet(_ request: CalendarPresentation) -> some View {
         switch request.content {
-        case .invite(let data):
+        case .invite(let data, let sender):
             if let calendar {
-                CalendarInviteSheet(data: data, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
+                CalendarInviteSheet(data: data, sender: sender, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
                     guard self.calendar === calendar, calendarPresentation?.id == request.id else { return }
                     calendarPresentation = nil
                     calendar.request(.entry(entry))
@@ -3878,7 +3890,7 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
-            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition) }
+            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample") }
             tasks?.applyDebugSample()
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }

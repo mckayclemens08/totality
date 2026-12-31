@@ -75,6 +75,13 @@ struct EventCallCard: View {
     }
 }
 
+/// Who a linked chat is with, or nil when that can't be said.
+extension CalendarCallAvailability {
+    var person: String? {
+        if case .eligible(let chat) = self { chat.name } else { nil }
+    }
+}
+
 struct CalendarCallPicker: View {
     let selection: String?
     let onPick: (String?) -> Void

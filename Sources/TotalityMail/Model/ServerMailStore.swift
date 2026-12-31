@@ -899,7 +899,8 @@ public actor ServerMailStore: MailStore {
             subject: MailWriter.oneLine(draft.subject), text: draft.body, inReplyTo: inReplyTo, references: references,
             attachments: draft.attachments.map {
                 let name = MailWriter.oneLine($0.name).trimmingCharacters(in: .whitespaces)
-                return MailOutsideMessage.file(named: name.isEmpty ? "attachment" : String(name.prefix(255)), type: MailWriter.mimeType($0), data: $0.data)
+                return MailOutsideMessage.file(named: name.isEmpty ? "attachment" : String(name.prefix(255)), type: MailWriter.mimeType($0), data: $0.data,
+                                               calendarMethod: MailWriter.calendarMethod($0))
             }
         )
         do {

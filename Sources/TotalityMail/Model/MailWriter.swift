@@ -60,15 +60,24 @@ public enum MailWriter {
 
         let plain = "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
             + quotedPrintable(draft.body, protectMarkup: true) + "\r\n"
-        let body: String
+        var others: [String] = []
         if let html = MailHTMLWriter.render(draft.body) {
+            others.append("Content-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+                + quotedPrintable(html) + "\r\n")
+        }
+        // Gmail and Outlook show their Yes and No only for a calendar part of the message that says its method.
+        for attachment in draft.attachments {
+            guard let method = calendarMethod(attachment) else { continue }
+            others.append("Content-Type: \(calendarType(method))\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+                + base64(attachment.data) + "\r\n")
+        }
+        let body: String
+        if others.isEmpty {
+            body = plain
+        } else {
             let alt = "totality-alt-" + message.uuidString.lowercased()
             body = "Content-Type: multipart/alternative; boundary=\"\(alt)\"\r\n\r\n"
-                + "--\(alt)\r\n" + plain
-                + "--\(alt)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
-                + quotedPrintable(html) + "\r\n--\(alt)--\r\n"
-        } else {
-            body = plain
+                + ([plain] + others).map { "--\(alt)\r\n" + $0 }.joined() + "--\(alt)--\r\n"
         }
         var out = headers.joined(separator: "\r\n") + "\r\n"
         guard !draft.attachments.isEmpty else { return Data((out + body).utf8) }
@@ -77,14 +86,31 @@ public enum MailWriter {
         out += "--\(boundary)\r\n" + body
         for attachment in draft.attachments {
             out += "--\(boundary)\r\n"
-            out += "Content-Type: \(mimeType(attachment));\r\n" + parameter("name", attachment.name) + "\r\n"
+            let type = calendarMethod(attachment).map(calendarType) ?? mimeType(attachment)
+            out += "Content-Type: \(type);\r\n" + parameter("name", attachment.name) + "\r\n"
             out += "Content-Disposition: attachment;\r\n" + parameter("filename", attachment.name) + "\r\n"
             out += "Content-Transfer-Encoding: base64\r\n\r\n"
-            out += attachment.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+            out += base64(attachment.data)
             out += "\r\n"
         }
         out += "--\(boundary)--\r\n"
         return Data(out.utf8)
+    }
+
+    private static func base64(_ data: Data) -> String {
+        data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+    }
+
+    /// The method, when this attachment is an invitation or an answer to one.
+    static func calendarMethod(_ attachment: MailDraftAttachment) -> String? {
+        let parts = attachment.mimeType.lowercased().split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.first == "text/calendar", let named = parts.first(where: { $0.hasPrefix("method=") }) else { return nil }
+        let method = named.dropFirst(7).uppercased()
+        return ["REQUEST", "REPLY", "CANCEL"].contains(method) ? method : nil
+    }
+
+    static func calendarType(_ method: String) -> String {
+        "text/calendar; method=\(method); charset=UTF-8"
     }
 
     public static func messageID(_ message: UUID) -> String {
@@ -175,6 +201,7 @@ public enum MailWriter {
     }
 
     static func mimeType(_ attachment: MailDraftAttachment) -> String {
+        if calendarMethod(attachment) != nil { return "text/calendar" }
         let given = attachment.mimeType.lowercased()
         let parts = given.split(separator: "/", omittingEmptySubsequences: false)
         let token = Set("abcdefghijklmnopqrstuvwxyz0123456789!#$&-^_.+".utf8)

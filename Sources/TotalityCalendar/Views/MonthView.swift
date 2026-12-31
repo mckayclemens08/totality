@@ -104,6 +104,7 @@ struct MonthView: View {
                     status: model.selectedDay == model.today ? model.standing(of: entry, isNext: entry.id == next) : nil
                 )
                 .tappable { onOpen(entry) }
+                .eventHoldMenu(entry, model: model)
             }
         }
     }
@@ -135,6 +136,7 @@ extension MonthView {
         if let coming = model.comingUp {
             EventTile(entry: coming.entry, isNext: false, detail: model.written(coming.day, .dateTime.weekday(.wide).month(.abbreviated).day()))
                 .tappable { onOpen(coming.entry) }
+                .eventHoldMenu(coming.entry, model: model)
         }
     }
 

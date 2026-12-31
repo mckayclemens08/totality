@@ -72,7 +72,8 @@ import Testing
             ]),
             (#"\bAsyncImage\s*\("#, []),
             (#"\bShareLink\s*\("#, ["Sources/TotalityUI/TransferMenus.swift", "Sources/TotalityUI/ScreenParts.swift"]),
-            (#"\bMKLocalSearch"#, ["Sources/TotalityTasks/Views/ReminderViews.swift"])
+            (#"\bMKLocalSearch"#, ["Sources/TotalityTasks/Views/ReminderViews.swift"]),
+            (#"\bMKDirections\b|\bgeocodeAddressString\b"#, ["Sources/TotalityCore/Travel/TravelTime.swift"])
         ]
 
         var violations: [String] = []
