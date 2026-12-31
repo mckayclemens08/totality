@@ -511,9 +511,9 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
 
     private static func buildLLMPrompts(question: String, blocks: [String], now: Date) -> (system: String, user: String) {
         let day = now.formatted(date: .complete, time: .shortened)
+        // The time comes last, so everything before it is already decoded when the next question comes.
         let system = """
         You are Ask Totality, a private on-device assistant running locally on the user's device.
-        Today is \(day).
         Rules:
         - Answer concisely, directly, and in plain English.
         - Base any facts about emails, calendar events, tasks, messages, docs, weather, contacts, or hikes strictly on the decrypted context provided below.
@@ -525,6 +525,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         - Speak to the person as "you". Answer straight away: never describe or restate the request, and never say "the user".
         - Never repeat passwords, keys, recovery keys, sign-in codes or anything shown as [hidden].
         - If nothing in the context answers the question, say so in one sentence and suggest what to open or ask.
+        Today is \(day).
         """
         let joined = blocks.isEmpty
             ? "(No module items provided — general question only.)"
