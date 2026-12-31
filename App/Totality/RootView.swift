@@ -3836,7 +3836,8 @@ struct RootView: View {
         case .sample:
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
-            reader?.applyDebugSample(at: launch.module == .reader ? launch.scrollPosition : nil)
+            reader?.applyDebugSample(at: launch.module == .reader ? launch.scrollPosition : nil,
+                                     showsFrontPage: launch.module == .reader)
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()

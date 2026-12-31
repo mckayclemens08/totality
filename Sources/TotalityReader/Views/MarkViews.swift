@@ -159,6 +159,8 @@ struct NoteDraft: Identifiable {
     /// The comment already there, which makes this a reply.
     var thread: ReaderMarks.Version?
     var title = "Note"
+    /// Words already in the field.
+    var typed = ""
     /// Makes the mark from what was typed.
     var make: (String) -> ReaderMark
 }
@@ -252,6 +254,7 @@ struct NoteSheet: View {
             }
             .sheetHeader(draft.title, onClose: { dismiss() })
         }
+        .onAppear { if words.isEmpty { words = draft.typed } }
         .presentationDetents([.medium, .large])
     }
 }

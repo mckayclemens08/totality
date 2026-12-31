@@ -19,6 +19,30 @@ import UniformTypeIdentifiers
         #expect(ReaderFilter.searchGroup(for: item("Other")) == .docs)
     }
 
+    @MainActor @Test func frontPageMixesEverythingByLastOpenedAndShelvesOnlyBooks() throws {
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        let folder = item("Trip", kind: .folder, at: 30)
+        let note = item("Packing", kind: .note, at: 40)
+        let book = item("Mountain", mime: ReadableText.epubMime, at: 10)
+        let unopened = item("Permit", mime: "application/pdf", at: 20)
+        let inside = item("Map", mime: "image/jpeg", at: 50, folder: folder.id)
+        model.library = ReaderLibrary(items: [book, unopened, note, inside], folders: [folder], opened: [
+            book.id: Date(timeIntervalSince1970: 60),
+            note.id: Date(timeIntervalSince1970: 40),
+        ])
+        #expect(model.frontEntries(sortedBy: .opened).map(\.title) == ["Mountain", "Packing", "Trip", "Permit"])
+        #expect(model.coverShelf.map(\.id) == [book.id])
+        #expect(model.rowDetail(of: folder, sortedBy: .opened, onFront: true) == "1 file")
+        #expect(model.rowDetail(of: book, sortedBy: .opened, onFront: true) == "Book · offline")
+        #expect(model.rowDetail(of: unopened, sortedBy: .opened, onFront: true) == "PDF")
+        #expect(model.rowDetail(of: inside, sortedBy: .opened, onFront: false) == "Image")
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let nextDay = Date(timeIntervalSince1970: 86_400 + 40)
+        #expect(model.rowDetail(of: note, sortedBy: .opened, onFront: true, now: nextDay, calendar: utc) == "Doc · yesterday")
+        #expect(model.rowDetail(of: note, sortedBy: .opened, onFront: false) == "Doc")
+    }
+
     @Test func quickSwitcherRanksTitlesThenActualOpens() {
         let exact = item("Éverest")
         let prefix = item("Everest expedition")

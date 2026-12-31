@@ -76,3 +76,15 @@ struct LargePDFMarkingTests {
         await vault.close()
     }
 }
+
+@MainActor
+struct MarkingSampleTests {
+    @Test func theSamplesMarksAreOnItsWordsAndItsLockedCopyStaysShut() throws {
+        let sample = DebugPDF(locked: false)
+        #expect(sample.marks.shown.listed.map(\.title).contains(DebugPDF.words))
+        // A passage keeps the page's line breaks.
+        #expect(sample.marks.shown.contains { $0.mark.passage.split(whereSeparator: \.isWhitespace).joined(separator: " ").hasPrefix("Use a stove") })
+        #expect(sample.marks.shown.contains { $0.mark.stroke != nil && $0.mark.spots.map(\.page) == [2] })
+        #expect(PDFSource.open(DebugPDF(locked: true).file)?.isLocked == true)
+    }
+}

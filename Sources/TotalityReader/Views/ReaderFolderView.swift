@@ -2,13 +2,12 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// One level of the library, or the top of it. Folders come first, then everything else.
+/// The Reader's front page, or one folder of the library. The front page lists everything together by the
+/// chosen order under the journal; a folder lists its folders first, then everything else.
 struct ReaderFolderView: View {
     let folder: UUID?
     let model: ReaderModel
     @Binding var path: [ReaderRoute]
-    let onClose: (() -> Void)?
-    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.isOffline) private var isOffline
     @AppStorage("reader.sort") private var sort = ReaderSort.opened
 
@@ -45,25 +44,12 @@ struct ReaderFolderView: View {
     private var theme: Theme { .current }
     private var current: ReaderItem? { folder.flatMap { id in model.library.folders.first { $0.id == id } } }
     private var isTop: Bool { folder == nil }
-    private var title: String { isTop ? "Library" : current?.displayTitle ?? "Folder" }
-    private var back: (() -> Void)? {
-        if isTop { return onClose }
-        return { if !path.isEmpty { path.removeLast() } }
-    }
-    private var contents: (folders: [ReaderItem], items: [ReaderItem]) {
-        model.library.contents(of: folder, sortedBy: sort)
-    }
-
+    private var title: String { isTop ? "Reader" : current?.displayTitle ?? "Folder" }
     var body: some View {
         // The header sits above the list rather than over it, so the list stops at its edge and the page's
         // one backdrop runs behind both without a seam (2026-12-02).
         VStack(spacing: 0) {
             header
-            if isTop {
-                FilterPills(ReaderFilter.libraryPills, selection: $filter) { $0.title }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s2)
-            }
             content
                 // On each folder's list, not on a document being read.
                 .pullsToRefresh(with: model.refresher)
@@ -88,6 +74,7 @@ struct ReaderFolderView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { if selecting { selectionBar } }
             .background(Backdrop())
             .overlay(alignment: .bottom) { undoDelete }
+            .background { searchShortcut }
             .onChange(of: filter) { selected = [] }
             .navigationTitle(title)
             #if os(iOS)
@@ -161,7 +148,10 @@ struct ReaderFolderView: View {
             }
             .task {
                 // Linked folders sit with the library's own.
-                if folder == nil { await model.drive?.load() }
+                guard folder == nil else { return }
+                await model.drive?.load()
+                // The Shared pill counts what's waiting.
+                await model.shared?.refresh()
             }
             .sheet(item: $moving) { entry in
                 ReaderMoveSheet(entries: [entry], library: model.library) { destination in
@@ -394,6 +384,19 @@ struct ReaderFolderView: View {
 
     /// The More menu of the m-lib mockup.
     @ViewBuilder private var moreMenu: some View {
+        if !isTop {
+            Button("Search this folder", systemImage: "magnifyingglass") { find() }
+            // The way back up, past the folder above.
+            Section("Go to") {
+                Button("Reader", systemImage: "books.vertical") { path = [] }
+                let crumbs = model.library.path(to: folder)
+                ForEach(Array(crumbs.dropLast().enumerated()), id: \.element.id) { index, crumb in
+                    Button(crumb.displayTitle, systemImage: "folder") {
+                        path = crumbs.prefix(index + 1).map { .folder($0.id) }
+                    }
+                }
+            }
+        }
         Button("Select", systemImage: "checkmark") {
             selected = []
             selecting = true
@@ -412,22 +415,45 @@ struct ReaderFolderView: View {
                 Button("Google Drive", systemImage: "folder") { linkingDrive = true }
             }
             Button("Offline", systemImage: "arrow.down.circle") { showingOffline = true }
-            Button("Recently Deleted", systemImage: "trash") { path.append(.trash) }
+            Button(model.trash.isEmpty ? "Recently Deleted" : "Recently Deleted (\(model.trash.count))", systemImage: "trash") {
+                path.append(.trash)
+            }
             Button("Text settings", systemImage: "textformat.size") { showingTypography = true }
             AskTotalityMenuButton(context: AIAskContext(module: .reader))
         }
     }
 
+    private func find() {
+        model.query = ""
+        path.append(.find(folder))
+    }
+
+    /// Command-P searches whatever is in front, whether or not its button is on screen.
+    private var searchShortcut: some View {
+        Button("Search", action: find)
+            .keyboardShortcut("p", modifiers: .command)
+            .opacity(0)
+            .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var headerActions: some View {
+        HeaderButton("Add to the Reader", systemImage: "plus") { adding = true }
+        HeaderMenu("More", systemImage: "ellipsis") { moreMenu }
+    }
+
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            ModuleHeader(title, onBack: back) {
-                HeaderButton("Search", systemImage: "magnifyingglass") {
-                    model.query = ""
-                    path.append(.find(folder))
+            if isTop {
+                HStack(spacing: Space.s2) {
+                    ScreenTitle(title)
+                    headerActions
                 }
-                .keyboardShortcut("p", modifiers: .command)
-                HeaderMenu("More", systemImage: "ellipsis") { moreMenu }
-                HeaderButton("Add to the Reader", systemImage: "plus") { adding = true }
+            } else {
+                PageBar(onBack: { if !path.isEmpty { path.removeLast() } }) {
+                    PageBarTitle(title, detail: current.map { model.fileCount(in: $0) })
+                } trailing: {
+                    headerActions
+                }
             }
             importFeedback
                 .sheet(isPresented: $showsImportDetails) { importDetails }
@@ -435,6 +461,7 @@ struct ReaderFolderView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+        .padding(.bottom, Space.s2)
     }
 
     private func createDoc() {
@@ -460,226 +487,52 @@ struct ReaderFolderView: View {
                 title: "This folder is gone",
                 detail: "It was deleted or moved. Anything that was inside is at the top of your Reader, or in Recently deleted."
             )
-        case .ready where isEmptyLibrary && filter == .all:
-            if !model.libraryRefreshFailed {
-                VStack(spacing: Space.s3) {
-                    shortcuts.padding(.horizontal, Space.s4)
-                    emptyLibrary
-                }
-            } else {
-                Spacer()
-            }
-        case .ready where isTop && filter == .shared:
-            if let shared = model.shared { SharedDocsList(shared: shared) }
-            else { ReaderMessage(systemImage: "person.2.slash", title: "Sharing is unavailable") }
-        case .ready where isTop && filter != .all:
-            filtered
+        case .ready where isTop && filter == .shared && model.shared != nil:
+            if let shared = model.shared { SharedDocsList(shared: shared) { frontTop } }
+        case .ready where isTop:
+            frontList
         case .ready:
-            VStack(alignment: .leading, spacing: 0) {
-                if folder != nil { breadcrumbs }
-                list
-            }
+            folderList
         }
     }
 
-    private var shortcuts: some View {
-        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: Space.s3)) : AnyLayout(HStackLayout(spacing: Space.s3))
-        // Side by side they're as tall as each other, whichever has the longer line.
-        return layout {
-            journalLink.frame(maxHeight: .infinity).itemCard()
-            if let shared = model.shared { sharedLink(shared).frame(maxHeight: .infinity).itemCard() }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    /// The journal, pinned at the top of the Reader (issue 128).
     private var journalLink: some View {
-        Button { path.append(.journal(nil)) } label: {
+        NavigationLink(value: ReaderRoute.journal(nil)) {
             JournalRow(model: model)
         }
-        .buttonStyle(.plain)
     }
 
-    /// Shared docs (issue 228), under the journal.
-    private func sharedLink(_ shared: SharedDocsModel) -> some View {
-        Button { path.append(.shared) } label: {
-            SharedDocsRow(shared: shared)
+    /// Search, the covers and the pills, which scroll away with the list under them.
+    @ViewBuilder private var frontTop: some View {
+        SearchBoxButton("Find or open anything", action: find)
+            .bareListRow()
+        if !selecting {
+            let covers = model.coverShelf
+            if !covers.isEmpty { shelf(covers) }
         }
-        .buttonStyle(.plain)
-    }
-
-    private var emptyLibrary: some View {
-        EmptyCard(
-            "Your library is empty", systemImage: "book",
-            detail: model.isSynced
-                ? "Encrypted before it leaves this device."
-                : "Encrypted before it's stored, and can't be recovered on a new device yet."
-        ) {
-            HeaderPill("Add to library", isProminent: true) { adding = true }
-        }
-        .statePage(top: 0)
-    }
-
-    private var isEmptyLibrary: Bool {
-        folder == nil && model.items.isEmpty && model.library.folders.isEmpty && model.trash.isEmpty && model.unreadable == 0 && !hasDriveFolders
-    }
-
-    private var breadcrumbs: some View {
-        let crumbs = model.library.path(to: folder)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s1) {
-                crumbButton("Library") { path = [] }
-                ForEach(Array(crumbs.dropLast().enumerated()), id: \.element.id) { index, crumb in
-                    Image(systemName: "chevron.right")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textTertiary.color)
-                        .accessibilityHidden(true)
-                    crumbButton(crumb.displayTitle) {
-                        path = crumbs.prefix(index + 1).map { .folder($0.id) }
-                    }
-                }
-            }
-            .font(Typeface.caption)
+        FilterPills(ReaderFilter.libraryPills, selection: $filter) { pillTitle($0) }
             .padding(.horizontal, Space.s4)
-        }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        warnings
     }
 
-    private func crumbButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).frame(minHeight: Metric.headerButton).contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
+    private func pillTitle(_ pill: ReaderFilter) -> String {
+        let waiting = model.shared?.invites.count ?? 0
+        return pill == .shared && waiting > 0 ? "\(pill.title) · \(waiting)" : pill.title
     }
 
-    @ViewBuilder private var status: some View {
-        if model.unreadable > 0 {
-            Label(unreadableText, systemImage: "lock.slash")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.danger.color)
-        }
-        EncryptedLabel(
-            detail: model.isSynced ? "Encrypted, and backed up each time it syncs." : "Encrypted here. It can't be recovered on a new device yet.",
-            systemImage: model.isSynced ? "lock" : "iphone"
-        )
-        if isTop, hasDriveFolders {
-            Text("Google Drive files stay in Google Drive. Google can read them.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        if let drive = model.drive, let problem = drive.problem {
-            StateBanner(problem, systemImage: "exclamationmark.triangle") {
-                Task {
-                    drive.problem = nil
-                    await drive.load()
-                }
-            }
-        }
-    }
-
-    private var unreadableText: String {
-        model.unreadable == 1
-            ? "1 item can't be opened on this device."
-            : "\(model.unreadable) items can't be opened on this device."
-    }
-
-    private var hasDriveFolders: Bool { !(model.drive?.links ?? []).isEmpty || !(model.drive?.elsewhere ?? []).isEmpty }
-
-    private var isEmptyFolder: Bool {
-        contents.folders.isEmpty && contents.items.isEmpty && !(isTop && hasDriveFolders)
-    }
-
-    private func route(for entry: ReaderItem) -> ReaderRoute {
-        entry.kind == .folder ? .folder(entry.id) : .item(entry)
-    }
-
-    private func detail(for entry: ReaderItem) -> String {
-        guard entry.kind == .folder else { return entry.detail(on: model.library.date(of: entry, sortedBy: sort)) }
-        let count = insideCount(entry)
-        return count == 1 ? "1 item" : "\(count) items"
-    }
-
-    private var list: some View {
+    /// Everything, or one kind of it, under the journal.
+    private var frontList: some View {
         List {
-            if isTop {
-                shortcuts
-                    .listRowInsets(EdgeInsets(top: 0, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                VStack(alignment: .leading, spacing: Space.s1) { status }
-                    .bareListRow()
-            }
-            if isEmptyFolder {
-                EmptyCard(isTop ? "Start reading" : "This folder is empty", systemImage: isTop ? "book" : "folder") {
-                    HeaderPill(isTop ? "Add a book or file" : "Add to the Reader", isProminent: isTop) { adding = true }
-                }
-                    .bareListRow()
-            }
-            if !shelfFiles.isEmpty, !selecting {
-                ListHeading("On your shelf")
-                shelfGrid
-                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                if !isEmptyFolder {
-                    ListHeading("Files")
-                }
-            }
-            let entries = model.entries(in: folder, sortedBy: sort)
-            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                row(entry, takesDrops: true)
-                    // The library sits as rows of one glass card, as on the canvas (2026-12-02).
-                    .glassGroupRow(GlassGroupPosition(index: index, count: entries.count))
-            }
-            if isTop { trashLink }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, isTop ? Space.s6 : Metric.addButton + Space.s5, for: .scrollContent)
-    }
-
-    /// One of the library's rows, with what can be done to it. A Drive one is changed in Google Drive.
-    @ViewBuilder private func row(_ entry: LibraryEntry, showsLocation: Bool = false, takesDrops: Bool = false) -> some View {
-        switch entry {
-        case .item(let item) where selecting && item.kind != .journal:
-            selectionRow(item)
-        case .item(let item):
-            let link = NavigationLink(value: route(for: item)) {
-                ReaderRow(item: item, snippet: detail(for: item),
-                          location: showsLocation ? model.library.location(of: item) : nil, model: model)
-            }
-            .swipeActions {
-                Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(item) }
-                Button("Move", systemImage: "folder") { moving = item }
-            }
-            .contextMenu { actions(for: item) }
-            if takesDrops {
-                link.draggable(item.id.uuidString).modifier(FolderDropTarget(entry: item, model: model))
-            } else {
-                link
-            }
-        case .driveFolder, .driveFile:
-            NavigationLink(value: model.route(for: entry)) {
-                ReaderRow(item: entry.rowItem, snippet: model.driveDetail(of: entry), model: model)
-            }
-            .contextMenu {
-                sendActions(for: entry.id)
-                driveActions
-            }
-        }
-    }
-
-    @ViewBuilder private var driveActions: some View {
-        if model.drive?.isAvailable == true {
-            Button("Google Drive folders", systemImage: "externaldrive") { linkingDrive = true }
-        }
-    }
-
-    /// Books, docs, articles or the journal on their own, wherever they're kept.
-    private var filtered: some View {
-        List {
+            frontTop
             switch filter {
-            case .all, .shared:
-                EmptyView()
+            case .all:
+                everything
+            case .shared:
+                EmptyCard("Sharing is unavailable", systemImage: "person.2.slash")
+                    .bareListRow()
             case .journal:
                 journalLink.modifier(CardRow())
             case .books, .docs, .articles:
@@ -702,20 +555,174 @@ struct ReaderFolderView: View {
         .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
-    private var shelfFiles: [ShelfEntry] {
-        folder == nil ? model.recentlyOpenedShelf : model.localRecentlyOpenedShelf(in: folder)
+    @ViewBuilder private var everything: some View {
+        let entries = model.frontEntries(sortedBy: sort)
+        journalLink.glassGroupRow(GlassGroupPosition(index: 0, count: entries.count + 1))
+        ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+            row(entry, takesDrops: true)
+                .glassGroupRow(GlassGroupPosition(index: index + 1, count: entries.count + 1))
+        }
+        if isEmptyLibrary {
+            if !model.libraryRefreshFailed { emptyLibrary.bareListRow() }
+        } else {
+            if entries.isEmpty {
+                EmptyCard("Start reading", systemImage: "book") {
+                    HeaderPill("Add a book or file", isProminent: true) { adding = true }
+                }
+                .bareListRow()
+            }
+            privacyLines
+        }
     }
 
-    private var shelfGrid: some View {
+    /// What someone has to know before trusting what's here, under the list so it never pushes it down.
+    @ViewBuilder private var privacyLines: some View {
+        if !model.isSynced {
+            EncryptedLabel(detail: "Encrypted here. It can't be recovered on a new device yet.", systemImage: "iphone")
+                .padding(.top, Space.s3)
+                .bareListRow()
+        }
+        if hasDriveFolders {
+            Text("Google Drive files stay in Google Drive. Google can read them.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .bareListRow()
+        }
+    }
+
+    private var emptyLibrary: some View {
+        EmptyCard(
+            "Your library is empty", systemImage: "book",
+            detail: model.isSynced
+                ? "Encrypted before it leaves this device."
+                : "Encrypted before it's stored, and can't be recovered on a new device yet."
+        ) {
+            HeaderPill("Add to library", isProminent: true) { adding = true }
+        }
+    }
+
+    private var isEmptyLibrary: Bool {
+        folder == nil && model.items.isEmpty && model.library.folders.isEmpty && model.trash.isEmpty && model.unreadable == 0 && !hasDriveFolders
+    }
+
+    @ViewBuilder private var warnings: some View {
+        if model.unreadable > 0 {
+            Label(unreadableText, systemImage: "lock.slash")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.danger.color)
+                .bareListRow()
+        }
+        if let drive = model.drive, let problem = drive.problem {
+            StateBanner(problem, systemImage: "exclamationmark.triangle") {
+                Task {
+                    drive.problem = nil
+                    await drive.load()
+                }
+            }
+            .bareListRow()
+        }
+    }
+
+    private var unreadableText: String {
+        model.unreadable == 1
+            ? "1 item can't be opened on this device."
+            : "\(model.unreadable) items can't be opened on this device."
+    }
+
+    private var hasDriveFolders: Bool { !(model.drive?.links ?? []).isEmpty || !(model.drive?.elsewhere ?? []).isEmpty }
+
+    private var folderList: some View {
+        List {
+            let entries = model.entries(in: folder, sortedBy: sort)
+            if entries.isEmpty {
+                EmptyCard("This folder is empty", systemImage: "folder") {
+                    HeaderPill("Add to the Reader") { adding = true }
+                }
+                .bareListRow()
+            }
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                row(entry, takesDrops: true)
+                    // The library sits as rows of one glass card, as on the canvas (2026-12-02).
+                    .glassGroupRow(GlassGroupPosition(index: index, count: entries.count))
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
+    }
+
+    private func route(for entry: ReaderItem) -> ReaderRoute {
+        entry.kind == .folder ? .folder(entry.id) : .item(entry)
+    }
+
+    private func detail(for entry: ReaderItem) -> String {
+        model.rowDetail(of: entry, sortedBy: sort, onFront: isTop)
+    }
+
+    /// One of the library's rows, with what can be done to it. A Drive one is changed in Google Drive.
+    @ViewBuilder private func row(_ entry: LibraryEntry, showsLocation: Bool = false, takesDrops: Bool = false) -> some View {
+        switch entry {
+        case .item(let item) where selecting && item.kind != .journal:
+            selectionRow(item)
+        case .item(let item):
+            let link = NavigationLink(value: route(for: item)) {
+                ReaderRow(item: item, snippet: detail(for: item),
+                          location: showsLocation ? model.library.location(of: item) : nil, model: model,
+                          countsMarks: true, isDrive: model.isSampleDrive(item.id))
+            }
+            .swipeActions {
+                Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(item) }
+                Button("Move", systemImage: "folder") { moving = item }
+            }
+            .contextMenu { actions(for: item) }
+            if takesDrops {
+                link.draggable(item.id.uuidString).modifier(FolderDropTarget(entry: item, model: model))
+            } else {
+                link
+            }
+        case .driveFolder, .driveFile:
+            NavigationLink(value: model.route(for: entry)) {
+                ReaderRow(item: entry.rowItem, snippet: model.driveDetail(of: entry), model: model, isDrive: true)
+            }
+            .contextMenu {
+                sendActions(for: entry.id)
+                driveActions
+            }
+        case .driveRecent:
+            // Its folder isn't listed here, so it's found the way the home tile finds it.
+            Button { model.requestedItem = entry.id } label: {
+                HStack(spacing: Space.s2) {
+                    ReaderRow(item: entry.rowItem, snippet: model.driveDetail(of: entry), model: model, isDrive: true)
+                    Chevron()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                sendActions(for: entry.id)
+                driveActions
+            }
+        }
+    }
+
+    @ViewBuilder private var driveActions: some View {
+        if model.drive?.isAvailable == true {
+            Button("Google Drive folders", systemImage: "externaldrive") { linkingDrive = true }
+        }
+    }
+
+    /// The covers of the books opened last.
+    private func shelf(_ covers: [ShelfEntry]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(alignment: .top, spacing: Space.s3) {
-                ForEach(shelfFiles.prefix(6)) { entry in
+            LazyHStack(spacing: Space.s3) {
+                ForEach(covers) { entry in
                     // A menu of its own, not `.contextMenu`: a list gives its whole row one of those, so holding
                     // any cover acted on the first (2026-12-23).
                     Menu {
                         shelfActions(for: entry)
                     } label: {
-                        ShelfCover(entry: entry, model: model).frame(width: Space.s8 + Space.s6)
+                        ReaderBookArt(id: entry.id, title: entry.title, item: entry.coverItem, model: model)
+                            .frame(width: Space.s8 + Space.s6, height: Space.s8 * 2)
                     } primaryAction: {
                         openFromShelf(entry)
                     }
@@ -723,15 +730,13 @@ struct ReaderFolderView: View {
                     .accessibilityLabel(entry.title)
                 }
             }
+            .padding(.vertical, Space.s2)
         }
-    }
-
-    private var trashLink: some View {
-        HeaderPill(model.trash.isEmpty ? "Recently deleted" : "Recently deleted (\(model.trash.count))", systemImage: "trash") {
-            path.append(.trash)
-        }
-        .padding(.top, Space.s2)
-        .bareListRow()
+        .contentMargins(.horizontal, Space.s4, for: .scrollContent)
+        .scrollClipDisabled()
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
     }
 
     @ViewBuilder private func shelfActions(for entry: ShelfEntry) -> some View {
@@ -920,31 +925,6 @@ private struct ReaderMoveSheet: View {
     }
 }
 
-/// One book or doc on the shelf: its cover, then its name.
-private struct ShelfCover: View {
-    let entry: ShelfEntry
-    let model: ReaderModel
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            GeometryReader { geometry in
-                ReaderCover(systemImage: entry.systemImage, isAccent: entry.localItem?.isBook ?? false,
-                            width: geometry.size.width, height: geometry.size.height,
-                            toneID: entry.localItem?.id ?? entry.id, item: entry.coverItem, model: model)
-            }
-            .aspectRatio(3 / 4, contentMode: .fit)
-            Text(entry.title)
-                .font(Typeface.caption.weight(.medium))
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
-    }
-}
-
 extension ReaderItem {
     /// Something with words Listen can read: a doc, or a file that isn't a picture, a film or a sound.
     var canListen: Bool {
@@ -973,6 +953,8 @@ extension ReaderFolderView {
         case "read-trash": path = [.trash]
         case "folder": path = [.folder(ReaderModel.debugFolderID)]
         case "conflict": model.requestedConflict = ReaderModel.debugCopyID
+        case let route where DebugPDF.routes.contains(route):
+            if let sample = model.debugPDF { path = [.item(sample.item)] }
         default: break
         }
     }

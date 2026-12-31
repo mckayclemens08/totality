@@ -54,7 +54,7 @@ struct ConflictReviewSheet: View {
                         }
                     }
                 }
-                Text("The version you don’t keep moves to Recently Deleted.")
+                Text("The other one goes to Recently Deleted.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }

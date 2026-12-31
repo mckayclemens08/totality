@@ -8,11 +8,7 @@ struct JournalRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            Image(systemName: "text.book.closed")
-                .foregroundStyle(theme.accent.color)
-                .font(Typeface.body).fixedIcon()
-                .frame(width: Space.s5)
-                .accessibilityHidden(true)
+            TileIconSquare("square.and.pencil", color: theme.plum.color)
             VStack(alignment: .leading, spacing: Space.s1) {
                 // The lock sits by the name, so the line under it has the whole width.
                 HStack(spacing: Space.s1) {
@@ -30,19 +26,19 @@ struct JournalRow: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.vertical, Space.s1)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
     private var detail: String {
+        if let sample = model.sampleDetail(of: ReaderModel.sampleJournalID) { return sample }
         switch model.journalLoaded {
         case nil: return "Opening"
         case false?: return "Your journal didn't open. Pull down to try again."
         case true?:
             let words = model.journalTodayWords == 1 ? "1 word" : "\(model.journalTodayWords) words"
             let streak = model.journalStreak
-            return streak > 1 ? "\(words) today · \(streak) days running" : "\(words) today"
+            return streak > 1 ? "Today, \(words) · \(streak) days running" : "Today, \(words)"
         }
     }
 }

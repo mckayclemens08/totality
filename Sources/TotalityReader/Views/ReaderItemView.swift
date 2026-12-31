@@ -75,7 +75,7 @@ struct ReaderItemView: View {
             model.listenWhenOpened = false
             await model.startListening(to: item.id)
         }
-        .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
+        .sheet(isPresented: $showingTypography) { ReadingTypographySheet(isBook: isBook) }
         .chatShareSheet(item: $chatShare)
         .sheet(item: $groupFile) { file in groupFilePresenter?(file) }
         .sheet(isPresented: $sharingWithPeople) {
@@ -230,6 +230,7 @@ private struct FileReader: View {
     @State private var pendingRestoreBlockID: FileBlockID?
     @State private var currentAnchorBlockID: FileBlockID?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(ReadingTypography.widthKey) private var columnWidth = ReadingTypography.defaults.columnWidth
 
     private var chapters: [(index: Int, title: String)] {
         (document?.sections ?? []).enumerated().compactMap { index, section in
@@ -267,7 +268,7 @@ private struct FileReader: View {
                                         )
                                 }
                             }
-                            .frame(maxWidth: Space.s8 * 10, alignment: .leading)
+                            .frame(maxWidth: columnWidth, alignment: .leading)
                             .padding(Space.s4)
                             .padding(.horizontal, Space.s2)
                             .frame(maxWidth: .infinity)
@@ -703,13 +704,21 @@ private struct PDFReader: View {
                 },
                 onAsk: ask,
                 onAddToTasks: model.taskMaker == nil ? nil : { model.addToTasks(item, quote: $0) },
-                session: session, goTo: opened
+                session: session, goTo: opened, sampleMenu: sampleMenu
             )
         } else if let large {
             LargePDFPages(
                 pdf: large, marks: marks, follow: follow, startPage: startPage, onPage: onPage, session: session,
                 goTo: opened)
         }
+    }
+
+    /// The words the `m-sel` route opens the menu on.
+    private var sampleMenu: String? {
+        #if DEBUG
+        if model.debugPDFRoute == "m-sel", model.debugPDF?.item.id == item.id { return DebugPDF.stove }
+        #endif
+        return nil
     }
 
     private static let timing = OSSignposter(subsystem: "app.totality", category: "Reader PDF")
@@ -733,12 +742,33 @@ private struct PDFReader: View {
             }
             session = await marking()
             await show(opened, file: file, opening: await opening)
+            #if DEBUG
+            showDebugState()
+            #endif
         } catch let error as ReaderError {
             problem = error.message
         } catch {
             problem = "It may have been damaged, or it may belong to another key."
         }
     }
+
+    #if DEBUG
+    /// The state a marking route asks for, once the sample is open.
+    private func showDebugState() {
+        guard let sample = model.debugPDF, sample.item.id == item.id, let session else { return }
+        switch model.debugPDFRoute {
+        case "draw": session.isMarking = true
+        case "marks": showingMarks = true
+        case "note":
+            if let note = session.marks.listed.first(where: { $0.mark.kind == .comment }) {
+                var draft = NoteDraft.note(on: note.mark)
+                draft.typed = DebugPDF.words
+                session.draft = draft
+            }
+        default: break
+        }
+    }
+    #endif
 
     private func unlock(_ waiting: LockedPDF, with password: String) async -> Bool {
         guard await model.unlock(waiting.source, item: item.id, typed: password) else { return false }
@@ -933,6 +963,10 @@ final class ReaderPDFView: PDFView {
     var onAsk: ((String) -> Void)?
     weak var session: MarkingSession?
     var goneTo: UUID?
+    #if DEBUG
+    /// Kept while the `m-sel` route's menu is up.
+    private var sample: NSObject?
+    #endif
     private var drag: (page: PDFPage, points: [CGPoint])?
     private let line = CAShapeLayer()
     private lazy var pen: UIPanGestureRecognizer = {
@@ -996,6 +1030,14 @@ final class ReaderPDFView: PDFView {
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
         guard builder.system == .context, let selection = currentSelection, let words = selection.string, !words.isEmpty else { return }
+        let (marking, more) = choices(for: selection, words: words)
+        if !marking.isEmpty { builder.insertChild(UIMenu(options: .displayInline, children: marking), atStartOfMenu: .root) }
+        if !more.isEmpty { builder.insertChild(UIMenu(options: .displayInline, children: more), atEndOfMenu: .root) }
+    }
+
+    /// What the menu on selected words offers: the marks, then what else can be done with them.
+    private func choices(for selection: PDFSelection, words: String) -> (marking: [UIMenuElement], more: [UIMenuElement]) {
+        var marking: [UIMenuElement] = []
         if let onMark, let document {
             let colors = ReaderMark.Color.allCases.map { color in
                 UIAction(title: color.rawValue.capitalized) { _ in
@@ -1021,7 +1063,7 @@ final class ReaderPDFView: PDFView {
                     here.forEach(onErase)
                 })
             }
-            builder.insertChild(UIMenu(options: .displayInline, children: children), atStartOfMenu: .root)
+            marking = children
         }
         var more: [UIMenuElement] = []
         if let onAddToTasks {
@@ -1030,9 +1072,40 @@ final class ReaderPDFView: PDFView {
         if let onAsk {
             more.append(UIAction(title: "Ask Totality", image: UIImage(systemName: "sparkles")) { _ in onAsk(words) })
         }
-        if !more.isEmpty { builder.insertChild(UIMenu(options: .displayInline, children: more), atEndOfMenu: .root) }
+        return (marking, more)
     }
+
+    #if DEBUG
+    /// The `m-sel` route: selects the sample's words and opens their menu, as a long press would.
+    func showSampleMenu(on phrase: String) {
+        guard currentSelection == nil, let page = document?.page(at: 0), let text = page.string else { return }
+        guard let range = DebugPDF.range(of: phrase, in: text), let selection = page.selection(for: range) else { return }
+        setCurrentSelection(selection, animate: false)
+        let words = selection.string ?? ""
+        let (marking, more) = choices(for: selection, words: words)
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = words }
+        let shown = SampleEditMenu(UIMenu(children: marking + more + [copy]))
+        sample = shown
+        let menu = UIEditMenuInteraction(delegate: shown)
+        addInteraction(menu)
+        let rect = convert(selection.bounds(for: page), from: page)
+        menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: rect.midX, y: rect.maxY)))
+    }
+    #endif
 }
+
+#if DEBUG
+/// Its own delegate, so PDFKit's menus are left as they are.
+private final class SampleEditMenu: NSObject, UIEditMenuInteractionDelegate {
+    private let menu: UIMenu
+
+    init(_ menu: UIMenu) { self.menu = menu }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]
+    ) -> UIMenu? { menu }
+}
+#endif
 
 private struct PDFPages: UIViewRepresentable {
     let document: PDFDocument
@@ -1047,6 +1120,7 @@ private struct PDFPages: UIViewRepresentable {
     var onAddToTasks: ((String) -> Void)?
     var session: MarkingSession?
     var goTo: ReaderMarks.Version?
+    var sampleMenu: String?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
 
@@ -1098,6 +1172,12 @@ private struct PDFPages: UIViewRepresentable {
         }
         context.coordinator.session = session
         PDFMarks.show(marks, on: document)
+        #if DEBUG
+        if let sampleMenu, view.currentSelection == nil, let reader = view as? ReaderPDFView {
+            // After the view is on screen and has its page.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { reader.showSampleMenu(on: sampleMenu) }
+        }
+        #endif
         Self.clearScrolls(in: view)
         // PDFKit adds its scroll view once the document lays out, after this first runs.
         DispatchQueue.main.async { Self.clearScrolls(in: view) }
@@ -1134,6 +1214,7 @@ private struct PDFPages: NSViewRepresentable {
     var onAddToTasks: ((String) -> Void)?
     var session: MarkingSession?
     var goTo: ReaderMarks.Version?
+    var sampleMenu: String?
 
     func makeCoordinator() -> PDFLinks { PDFLinks() }
 

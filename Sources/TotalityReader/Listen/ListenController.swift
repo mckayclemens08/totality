@@ -148,6 +148,18 @@ public final class ListenController {
         speakCurrent()
     }
 
+    /// Plays one that was waiting now. The others keep their order.
+    public func playQueued(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        play(queue.remove(at: index))
+    }
+
+    public func removeQueued(at index: Int) {
+        guard queue.indices.contains(index) else { return }
+        queue.remove(at: index)
+        publishSummary()
+    }
+
     public func enqueue(_ track: ListenTrack) {
         queue.append(track)
         if current == nil, opening == nil {
