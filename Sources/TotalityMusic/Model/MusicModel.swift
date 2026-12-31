@@ -245,7 +245,24 @@ public final class MusicModel {
     }
 
     public var connections: [StreamingConnectionStatus] {
-        providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized() && !providers.appleMusicDisconnected)
+        // The sample shows the mockup's made-up services, never this phone's sign-ins.
+        if isSample { return Self.sampleConnections }
+        return providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized() && !providers.appleMusicDisconnected)
+    }
+
+    static let sampleConnections = [MusicSourceKind.appleMusic, .spotify, .youTubeMusic].map {
+        StreamingConnectionStatus(provider: $0, isConnected: true, scopesDescription: "")
+    }
+
+    /// What Connections says under Your files and each service.
+    var fileCounts: (songs: Int, synced: Int) {
+        if isSample { return (312, 40) }
+        let uploads = catalog.tracks.filter { $0.source == .upload }
+        return (uploads.count, uploads.filter { catalog.syncAllUploads || $0.syncAudio }.count)
+    }
+
+    func songCount(from source: MusicSourceKind) -> Int {
+        isSample ? 2104 : catalog.tracks.filter { $0.source == source }.count
     }
 
     var connectedLibraryStatus: String? {
