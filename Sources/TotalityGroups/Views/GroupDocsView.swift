@@ -1135,6 +1135,16 @@ struct GroupDocAccessLine: View {
     var inline = false
     @State private var line: String?
 
+    private var displayedLine: String? {
+        #if DEBUG
+        if model.debugDocs {
+            let access = GroupsModel.sampleDocAccess(doc, in: group)
+            return Self.words(members: access.access(for: .member), guests: access.access(for: .guest))
+        }
+        #endif
+        return line
+    }
+
     static func words(members: GroupDocAccess, guests: GroupDocAccess) -> String {
         func can(_ access: GroupDocAccess) -> String {
             switch access {
@@ -1149,7 +1159,7 @@ struct GroupDocAccessLine: View {
 
     var body: some View {
         SwiftUI.Group {
-            if let line {
+            if let line = displayedLine {
                 if inline {
                     Button(action: open) { Label(line, systemImage: "eye").font(Typeface.caption) }
                         .foregroundStyle(Theme.current.textSecondary.color)

@@ -5,6 +5,14 @@ import TotalityCore
 
 @Suite("Shared docs: blocks")
 struct DocBlocksTests {
+    @Test func groupPreviewDistinguishesWarningsFromOrdinaryQuotations() throws {
+        let warning = "> [!WARNING]\n> No fires above 10,000 feet."
+        let text = DocBlocks.join(["Route notes", warning])
+        let last = try #require(DocBlocks.split(text).last)
+        #expect(ReaderGroupDocHost.warningText(last) == "No fires above 10,000 feet.")
+        #expect(ReaderGroupDocHost.warningText("> A quotation") == nil)
+    }
+
     @Test func splitsOnBlankLinesAndKeepsFencesWhole() {
         let text = "# Moab\n\nLeave Friday.\nGas in Green River.\n\n\n```\ncode\n\nmore\n```\n\nEnd."
         #expect(DocBlocks.split(text) == ["# Moab", "Leave Friday.\nGas in Green River.", "```\ncode\n\nmore\n```", "End."])

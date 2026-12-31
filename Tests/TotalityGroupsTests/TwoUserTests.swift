@@ -735,6 +735,11 @@ private struct ExportTwoUserMissing: Error {}
                 model.ensureDocPoolTopUp(in: group)
                 await model.loadDocs(in: group)
                 let history = try #require(model.debugDocHistory)
+                let notes = try #require(group.docs.first { $0.room == "!sample-doc-notes:totality.app" })
+                #expect(model.canManageAccess(of: notes, in: group, accessLevel: 100))
+                let snapshot = try await model.docAccessSnapshot(notes, in: group)
+                #expect(snapshot == GroupsModel.sampleDocAccess(notes, in: group))
+                #expect(GroupDocAccessLine.words(members: snapshot.access(for: .member), guests: snapshot.access(for: .guest)) == "Members can edit, guests can view")
                 let replay = GroupDocReplay.replay(history, owner: "mckay")
                 #expect(replay.isComplete)
                 #expect(replay.comments.count == (state == "empty" ? 0 : 3))
@@ -755,6 +760,9 @@ extension OfflineDocsTwoUserTests {
         for (path, marker) in [
             ("Sources/TotalityGroups/Model/GroupsDebugSample.swift", "static func trailNotes"),
             ("Sources/TotalityGroups/Views/GroupDocsView.swift", "private func samplePost"),
+            ("Sources/TotalityGroups/Model/GroupsModel+Access.swift", "static func sampleDocAccess"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "DebugSampleAssets.page"),
+            ("Sources/TotalityUI/GroupDocComments.swift", "DebugSampleAssets.page"),
             ("App/Totality/InstantOpenSupport.swift", "let docPages ="),
             ("App/Totality/RootView.swift", "groups?.applyDebugDocs")
         ] {

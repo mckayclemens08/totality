@@ -140,7 +140,7 @@ extension GroupsModel {
         let words = empty ? [] : [
             "Leave the Lake Blanche lot by 7. The first mile is icy, so microspikes on at the bridge.",
             "Dana is typing here and the turn at the second cairn is easy to miss.",
-            "> No fires above 10,000 feet."
+            "> [!WARNING]\n> No fires above 10,000 feet."
         ]
         let blocks = words.enumerated().map { index, text in
             ["id": UUID().uuidString, "order": index + 1, "text": text, "rev": 1, "deleted": false] as [String: Any]
