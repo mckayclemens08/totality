@@ -101,10 +101,14 @@ describe('public groups', () => {
       `insert into public.social_posts (title, body, tags, article_subtitle, group_page_id) values ('t', 'b', '{}', 's', $1)`, [listing.id]),
     /not a publisher/)
     await set(owner, { id, binding })
-    await q(owner, 'select public.group_page_turn_off($1)', [id])
+    await assert.rejects(q(outsider, 'select public.group_page_articles_off($1)', [id]), /not the owner/)
+    await q(owner, 'select public.group_page_articles_off($1)', [id])
     assert.equal((await rows('group_listings', id)).length, 1, 'Articles off leaves the listing')
     await remove(owner, { id })
     assert.deepEqual(await rows('group_pages', id), [])
+    // An app from before public groups forgets the page after this, so nothing may stay behind.
+    await q(owner, 'select public.group_page_turn_off($1)', [listing.id])
+    assert.deepEqual([await rows('group_pages', listing.id), await rows('group_listings', listing.id)], [[], []])
   })
 
   test('a block between two people hides the listing, whichever of them made it', async () => {

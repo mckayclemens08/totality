@@ -110,20 +110,18 @@ begin
   update public.group_pages g set articles = true where g.id = p_page;
 end $$;
 
--- Turning Articles off keeps a page that has a listing. Otherwise it goes, as before.
-create or replace function public.group_page_turn_off(p_page uuid) returns void
+-- Articles off for a group that stays public. `group_page_turn_off` still deletes the page and any listing with it, so
+-- an app from before public groups, which then forgets the page, can't leave a listing nobody can reach.
+create function public.group_page_articles_off(p_page uuid) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
-  if auth.uid() is not null and not exists (select 1 from public.group_pages g where g.id = p_page) then return; end if;
   perform private.own_group_page(p_page);
   update public.social_posts s set article_unpublished_at = now()
     where s.group_page_id = p_page and s.article_unpublished_at is null;
-  if exists (select 1 from public.group_listings l where l.page_id = p_page) then
-    delete from public.group_page_publishers m where m.page_id = p_page;
-    update public.group_pages g set articles = false where g.id = p_page;
-  else
-    delete from public.group_pages g where g.id = p_page;
-  end if;
+  delete from public.group_page_publishers m where m.page_id = p_page;
+  update public.group_pages g set articles = false where g.id = p_page;
+  delete from public.group_pages g where g.id = p_page
+    and not exists (select 1 from public.group_listings l where l.page_id = p_page);
 end $$;
 
 -- Deleting the group. As before, and the listing goes even when the page is still the owner before's.
@@ -279,12 +277,12 @@ begin
     from public.group_listings l join public.group_pages g on g.id = l.page_id where l.page_id = p_page;
 end $$;
 
-revoke all on function public.group_listing_page(text, text), public.group_page_articles_on(uuid),
+revoke all on function public.group_listing_page(text, text), public.group_page_articles_on(uuid), public.group_page_articles_off(uuid),
   public.group_listing_set(uuid, text, text, int, text, boolean, text, boolean, boolean), public.group_listing_remove(uuid),
   public.group_listing_status(uuid[]), public.group_listing_search(text), public.group_listing_block(uuid),
   public.group_listing_blocked(), public.group_listing_unblock(uuid),
   public.group_listing_report(uuid, text) from public, anon;
-grant execute on function public.group_listing_page(text, text), public.group_page_articles_on(uuid),
+grant execute on function public.group_listing_page(text, text), public.group_page_articles_on(uuid), public.group_page_articles_off(uuid),
   public.group_listing_set(uuid, text, text, int, text, boolean, text, boolean, boolean), public.group_listing_remove(uuid),
   public.group_listing_status(uuid[]), public.group_listing_search(text), public.group_listing_block(uuid),
   public.group_listing_blocked(), public.group_listing_unblock(uuid),

@@ -37,6 +37,10 @@ struct ListingPages: GroupListingService {
     func articles(of page: UUID) async throws -> [GroupPageArticle] { try await pages.articles(of: page) }
     func takeDown(_ article: UUID, from page: UUID) async throws { try await pages.takeDown(article, from: page) }
     func turnOff(_ page: UUID) async throws {
+        await store.set(page, nil)
+        try await pages.turnOff(page)
+    }
+    func turnOffArticles(_ page: UUID) async throws {
         if await store.listed[page] != nil { await store.made(page) } else { try await pages.turnOff(page) }
     }
     func offer(_ page: UUID, to handle: String, binding: String) async throws { try await pages.offer(page, to: handle, binding: binding) }

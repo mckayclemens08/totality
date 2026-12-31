@@ -159,7 +159,12 @@ extension GroupsModel {
     func turnOffArticles(in shown: Group) async -> Bool {
         await changePage(of: shown) { group, service in
             if let page = try await self.ownPage(of: group, service) {
-                try await service.turnOff(page)
+                // A server from before public groups has no listings to ask about.
+                if let listings = service as? any GroupListingService, (try? await listings.listing(of: page)) != nil {
+                    try await listings.turnOffArticles(page)
+                } else {
+                    try await service.turnOff(page)
+                }
                 // A public group keeps its page, so the room keeps naming it.
                 if try await service.status(of: [page])[page] != nil {
                     self.settledPages[group.room] = nil

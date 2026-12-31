@@ -5,7 +5,7 @@ begin;
 
 -- Public groups (20261231000001) sit on these pages, so they go first.
 drop trigger if exists social_posts_group_article_on on public.social_posts;
-drop function if exists private.group_article_on(), public.group_listing_page(text, text), public.group_page_articles_on(uuid),
+drop function if exists private.group_article_on(), public.group_listing_page(text, text), public.group_page_articles_on(uuid), public.group_page_articles_off(uuid),
   public.group_listing_set(uuid, text, text, int, text, boolean, text, boolean, boolean), public.group_listing_remove(uuid),
   public.group_listing_status(uuid[]), public.group_listing_search(text), public.group_listing_block(uuid),
   public.group_listing_report(uuid, text), private.group_listing_lookup(), private.group_listing_cards(uuid[]);

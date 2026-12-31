@@ -52,6 +52,8 @@ public protocol GroupListingService: GroupPageService {
     /// A page for a listing alone, not yet findable.
     func listingPage(name: String, binding: String) async throws -> UUID
     func turnOnArticles(_ page: UUID) async throws
+    /// Keeps the listing. `turnOff` deletes the page and its listing.
+    func turnOffArticles(_ page: UUID) async throws
     /// Nil when it isn't listed. Also how to learn whether the server has public groups at all.
     func listing(of page: UUID?) async throws -> GroupListing?
     /// `updateOnly` brings a listing that's there up to date and never makes one.
@@ -205,6 +207,10 @@ extension RestGroupPages: GroupListingService, PublicGroupDirectory {
 
     public func turnOnArticles(_ page: UUID) async throws {
         _ = try await call("group_page_articles_on", ["p_page": Self.text(page)])
+    }
+
+    public func turnOffArticles(_ page: UUID) async throws {
+        _ = try await call("group_page_articles_off", ["p_page": Self.text(page)])
     }
 
     public func listing(of page: UUID?) async throws -> GroupListing? {

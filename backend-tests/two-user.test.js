@@ -223,7 +223,7 @@ describe('contact requests', () => {
       'flag_hike_time', 'group_listing_block', 'group_listing_blocked', 'group_listing_page',
       'group_listing_remove', 'group_listing_report', 'group_listing_search', 'group_listing_set',
       'group_listing_status', 'group_listing_unblock', 'group_page_accept', 'group_page_articles',
-      'group_page_articles_on', 'group_page_close', 'group_page_create', 'group_page_offer',
+      'group_page_articles_off', 'group_page_articles_on', 'group_page_close', 'group_page_create', 'group_page_offer',
       'group_page_people', 'group_page_rename', 'group_page_set_publisher', 'group_page_status',
       'group_page_take_down', 'group_page_turn_off', 'hike_board', 'message_my_reach', 'message_reach',
       'message_request_answer', 'message_request_send', 'message_requests_accepted',
