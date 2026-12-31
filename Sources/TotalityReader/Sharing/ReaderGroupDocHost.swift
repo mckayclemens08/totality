@@ -25,6 +25,13 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         await articles?()?.newNote(title: title + " — Your own copy", body: text) != nil
     }
 
+    #if DEBUG
+    static func sampleCaret(room: String, state: String?, block: SharedBlock) -> Bool {
+        room == "!sample-doc-notes:totality.app" && state == "sample"
+            && block.order == 2 && block.text.hasPrefix("Dana is typing here")
+    }
+    #endif
+
     static func warningText(_ text: String) -> String? {
         let prefix = "> [!WARNING]\n> "
         guard text.hasPrefix(prefix) else { return nil }
@@ -561,8 +568,9 @@ private struct ReaderGroupDocView: View {
             // transition can drop the request before the document appears.
             Group {
                 if sampleState == "sample", DebugSampleAssets.page == "m-comment" {
-                    commentsSection(titled: false)
+                    sampleCommentMenu
                         .presentationBackground(.clear)
+                        .presentationBackgroundInteraction(.enabled)
                         .presentationDragIndicator(.hidden)
                 } else {
                     commentsContent.halfSheet()
@@ -576,6 +584,20 @@ private struct ReaderGroupDocView: View {
         document
         #endif
     }
+
+    #if DEBUG
+    @ViewBuilder private var sampleCommentMenu: some View {
+        #if os(iOS)
+        if #available(iOS 18, *) {
+            commentsSection(titled: false).containerBackground(.clear, for: .navigation)
+        } else {
+            commentsSection(titled: false)
+        }
+        #else
+        commentsSection(titled: false)
+        #endif
+    }
+    #endif
 
     private var document: some View {
         let theme = Theme.current
@@ -760,6 +782,10 @@ private struct ReaderGroupDocView: View {
         if editor.phase == .ready { editor.focus() }
     }
 
+    #if DEBUG
+    @ScaledMetric(relativeTo: .body) private var caretHeight = Space.s5
+    #endif
+
     private var documentPreview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
@@ -783,7 +809,21 @@ private struct ReaderGroupDocView: View {
                                 .padding(Space.s4)
                                 .background(Theme.current.chip.color, in: RoundedRectangle(cornerRadius: Space.s4))
                             } else {
+                                #if DEBUG
+                                if ReaderGroupDocHost.sampleCaret(room: room, state: sampleState, block: block) {
+                                    SharedBlockText(text: block.text)
+                                        .padding(.leading, Space.s1)
+                                        .overlay(alignment: .topLeading) {
+                                            Rectangle().fill(Theme.current.plum.color)
+                                                .frame(width: Space.hairline * 2, height: caretHeight)
+                                                .accessibilityHidden(true)
+                                        }
+                                } else {
+                                    SharedBlockText(text: block.text)
+                                }
+                                #else
                                 SharedBlockText(text: block.text)
+                                #endif
                             }
                         }
                     }

@@ -97,7 +97,26 @@ struct GroupDocsView: View {
         model.shownDocsState(of: group)
     }
 
+    #if DEBUG
+    var directDocument = false
+    #endif
+
     var body: some View {
+        #if DEBUG
+        if directDocument, let history = model.debugDocHistory,
+           let notes = group.docs.first(where: { $0.room == "!sample-doc-notes:totality.app" }) {
+            // The Home presenter already owns this sheet. Keep edits in the same
+            // state as a document opened by tapping its row.
+            openedSheet(openedDoc ?? OpenedGroupDoc(doc: notes, replay: .replay(history, owner: "mckay"), accessLevel: 100))
+        } else {
+            docsList
+        }
+        #else
+        docsList
+        #endif
+    }
+
+    @ViewBuilder private var docsList: some View {
         let theme = Theme.current
         // Part of the group's own page, which does the scrolling, as every other tab is.
         VStack(alignment: .leading, spacing: Space.s4) {

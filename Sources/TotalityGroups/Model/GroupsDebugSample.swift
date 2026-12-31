@@ -138,7 +138,7 @@ extension GroupsModel {
 extension GroupsModel {
     static func trailNotes(empty: Bool) -> SharedRoomHistory {
         let words = empty ? [] : [
-            "Leave the Lake Blanche lot by 7. The first mile is icy, so microspikes on at the bridge.",
+            "Leave the [Lake Blanche](https://maps.apple.com/?q=Lake%20Blanche%20Utah) lot by 7. The first mile is icy, so microspikes on at the bridge.",
             "Dana is typing here and the turn at the second cairn is easy to miss.",
             "> [!WARNING]\n> No fires above 10,000 feet."
         ]

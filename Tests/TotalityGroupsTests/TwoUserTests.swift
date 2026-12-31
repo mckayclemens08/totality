@@ -720,6 +720,24 @@ private struct ExportTwoUserMissing: Error {}
     }
 
     #if DEBUG
+    @Test func directDocumentLaunchHasItsOwnReplayAndActionableReply() throws {
+        for page in ["gfile", "comments", "m-comment"] {
+            let model = DebugGroupsPreview.documentModel(page: page, state: "sample", host: StubGroupDocHost(docKind: .reader))
+            #expect(model.snapshotStore == nil)
+            #expect(model.docHosts[.reader] != nil)
+            let history = try #require(model.debugDocHistory)
+            let replay = GroupDocReplay.replay(history, owner: "mckay")
+            #expect(replay.isComplete)
+            #expect(replay.comments.first { $0.author == model.ownUsername && $0.resolved != true }?.id == "agree")
+            #expect(history.events.contains { event in
+                if case .post(_, _, _, let body) = event {
+                    return body.contains("[Lake Blanche]") && body.contains("Dana is typing here")
+                }
+                return false
+            })
+        }
+    }
+
     @Test func trailNotesAreInMemoryAndNeverOpenARoom() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
@@ -759,6 +777,9 @@ extension OfflineDocsTwoUserTests {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         for (path, marker) in [
             ("Sources/TotalityGroups/Model/GroupsDebugSample.swift", "static func trailNotes"),
+            ("Sources/TotalityGroups/Views/DebugGroupsPreview.swift", "func documentModel"),
+            ("App/Totality/RootView.swift", "debugDocumentSheet"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "sampleCaret"),
             ("Sources/TotalityGroups/Views/GroupDocsView.swift", "private func samplePost"),
             ("Sources/TotalityGroups/Model/GroupsModel+Access.swift", "static func sampleDocAccess"),
             ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "DebugSampleAssets.page"),

@@ -230,9 +230,21 @@ struct RootView: View {
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        guard documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
+    }
+    @State private var debugDocument: GroupsModel?
+    private struct DebugDocumentSheet: Identifiable {
+        let id: String
+        let model: GroupsModel
+    }
+    @State private var debugDocumentSheet: DebugDocumentSheet?
+    private var documentPage: String? {
+        guard let request = requestedDebugLaunch, request.module == .groups,
+              request.state != .normal, let page = request.scrollPosition,
+              ["gfile", "comments", "m-comment"].contains(page) else { return nil }
+        return page
     }
     @State private var debugApplied = false
     @State private var showingContactsSettingsDebug = false
@@ -1990,7 +2002,9 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if target.module == .groups, debugLaunch.scrollPosition != nil {
+                            if let documentPage, let debugDocument {
+                                debugDocumentSheet = DebugDocumentSheet(id: documentPage, model: debugDocument)
+                            } else if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
                             } else if !routeDebugContentTarget(target) {
                                 open = target.module
@@ -2465,6 +2479,9 @@ struct RootView: View {
             .sheet(isPresented: $showingJoinGroupDebug) {
                 DebugGroupsPreview.joinGroupView { showingJoinGroupDebug = false }
                     .presentationDetents([.fraction(0.65), .large])
+            }
+            .sheet(item: $debugDocumentSheet) { sheet in
+                DebugGroupsPreview.documentView(model: sheet.model)
             }
             .sheet(isPresented: $showingHandoverDebug) {
                 DebugGroupsPreview.handoverView { showingHandoverDebug = false }
@@ -3755,11 +3772,19 @@ struct RootView: View {
         // After the sample below, every time it's applied.
         defer {
             if launch.module == .groups, let page = launch.scrollPosition {
-                if ["gfile", "comments", "m-comment"].contains(page) {
+                if page == documentPage, let request = requestedDebugLaunch {
                     DebugSampleAssets.page = page
-                    groups?.docHosts[.reader] = ReaderGroupDocHost()
+                    if debugDocument == nil {
+                        debugDocument = DebugGroupsPreview.documentModel(
+                            page: page, state: request.state.rawValue, host: ReaderGroupDocHost())
+                    }
+                } else {
+                    if ["gfile", "comments", "m-comment"].contains(page) {
+                        DebugSampleAssets.page = page
+                        groups?.docHosts[.reader] = ReaderGroupDocHost()
+                    }
+                    groups?.applyDebugDocs(state: launch.state.rawValue, page: page)
                 }
-                groups?.applyDebugDocs(state: launch.state.rawValue, page: page)
             }
         }
         if launch.state == .sample, let facesPath = launch.facesPath {

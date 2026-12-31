@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import TotalityCore
 @testable import TotalityReader
@@ -354,6 +355,20 @@ struct SharedDocTwoUserTests {
         await owner.reload(room)
         #expect(owner.doc(room)?.title == "Moab, March")
     }
+
+    #if DEBUG
+    @MainActor @Test func trailPreviewDecoratesOnlyTheCollaboratorParagraph() throws {
+        let room = "!sample-doc-notes:totality.app"
+        let block = SharedBlock(order: 2, text: "Dana is typing here and the turn is easy to miss.")
+        #expect(ReaderGroupDocHost.sampleCaret(room: room, state: "sample", block: block))
+        #expect(!ReaderGroupDocHost.sampleCaret(room: room, state: nil, block: block))
+        #expect(!ReaderGroupDocHost.sampleCaret(room: "other", state: "sample", block: block))
+        let text = SharedBlockText.attributed("Leave the [Lake Blanche](https://maps.apple.com/?q=Lake%20Blanche%20Utah) lot")
+        let link = try #require(text.runs.first { $0.link != nil })
+        #expect(String(text[link.range].characters) == "Lake Blanche")
+        #expect(link.underlineStyle != nil)
+    }
+    #endif
 
     @Test func viewerLinksOnlyKeepWebAddresses() {
         let text = SharedBlockText.attributed("[safe](https://usetotality.com) and [bad](javascript:alert(1))")
