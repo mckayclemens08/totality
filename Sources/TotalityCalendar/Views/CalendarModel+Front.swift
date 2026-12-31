@@ -24,11 +24,18 @@ extension CalendarModel {
         return (0..<7).map { first.adding(days: $0, in: display) }
     }
 
-    /// Time left today that no timed event covers, up to the end of the last one. Nil when nothing timed
-    /// is left today.
+    /// The hours free time is counted in.
+    nonisolated static let wakingHours = (from: 7, to: 22)
+
+    /// Waking time left today that no timed event covers, in the person's time zone. Nil when nothing
+    /// timed is left today.
     public var freeToday: TimeInterval? {
         let spans = entries(on: today).filter { !$0.isAllDay }.map { DateInterval(start: $0.start, end: max($0.start, $0.end)) }
-        return Self.freeTime(between: spans, from: currentDate)
+        let midnight = today.start(in: display)
+        guard spans.contains(where: { $0.end > currentDate }),
+              let wake = display.date(bySettingHour: Self.wakingHours.from, minute: 0, second: 0, of: midnight),
+              let sleep = display.date(bySettingHour: Self.wakingHours.to, minute: 0, second: 0, of: midnight) else { return nil }
+        return Self.freeTime(between: spans, from: max(currentDate, wake), until: sleep)
     }
 
     /// The first thing after tomorrow in the schedule's reach.
@@ -115,16 +122,18 @@ extension CalendarModel {
         return draft
     }
 
-    /// The gaps between `spans` from `now` to the end of the last one. Overlaps count once.
-    nonisolated static func freeTime(between spans: [DateInterval], from now: Date) -> TimeInterval? {
+    /// The gaps between `spans` from `now` to `until`, or to the end of the last one. Overlaps count once.
+    nonisolated static func freeTime(between spans: [DateInterval], from now: Date, until: Date? = nil) -> TimeInterval? {
         let left = spans.filter { $0.end > now }.sorted { $0.start < $1.start }
-        guard !left.isEmpty else { return nil }
+        guard !left.isEmpty || until != nil else { return nil }
         var free: TimeInterval = 0
         var cursor = now
         for span in left {
-            if span.start > cursor { free += span.start.timeIntervalSince(cursor) }
+            let gapEnd = until.map { min($0, span.start) } ?? span.start
+            if gapEnd > cursor { free += gapEnd.timeIntervalSince(cursor) }
             cursor = max(cursor, span.end)
         }
+        if let until, until > cursor { free += until.timeIntervalSince(cursor) }
         return free
     }
 }

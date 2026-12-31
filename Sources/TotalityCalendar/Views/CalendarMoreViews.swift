@@ -113,6 +113,9 @@ struct CalendarSearchView: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        #if DEBUG
+        .onAppear { if model.debugRoute == "cal-search" { query = "dentist" } }
+        #endif
         .task(id: query) {
             let found = await model.searchEvents(query)
             if !Task.isCancelled { hits = found }

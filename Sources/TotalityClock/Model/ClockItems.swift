@@ -28,8 +28,11 @@ public struct TimerPreset: Codable, Hashable, Identifiable, Sendable {
     public var seconds: Int
     public var order: Double
     public var updatedAt: Date
+    /// What its timers ring with. Nil is the standard sound.
+    public var sound: ClockSound?
 
-    public init(id: UUID = UUID(), name: String, seconds: Int, order: Double, updatedAt: Date) {
+    public init(id: UUID = UUID(), name: String, seconds: Int, order: Double, updatedAt: Date, sound: ClockSound? = nil) {
+        self.sound = sound
         self.id = id
         self.name = name
         self.seconds = seconds

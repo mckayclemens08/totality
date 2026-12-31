@@ -55,6 +55,8 @@ struct DayTimelineView: View {
                     .padding(.trailing, Space.s4)
                     .padding(.bottom, Space.s4)
                 }
+                // Room above the opening hour, so the fade under the header doesn't cut its name.
+                .contentMargins(.top, Space.s4, for: .scrollContent)
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
                 .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
                 .onChange(of: nowRequest) {

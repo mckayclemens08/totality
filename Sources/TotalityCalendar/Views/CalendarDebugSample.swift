@@ -49,11 +49,17 @@ extension CalendarModel {
         let mail = UUID(uuidString: "00000000-0000-0000-0000-000000000301")!
         events[0].cameFrom = .mail(ContentRef(module: .mail, kind: .mailMarks, id: mail, keyRef: .crk(objectID: mail), preview: .init(title: "See you at 10")))
         debugEntry = connectionSampleEntry
+        applyDebugSources()
         if page == "event-new" {
             keptNewEvent = KeptNewEvent(line: "Lunch with Sam Fri 1pm", draft: newDraft(), timeByHand: false)
         }
         switch state {
-        case "empty": events = []
+        case "empty":
+            events = []
+            debugUnplanned = nil
+            unplanned = []
+            googleAccounts = []
+            deviceCalendars = []
         case "failed": refreshFailed = true
         case "loading": phase = .loading
         default: break
@@ -61,6 +67,23 @@ extension CalendarModel {
         rebuild()
         debugRoute = page
         openDebugMode()
+    }
+
+    /// Two tasks with no time yet, a connected Google account and this iPhone's calendars, as the mockup.
+    private func applyDebugSources() {
+        debugUnplanned = ["Fuel canister", "Call Leo"].map {
+            AgendaItem(id: "sample-\($0)", title: $0, start: currentDate, end: currentDate, isAllDay: false, module: .tasks)
+        }
+        unplanned = debugUnplanned ?? []
+        debugShowsGoogle = true
+        googleAccounts = [GoogleCalendarAccount(address: "alex@example.com", calendars: ["Home", "Work"].map {
+            GoogleCalendarState(
+                info: GoogleCalendarInfo(id: $0, title: $0, isSubscribed: false, isPrimary: $0 == "Home", isOwned: true),
+                isOn: true, syncToken: nil, events: [:])
+        }, syncedAt: currentDate)]
+        deviceAccess = .allowed
+        deviceCalendars = ["Holidays", "iCloud"].map { DeviceCalendar(id: "sample-\($0)", title: $0, account: "") }
+        hiddenCalendars.insert("sample-iCloud")
     }
 
     var connectionSampleEntry: CalendarEntry? {
@@ -81,7 +104,7 @@ extension CalendarModel {
         switch debugRoute {
         case "cal-day": mode = .day
         case "cal-3": mode = .week
-        case "cal-list": mode = .schedule
+        case "cal-list", "m-event": mode = .schedule
         default: break
         }
     }

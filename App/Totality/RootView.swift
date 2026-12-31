@@ -236,7 +236,8 @@ struct RootView: View {
             && request.state != .sample
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
-        guard (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
+        guard calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -3955,7 +3956,7 @@ struct RootView: View {
             health?.applyDebugSample()
             music?.applyDebugSample()
             news?.applyDebugSample()
-            clock?.applyDebugSample()
+            clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
             groups?.applyDebugSample()
             // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
             DebugSampleAssets.activityUnreadOverride = 2
@@ -3966,6 +3967,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true; calendar?.applyEmptyReadyState()
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
+            case .clock: clock?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -3990,6 +3992,7 @@ struct RootView: View {
                 messages.skipsAutomaticLoad = true
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
+            case .clock: clock?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -3999,6 +4002,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
+            case .clock: clock?.applyDebugState("loading")
             default: break
             }
         }
