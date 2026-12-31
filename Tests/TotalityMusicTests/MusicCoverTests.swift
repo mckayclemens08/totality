@@ -110,6 +110,13 @@ struct MusicSampleTests {
         #expect(MusicWeekTile.total(0) == "0 min")
     }
 
+    @Test func lockScreenSeekingStaysInsideTheSong() {
+        #expect(MusicAudioPlayer.seekRatio(50, of: 200) == 0.25)
+        #expect(MusicAudioPlayer.seekRatio(900, of: 200) == 1)
+        #expect(MusicAudioPlayer.seekRatio(-4, of: 200) == 0)
+        #expect(MusicAudioPlayer.seekRatio(10, of: 0) == nil)
+    }
+
     @Test func onlyServiceSongsCanBeShared() {
         #expect(!MusicTrack(title: "A", source: .upload, sourceID: "a").canShare)
         let song = MusicTrack(title: "A", source: .spotify, sourceID: "spotify:track:abcdefghij")
