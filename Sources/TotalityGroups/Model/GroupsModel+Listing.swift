@@ -22,6 +22,77 @@ extension GroupsModel {
         set { listingStore.set(newValue.sorted(), forKey: listingKey + ".unlist") }
     }
 
+    /// The attached link of each page, made on this phone: its ID and when it expires. Zero once revoked. No link is kept.
+    var attachedLinks: [String: [String]] {
+        get { listingStore.dictionary(forKey: listingKey + ".linked") as? [String: [String]] ?? [:] }
+        set { listingStore.set(newValue, forKey: listingKey + ".linked") }
+    }
+
+    /// The group's own invite links that still work, to choose from. This phone holds only the ones made on it.
+    func publicLinkChoices(of group: Group, now: Date = .now) -> [StoredCreatedInviteLink] {
+        (activeInviteLinks[group.room] ?? []).filter {
+            $0.originalURL != nil && $0.hasEnded != true && $0.revokedAt == nil && $0.expiresAt > now
+        }
+    }
+
+    @discardableResult
+    func attachPublicLink(_ link: StoredCreatedInviteLink, of shown: Group) async -> Bool {
+        guard let url = link.originalURL, await setPublicLink(url, of: shown) else { return false }
+        if let page = (group(shown.room) ?? shown).articlesPage {
+            attachedLinks[page.uuidString] = [link.id, String(link.expiresAt.timeIntervalSince1970)]
+        }
+        return true
+    }
+
+    /// The longest link, for the most people one can have,, made for the listing and attached.
+    @discardableResult
+    func makePublicLink(of shown: Group) async -> Bool {
+        do {
+            let link = try await createInviteLink(for: shown, ttl: GroupInviteTTL.allCases.max { $0.rawValue < $1.rawValue } ?? .day,
+                                                  maxUses: GroupInviteMaxUses.allCases.max { $0.rawValue < $1.rawValue } ?? .one)
+            return await attachPublicLink(link, of: shown)
+        } catch {
+            notice = Self.describe(error)
+            return false
+        }
+    }
+
+    /// The link stopped working, so it comes off the listing. Asked again at every load until the server has it.
+    func linkRevoked(_ id: String, in group: Group) async {
+        for (page, attached) in attachedLinks where attached.first == id { attachedLinks[page] = [id, "0"] }
+        await settleLinks()
+    }
+
+    func settleLinks(now: Date = .now) async {
+        guard let service = listingService else { return }
+        for group in groups {
+            guard !closed, let ref = group.articles, let attached = attachedLinks[ref.page.uuidString], attached.count == 2 else { continue }
+            loadInviteLinks(for: group, now: now)
+            let hasEnded = activeInviteLinks[group.room]?.contains { $0.id == attached[0] && $0.hasEnded == true } == true
+            guard hasEnded || (Double(attached[1]) ?? 0) <= now.timeIntervalSince1970 else { continue }
+            do {
+                guard let page = try await listablePage(of: group, service) else { continue }
+                try await service.setListing(page, binding: ref.binding(to: group.room), description: group.summary,
+                                             memberCount: publicCount(of: group), picture: .keep, link: .set(nil), updateOnly: true)
+                attachedLinks[ref.page.uuidString] = nil
+            } catch {
+                // Tried again at the next load.
+            }
+        }
+    }
+
+    /// Pages that are only for a listing, as last heard: they have no articles to speak of.
+    var listingOnlyPages: Set<String> {
+        get { Set(listingStore.stringArray(forKey: listingKey + ".bare") ?? []) }
+        set { listingStore.set(newValue.sorted(), forKey: listingKey + ".bare") }
+    }
+
+    /// Rooms a deletion emptied and may have left, by group, so a retry after the app was closed can still finish.
+    var emptiedForDeletion: [String: Set<String>] {
+        get { (listingStore.dictionary(forKey: listingKey + ".emptied") as? [String: [String]] ?? [:]).mapValues { Set($0) } }
+        set { listingStore.set(newValue.mapValues { $0.sorted() }, forKey: listingKey + ".emptied") }
+    }
+
     /// Nil when this phone can't say how many, which is better than saying it wrong.
     func publicCount(of group: Group) -> Int? {
         guard !group.listingIncomplete, !group.hasUnreadable, !stale.contains(group.room) else { return nil }
@@ -33,6 +104,7 @@ extension GroupsModel {
     private func listablePage(of group: Group, _ service: any GroupListingService) async throws -> UUID? {
         guard let ref = group.articles, let status = try await service.status(of: [ref.page])[ref.page],
               status.mayPublish, await place(of: status, for: group) == .here else { return nil }
+        if status.articlesOn { listingOnlyPages.remove(status.id.uuidString) } else { listingOnlyPages.insert(status.id.uuidString) }
         return status.id
     }
 
@@ -79,6 +151,7 @@ extension GroupsModel {
                 }
                 page = made
                 ref = new
+                self.listingOnlyPages.insert(made.uuidString)
             }
             guard let page, let ref else { return }
             self.unlisting.remove(page.uuidString)
@@ -133,7 +206,10 @@ extension GroupsModel {
             }
             link = parsed.urlString
         }
-        return await changeListed(shown, link: .set(link))
+        let isDone = await changeListed(shown, link: .set(link))
+        // Another link, or none, is what's listed now.
+        if isDone, let page = (group(shown.room) ?? shown).articlesPage { attachedLinks[page.uuidString] = nil }
+        return isDone
     }
 
     private func changeListed(_ shown: Group, picture: ListingChange<Data> = .keep, link: ListingChange<String> = .keep) async -> Bool {
@@ -182,6 +258,7 @@ extension GroupsModel {
                 // Tried again at the next load.
             }
         }
+        await settleLinks()
         var synced = listingStore.dictionary(forKey: listingKey + ".listed") as? [String: [String]] ?? [:]
         for group in groups {
             guard !closed, let ref = group.articles, ownRole(in: group)?.manages == true, !stale.contains(group.room),

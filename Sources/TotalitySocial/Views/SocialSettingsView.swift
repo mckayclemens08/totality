@@ -13,6 +13,7 @@ struct SocialSettingsView: View {
     @State private var editingCloseFriends = false
     @State private var showingRequests = false
     @State private var showingBlocked = false
+    @State private var showingBlockedGroups = false
     @State private var blockedCount: Int?
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
     @AppStorage(VideoPreload.mobileDataKey) private var preloadOnMobileData = true
@@ -41,6 +42,7 @@ struct SocialSettingsView: View {
                         row("Close friends", value: "\(model.closeFriends.count)") { editingCloseFriends = true }
                             .disabled(model.privateReason != nil)
                         if model.blockList != nil { row("Blocked", value: blockedCount.map { "\($0)" }) { showingBlocked = true } }
+                        if PublicGroupsRouter.shared.directory != nil { row("Blocked groups", value: nil) { showingBlockedGroups = true } }
                         toggle("Hide like counts", detail: "Others won't see the likes on your posts.", isOn: setting(\.hideLikeCounts))
                         toggle("Hide likes everywhere", detail: "On this phone", isOn: $hideEverywhere)
                     }
@@ -90,6 +92,9 @@ struct SocialSettingsView: View {
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .sheet(isPresented: $showingBlocked) {
             if let list = model.blockList { BlockedPeopleSheet(list) { showingBlocked = false } }
+        }
+        .sheet(isPresented: $showingBlockedGroups) {
+            if let directory = PublicGroupsRouter.shared.directory { BlockedGroupsSheet(directory: directory) { showingBlockedGroups = false } }
         }
         .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
     }

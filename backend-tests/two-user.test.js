@@ -216,25 +216,30 @@ describe('contact requests', () => {
     // group_listing_report answer the same either way; the other group_listing_* and group_page_articles_on act only
     // for the page's own people.
     // two_factor_reset_key and set_two_factor_reset_key touch only the caller's own row (two-factor.test.js).
-    assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
-                             'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time',
-                             'group_listing_block', 'group_listing_page', 'group_listing_remove', 'group_listing_report',
-                             'group_listing_search', 'group_listing_set', 'group_listing_status',
-                             'group_page_accept', 'group_page_articles', 'group_page_articles_on', 'group_page_close', 'group_page_create', 'group_page_offer', 'group_page_people',
-                             'group_page_rename', 'group_page_set_publisher', 'group_page_status', 'group_page_take_down',
-                             'group_page_turn_off', 'hike_board',
-                             'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
-                             'message_requests_accepted', 'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article', 'public_form',
-                             'public_form_for_form', 'public_form_submit', 'public_page', 'published_page_for_doc',
-                             'redeem_invite', 'remove_browser', 'request_contact', 'save_home_layout', 'set_profile_background', 'set_two_factor_reset_key', 'social_activity', 'social_approve_follower',
-                             'social_comments_of', 'social_follow', 'social_follow_requests', 'social_following_feed',
-                             'social_for_you', 'social_friends', 'social_mark_seen', 'social_my_settings',
-                             'social_people', 'social_post', 'social_posts_by', 'social_profile',
-                             'social_remove_follower', 'social_report', 'social_repost_stats',
-                             'social_reposts_by', 'social_reposts_feed', 'social_saved', 'social_search_people',
-                             'social_set_blocked', 'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
-                             'social_unfollow', 'social_unpublish_article', 'social_view_story', 'submit_hike_time',
-                             'two_factor_reset_key', 'unpublish_page_for_doc'])
+    assert.deepEqual(names, [
+      'accept_contact', 'account_deletion_status', 'article_mail', 'article_subscription',
+      'bind_native_device', 'block_contact', 'browser_check_in', 'browser_forget',
+      'browser_set_matrix_device', 'cancel_account_deletion', 'claim_handle', 'export_my_data',
+      'flag_hike_time', 'group_listing_block', 'group_listing_blocked', 'group_listing_page',
+      'group_listing_remove', 'group_listing_report', 'group_listing_search', 'group_listing_set',
+      'group_listing_status', 'group_listing_unblock', 'group_page_accept', 'group_page_articles',
+      'group_page_articles_on', 'group_page_close', 'group_page_create', 'group_page_offer',
+      'group_page_people', 'group_page_rename', 'group_page_set_publisher', 'group_page_status',
+      'group_page_take_down', 'group_page_turn_off', 'hike_board', 'message_my_reach', 'message_reach',
+      'message_request_answer', 'message_request_send', 'message_requests_accepted',
+      'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article', 'public_form',
+      'public_form_for_form', 'public_form_submit', 'public_page', 'published_page_for_doc', 'redeem_invite',
+      'remove_browser', 'request_account_deletion', 'request_contact', 'revoke_native_device',
+      'save_home_layout', 'set_password_reset_key', 'set_profile_background', 'set_two_factor_reset_key',
+      'social_activity', 'social_approve_follower', 'social_comments_of', 'social_follow',
+      'social_follow_requests', 'social_following_feed', 'social_for_you', 'social_friends',
+      'social_mark_seen', 'social_my_settings', 'social_people', 'social_post', 'social_posts_by',
+      'social_posts_with', 'social_profile', 'social_remove_follower', 'social_report',
+      'social_repost_stats', 'social_reposts_by', 'social_reposts_feed', 'social_saved',
+      'social_search_people', 'social_set_blocked', 'social_set_settings', 'social_stories',
+      'social_story_viewers', 'social_submit_post', 'social_top_tags', 'social_unfollow',
+      'social_unpublish_article', 'social_view_story', 'submit_hike_time', 'two_factor_reset_key',
+      'unpublish_page_for_doc'])
   })
 
   // Issue 118: Messages shows the other person's photo and name, read the way the app reads them.

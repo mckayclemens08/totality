@@ -62,9 +62,27 @@ public protocol GroupListingService: GroupPageService {
 }
 
 /// Public groups, for anyone signed in.
+public struct BlockedPublicGroup: Decodable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let name: String
+
+    public init(id: UUID, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public extension PublicGroupDirectory {
+    func blockedPublicGroups() async throws -> [BlockedPublicGroup] { [] }
+    func unblockPublicGroup(_ id: UUID) async throws { throw GroupPageError.unavailable }
+}
+
 public protocol PublicGroupDirectory: Sendable {
     func searchPublicGroups(_ query: String) async throws -> [PublicGroupCard]
     func blockPublicGroup(_ id: UUID) async throws
+    /// The ones this account blocked that are still listed.
+    func blockedPublicGroups() async throws -> [BlockedPublicGroup]
+    func unblockPublicGroup(_ id: UUID) async throws
     func reportPublicGroup(_ id: UUID, reason: String) async throws
 }
 
@@ -169,6 +187,14 @@ private func bytes(_ text: String?) -> Data? {
 }
 
 extension RestGroupPages: GroupListingService, PublicGroupDirectory {
+    public func blockedPublicGroups() async throws -> [BlockedPublicGroup] {
+        try decode([BlockedPublicGroup].self, try await call("group_listing_blocked", [:]))
+    }
+
+    public func unblockPublicGroup(_ id: UUID) async throws {
+        _ = try await call("group_listing_unblock", ["p_page": Self.text(id)])
+    }
+
     func listingRows(_ pages: [UUID]) async throws -> [ListingFlags] {
         try decode([ListingFlags].self, try await call("group_listing_status", ["p_pages": pages.map(Self.text)]))
     }

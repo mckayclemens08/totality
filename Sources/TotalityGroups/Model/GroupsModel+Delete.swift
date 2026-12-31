@@ -80,8 +80,11 @@ extension GroupsModel {
             try? await rooms.leave(target.room)
             if rooms.membership(in: target.room) != .left { notLeft.append(target.name) }
         }
-        try? await rooms.leave(group.room)
-        if rooms.membership(in: group.room) != .left { notLeft.append(group.name) }
+        // The group's own room last, and only once out of the rest: without it there'd be nothing to try again from.
+        if notLeft.isEmpty {
+            try? await rooms.leave(group.room)
+            if rooms.membership(in: group.room) != .left { notLeft.append(group.name) }
+        }
         guard notLeft.isEmpty else {
             unfinishedGroupDeletions[group.room] = notLeft
             notice = "Everyone else is out, but you're still in \(notLeft.formatted(.list(type: .and))). Try deleting again."

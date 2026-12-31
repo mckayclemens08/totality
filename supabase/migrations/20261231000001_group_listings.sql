@@ -249,6 +249,22 @@ begin
     select auth.uid(), l.page_id from public.group_listings l where l.page_id = p_page on conflict do nothing;
 end $$;
 
+-- The groups the caller blocked, to undo it. Only ones still listed have a name to show.
+create function public.group_listing_blocked() returns table (id uuid, name text)
+language sql stable security definer set search_path = '' as $$
+  select g.id, g.name from public.group_listing_blocks b
+    join public.group_listings l on l.page_id = b.page_id join public.group_pages g on g.id = b.page_id
+  where auth.uid() is not null and b.owner_id = auth.uid() and not private.social_hidden(l.owner_id)
+  order by lower(g.name), g.id
+$$;
+
+create function public.group_listing_unblock(p_page uuid) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  if auth.uid() is null then raise exception 'not signed in' using errcode = '42501'; end if;
+  delete from public.group_listing_blocks b where b.owner_id = auth.uid() and b.page_id = p_page;
+end $$;
+
 create function public.group_listing_report(p_page uuid, p_reason text) returns void
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -266,10 +282,12 @@ end $$;
 revoke all on function public.group_listing_page(text, text), public.group_page_articles_on(uuid),
   public.group_listing_set(uuid, text, text, int, text, boolean, text, boolean, boolean), public.group_listing_remove(uuid),
   public.group_listing_status(uuid[]), public.group_listing_search(text), public.group_listing_block(uuid),
+  public.group_listing_blocked(), public.group_listing_unblock(uuid),
   public.group_listing_report(uuid, text) from public, anon;
 grant execute on function public.group_listing_page(text, text), public.group_page_articles_on(uuid),
   public.group_listing_set(uuid, text, text, int, text, boolean, text, boolean, boolean), public.group_listing_remove(uuid),
   public.group_listing_status(uuid[]), public.group_listing_search(text), public.group_listing_block(uuid),
+  public.group_listing_blocked(), public.group_listing_unblock(uuid),
   public.group_listing_report(uuid, text) to authenticated;
 
 select gate.guard_tables();

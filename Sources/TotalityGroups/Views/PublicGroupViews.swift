@@ -10,7 +10,7 @@ struct GroupPublicSection: View {
     @State private var state: GroupPublicState?
     @State private var asking = false
     @State private var askingLink = false
-    @State private var link = ""
+    @State private var chosen: StoredCreatedInviteLink?
     @State private var picked: PhotosPickerItem?
 
     private var isOn: Bool { state?.listing != nil && state?.isWaitingToTurnOff != true }
@@ -43,7 +43,12 @@ struct GroupPublicSection: View {
             Text("The group’s name, picture, description and number of members aren’t encrypted. Anyone on Totality can see them.")
         }
         .confirmationDialog("Attach this link?", isPresented: $askingLink, titleVisibility: .visible) {
-            Button("Attach link") { run { if await model.setPublicLink(link, of: group) { link = "" } } }
+            Button("Attach link") {
+                let choice = chosen
+                run {
+                    if let choice { await model.attachPublicLink(choice, of: group) } else { await model.makePublicLink(of: group) }
+                }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("The link isn’t encrypted. Anyone on Totality who finds the group can use it to join, and it shows who made it.")
@@ -75,10 +80,21 @@ struct GroupPublicSection: View {
         }
         RowLine()
         if listing.inviteLink == nil {
-            TextField("Invite link", text: $link, prompt: Text("Invite link"))
-                .autocorrectionDisabled()
-                .raisedField()
-            if !link.isEmpty { HeaderPill("Attach link", expands: true) { askingLink = true } }
+            Menu {
+                ForEach(model.publicLinkChoices(of: group), id: \.id) { choice in
+                    Button("Expires \(choice.expiresAt.formatted(date: .abbreviated, time: .shortened))") {
+                        chosen = choice
+                        askingLink = true
+                    }
+                }
+                Button("Make a new link") {
+                    chosen = nil
+                    askingLink = true
+                }
+            } label: {
+                Text("Attach invite link").font(Typeface.body).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .task { model.loadInviteLinks(for: group) }
         } else {
             HStack {
                 Text("Invite link attached").font(Typeface.body)

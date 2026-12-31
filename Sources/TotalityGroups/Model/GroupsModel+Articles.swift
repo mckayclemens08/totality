@@ -374,6 +374,8 @@ extension GroupsModel {
             return false
         }
         let here = ref.binding(to: group.room)
+        // What's up, in words. A page only for the listing has no articles.
+        var what = listingOnlyPages.contains(ref.page.uuidString) ? "public listing" : "articles"
         do {
             var status = try await groupPages.status(of: [ref.page])[ref.page]
             if let offered = status, !offered.isOwner, offered.isOfferedToMe, offered.offeredBinding == here {
@@ -381,6 +383,7 @@ extension GroupsModel {
                 do { try await groupPages.accept(ref.page, binding: here) } catch GroupPageError.tooMany {}
                 status = try await groupPages.status(of: [ref.page])[ref.page]
             }
+            if let status { what = status.articlesOn ? "articles" : "public listing" }
             if let status {
                 switch await place(of: status, for: group) {
                 // Made for another group, so what's up there isn't this one's.
@@ -391,15 +394,15 @@ extension GroupsModel {
                 case .here, .earlier: break
                 }
                 guard status.mayPublish else {
-                    notice = "\(group.name)’s articles are still with its owner before you. Their phone has to open Totality first."
+                    notice = "\(group.name)’s \(what) \(what == "articles" ? "are" : "is") still with its owner before you. Their phone has to open Totality first."
                     return false
                 }
             }
             // What the phone can list may leave some out, so only the server's own word counts.
             if try await groupPages.close(ref.page, binding: status?.binding ?? here) { return true }
-            notice = "\(group.name)’s articles couldn’t be taken down. Try deleting again."
+            notice = "\(group.name)’s \(what) couldn’t be taken down. Try deleting again."
         } catch {
-            notice = "\(group.name)’s articles couldn’t be taken down. \(Self.describePage(error))"
+            notice = "\(group.name)’s \(what) couldn’t be taken down. \(Self.describePage(error))"
         }
         return false
     }
