@@ -85,7 +85,7 @@ struct GroupFolderTests {
         return (owner, room)
     }
 
-    private func rows(_ model: GroupsModel, _ room: String) async throws -> [GroupDocRowItem] {
+    fileprivate func rows(_ model: GroupsModel, _ room: String) async throws -> [GroupDocRowItem] {
         await model.loadDocs(in: try #require(model.group(room)))
         guard case .ready(let rows) = model.docsLoadState[room] else { return [] }
         return rows
@@ -876,5 +876,47 @@ extension GroupFolderTests {
         let reviewed = model.withoutKnown(picked, in: try #require(model.group(room)))
         #expect(reviewed.known == 1)
         #expect(reviewed.files.count == 1)
+    }
+}
+
+extension GroupFolderTests {
+    /// GRP-33: your own writing as a live group doc. A member opens it with its photo, sealed under a new key;
+    /// someone outside can't; an impatient second tap makes one doc.
+    @Test func writingGoesInWholeWithItsPhotoSealed() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: ReaderGroupDocHost()]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try #require(owner.group(room))))
+        let photo = GroupDocPhoto(id: UUID(), data: Data("a picture of the camp".utf8), isPNG: true)
+        let writing = GroupDocText(
+            title: "Trip plan", text: "Day one\n\n![Photo](totality-photo:\(photo.id.uuidString.lowercased()))\n\n| a | b |",
+            photos: [photo])
+        let group = try #require(owner.group(room))
+
+        async let first = owner.createDoc(writing, in: group)
+        async let second = owner.createDoc(writing, in: group)
+        let made = await [first, second].compactMap { $0 }
+        #expect(made.count == 1)
+
+        let listed = try await rows(owner, room)
+        #expect(listed.map(\.title) == ["Trip plan"])
+        let doc = try #require(listed.first).doc
+        let state = try await owner.openDocState(doc, in: group).state
+        #expect(state.replay.isComplete)
+        let shared = SharedDocState.build(room: doc.room, history: state.replay.sanitizedHistory)
+        #expect(shared.isComplete && shared.text.contains("| a | b |") && shared.text.contains("totality-photo:"))
+        let record = try #require(shared.photos[photo.id])
+        #expect(!rooms.uploadedBlobs.values.contains { $0.range(of: photo.data) != nil })
+        let opened = try await record.opened { try #require(rooms.uploadedBlobs[$0]) }
+        #expect(opened.data == photo.data)
+
+        // Half of it is never taken for the whole.
+        let parts = try await ReaderGroupDocHost().initialPayloads(writing: writing) { _ in "mxc://test/1" }.payloads
+        #expect(parts.count == 3)
+
+        rooms.me = "zed"
+        let outsider = GroupsModel(rooms: rooms)
+        await #expect(throws: (any Error).self) { try await outsider.openDocState(doc, in: group) }
     }
 }

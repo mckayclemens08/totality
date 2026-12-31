@@ -108,14 +108,14 @@ public final class SharedDocsModel {
         return "\(all.dropLast().joined(separator: ", ")) and \(all[all.count - 1])"
     }
 
-    /// This person's own doc as words to copy elsewhere, read from the room now. Nil when the room can't say, or it
-    /// isn't theirs. Photos stay behind: their keys belong to this room.
+    /// This person's own doc as words and photos to copy elsewhere, read from the room now. Nil when the room can't
+    /// say, or it isn't theirs.
     func freshOwnText(_ room: String) async -> GroupDocText? {
         guard let rooms, let own, let history = try? await rooms.history(of: room) else { return nil }
         let state = SharedDocState.build(room: room, history: history, seed: seeded[room])
         guard state.isComplete, !state.isClosed, state.member(own)?.role == .owner else { return nil }
-        let words = state.text.components(separatedBy: "\n").filter { PhotoReferences.ids(in: $0).isEmpty }
-        return GroupDocText(title: state.displayTitle, text: words.joined(separator: "\n"))
+        let found = await photos(in: room, shownBy: state.text).found
+        return GroupDocText.ofWriting(title: state.displayTitle, text: state.text, photos: found)
     }
 
     /// "Carter", from a profile's name, or the handle when there's no profile.

@@ -138,6 +138,18 @@ extension ReaderModule: ReaderAttachmentSource {
         return whole
     }
 
+    public func writing(_ item: ReaderAttachment) async throws -> GroupDocText? {
+        guard let vault, item.makesPDF else { return nil }
+        do {
+            let opened = try await vault.writingNote(item.ref.id)
+            // The Journal never leaves.
+            guard opened.item.journal == nil else { throw ReaderAttachmentError.missing }
+            return GroupDocText.ofWriting(title: opened.item.displayTitle, text: opened.text, photos: opened.photos)
+        } catch ReaderError.notFound {
+            throw ReaderAttachmentError.missing
+        }
+    }
+
     public func copy(_ item: ReaderAttachment) async throws -> URL {
         guard let vault else { throw ReaderError.closed }
         let place = try ReaderCopies.place(named: item.filename)

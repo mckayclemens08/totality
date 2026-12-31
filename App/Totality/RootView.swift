@@ -5989,8 +5989,8 @@ struct RootView: View {
     private var groupDocPresenter: GroupDocPresenter? {
         // Offered before the groups have loaded: the sheet loads them, and says when you run none.
         guard let session = contentSession, let groups else { return nil }
-        return { title, text in
-            AnyView(AddDocToGroupSheet(model: groups, title: title, text: text) { group in
+        return { writing in
+            AnyView(AddDocToGroupSheet(model: groups, writing: writing) { group in
                 guard contentSession == session else { return }
                 open = nil
                 homeGroup = group.room

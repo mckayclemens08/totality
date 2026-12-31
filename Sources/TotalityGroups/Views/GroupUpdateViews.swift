@@ -263,6 +263,10 @@ enum GroupUpdateSample {
     private static var changed: [GroupRefresh.Changed] {
         ["Route notes", "Budget", "Packing"].map { .init(place: UUID(), item: item($0), name: $0, folder: [], expected: UUID(), newerBy: nil) }
     }
+    static var writing: ReaderAttachment {
+        ReaderAttachment(ref: ContentRef(module: .reader, kind: .note, id: UUID(), keyRef: .crk(objectID: UUID()), preview: .init(title: "Trip plan")),
+                         filename: "Trip plan.pdf", mimeType: "application/pdf", detail: "Writing note", byteCount: 1)
+    }
     static var folder: GroupRefresh {
         GroupRefresh(room: "", folder: nil, isDrive: false, changed: changed,
                      new: ["Snow report", "Hut photo"].map { .init(item: item($0), folder: []) })
