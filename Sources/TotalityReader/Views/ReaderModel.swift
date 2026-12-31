@@ -660,11 +660,11 @@ public final class ReaderModel {
     /// A copy of a group's doc as an article draft of your own. The doc doesn't change.
     /// A doc of one's own as words, to make a group doc from.
     func groupText(of item: ReaderItem) async -> GroupDocText? {
-        guard let text = try? await vault.text(of: item.id) else {
+        guard let opened = try? await loadWritingNote(item.id) else {
             notice = "This doc couldn’t be read. Try again."
             return nil
         }
-        return GroupDocText(title: item.displayTitle, text: text)
+        return GroupDocText.ofWriting(title: item.displayTitle, text: opened.text, photos: opened.photos)
     }
 
     /// The doc behind a published article, ready to edit. False when it isn't on this phone.

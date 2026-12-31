@@ -11,6 +11,8 @@ public struct ReaderFileSheet: View {
     private let fits: @MainActor (ReaderAttachment) -> Bool
     private let onPick: @MainActor (ReaderAttachment) async throws -> Void
     private let onPickFolder: (@MainActor (ReaderPlace) async -> String?)?
+    /// Your own writing opens a question of how to add it, so its row leads on instead of adding.
+    private let asksAboutWriting: Bool
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var picking = ReaderPicking()
@@ -21,7 +23,7 @@ public struct ReaderFileSheet: View {
     public init(
         _ title: String, action: String, source: (any ReaderAttachmentSource)?, tooLarge: String = "",
         fits: @escaping @MainActor (ReaderAttachment) -> Bool = { _ in true },
-        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil,
+        onPickFolder: (@MainActor (ReaderPlace) async -> String?)? = nil, asksAboutWriting: Bool = false,
         onPick: @escaping @MainActor (ReaderAttachment) async throws -> Void
     ) {
         self.title = title
@@ -31,6 +33,7 @@ public struct ReaderFileSheet: View {
         self.fits = fits
         self.onPick = onPick
         self.onPickFolder = onPickFolder
+        self.asksAboutWriting = asksAboutWriting
     }
 
     public var body: some View {
@@ -99,7 +102,7 @@ public struct ReaderFileSheet: View {
     }
 
     private func level(_ place: ReaderPlace?, query: String) -> some View {
-        ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry)
+        ReaderFileLevel(place: place, query: query, action: action, source: source, tooLarge: tooLarge, fits: fits, picking: picking, retry: retry, asksAboutWriting: asksAboutWriting)
     }
 }
 
@@ -121,6 +124,7 @@ private struct ReaderFileLevel: View {
     let fits: @MainActor (ReaderAttachment) -> Bool
     let picking: ReaderPicking
     let retry: Int
+    let asksAboutWriting: Bool
     @State private var page: ReaderPage?
     @State private var found: ReaderPage?
     @State private var loadError = false
@@ -173,7 +177,13 @@ private struct ReaderFileLevel: View {
             }
             ForEach(page.files) { file in
                 if file.id != page.files.first?.id || !page.folders.isEmpty { Divider().padding(.horizontal, Space.s4) }
-                row(file.ref.preview.title, detail(of: file), icon: icon(for: file)) { button(for: file) }
+                if asksAboutWriting, file.makesPDF {
+                    Button { picking.chosen = file } label: { row(file.ref.preview.title, "Your writing", icon: "doc.text") { chevron } }
+                        .buttonStyle(SoftPress())
+                        .disabled(picking.isBusy)
+                } else {
+                    row(file.ref.preview.title, detail(of: file), icon: icon(for: file)) { button(for: file) }
+                }
             }
         }
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
@@ -252,7 +262,7 @@ private struct ReaderFileLevel: View {
 
 public typealias GroupFilePresenter = @MainActor @Sendable (ReaderAttachment) -> AnyView
 /// Picks a group and makes a doc there with these words, as a group doc of its own.
-public typealias GroupDocPresenter = @MainActor @Sendable (_ title: String, _ text: String) -> AnyView
+public typealias GroupDocPresenter = @MainActor @Sendable (_ writing: GroupDocText) -> AnyView
 
 extension EnvironmentValues {
     /// Puts something from the Reader in a group's Docs. Nil where there are no groups to add to.

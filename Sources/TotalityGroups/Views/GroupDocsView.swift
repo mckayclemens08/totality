@@ -43,6 +43,8 @@ struct GroupDocsView: View {
     @State private var chosenFolder: GroupFolder?
     /// The same while the sheet it came from is still closing.
     @State private var folderToAsk: GroupFolder?
+    @State private var writingToAsk: ReaderAttachment?
+    @State private var chosenWriting: ReaderAttachment?
     @State private var readingFolder = false
     @State private var pickingFromReader = false
     @State private var openedDoc: OpenedGroupDoc?
@@ -263,15 +265,21 @@ struct GroupDocsView: View {
         .sheet(isPresented: $pickingFromReader, onDismiss: {
             chosenFolder = folderToAsk
             folderToAsk = nil
+            chosenWriting = writingToAsk
+            writingToAsk = nil
         }) {
             if let source = model.readerAttachments {
                 // It carries on in the Docs page, where its progress shows.
                 ReaderFileSheet("Add from Reader", action: "Add", source: source, onPickFolder: { place in
                     await choose({ try await GroupFolder.reading(place, from: source) }, then: { folderToAsk = $0 })
-                }) { item in
-                    model.startReaderUpload(item, source: source, in: group)
+                }, asksAboutWriting: true) { item in
+                    // Your own writing asks first: a doc to edit together, or a PDF.
+                    if item.makesPDF { writingToAsk = item } else { model.startReaderUpload(item, source: source, in: group) }
                 }
             }
+        }
+        .sheet(item: $chosenWriting) { item in
+            if let source = model.readerAttachments { GroupWritingChoice(model: model, item: item, source: source, group: group) }
         }
         .picksFiles(isPresented: $pickingFiles, types: [.item, .folder]) { urls in
             guard let url = urls.first else { return }
@@ -1070,6 +1078,8 @@ struct GroupDocsView: View {
         case "access", "m-level": access = listedRows.first { $0.folderName != nil }.flatMap { target(for: [$0]) }
         case "wiki", "m-wiki": wikiPage = WikiPagePlace.front(of: wikiChannels, in: group, model: model)
         case "gadd": model.addingTo = group.room
+        case "gaddas": chosenWriting = GroupUpdateSample.writing
+        case "pick-read": pickingFromReader = true
         default: break
         }
     }

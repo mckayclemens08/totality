@@ -306,6 +306,11 @@ public protocol GroupDocHosting: Sendable {
     /// The first posts of a doc that starts with these words.
     func initialPayloads(title: String, text: String) throws -> (docID: UUID, payloads: [String])
 
+    /// The same with its photos, each sealed under a new key and sent with `store` before any post is made.
+    func initialPayloads(
+        writing: GroupDocText, store: @escaping @Sendable (Data) async throws -> String
+    ) async throws -> (docID: UUID, payloads: [String])
+
     /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
@@ -375,6 +380,13 @@ public protocol GroupDocHosting: Sendable {
 }
 
 public extension GroupDocHosting {
+    public func initialPayloads(
+        writing: GroupDocText, store: @escaping @Sendable (Data) async throws -> String
+    ) async throws -> (docID: UUID, payloads: [String]) {
+        guard writing.photos.isEmpty else { throw SharedRoomError.failed("Photos can’t be sent here.") }
+        return try initialPayloads(title: writing.title, text: writing.text)
+    }
+
     func currentFile(_ place: UUID?, room: String, replay: GroupDocReplay) -> (place: UUID, attachment: GroupDocAttachment)? { nil }
     func payloads(replacing place: UUID, with attachment: GroupDocAttachment, room: String, replay: GroupDocReplay) throws -> [String] {
         throw SharedRoomError.notAllowed
@@ -860,8 +872,25 @@ public struct GroupDocText: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public let title: String
     public let text: String
-    public init(title: String, text: String) {
+    /// The photos the words show, still unsealed. They're sealed under new keys for the group.
+    public let photos: [GroupDocPhoto]
+    /// What can't come along, said before the person taps.
+    public let leftOut: [String]
+    public init(title: String, text: String, photos: [GroupDocPhoto] = [], leftOut: [String] = []) {
         self.title = title
         self.text = text
+        self.photos = photos
+        self.leftOut = leftOut
+    }
+}
+
+public struct GroupDocPhoto: Equatable, Sendable {
+    public let id: UUID
+    public let data: Data
+    public let isPNG: Bool
+    public init(id: UUID, data: Data, isPNG: Bool) {
+        self.id = id
+        self.data = data
+        self.isPNG = isPNG
     }
 }

@@ -214,6 +214,8 @@ public final class GroupsModel {
     public var requestedChannelEvent: (room: String, event: String)?
     /// What the last change to a doc's access came to, person by person.
     public var accessReport: GroupDocAccessReport?
+    /// Writing is being sealed and sent for a new group doc.
+    @ObservationIgnored var isAddingWriting = false
     /// Busy making, inviting or removing; buttons wait.
     public var isWorking = false {
         didSet { if isWorking { workCount += 1 } }

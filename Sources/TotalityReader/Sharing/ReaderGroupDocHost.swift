@@ -185,7 +185,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         let excerpt: String? = if let firstLine = parts.prose
             .flatMap({ $0.components(separatedBy: .newlines) })
             .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
-            .first(where: { !$0.isEmpty }) {
+            .first(where: { !$0.isEmpty && !$0.hasPrefix("![") }) {
             String(firstLine.prefix(120))
         } else if let attachment = parts.attachments.first {
             attachment.caption ?? attachment.formattedSize
@@ -211,11 +211,9 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         guard let docID = state.docID ?? replay.docID, state.isComplete, !state.isClosed else {
             return []
         }
-        let first = SharedDocPost(kind: .snapshot, docID: docID, title: state.title, titleRev: state.titleRev)
-        guard let posts = try SharedDocPost.chunked(state.blocksToCopy, first: first, rest: .snapshot) else {
-            throw SharedRoomError.failed("This doc is too big to snapshot.")
-        }
-        return posts
+        return try Self.wholeDoc(
+            docID: docID, title: state.title, titleRev: state.titleRev, blocks: state.blocksToCopy, photos: state.shownPhotos
+        )
     }
 
     public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
@@ -254,6 +252,39 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
             throw SharedRoomError.failed("This doc is too big to start.")
         }
         return (docID, posts)
+    }
+
+    public func initialPayloads(
+        writing: GroupDocText, store: @escaping @Sendable (Data) async throws -> String
+    ) async throws -> (docID: UUID, payloads: [String]) {
+        let shown = PhotoReferences.ids(in: writing.text)
+        let going = writing.photos.filter { shown.contains($0.id) }
+        guard !going.isEmpty else { return try initialPayloads(title: writing.title, text: writing.text) }
+        let docID = UUID()
+        let title = String(writing.title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SharedDocPost.titleLimit))
+        let blocks = DocBlocks.split(writing.text).enumerated().map { SharedBlock(order: Double($0.offset + 1), text: $0.element) }
+        var sent: [SharedDocPhoto] = []
+        for photo in going {
+            sent.append(try await SharedDocPhoto.sealed(NotePhoto(id: photo.id, data: photo.data, isPNG: photo.isPNG), store: store))
+        }
+        return (docID, try Self.wholeDoc(docID: docID, title: title, titleRev: 1, blocks: blocks, photos: sent))
+    }
+
+    /// A doc with photos, as a copy in parts: it reads as not here yet until the last part lands, so nobody sees
+    /// half of it. The photos go between the parts, where someone who joined later may read them too.
+    static func wholeDoc(docID: UUID, title: String, titleRev: Int, blocks: [SharedBlock], photos: [SharedDocPhoto]) throws -> [String] {
+        let first = SharedDocPost(kind: .snapshot, docID: docID, title: title, titleRev: titleRev)
+        guard let words = try SharedDocPost.chunked(blocks, first: first, rest: .snapshot) else {
+            throw SharedRoomError.failed("One paragraph is too long. Break it into shorter paragraphs.")
+        }
+        guard !photos.isEmpty else { return words }
+        var parts = words.compactMap(SharedDocPost.decode)
+        parts.append(SharedDocPost(kind: .snapshot, docID: docID, blocks: []))
+        let copy = UUID()
+        for index in parts.indices { parts[index].copy = CopyPart(id: copy, part: index + 1, of: parts.count) }
+        var posts = try parts.map { try $0.encoded() }
+        posts.insert(contentsOf: try SharedDocPhoto.posts(photos, docID: docID).map { try $0.encoded() }, at: posts.count - 1)
+        return posts
     }
 
     public func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
@@ -411,6 +442,7 @@ private struct ReaderGroupDocView: View {
     /// Someone else's change came while something here was unsaved, so the page doesn't show it yet.
     @State private var theirChangesWait = false
     @State private var baseProse: [SharedBlock]?
+    @State private var photos: [UUID: NotePhoto] = [:]
     @State private var savedRevision = 0
     @State private var isSaving = false
     @State private var title: String
@@ -768,7 +800,7 @@ private struct ReaderGroupDocView: View {
                             if let source = SyncedBlockText.referencedRoom(block.text) {
                                 SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false }
                             } else {
-                                SharedBlockText(text: block.text)
+                                wordsAndPhotos(block.text)
                             }
                         }
                         privateCopyCard
@@ -787,6 +819,7 @@ private struct ReaderGroupDocView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Backdrop())
+        .task(id: docState.photos.count) { await openPhotos() }
         .sheet(isPresented: $showingCopy) {
             NavigationStack {
                 ScrollView {
@@ -863,6 +896,33 @@ private struct ReaderGroupDocView: View {
     @ScaledMetric(relativeTo: .body) private var caretHeight = Space.s5
     #endif
 
+    /// A paragraph as its words and its photos, in order.
+    private func wordsAndPhotos(_ text: String) -> some View {
+        ForEach(Array(PhotoReferences.pieces(of: text).enumerated()), id: \.offset) { _, piece in
+            switch piece {
+            case .text(let words): SharedBlockText(text: words)
+            case .photo(let id): DocPhotoView(isKnown: docState.photos[id] != nil) { try await photo(id) }
+            }
+        }
+    }
+
+    /// One of the room's photos. Nothing once this person has lost the doc.
+    private func photo(_ id: UUID) async throws -> NotePhoto? {
+        guard !accessLost, !isVoided else { return nil }
+        if let kept = photos[id] { return kept }
+        guard let record = docState.photos[id], let rooms = articles?.shared?.photoRooms else { return nil }
+        let found = try await record.opened { try await rooms.fetchSealed($0) }
+        guard !accessLost, !isVoided else { return nil }
+        photos[id] = found
+        return found
+    }
+
+    /// The editor shows a photo from what it was handed.
+    private func openPhotos() async {
+        for id in docState.photos.keys.sorted(by: { $0.uuidString < $1.uuidString }) { _ = try? await photo(id) }
+        if canEdit, !accessLost, !photos.isEmpty { editor.usePhotos(Array(photos.values)) }
+    }
+
     private var documentPreview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
@@ -888,7 +948,7 @@ private struct ReaderGroupDocView: View {
                             } else {
                                 #if DEBUG
                                 if ReaderGroupDocHost.sampleCaret(room: room, state: sampleState, block: block) {
-                                    SharedBlockText(text: block.text)
+                                    wordsAndPhotos(block.text)
                                         .padding(.leading, Space.s1)
                                         .overlay(alignment: .topLeading) {
                                             Rectangle().fill(Theme.current.plum.color)
@@ -896,10 +956,10 @@ private struct ReaderGroupDocView: View {
                                                 .accessibilityHidden(true)
                                         }
                                 } else {
-                                    SharedBlockText(text: block.text)
+                                    wordsAndPhotos(block.text)
                                 }
                                 #else
-                                SharedBlockText(text: block.text)
+                                wordsAndPhotos(block.text)
                                 #endif
                             }
                         }
@@ -1038,7 +1098,7 @@ private struct ReaderGroupDocView: View {
         guard canEdit, baseProse == nil else { return }
         let text = pending?.text ?? DocBlocks.join(prose.map(\.text))
         editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
-        editor.load(text, docs: [])
+        editor.load(text, docs: [], photos: Array(photos.values))
         baseProse = pending?.original.flatMap { try? JSONDecoder().decode([SharedBlock].self, from: $0) } ?? prose
         theirChangesWait = pending != nil
         savedRevision = pending == nil ? editor.revision : -1
