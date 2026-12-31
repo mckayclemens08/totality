@@ -79,7 +79,7 @@ extension GroupsModel {
     private func shownLinks(in room: String, keychain: GroupInviteKeychainStore, account: UUID, now: Date) -> [StoredCreatedInviteLink] {
         let own = keychain.createdLinks(account: account, groupRoomId: room, now: now)
         let others = (sharedInviteLinks[room] ?? []).filter { link in
-            link.expiresAt > now && keychain.originalURL(for: link.id, account: account) == nil && !own.contains { $0.id == link.id }
+            link.expiresAt > now && link.revokedAt == nil && keychain.originalURL(for: link.id, account: account) == nil && !own.contains { $0.id == link.id }
         }
         return own + others.sorted { $0.createdAt > $1.createdAt }
     }
@@ -283,7 +283,10 @@ extension GroupsModel {
             throw GroupInviteServiceError.forbidden
         }
         _ = try await service.revoke(linkId: link.id, groupRoomId: group.room)
-        sharedInviteLinks[group.room]?.removeAll { $0.id == link.id }
+        // Kept as revoked, so reading the admins' room again doesn't bring it back.
+        if let index = sharedInviteLinks[group.room]?.firstIndex(where: { $0.id == link.id }) {
+            sharedInviteLinks[group.room]?[index].revokedAt = now
+        }
         if let account = inviteAccountID, let keychain = inviteKeychain {
             keychain.markRevoked(linkId: link.id, account: account)
             activeInviteLinks[group.room] = shownLinks(in: group.room, keychain: keychain, account: account, now: now)

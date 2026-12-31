@@ -82,16 +82,9 @@ extension GroupsModel {
             if holders[sender] != nil { links[key.link.id] = key.link }
             else if links[key.link.id] == nil { links[key.link.id] = key.link }
         }
-        // Another admin may have revoked one, or it may be used up.
-        var ended = Set<String>()
-        if let service = inviteService {
-            for (id, link) in links {
-                guard link.expiresAt > now, let code = link.originalURL.flatMap(InviteLink.parse)?.code else { ended.insert(id); continue }
-                do { links[id]?.usesCount = try await service.lookup(code: code).usesCount } catch GroupInviteServiceError.unusableCode {
-                    ended.insert(id)
-                } catch {}
-            }
-        }
+        // Whether one is used up or revoked is asked when Invite links opens, never on every pass.
+        var ended = Set((sharedInviteLinks[roomID] ?? []).filter { $0.hasEnded == true || $0.revokedAt != nil }.map(\.id))
+        ended.formUnion(links.values.filter { $0.expiresAt <= now }.map(\.id))
 
         let outsiders = inside.subtracting(holders.keys)
         if !outsiders.isEmpty {
@@ -104,6 +97,9 @@ extension GroupsModel {
                 }
                 keychain.markRevoked(linkId: link.id, account: account)
                 ended.insert(id)
+                var dead = link
+                dead.revokedAt = now
+                sharedInviteLinks[roomID] = (sharedInviteLinks[roomID] ?? []).filter { $0.id != id } + [dead]
             }
             var allOut = allEnded
             if allEnded {
@@ -149,7 +145,10 @@ extension GroupsModel {
 
     private func publishLinks(_ links: [String: StoredCreatedInviteLink], without ended: Set<String>, in group: Group, now: Date) {
         guard !closed else { return }
-        sharedInviteLinks[group.room] = links.values.filter { !ended.contains($0.id) && $0.expiresAt > now }
+        // What was learned about one since it was sent is kept.
+        let known = Dictionary((sharedInviteLinks[group.room] ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let sent = links.values.filter { known[$0.id] == nil && !ended.contains($0.id) && $0.expiresAt > now }
+        sharedInviteLinks[group.room] = known.values.filter { $0.expiresAt > now } + sent
         loadInviteLinks(for: group, now: now)
     }
 }
