@@ -23,6 +23,16 @@ final class TaskSelection {
     /// Bumps as a drag passes over a new place, for the haptic tick.
     private(set) var ticks = 0
 
+    func begin() {
+        dragging = nil
+        ids = []
+        isOn = true
+    }
+
+    func retainVisible(_ visible: [UUID]) {
+        if isOn { ids.formIntersection(visible) }
+    }
+
     func start(with id: UUID) {
         dragging = nil
         isOn = true
@@ -53,9 +63,18 @@ extension EnvironmentValues {
 }
 
 extension View {
+    @ViewBuilder func taskDrag(_ id: UUID, selection: TaskSelection?, enabled: Bool) -> some View {
+        if enabled, let selection, !selection.isOn {
+            onDrag {
+                selection.dragging = id
+                return NSItemProvider(object: id.uuidString as NSString)
+            }
+        } else { self }
+    }
+
     /// Lets a dragged task be dropped here, just above `task`, with a haptic tick as it arrives.
-    func dropsTask(above task: TaskItem, in shown: [TaskItem], model: TasksModel, selection: TaskSelection?) -> some View {
-        modifier(TaskDropTarget(task: task, shown: shown, model: model, selection: selection))
+    func dropsTask(above task: TaskItem, in shown: [TaskItem], model: TasksModel, selection: TaskSelection?, project: Bool) -> some View {
+        modifier(TaskDropTarget(task: task, shown: shown, model: model, selection: selection, project: project))
     }
 }
 
@@ -65,6 +84,7 @@ private struct TaskDropTarget: ViewModifier {
     let shown: [TaskItem]
     let model: TasksModel
     let selection: TaskSelection?
+    let project: Bool
     @State private var isTargeted = false
 
     func body(content: Content) -> some View {
@@ -80,13 +100,13 @@ private struct TaskDropTarget: ViewModifier {
         }
         .motion(Motion.snappy, value: isTargeted)
         .dropDestination(for: String.self) { items, _ in
-            guard let id = items.first.flatMap(UUID.init(uuidString:)), id != task.id else { return false }
+            guard let id = items.first.flatMap(UUID.init(uuidString:)), id != task.id, selection?.dragging == id else { return false }
             selection?.dragging = nil
-            Task { await model.place(id, before: task.id, in: shown) }
+            Task { await model.drop(id, onto: task.id, in: shown, project: project) }
             return true
         } isTargeted: { on in
             isTargeted = on
-            if on { selection?.tick() }
+            if on { selection?.tick(); selection?.isDragMoving = true }
         }
     }
 }

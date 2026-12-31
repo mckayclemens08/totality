@@ -25,10 +25,12 @@ struct TaskRow: View {
             TaskEditor(model: model, task: task, scrolls: false, onBack: onTap, onSchedule: onSchedule)
         } else {
             let isDone = model.isDone(task.id)
-            // The tick and the grip sit on the title's first line, however tall the row grows.
+            // The tick and the title sit on the title's first line, however tall the row grows.
             HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                 if isSelecting {
-                    SelectionMark(isOn: selection?.ids.contains(task.id) ?? false)
+                    Button { selection?.toggle(task.id) } label: {
+                        SelectionMark(isOn: selection?.ids.contains(task.id) ?? false)
+                    }.buttonStyle(.plain).accessibilityLabel("Select \(task.displayTitle)")
                         .frame(width: Space.s6, height: Space.s6)
                         .onFirstLine()
                 } else {
@@ -55,18 +57,20 @@ struct TaskRow: View {
         return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(task.displayTitle)
-                    .font(Typeface.body)
-                    .foregroundStyle(isDone && bucket != .logbook ? theme.textSecondary.color : theme.textPrimary.color)
+                    .font(Typeface.body.weight(.medium))
+                    .strikethrough(isDone && !isSelecting)
+                    .foregroundStyle(isDone && !isSelecting ? theme.textSecondary.color : theme.textPrimary.color)
                     .lineLimit(nil)
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
-                if let line = quietLine {
+                if !isSelecting, let line = quietLine {
                     line
                         .font(Typeface.caption)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: Space.s2)
+            if !isSelecting {
             if task.repeatRule != nil {
                 Image(systemName: "repeat")
                     .font(Typeface.caption)
@@ -89,12 +93,10 @@ struct TaskRow: View {
             if task.priority != .none {
                 PriorityMarker(priority: task.priority)
             }
-            if !isSelecting, !isDone, bucket != .logbook, let selection {
-                DragGrip(id: task.id, title: task.displayTitle, selection: selection)
-                    .onFirstLine()
+            if !task.checklist.isEmpty { Image(systemName: "checklist").accessibilityLabel("Checklist") }
             }
         }
-        .padding(.vertical, Space.s4)
+        .padding(.vertical, Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -111,6 +113,22 @@ struct TaskRow: View {
     /// The quiet line, with a near deadline in muted red.
     private var quietLine: Text? {
         let theme = Theme.current
+        if bucket == .logbook, !showsDay, let date = task.completedAt {
+            return Text(TaskText.day(TaskDay(date, in: model.calendar), today: model.today, in: model.calendar))
+                .foregroundColor(theme.textSecondary.color)
+        }
+        if bucket == .today && !showsDay {
+            if let waiting = model.waitingLine(for: task) { return Text(waiting).foregroundColor(theme.textSecondary.color) }
+            if let rule = task.repeatRule { return Text(rule.summary(in: model.calendar)).foregroundColor(theme.textSecondary.color) }
+            if !task.checklist.isEmpty {
+                return Text("\(task.checklistDone) of \(task.checklist.count) steps").foregroundColor(theme.textSecondary.color)
+            }
+            for reminder in task.reminders {
+                if case .place(let place) = reminder.kind {
+                    return Text(place.name + (place.onArrival ? ", when I get there" : ", when I leave")).foregroundColor(theme.textSecondary.color)
+                }
+            }
+        }
         let listName = showsList ? model.list(task.listID)?.displayName : nil
         guard let line = [listName, model.quietLine(for: task, in: showsDay && bucket != .logbook ? .anytime : bucket)].compactMap({ $0 }).joined(separator: " · ").nilIfEmpty
         else { return nil }
@@ -210,24 +228,3 @@ struct SelectionMark: View {
     }
 }
 
-/// The dotted handle a task is dragged by. Picking it up brings up the tray of lists to drop on.
-struct DragGrip: View {
-    let id: UUID
-    let title: String
-    let selection: TaskSelection
-
-    var body: some View {
-        Image(systemName: "line.3.horizontal")
-            .font(Typeface.callout)
-            .foregroundStyle(Theme.current.textTertiary.color)
-            .fixedIcon()
-            .frame(width: Space.s6, height: Space.s6)
-            .touchTarget()
-            .onDrag {
-                selection.dragging = id
-                return NSItemProvider(object: id.uuidString as NSString)
-            }
-            .accessibilityLabel("Move \(title)")
-            .accessibilityHint("Drag onto a list, or above another task")
-    }
-}

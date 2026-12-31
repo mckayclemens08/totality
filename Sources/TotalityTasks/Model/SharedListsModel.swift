@@ -81,7 +81,14 @@ public final class SharedListsModel {
 
     public func linkedCard(_ link: SharedRoomLink, opening: Bool = false) async throws -> SharedRoomCard {
         guard link.kind == .list, let rooms else { throw SharedRoomError.notAllowed }
-        let (history, member) = try await rooms.historyForLinkedItem(in: link.room)
+        let history: SharedRoomHistory
+        let member: SharedRoomMember
+        do {
+            (history, member) = try await rooms.historyForLinkedItem(in: link.room)
+        } catch SharedRoomError.notAllowed {
+            forget(link.room)
+            throw SharedRoomError.notAllowed
+        }
         let state = SharedListState.build(room: link.room, history: history)
         guard !state.isClosed, state.list == nil || state.list?.id == link.item else { throw SharedRoomError.notAllowed }
         guard state.list != nil else { throw SharedRoomError.failed("The shared list hasn’t arrived yet.") }
@@ -143,6 +150,8 @@ public final class SharedListsModel {
                         continue
                     }
                     loaded.append((state, began))
+                } catch SharedRoomError.notAllowed {
+                    forget(room)
                 } catch SharedRoomError.notEncrypted {
                     // Never shown: the label says end-to-end encrypted, so a room that isn't is left.
                     try? await rooms.leave(room)
@@ -257,8 +266,10 @@ public final class SharedListsModel {
             let began = startRead()
             let state = try await read(room, rooms: rooms)
             guard mayShow(began, of: room) else { return }
+            guard !state.isClosed, let own, state.member(own)?.isInvited == false else { forget(room); return }
             if let index = lists.firstIndex(where: { $0.room == room }) { lists[index] = state } else { lists.append(state) }
         } catch let error as SharedRoomError {
+            if error == .notAllowed || error == .notEncrypted { forget(room) }
             show(error)
         } catch {
             if !error.isStop { notice = "That list couldn't be read. Pull down to try again." }
@@ -324,7 +335,7 @@ public final class SharedListsModel {
 
     public func invite(_ username: String, as role: SharedRole, to room: String) async -> Bool {
         let handle = Self.handle(username)
-        guard !handle.isEmpty, handle != own else { return false }
+        guard !handle.isEmpty, handle != own, isOwner(room) else { return false }
         return await perform(room) { rooms in
             try await rooms.invite(handle, as: role, to: room)
             if let state = self.list(room), state.isComplete { try? await self.sendCopy(of: state, rooms: rooms) }
@@ -344,12 +355,14 @@ public final class SharedListsModel {
     }
 
     public func setRole(_ role: SharedRole, for username: String, in room: String) async {
+        guard isOwner(room), username != own else { return }
         await perform(room) { try await $0.setRole(role, for: username, in: room) }
     }
 
     /// They stop getting changes. What they already saw stays on their devices: that's how end-to-end
     /// encryption works, and the confirmation says so.
     public func remove(_ username: String, from room: String) async {
+        guard isOwner(room), username != own else { return }
         await perform(room) { try await $0.remove(username, from: room) }
     }
 
@@ -368,7 +381,7 @@ public final class SharedListsModel {
 
     /// Makes `username` the owner and you an editor, then leaves.
     public func handOverAndLeave(_ room: String, to username: String) async -> Bool {
-        guard let list = list(room), list.member(username)?.role.canEdit == true else {
+        guard isOwner(room), let list = list(room), list.member(username)?.role.canEdit == true else {
             notice = "Only someone who can edit can become the owner."
             return false
         }
@@ -419,10 +432,17 @@ public final class SharedListsModel {
 
     @discardableResult
     private func send(_ post: SharedPost, to room: String) async -> Bool {
+        guard let own, let current = list(room), current.isEncrypted, !current.isClosed,
+              current.member(own)?.isInvited == false else { return false }
         guard canEdit(room) || post.kind == .comment else {
             notice = "You can view this list. Ask its owner if you'd like to edit it."
             return false
         }
+        #if DEBUG
+        if rooms == nil, let index = lists.firstIndex(where: { $0.room == room }) {
+            return lists[index].apply(post, id: UUID().uuidString, sender: own, date: clock())
+        }
+        #endif
         return await perform(room) { try await $0.post(try post.encoded(), to: room) }
     }
 
@@ -498,3 +518,39 @@ public final class SharedListsModel {
         return text
     }
 }
+
+#if DEBUG
+extension SharedListsModel {
+    static func sampleLists(now: Date, calendar: Calendar) -> SharedListsModel {
+        let model = SharedListsModel(rooms: nil)
+        model.own = "me"
+        model.phase = .ready
+        let members = [SharedRoomMember(username: "me", role: .owner),
+                       SharedRoomMember(username: "Dana", role: .editor),
+                       SharedRoomMember(username: "Sam", role: .editor)]
+        let history = SharedRoomHistory(events: [.roles(["me": 100, "Dana": 50, "Sam": 50])],
+                                        members: members, isEncrypted: true)
+        func make(_ name: String, rows: [(String, String)]) -> SharedListState {
+            var state = SharedListState.build(room: "sample-" + name, history: history)
+            let start = now.addingTimeInterval(-3600)
+            let list = TaskList(name: name, kind: .project, createdAt: start)
+            _ = state.apply(SharedPost(kind: .list, list: list), id: "list", sender: "me", date: start)
+            for (i, row) in rows.enumerated() {
+                let due = row.1 == "Sam" ? TaskDay(now, in: calendar).adding(days: 1, in: calendar) : nil
+                let task = TaskItem(title: row.0, place: .anytime, when: due, listID: list.id, order: Double(i),
+                                    createdAt: start, completedAt: i == 2 ? start : nil)
+                let post = SharedPost(kind: .task, task: task, assignment: .init(username: row.1, at: start))
+                _ = state.apply(post, id: "row-\(i)", sender: "Dana", date: start)
+                if row.1 == "Sam" {
+                    _ = state.apply(SharedPost(kind: .comment, taskID: task.id, text: "I’ll take the stove"),
+                                    id: "comment", sender: "Sam", date: start)
+                }
+            }
+            return state
+        }
+        model.lists = [make("Packing", rows: [("Stove and one canister", "Sam"), ("Bear can", "Dana"), ("Map and compass", "me")]),
+                       make("Uintas trip", rows: [("Book the lot", "me")])]
+        return model
+    }
+}
+#endif
