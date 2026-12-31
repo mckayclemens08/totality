@@ -2,6 +2,9 @@ import CoreGraphics
 import Foundation
 import Observation
 import TotalityCore
+#if DEBUG
+import TotalityUI
+#endif
 
 /// Social on this device: the two feeds, profiles, and what the person does. Public things go to
 /// `SocialServer`; Friends and Close-friends things go to `PrivatePosts`, end-to-end encrypted. Posting,
@@ -122,7 +125,7 @@ public final class SocialModel {
     private let feedNow: @MainActor () -> ContinuousClock.Instant
     var publishingCount = 0
     /// Whether `saved` has been fetched at least once, so an empty Saved tab isn't shown while it's still coming.
-    public private(set) var savedLoaded = false
+    public internal(set) var savedLoaded = false
     /// Each profile's first page as last fetched, kept in memory only so a profile opens at once and refreshes
     /// behind it. Friends and Close-friends posts are in it, so it is never written to disk.
     private var profileCache: [String: [SocialPost]] = [:]
@@ -157,7 +160,14 @@ public final class SocialModel {
             if following != oldValue { updateSaved() }
         }
     }
-    public private(set) var tags: [String] = []
+    public internal(set) var tags: [String] = []
+    /// Why each suggested person is there, by username, when this phone already knows.
+    public internal(set) var suggestionReasons: [String: String] = [:]
+    /// A group you share with someone, set by the app from the groups already on this phone.
+    @ObservationIgnored public var sharedGroupName: (@MainActor (String) -> String?)?
+    public static let inPeopleLine = "In your People"
+    /// Posts per tag over the server's last 30 days, for the tags it counts.
+    var tagCounts: [String: Int] = [:]
     public var tag: String? {
         didSet {
             if tag != oldValue {
@@ -179,6 +189,9 @@ public final class SocialModel {
         return privatePosts.unavailableReason
     }
     public private(set) var closeFriends: Set<String> = []
+    /// The last read of the Friends and Close-friends posts didn't work.
+    public internal(set) var friendsFailed = false
+    public static let friendsFailedLine = "Friends posts couldn't load"
     /// Posts already copied to the Reader from this device, so a second tap doesn't make a second note.
     private var readerReceipts: [String: String] = [:]
     private var readerReceiptOwner: String?
@@ -525,6 +538,7 @@ public final class SocialModel {
     /// friends and follows, its settings and what For You has shown it.
     func forgetAccount() {
         eraseSaved()
+        friendsFailed = false
         savedOnly = []
         clearWaiting()
         restoredHomeCopy = nil
@@ -605,8 +619,10 @@ public final class SocialModel {
         let publicPosts = try await server.following(before: nil)
         do {
             try await loadPrivate(reconcileMembership: !forHome)
+            friendsFailed = false
         } catch {
-            if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
+            // Said on the feed with Try again, without how it works inside.
+            if !error.isStop { friendsFailed = true }
         }
         let encryptedPosts = privateFeed.filter { !mutedAuthors.contains($0.author.lowercased()) }
         let fresh = (publicPosts + encryptedPosts).sorted { $0.feedDate > $1.feedDate }.map { post in
@@ -955,6 +971,12 @@ public final class SocialModel {
             return data
         }
         if let found = mediaCache[item.path] { return found }
+        #if DEBUG
+        // A sample's pictures are drawn here, as Photos' and Home's are. Nothing is fetched.
+        if usesHomeSample, let scene = DebugSampleAssets.sceneOverride(for: item.path) {
+            if let drawn = DebugSampleAssets.picture(scene, side: 900) { return drawn }
+        }
+        #endif
         // A post still to be sent has its pictures here only.
         if item.path.hasPrefix("social.outbox."), let kept = await snapshotStore?.load(Data.self, key: item.path) { return kept }
         // Thumbnails of a saved post aren't kept in memory, so the full picture loads once it's live.
@@ -1121,6 +1143,34 @@ public final class SocialModel {
             notice = Self.message(error)
             return false
         }
+    }
+
+    /// Only the comment's author or the post's owner may delete it, for everyone.
+    public func canDelete(_ comment: SocialComment, on post: SocialPost) -> Bool {
+        guard let me, post.bluesky == nil else { return false }
+        return comment.author.lowercased() == me.lowercased() || post.author.lowercased() == me.lowercased()
+    }
+
+    /// Returns the comments that are left, or nil when nothing was removed.
+    public func deleteComment(_ comment: SocialComment, on post: SocialPost, from list: [SocialComment]) async -> [SocialComment]? {
+        guard canDelete(comment, on: post), !lookingOnly(post.id) else { return nil }
+        do {
+            if post.audience == .everyone {
+                try await server.deleteComment(comment.id)
+            } else {
+                guard let privatePosts else { throw SocialError.offline }
+                try await privatePosts.deleteComment(comment.id, on: post)
+                try? await loadFollowing()
+            }
+        } catch {
+            notice = Self.message(error)
+            return nil
+        }
+        // Its replies go with it.
+        let left = list.filter { $0.id != comment.id && $0.parent != comment.id }
+        setCachedComments(left, for: post.id)
+        update(post.id) { $0.comments = left.count }
+        return left
     }
 
     func update(_ id: UUID, _ change: (inout SocialPost) -> Void) {
@@ -1585,6 +1635,16 @@ public final class SocialModel {
         blockedAuthors.remove(username.lowercased())
         invalidateSharedAudience()
         await loadForYou()
+    }
+
+    /// "Block them too" is offered for anyone but yourself. A Bluesky account isn't a Totality one.
+    func canBlock(_ username: String) -> Bool {
+        me != nil && !Self.same(username, me ?? "") && !username.contains(".")
+    }
+
+    func blockAfterReport(_ username: String) async -> Bool {
+        guard let profile = try? await profile(username) else { return false }
+        return await setBlocked(true, profile)
     }
 
     /// Sends a report to Totality's moderator. It names the person, and the post or comment when there is one.

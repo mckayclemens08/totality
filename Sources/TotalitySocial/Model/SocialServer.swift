@@ -60,6 +60,8 @@ public protocol SocialServer: Sendable {
     func setLiked(_ liked: Bool, post: UUID) async throws
     func comments(on post: UUID) async throws -> [SocialComment]
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws
+    /// Removes a comment for everyone. Row policy: its author, or the post's owner.
+    func deleteComment(_ id: UUID) async throws
     func profile(_ username: String) async throws -> SocialProfile?
     func setFollowing(_ follow: Bool, _ username: String) async throws
     /// People you follow who follow you back.
@@ -72,6 +74,8 @@ public protocol SocialServer: Sendable {
     func markSeen(_ posts: [UUID], notInterested: Bool) async throws
     func topTags() async throws -> [String]
     func searchPeople(_ query: String) async throws -> [SocialProfile]
+    /// The top tags with how many posts each has had in the last 30 days.
+    func tagCounts() async throws -> [String: Int]
 
     // Safety (issue 149 §6)
     func settings() async throws -> SocialSettings
@@ -108,10 +112,16 @@ public protocol SocialServer: Sendable {
     func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws
 }
 
+extension SocialServer {
+    public func tagCounts() async throws -> [String: Int] { [:] }
+}
+
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
+    func deleteComment(_ id: UUID) async throws { throw SocialError.failed("Couldn't delete that comment.") }
+
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
         try await publish(title: title, body: body, tags: tags, media: media)
     }
@@ -248,7 +258,10 @@ public struct RestSocialServer: SocialServer {
         let muted: Bool?
     }
 
-    struct TagRow: Decodable { let tag: String }
+    struct TagRow: Decodable {
+        let tag: String
+        var posts: Int? = nil
+    }
     struct IDRow: Decodable { let id: UUID }
 
     static func date(_ text: String) -> Date? {
@@ -551,6 +564,10 @@ public struct RestSocialServer: SocialServer {
         _ = try await request("social_posts", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
     }
 
+    public func deleteComment(_ id: UUID) async throws {
+        _ = try await request("social_comments", method: "DELETE", query: [URLQueryItem(name: "id", value: "eq.\(id.uuidString.lowercased())")])
+    }
+
     public func setLiked(_ liked: Bool, post: UUID) async throws {
         let id = post.uuidString.lowercased()
         if liked {
@@ -624,6 +641,10 @@ public struct RestSocialServer: SocialServer {
 
     public func topTags() async throws -> [String] {
         try await rpc("social_top_tags", as: TagRow.self).map(\.tag)
+    }
+
+    public func tagCounts() async throws -> [String: Int] {
+        try await rpc("social_top_tags", as: TagRow.self).reduce(into: [:]) { $0[$1.tag] = $1.posts }
     }
 
     public func searchPeople(_ query: String) async throws -> [SocialProfile] {

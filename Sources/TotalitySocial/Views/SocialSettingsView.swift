@@ -13,7 +13,9 @@ struct SocialSettingsView: View {
     @State private var editingCloseFriends = false
     @State private var showingRequests = false
     @State private var showingBlocked = false
+    @State private var blockedCount: Int?
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
+    @AppStorage(VideoPreload.mobileDataKey) private var preloadOnMobileData = true
 
     var body: some View {
         NavigationStack {
@@ -32,14 +34,25 @@ struct SocialSettingsView: View {
                             choice(reach, selected: model.settings.whoCanComment == reach) { setting(\.whoCanComment).wrappedValue = reach }
                         }
                     }
+                    if let excluded = model.settings.whoCanComment.cannotComment { note(excluded) }
 
                     GlassGroup {
                         reachMenu("Who can message you", choices: Reach.forMessages, selection: setting(\.whoCanMessage))
                         row("Close friends", value: "\(model.closeFriends.count)") { editingCloseFriends = true }
                             .disabled(model.privateReason != nil)
-                        if model.blockList != nil { row("Blocked") { showingBlocked = true } }
+                        if model.blockList != nil { row("Blocked", value: blockedCount.map { "\($0)" }) { showingBlocked = true } }
                         toggle("Hide like counts", detail: "Others won't see the likes on your posts.", isOn: setting(\.hideLikeCounts))
                         toggle("Hide likes everywhere", detail: "On this phone", isOn: $hideEverywhere)
+                    }
+                    .padding(.top, Space.s3)
+                    if let excluded = model.settings.whoCanMessage.cannotMessage { note(excluded) }
+
+                    GlassGroup {
+                        Toggle(isOn: $preloadOnMobileData) {
+                            Text("Preload videos on mobile data").font(Typeface.tileRow).foregroundStyle(Theme.current.textPrimary.color)
+                        }
+                        .tint(Theme.current.accent.color)
+                        .frame(minHeight: Metric.headerButton)
                     }
                     .padding(.top, Space.s3)
 
@@ -69,6 +82,10 @@ struct SocialSettingsView: View {
             .background(Backdrop().ignoresSafeArea())
             .hidesNavigationBar()
             .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
+        }
+        // Counted again when the list closes, so an unblock shows.
+        .task(id: showingBlocked) {
+            if !showingBlocked, let names = try? await model.blockList?.names() { blockedCount = names.count }
         }
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .sheet(isPresented: $showingBlocked) {
@@ -108,6 +125,11 @@ struct SocialSettingsView: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            .padding(.horizontal, Space.s2)
     }
 
     private func label(_ text: String) -> some View {

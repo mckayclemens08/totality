@@ -8,6 +8,8 @@ struct PostMoreMenu: View {
     let post: SocialPost
     /// Drawn over a photo: a white icon on a dark round chip.
     var onPhoto = false
+    /// The plain dots on a feed card.
+    var bare = false
     var onGone: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var reportingPost = false
@@ -21,6 +23,18 @@ struct PostMoreMenu: View {
                 Menu { items } label: { OnPhotoChip(systemImage: "ellipsis") }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("More")
+            } else if bare {
+                Menu { items } label: {
+                    Image(systemName: "ellipsis")
+                        .font(Typeface.body.weight(.semibold))
+                        .foregroundStyle(Theme.current.textPrimary.color)
+                        .fixedIcon()
+                        .frame(width: Metric.headerButton, height: Metric.headerButton)
+                        .contentShape(Rectangle())
+                }
+                .menuIndicator(.hidden)
+                .buttonStyle(.plain)
+                .accessibilityLabel("More")
             } else {
                 HeaderMenu("More", systemImage: "ellipsis") { items }
             }

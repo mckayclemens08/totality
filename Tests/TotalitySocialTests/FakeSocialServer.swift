@@ -255,6 +255,17 @@ struct FakeSocial: SocialServer {
 
     func comments(on post: UUID) async throws -> [SocialComment] { world.lock.withLock { world.posts[post]?.comments ?? [] } }
 
+    func deleteComment(_ id: UUID) async throws {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            for (post, row) in world.posts {
+                guard let c = row.comments.first(where: { $0.id == id }) else { continue }
+                guard c.author == me || row.post.author == me else { throw SocialError.failed("Not yours.") }
+                world.posts[post]?.comments.removeAll { $0.id == id || $0.parent == id }
+            }
+        }
+    }
+
     func comment(_ body: String, on post: UUID, replyingTo parent: UUID?) async throws {
         try world.lock.withLock {
             if world.offline { throw SocialError.offline }

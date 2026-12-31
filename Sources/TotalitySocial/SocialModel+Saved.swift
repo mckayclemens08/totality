@@ -126,7 +126,8 @@ extension SocialModel {
 
     /// Opens the saved copy. Every load waits for it, so an older copy never lands on top of a newer read.
     public func restoreSaved() async {
-        guard let store = snapshotStore else { return }
+        // A sample or a debug state neither reads nor writes the saved copy.
+        guard !usesHomeSample, let store = snapshotStore else { return }
         if let restoringSaved { return await restoringSaved.value }
         let turn = savedTurn
         let task = Task { [weak self] in
@@ -369,7 +370,26 @@ extension SocialModel {
         for name in names.filter({ !follows($0) }).prefix(5) {
             if let profile = try? await server.profile(name) { found.append(profile) }
         }
+        var reasons: [String: String] = [:]
+        for person in found {
+            if await contactMaker?.hasContact(username: person.username) == true {
+                reasons[person.username] = Self.inPeopleLine
+            } else if let group = sharedGroupName?(person.username) {
+                reasons[person.username] = group
+            }
+        }
+        suggestionReasons = reasons
         suggestedPeople = found
+    }
+
+    /// How many posts a tag has had lately, when the server counts it.
+    func tagCount(_ name: String) async -> Int? {
+        let key = name.lowercased()
+        #if DEBUG
+        if usesHomeSample { return tagCounts[key] }
+        #endif
+        if tagCounts[key] == nil, let counts = try? await server.tagCounts() { tagCounts = counts }
+        return tagCounts[key]
     }
 
     /// A #tag's posts for its own page, leaving For You as it is. Opening one finds it here.

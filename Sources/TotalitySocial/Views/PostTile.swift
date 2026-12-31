@@ -2,106 +2,168 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// One post as one tile, the same shape for every kind (approved redesign, 2026-12-05): what it is at the
-/// top (a caption over the photo, an audio clip's title, an article's cover and headline), and who posted it
-/// with the actions along the bottom. Used in the feeds, Saved, search and profiles.
+/// One post as one card, the same for every kind and every list (mono glass mockup): the person's face, name,
+/// time and More on top, then the words, then the picture edge to edge, then the actions on the card. Nothing is
+/// written over the picture but a video's length. Used in the feeds and on profiles.
 struct PostTile: View {
     let model: SocialModel
     let post: SocialPost
-    /// Off on your own profile, where every post is yours: the footer shows only the date.
-    var showsAuthor = true
     let onAuthor: () -> Void
     let onOpen: () -> Void
     @State private var remindDraft: RemindMeDraft?
+    @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-        VStack(alignment: .leading, spacing: Space.s2) {
+        VStack(alignment: .leading, spacing: 0) {
             if let by = post.repostedBy {
-                RepostedLine(by: by, me: model.me).padding(.leading, Space.s1)
+                RepostedLine(by: by, me: model.me).padding(.horizontal, Space.s4).padding(.top, Space.s3)
             }
-            Group {
-                if post.isArticle {
-                    article
-                } else if post.video != nil || !post.photos.isEmpty {
+            header
+            if post.isArticle {
+                article
+            } else {
+                words
+                if post.video != nil || !post.photos.isEmpty {
                     media
                 } else if let audio = post.audio {
-                    audioTile(audio)
-                } else {
-                    words
+                    TileAudioPlayer(model: model, item: audio, seed: post.id).padding(.horizontal, Space.s4)
                 }
             }
-            .clipShape(shape)
-            .contentShape(shape)
-            .contextMenu {
-                if post.bluesky != nil {
-                    BlueskyPostMenuItems(model: model, post: post)
-                } else {
-                    Button("Remind me", systemImage: "bell") {
-                        let words = MentionText.plain(post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
-                        remindDraft = RemindMeDraft(
-                            target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
-                            title: words.isEmpty ? "Post" : String(words.prefix(80)),
-                            source: "Social · " + (post.groupName ?? post.authorName ?? "@" + post.author)
-                        )
-                    }
+            PostActions(model: model, post: post, onCard: true, hideLikes: hideEverywhere || post.likesHidden, onComments: onOpen)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(shape)
+        .contentShape(shape)
+        .neumorphic(.raised, in: shape)
+        .contextMenu {
+            if post.bluesky != nil {
+                BlueskyPostMenuItems(model: model, post: post)
+            } else {
+                Button("Remind me", systemImage: "bell") {
+                    let words = MentionText.plain(post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
+                    remindDraft = RemindMeDraft(
+                        target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
+                        title: words.isEmpty ? "Post" : String(words.prefix(80)),
+                        source: "Social · " + (post.groupName ?? post.authorName ?? "@" + post.author)
+                    )
                 }
             }
-            .sheet(item: $remindDraft) { draft in
-                RemindMeSheet(draft: draft) { remindDraft = nil }
+        }
+        .sheet(item: $remindDraft) { draft in
+            RemindMeSheet(draft: draft) { remindDraft = nil }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: Who
+
+    private var header: some View {
+        let theme = Theme.current
+        return HStack(alignment: .center, spacing: Space.s3) {
+            Button(action: onAuthor) { face }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("Open \(post.displayName)'s profile")
+            Button(action: onAuthor) {
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(post.groupName ?? post.displayName)
+                        .font(Typeface.tileRow.weight(.medium))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    Text(Self.detail(post))
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(2)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("\(post.groupName ?? post.displayName), \(Self.detail(post))")
+            PostMoreMenu(model: model, post: post, bare: true)
+        }
+        .padding(.leading, Space.s4)
+        .padding(.trailing, Space.s2)
+        .padding(.top, Space.s4)
+        .padding(.bottom, Space.s3)
+    }
+
+    @ViewBuilder private var face: some View {
+        let side = Space.s6 + Space.s1 + Space.hairline * 2
+        if let group = post.groupName {
+            GroupFace(group, side: side)
+        } else if let ring = model.ring(for: post.author) {
+            StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: side - Space.s1)
+        } else {
+            PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: side)
         }
     }
 
-    private var footer: some View {
-        PostFooter(model: model, post: post, showsAuthor: showsAuthor, onPhoto: false, onAuthor: onAuthor, onComments: onOpen)
+    /// The line under the name: where it's from or who can see it, then how long ago.
+    static func detail(_ post: SocialPost, now: Date = Date()) -> String {
+        let time = age(post.date, now: now)
+        if post.groupName != nil { return "by \(Handle.display(post.author)) · \(time)" }
+        if post.bluesky != nil { return "Bluesky · \(time)" }
+        if post.audience != .everyone { return "\(post.audienceChip) · \(time)" }
+        return time
+    }
+
+    /// "12 min", "1 hr", "Yesterday", "3 days", then the date.
+    static func age(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) hr" }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        if days <= 1 { return "Yesterday" }
+        if days < 7 { return "\(days) days" }
+        let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+        let style = Date.FormatStyle.dateTime.month(.abbreviated).day()
+        return date.formatted(sameYear ? style : style.year())
+    }
+
+    // MARK: Words
+
+    @ViewBuilder private var words: some View {
+        let title = post.title.flatMap { $0.isEmpty ? nil : $0 }
+        let textOnly = post.video == nil && post.photos.isEmpty && post.audio == nil
+        if title != nil || !post.body.isEmpty || (textOnly && !post.tags.isEmpty) {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if let title {
+                    Text(title).font(Typeface.headline).foregroundStyle(Theme.current.textPrimary.color)
+                }
+                if !post.body.isEmpty {
+                    Text(post.body)
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(Theme.current.textPrimary.color)
+                        .lineLimit(textOnly ? 10 : 3)
+                }
+                if textOnly { TagLine(model: model, tags: post.tags) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s3)
+            .contentShape(Rectangle())
+            .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
+        }
     }
 
     // MARK: Photo and video
 
-    /// A tall tile, or a wider one for a wide picture, so its sides aren't cut off. Never so wide that the
-    /// caption and the buttons meet.
+    /// As the picture is shaped, within limits, so one very tall or wide picture doesn't take over the list.
     static func shape(of picture: PostMedia?) -> CGFloat {
         guard let width = picture?.width, let height = picture?.height, width > 0, height > 0 else { return 4.0 / 5 }
         return min(max(CGFloat(width) / CGFloat(height), 4.0 / 5), 3.0 / 2)
     }
 
     private var media: some View {
-        let caption = [post.title, post.body].compactMap { $0 }.first { !$0.isEmpty }
-        return Color.clear
+        Color.clear
             .aspectRatio(Self.shape(of: post.photos.first), contentMode: .fit)
             .overlay { TileMedia(model: model, post: post) }
-            .overlay(alignment: .top) {
-                if let caption {
-                    Text(caption)
-                        .font(Typeface.tileRow.weight(.medium))
-                        .foregroundStyle(PhotoOverlay.ink.color)
-                        .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
-                        .lineLimit(2)
-                        // A tile is one height whatever the text size, and the photo has to show.
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, Space.s4)
-                        .padding(.top, Space.s4)
-                        .padding(.trailing, post.video != nil ? Space.s7 : 0)
-                        .padding(.bottom, post.bluesky == nil ? Space.s6 : 0)
-                        .background(alignment: .bottom) {
-                            if post.bluesky != nil {
-                                // The fade starts where the shade ends, so the two never overlap into a stripe.
-                                photoScrim.overlay(alignment: .bottom) {
-                                    LinearGradient(colors: [photoScrim, .clear], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: Space.s6)
-                                        .offset(y: Space.s6)
-                                }
-                            } else {
-                                LinearGradient(colors: [PhotoOverlay.topFade.color, PhotoOverlay.topFade.color.opacity(0.25), .clear],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
-                        }
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .bottomTrailing) {
                 if let video = post.video {
                     Text(ClipTime.text(video.duration ?? 0))
                         .font(Typeface.micro.weight(.semibold).monospacedDigit())
@@ -112,80 +174,8 @@ struct PostTile: View {
                         .accessibilityLabel("Video, \(ClipTime.text(video.duration ?? 0))")
                 }
             }
-            .overlay(alignment: .bottom) {
-                PostFooter(model: model, post: post, showsAuthor: showsAuthor, onPhoto: true, onAuthor: onAuthor, onComments: onOpen)
-                    .padding(.horizontal, Space.s4)
-                    .padding(.bottom, Space.s4)
-                    .padding(.top, post.bluesky == nil ? Space.s7 : Space.s2)
-                    .background(alignment: .top) {
-                        if post.bluesky != nil {
-                            photoScrim.overlay(alignment: .top) {
-                                LinearGradient(colors: [.clear, photoScrim], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: Space.s7)
-                                    .offset(y: -Space.s7)
-                            }
-                            .allowsHitTesting(false)
-                        } else {
-                            LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color.opacity(0.2), PhotoOverlay.bottomFade.color],
-                                           startPoint: .top, endPoint: .bottom)
-                                .allowsHitTesting(false)
-                        }
-                    }
-            }
+            .clipped()
             .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
-    }
-
-    private var photoScrim: Color { PhotoOverlay.backdrop.color.opacity(Glass.fill) }
-
-    // MARK: Words
-
-    private var words: some View {
-        VStack(alignment: .leading, spacing: Space.s5) {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                // The largest words lead: the title, or the post itself when it has none.
-                let title = post.title.flatMap { $0.isEmpty ? nil : $0 }
-                if let title {
-                    Text(title).font(Typeface.title).foregroundStyle(Theme.current.textPrimary.color)
-                }
-                if !post.body.isEmpty {
-                    Text(post.body)
-                        .font(title == nil ? Typeface.title : Typeface.body)
-                        .foregroundStyle(Theme.current.textPrimary.color)
-                        .lineLimit(10)
-                }
-                TagLine(model: model, tags: post.tags)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
-            footer
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s5)
-        .padding(.bottom, Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-    }
-
-    // MARK: Audio
-
-    private func audioTile(_ audio: PostMedia) -> some View {
-        let title = [post.title, post.body].compactMap { $0 }.first { !$0.isEmpty }
-        return VStack(alignment: .leading, spacing: Space.s4) {
-            if let title {
-                Text(title)
-                    .font(Typeface.tileRow.weight(.medium))
-                    .foregroundStyle(Theme.current.textPrimary.color)
-                    .lineLimit(3)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onOpen)
-            }
-            TileAudioPlayer(model: model, item: audio, seed: post.id)
-            footer
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s4)
-        .padding(.bottom, Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     // MARK: Article
@@ -213,46 +203,33 @@ struct PostTile: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s4)
-            .padding(.bottom, Space.s4)
+            .padding(.top, Space.s3)
             .contentShape(Rectangle())
             .onTapGesture(perform: onOpen)
-            footer
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s4)
+            .accessibilityAddTraits(.isButton)
         }
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-        .accessibilityElement(children: .contain)
     }
 }
 
-/// A photo or video tile's picture: photos swipe sideways with small white dots, a video shows its cover with
-/// a play button and plays once the post is open.
+/// A card's picture: photos swipe sideways with small white dots, a video shows its cover and plays once the
+/// post is open.
 struct TileMedia: View {
     let model: SocialModel
     let post: SocialPost
     /// How far above the bottom the page dots sit, clear of the footer.
-    var dotsInset: CGFloat = Space.s8 + Space.s5
+    var dotsInset: CGFloat = Space.s3
     var allowsPhotoActions = false
     var fitPhotos = false
     @State private var page: Int? = 0
 
     var body: some View {
         if post.video != nil {
-            ZStack {
-                if let cover = post.photos.first {
-                    PostPhoto(model: model, item: cover, side: 900)
-                } else {
-                    Rectangle().fill(Theme.current.highlightStrong.color)
-                }
-                Image(systemName: "play.fill")
-                    .font(Typeface.title)
-                    .foregroundStyle(PhotoOverlay.ink.color)
-                    .fixedIcon()
-                    .frame(width: Space.s7 + Space.s2, height: Space.s7 + Space.s2)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .background(PhotoOverlay.chip.color, in: Circle())
-                    .accessibilityHidden(true)
+            if let cover = post.photos.first {
+                PostPhoto(model: model, item: cover, side: 900)
+                    .accessibilityLabel("Video")
+            } else {
+                Rectangle().fill(Theme.current.highlightStrong.color)
+                    .accessibilityLabel("Video")
             }
         } else if post.photos.count == 1, let photo = post.photos.first {
             postPhoto(photo)
@@ -296,7 +273,7 @@ struct TileMedia: View {
     }
 }
 
-/// Who posted it and the actions, along the bottom of every tile: their picture on the left, their name and
+/// Who posted it and the actions, on a post's own page: their picture on the left, their name and
 /// the time above like, comment and send, with save on the far right. Over a photo it's white.
 struct PostFooter: View {
     let model: SocialModel
@@ -346,7 +323,8 @@ struct PostFooter: View {
                         .padding(.top, -Space.s2 + Space.s1 / 2)
                         .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
                 }
-                actions
+                PostActions(model: model, post: post, hideLikes: hideEverywhere || post.likesHidden,
+                            onPhoto: onPhoto, onComments: onComments)
             }
         }
         .foregroundStyle(ink)
@@ -383,7 +361,7 @@ struct PostFooter: View {
             if post.bluesky != nil {
                 FromBlueskyChip(onPhoto: onPhoto)
             } else if post.audience != .everyone, showsAudience {
-                Text(post.audience.name)
+                Text(post.audienceChip)
                     .font(Typeface.micro)
                     .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : Theme.current.textSecondary.color)
                     .padding(.horizontal, Space.s2).padding(.vertical, Space.s1 - Space.hairline)
@@ -395,11 +373,24 @@ struct PostFooter: View {
         .foregroundStyle(quiet)
         .lineLimit(1)
     }
+}
 
-    private var actions: some View {
+/// Like, comment, repost or send, and save. On a card, repost and send are each their own button.
+struct PostActions: View {
+    let model: SocialModel
+    let post: SocialPost
+    var onCard = false
+    let hideLikes: Bool
+    var onPhoto = false
+    let onComments: () -> Void
+
+    private var ink: Color { onPhoto ? PhotoOverlay.ink.color : Theme.current.textPrimary.color }
+    private var quiet: Color { onPhoto ? PhotoOverlay.secondaryInk.color : Theme.current.textSecondary.color }
+
+    var body: some View {
         let likeIcon = post.liked ? "heart.fill" : "heart"
-        let hidden = hideEverywhere || post.likesHidden
-        return HStack(spacing: post.bluesky == nil ? Space.s4 : Space.s2) {
+        let hidden = hideLikes
+        return HStack(spacing: post.bluesky == nil || onCard ? Space.s4 : Space.s2) {
             Button { Task { await model.toggleLike(post) } } label: {
                 count(likeIcon, hidden ? nil : post.likes)
             }
@@ -410,25 +401,27 @@ struct PostFooter: View {
                 .accessibilityLabel(post.bluesky != nil ? (post.comments == 1 ? "1 reply" : "\(post.comments) replies")
                                     : post.comments == 1 ? "1 comment" : "\(post.comments) comments")
             if post.bluesky != nil {
-                // A Bluesky post shows its reposts as a count, since a repost goes to Bluesky (mockup screen 2).
-                Button { Task { await model.toggleRepost(post) } } label: { count("arrow.2.squarepath", post.reposts) }
-                    .opacity(post.reposted ? 1 : 0.85)
-                    .accessibilityLabel(post.reposted ? "Undo repost on Bluesky" : "Repost on Bluesky")
-                    .accessibilityValue(post.reposts == 1 ? "1 repost" : "\(post.reposts) reposts")
-                if model.canShare(post) {
-                    Button { model.share(post) } label: {
-                        Image(systemName: "paperplane").font(Typeface.callout)
-                            .frame(minWidth: Space.s6, minHeight: Space.s6).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(ShareWords.chat)
+                // A repost of a Bluesky post goes to Bluesky (mockup screen 2). Only a post's own page counts them.
+                Button { Task { await model.toggleRepost(post) } } label: {
+                    if onCard { icon("arrow.2.squarepath", on: post.reposted) } else { count("arrow.2.squarepath", post.reposts) }
                 }
+                .opacity(post.reposted || onCard ? 1 : 0.85)
+                .accessibilityLabel(post.reposted ? "Undo repost on Bluesky" : "Repost on Bluesky")
+                .accessibilityValue(post.reposts == 1 ? "1 repost" : "\(post.reposts) reposts")
+                if model.canShare(post) { send }
+            } else if onCard {
+                if post.canRepost(by: model.me) {
+                    Button { Task { await model.toggleRepost(post) } } label: { icon("arrow.2.squarepath", on: post.reposted) }
+                        .accessibilityLabel(post.reposted ? "Undo repost" : "Repost")
+                }
+                if model.canShare(post) { send }
             } else {
                 SendMenu(model: model, post: post, color: ink)
             }
             Spacer(minLength: 0)
             Button { Task { await model.toggleSaved(post) } } label: {
                 Image(systemName: post.saved ? "bookmark.fill" : "bookmark")
-                    .font(Typeface.callout)
+                    .font(onCard ? Typeface.body : Typeface.callout)
                     .frame(minWidth: Space.s6, minHeight: Space.s6, alignment: .trailing)
                     .contentShape(Rectangle())
             }
@@ -437,16 +430,30 @@ struct PostFooter: View {
         .buttonStyle(SoftPress())
         .foregroundStyle(ink)
         .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
-        .frame(height: Space.s5)
+        .frame(height: onCard ? Space.s6 : Space.s5)
+    }
+
+    private var send: some View {
+        Button { model.share(post) } label: { icon("paperplane") }
+            .accessibilityLabel(ShareWords.chat)
+    }
+
+    /// On a card a repost you've made is shown filled in a soft disc, since it has no count to change.
+    private func icon(_ name: String, on: Bool = false) -> some View {
+        Image(systemName: name).font(onCard ? Typeface.body : Typeface.callout)
+            .fontWeight(on ? .bold : .regular)
+            .frame(minWidth: Space.s6, minHeight: Space.s6)
+            .background { if on { Circle().fill(Theme.current.highlightStrong.color) } }
+            .contentShape(Rectangle())
     }
 
     private func count(_ icon: String, _ number: Int?) -> some View {
         HStack(spacing: Space.s1 + Space.s1 / 2) {
-            Image(systemName: icon).font(Typeface.callout)
+            Image(systemName: icon).font(onCard ? Typeface.body : Typeface.callout)
             if let number {
                 Text(post.bluesky == nil ? String(number) : BlueskyAPI.compactCount(number))
                     .font(Typeface.caption.monospacedDigit())
-                    .foregroundStyle(quiet)
+                    .foregroundStyle(onCard ? ink : quiet)
                     .fixedSize(horizontal: post.bluesky != nil, vertical: false)
             }
         }

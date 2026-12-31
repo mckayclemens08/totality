@@ -526,6 +526,11 @@ public final class PrivatePosts {
         try await rooms.post(RoomMessage.comment(id: id, post: post.id, parent: parent, body: body).encoded, to: room)
     }
 
+    func deleteComment(_ id: UUID, on post: SocialPost) async throws {
+        guard let room = post.room else { throw SocialError.offline }
+        try await rooms.post(RoomMessage.uncomment(id: id).encoded, to: room)
+    }
+
     /// Whether this person may still see the room, asked of the transport. Nil when it isn't known yet.
     func stillIn(_ room: String) async throws -> Bool? {
         guard let me = await rooms.ownUsername else { return nil }
