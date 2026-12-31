@@ -32,7 +32,7 @@ struct RecordingView: View {
                             Toggle(isOn: Binding(get: { model.recording?.includeOnBoards ?? false }, set: { model.setIncludeOnBoards($0) })) {
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     Text("Include on boards").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
-                                    Text(recording.includeOnBoards ? "Your time goes on boards. Your route stays encrypted on this iPhone." : "Off for this hike. You can still track your personal best.")
+                                    Text(recording.includeOnBoards ? "Boards get \(HikingModel.boardSends). Your route stays encrypted." : "Off for this hike. You can still track your personal best.")
                                         .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
                                 }
                             }
@@ -230,7 +230,7 @@ struct HikeDetailView: View {
                     }
                     Label(
                         current.boardTime?.status == .sent
-                            ? "End-to-end encrypted and synced across your devices. Only its climb time was sent to boards."
+                            ? "Your hike is end-to-end encrypted and synced across your devices. Boards got \(HikingModel.boardSends), not encrypted."
                             : "End-to-end encrypted with your key and synced across your devices.",
                         systemImage: "lock.fill"
                     )

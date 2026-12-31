@@ -147,6 +147,9 @@ extension HikingModel {
 
     static let rankedKey = "hiking.ranked"
 
+    /// Everything a board submission stores with the account: what `submit` sends, and the day it arrives.
+    static let boardSends = "the climb's time, distance and height gain, the trail, the season and the day sent"
+
     static func rankedError(_ error: any Error) -> RankedError {
         switch error as? BoardError {
         case .offline: .offline

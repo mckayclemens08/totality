@@ -102,6 +102,13 @@ import TotalityCore
         #expect(RecordingView.warning(track, locationOff: false, now: now.addingTimeInterval(600)) == nil)
     }
 
+    @Test("The board sentence names everything that's sent")
+    func boardDisclosure() {
+        for field in ["time", "distance", "height gain", "trail", "season", "day"] {
+            #expect(HikingModel.boardSends.contains(field))
+        }
+    }
+
     @Test("A trail's walking time is there and back, or once round a loop")
     func estimate() {
         let line = walk(points: 451)
