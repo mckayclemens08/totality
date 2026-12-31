@@ -4471,15 +4471,17 @@ struct RootView: View {
     /// Social for whoever is signed in. Friends and Close-friends posts ride Messages' Matrix connection,
     /// in their own encrypted rooms, which only the iPhone build has.
     private func makeSocial() -> SocialModel? {
-        guard let server = makeArticleServer() else { return nil }
         #if DEBUG
-        // Seed before any Home refresh can start, including when the model is recreated.
-        if debugLaunch?.state == .sample {
-            let sample = SocialModel(server: server)
-            sample.applyDebugSample(page: debugLaunch?.module == .social ? debugLaunch?.scrollPosition : nil)
-            return sample
+        // With `-as`, Social is given an address that goes nowhere and no Messages, so nothing reaches the
+        // network or the account. Seeded before any Home refresh can start, and again if it's recreated.
+        if let debugLaunch, debugLaunch.state != .normal, let nowhere = URL(string: "https://social.invalid") {
+            let still = SocialModel(server: RestSocialServer(base: nowhere, publishableKey: "", token: { "" }, username: { nil }))
+            still.applyDebugState(debugLaunch.state.rawValue,
+                                  page: debugLaunch.module == .social ? debugLaunch.scrollPosition : nil)
+            return still
         }
         #endif
+        guard let server = makeArticleServer() else { return nil }
         #if canImport(MatrixRustSDK)
         let rooms: (any SharedRooms)? = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.social)
         #else
@@ -4538,6 +4540,9 @@ struct RootView: View {
             stageShare(request, from: .social)
         }
         model.blockList = messages.blockList
+        model.sharedGroupName = { name in
+            groups?.groups.first { group in group.members.contains { $0.username.lowercased() == name.lowercased() } }?.name
+        }
         model.accountID = SignedInAccount.shared.id
         model.snapshotStore = snapshotStore
         (messages.blockList as? AppBlockList)?.social = model

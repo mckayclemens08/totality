@@ -99,15 +99,25 @@ struct StoryRowView: View {
                     Button {
                         if let mine { onOpen(mine.author) } else { onNew() }
                     } label: {
-                        StoryFace(photo: model.me.flatMap { model.photos[$0] }, name: model.me ?? "You", ring: mine, diameter: Space.s7 + Space.s1)
+                        if let mine {
+                            StoryFace(photo: model.me.flatMap { model.photos[$0] }, name: model.me ?? "You", ring: mine, diameter: Space.s7 + Space.s1)
+                        } else {
+                            // With no story up, a plain circle that starts one (mockup).
+                            let side = Space.s7 + Space.s1 + max(2, (Space.s7 + Space.s1) / 18) * 2 + Space.s1
+                            Image(systemName: "plus")
+                                .font(Typeface.headline)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .fixedIcon()
+                                .frame(width: side, height: side)
+                                .neumorphic(.raised, in: Circle())
+                        }
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(mine == nil ? "New story" : "Your story")
                     .overlay(alignment: .bottomTrailing) {
-                        // With no story up the whole circle starts one, so the + is only a sign there.
-                        AddStoryButton(action: onNew).accessibilityHidden(mine == nil)
+                        if mine != nil { AddStoryButton(action: onNew) }
                     }
-                    Text("Your story").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
+                    Text("You").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
                 }
                 .frame(width: Space.s8)
                 .multilineTextAlignment(.center)
@@ -115,7 +125,7 @@ struct StoryRowView: View {
                     Button { onOpen(ring.author) } label: {
                         VStack(spacing: Space.s1) {
                             StoryFace(photo: model.photos[ring.author], name: ring.name, ring: ring, diameter: Space.s7 + Space.s1)
-                            Text(ring.author).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                            Text(ring.name.split(separator: " ").first.map(String.init) ?? ring.author).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
                             if let audience = ring.stories.last?.audience, audience.isEncrypted {
                                 // Its name doesn't fit under a face.
                                 Image(systemName: audience.systemImage)

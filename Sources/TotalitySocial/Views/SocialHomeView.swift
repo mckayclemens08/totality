@@ -88,6 +88,8 @@ public struct SocialHomeView: View {
                             .noticeBanner($model.notice)
                     }
                 }
+                // Every pushed page has its own Back, so the system's never shows beside it.
+                .hidesNavigationBar()
                 .clearsBottomBar()
             }
             .hidesNavigationBar()
@@ -331,8 +333,6 @@ public struct SocialHomeView: View {
                     Color.clear.frame(height: 0).id("top")
                     if let failure = feedFailure {
                         FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
-                    } else if model.phase != .offline && model.feedRefresher.problem == Refresher.offlineLine {
-                        RefreshStatusLine(model.feedRefresher)
                     }
                     if model.me != nil {
                         StoryRowView(model: model, onOpen: openStories) { newStory = true }
@@ -361,6 +361,10 @@ public struct SocialHomeView: View {
         model.feed == .following ? visibleFollowing : visibleForYou
     }
 
+    private var isOffline: Bool {
+        model.phase == .offline || model.feedRefresher.problem == Refresher.offlineLine
+    }
+
     private var feedFailure: String? {
         if case .failed(let message) = model.phase { return message }
         if case .unavailable = model.phase { return nil }
@@ -379,9 +383,11 @@ public struct SocialHomeView: View {
             ProblemView(systemImage: "person.crop.circle.badge.exclamationmark", title: "Sign in to use Social", detail: message, retry: nil)
                 .frame(maxWidth: .infinity)
         default:
-            if model.phase == .offline {
-                StateBanner("You're offline. These are from your last visit.") {
-                    Task { await model.feedRefresher.refresh(.pulled) }
+            if isOffline {
+                OfflineLine()
+            } else if model.feed == .following, model.friendsFailed {
+                StateBanner(SocialModel.friendsFailedLine) {
+                    Task { await model.refresh() }
                 }
             }
             if model.feed == .forYou, model.blueskyOn, let problem = model.blueskyProblem {
@@ -399,7 +405,10 @@ public struct SocialHomeView: View {
         let following = model.feed == .following
         let posts = visiblePosts
 
-        if posts.isEmpty && model.isLoading {
+        if posts.isEmpty && (isOffline || (following && model.friendsFailed)) {
+            // The line above already says why there's nothing here.
+            EmptyView()
+        } else if posts.isEmpty && model.isLoading {
             LoadingCard("Social", status: "Loading posts…")
         } else if posts.isEmpty && friendsOnly {
             EmptyFeed(

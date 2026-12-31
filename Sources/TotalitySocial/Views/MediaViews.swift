@@ -60,8 +60,7 @@ struct PostPhoto: View {
     var body: some View {
         let theme = Theme.current
         ZStack {
-            // A photo that failed keeps the dark ground its white captions were made for.
-            Rectangle().fill(onDark ? PhotoOverlay.backdrop.color : theme.surface.color)
+            Rectangle().fill(fit ? PhotoOverlay.backdrop.color : theme.surface.color)
             switch load.state {
             case .loading:
                 Image(systemName: "photo").font(Typeface.title)
@@ -82,10 +81,10 @@ struct PostPhoto: View {
                         picture
                     }
                 } else {
-                    failure("This photo couldn't be shown.")
+                    failure
                 }
-            case .failed(let message):
-                failure(message)
+            case .failed:
+                failure
             }
         }
         .clipped()
@@ -103,23 +102,26 @@ struct PostPhoto: View {
         return short > 0 && long / short > 2.4
     }
 
-    private var onDark: Bool {
-        if case .failed = load.state { return true }
-        return fit
-    }
+    /// Plain words on a plain card, whatever went wrong. White only on the dark ground of a full picture.
+    static let failureLine = "Couldn't load this picture"
 
-    private func failure(_ message: String) -> some View {
-        Button { load.retry() } label: {
+    private var failure: some View {
+        let theme = Theme.current
+        return Button { load.retry() } label: {
             VStack(spacing: Space.s2) {
-                Image(systemName: "exclamationmark.triangle")
-                Text(message).multilineTextAlignment(.center)
-                Text("Try again").foregroundStyle(PhotoOverlay.ink.color)
+                Image(systemName: "photo")
+                    .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textSecondary.color)
+                Text(Self.failureLine).multilineTextAlignment(.center)
+                    .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textSecondary.color)
+                Text("Try again").fontWeight(.semibold)
+                    .foregroundStyle(fit ? PhotoOverlay.ink.color : theme.textPrimary.color)
             }
             .font(Typeface.caption)
-            .foregroundStyle(PhotoOverlay.secondaryInk.color)
             .padding(Space.s3)
         }
         .buttonStyle(SoftPress())
+        // It stays inside the picture's frame, so it never lands on the buttons around it.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 

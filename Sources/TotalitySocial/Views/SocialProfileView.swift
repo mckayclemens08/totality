@@ -632,7 +632,7 @@ struct PeopleSearchView: View {
                     PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
-                        Text(person.followsMe ? "Follows you" : Handle.display(person.username))
+                        Text(model.suggestionReasons[person.username] ?? (person.followsMe ? "Follows you" : Handle.display(person.username)))
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                     Spacer(minLength: 0)

@@ -74,6 +74,8 @@ public protocol SocialServer: Sendable {
     func markSeen(_ posts: [UUID], notInterested: Bool) async throws
     func topTags() async throws -> [String]
     func searchPeople(_ query: String) async throws -> [SocialProfile]
+    /// The top tags with how many posts each has had in the last 30 days.
+    func tagCounts() async throws -> [String: Int]
 
     // Safety (issue 149 §6)
     func settings() async throws -> SocialSettings
@@ -108,6 +110,10 @@ public protocol SocialServer: Sendable {
     func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row]
     func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws
     func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws
+}
+
+extension SocialServer {
+    public func tagCounts() async throws -> [String: Int] { [:] }
 }
 
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
@@ -252,7 +258,10 @@ public struct RestSocialServer: SocialServer {
         let muted: Bool?
     }
 
-    struct TagRow: Decodable { let tag: String }
+    struct TagRow: Decodable {
+        let tag: String
+        var posts: Int? = nil
+    }
     struct IDRow: Decodable { let id: UUID }
 
     static func date(_ text: String) -> Date? {
@@ -632,6 +641,10 @@ public struct RestSocialServer: SocialServer {
 
     public func topTags() async throws -> [String] {
         try await rpc("social_top_tags", as: TagRow.self).map(\.tag)
+    }
+
+    public func tagCounts() async throws -> [String: Int] {
+        try await rpc("social_top_tags", as: TagRow.self).reduce(into: [:]) { $0[$1.tag] = $1.posts }
     }
 
     public func searchPeople(_ query: String) async throws -> [SocialProfile] {
