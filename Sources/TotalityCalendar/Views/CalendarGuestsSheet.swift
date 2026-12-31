@@ -18,14 +18,18 @@ struct CalendarGuestsSheet: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: Metric.tileGap) {
-                    TextField("Email", text: $typed, prompt: .prompt("Email"))
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.emailAddress)
-                        #endif
-                        .raisedField()
-                        .onSubmit(add)
+                    Label {
+                        TextField("Name or email", text: $typed, prompt: .prompt("Name or email"))
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.emailAddress)
+                            #endif
+                            .raisedField()
+                            .onSubmit(add)
+                    } icon: {
+                        Image(systemName: "magnifyingglass")
+                    }
                     let people = model.guestSuggestions(typed)
                     if !people.isEmpty {
                         GlassGroup {

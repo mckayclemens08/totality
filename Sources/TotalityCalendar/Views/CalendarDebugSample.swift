@@ -25,7 +25,7 @@ extension CalendarModel {
     }
 
     /// The mockup pages by name, for photographs: more of the sample week, and the view or page to open.
-    public func applyDebugRoute(_ page: String?) {
+    public func applyDebugRoute(_ page: String?, state: String = "sample") {
         guard let page else { return }
         func event(_ number: Int, _ title: String, day: Int, hour: Int, minute: Int = 0, lasting: Int = 60, allDay: Bool = false, location: String = "") -> CalendarEvent {
             let start = display.date(from: DateComponents(year: 2026, month: 12, day: day, hour: hour, minute: minute)) ?? Date()
@@ -42,10 +42,33 @@ extension CalendarModel {
             event(204, "Leo\u{2019}s birthday", day: 27, hour: 0, allDay: true),
             event(205, "Brunch", day: 27, hour: 11),
         ]
+        if page == "event-new" {
+            keptNewEvent = KeptNewEvent(line: "Lunch with Sam Fri 1pm", draft: newDraft(), timeByHand: false)
+        }
+        switch state {
+        case "empty": events = []
+        case "failed": refreshFailed = true
+        case "loading": phase = .loading
+        default: break
+        }
         rebuild()
         debugRoute = page
         openDebugMode()
     }
+
+    var connectionSampleEntry: CalendarEntry? {
+        events.first.flatMap { event in
+            event.occurrences(from: CalendarDay(event.start, in: display), through: CalendarDay(event.start, in: display), in: display)
+                .first.map { CalendarEntry(source: .own($0)) }
+        }
+    }
+
+    static let sampleInvite = Data([
+        "BEGIN:VCALENDAR", "VERSION:2.0", "METHOD:REQUEST", "BEGIN:VEVENT", "UID:sample-avalanche",
+        "SUMMARY:Avalanche course", "DTSTART:20270109T150000Z", "DTEND:20270109T230000Z",
+        "RRULE:FREQ=WEEKLY;COUNT=3", "EXDATE:20270116T150000Z",
+        "ORGANIZER;CN=Utah Snow School:mailto:school@example.com", "END:VEVENT", "END:VCALENDAR", "",
+    ].joined(separator: "\r\n").utf8)
 
     func openDebugMode() {
         switch debugRoute {

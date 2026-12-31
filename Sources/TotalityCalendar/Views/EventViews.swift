@@ -13,7 +13,6 @@ struct EventDetailView: View {
     @State private var editing = false
     @State private var confirmingDelete = false
     @State private var editingGoogle = false
-    @State private var confirmingGoogleDelete = false
     @State private var googleProblem: String?
     @State private var alarmDraft: AlarmDraft?
     @State private var alarmSet: String?
@@ -103,39 +102,11 @@ struct EventDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Metric.tileGap) {
                     summary
-                    if !entry.location.isEmpty {
-                        GlassGroup {
-                            Label(entry.location, systemImage: "mappin.and.ellipse")
-                                .padding(.vertical, Space.s2)
-                        }
-                    }
                     if let roomID = occurrence?.event.callRoomID { EventCallCard(occurrenceID: entry.id, roomID: roomID) }
+                    links
                     details
-                    if let source = occurrence?.event.appointmentSource {
-                        GlassGroup {
-                            Button("From Messages · \(source.title)", systemImage: "bubble.left") {
-                                if calendarHandoffs.openAppointmentSource?(source) != true {
-                                    connectionNotice = "This chat isn’t available."
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.vertical, Space.s2)
-                        }
-                    }
-                    notesCard
-                    if let occurrence, !occurrence.event.attachments.isEmpty {
-                        textCard("Attachments") {
-                            ForEach(occurrence.event.attachments, id: \.id) { ref in
-                                AttachmentRow(ref: ref, model: model, onOpen: onOpen)
-                            }
-                        }
-                    }
-                    actions
-                    if chatSharePresenter != nil, calendarName != nil {
-                        HeaderPill("Send in a chat", systemImage: "bubble.left", expands: true) {
-                            chatShare = entry.messageShare(date: dateLine, time: timeLine, zone: model.display.timeZone)
-                        }
-                    }
+                    calendarCard
+                    if !notes.isEmpty { notesCard }
                 }
                 .font(Typeface.tileRow)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -168,21 +139,6 @@ struct EventDetailView: View {
                 .tint(Theme.current.accent.color)
             }
         }
-        .confirmationDialog(
-            "Delete \u{201C}\(entry.title)\u{201D} from Google Calendar?", isPresented: $confirmingGoogleDelete, titleVisibility: .visible
-        ) {
-            if let google {
-                if google.repeats {
-                    Button("This event", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
-                    Button("This and later", role: .destructive) { deleteGoogle(google, .thisAndLater) }
-                    Button("All", role: .destructive) { deleteGoogle(google, .allOccurrences) }
-                } else {
-                    Button("Delete", role: .destructive) { deleteGoogle(google, .thisOccurrence) }
-                }
-            }
-        } message: {
-            Text(GoogleCalendarWording.deleteDetail)
-        }
         .alert("Google Calendar", isPresented: googleProblemShown) {
             Button("OK", role: .cancel) { googleProblem = nil }
         } message: {
@@ -209,33 +165,49 @@ struct EventDetailView: View {
         } message: {
             Text(guestProblem ?? "")
         }
-        .confirmationDialog("Delete this event?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            if let occurrence {
-                if occurrence.event.repeatRule != nil {
-                    Button("This event", role: .destructive) { delete(occurrence, .thisOccurrence) }
-                    Button("This and later", role: .destructive) { delete(occurrence, .thisAndLater) }
-                    Button("All", role: .destructive) { delete(occurrence, .allOccurrences) }
-                    if !CalendarModel.invitedGuests(occurrence.event).isEmpty {
-                        Button("This event, and tell guests", role: .destructive) { deleteAndTell(occurrence, .thisOccurrence) }
-                        Button("This and later, and tell guests", role: .destructive) { deleteAndTell(occurrence, .thisAndLater) }
-                        Button("All, and tell guests", role: .destructive) { deleteAndTell(occurrence, .allOccurrences) }
+        .sheet(isPresented: $confirmingDelete) {
+            CalendarDeleteSheet(
+                title: entry.title,
+                repeats: occurrence?.event.repeatRule != nil || google?.repeats == true,
+                hasGuests: occurrence.map { !CalendarModel.invitedGuests($0.event).isEmpty } ?? false,
+                detail: google == nil ? nil : GoogleCalendarWording.deleteDetail,
+                onDelete: { scope, tellGuests in
+                    confirmingDelete = false
+                    if let occurrence {
+                        if tellGuests { deleteAndTell(occurrence, scope) } else { delete(occurrence, scope) }
+                    } else if let google {
+                        deleteGoogle(google, scope)
                     }
-                } else if CalendarModel.invitedGuests(occurrence.event).isEmpty {
-                    Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
-                } else {
-                    Button("Delete and tell guests", role: .destructive) { deleteAndTell(occurrence, .allOccurrences) }
-                    Button("Delete", role: .destructive) { delete(occurrence, .allOccurrences) }
-                }
+                },
+                onClose: { confirmingDelete = false }
+            )
+        }
+        #if DEBUG
+        .task {
+            switch model.debugRoute {
+            case "cal-del": confirmingDelete = true
+            case "guests": invitingGuests = true
+            case "m-repeat": editing = true
+            default: break
             }
         }
+        #endif
     }
+
+    private var canChange: Bool { occurrence != nil || google?.canEdit == true }
 
     private var header: some View {
         let canSetAlarm = alarmOffer != nil
         return HStack(spacing: Space.s2) {
             HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
             Spacer(minLength: 0)
-            if (askTotality != nil && entry.isAvailableToAsk) || canSetAlarm || (calendarName != nil && (model.taskMaker != nil || calendarHandoffs.composeEventEmail != nil)) {
+            if canChange {
+                HeaderButton("Edit", systemImage: "square.and.pencil") {
+                    if occurrence != nil { editing = true } else { editingGoogle = true }
+                }
+            }
+            if canChange || (askTotality != nil && entry.isAvailableToAsk) || canSetAlarm
+                || (calendarName != nil && (chatSharePresenter != nil || model.taskMaker != nil || calendarHandoffs.composeEventEmail != nil)) {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     if entry.isAvailableToAsk {
                         AskTotalityMenuButton(context: AIAskContext(id: entry.id, module: .calendar))
@@ -260,6 +232,15 @@ struct EventDetailView: View {
                             }
                         }
                     }
+                    if chatSharePresenter != nil, calendarName != nil {
+                        Button("Send in a chat", systemImage: "bubble.left") {
+                            chatShare = entry.messageShare(date: dateLine, time: timeLine, zone: model.display.timeZone)
+                        }
+                    }
+                    if canChange {
+                        Button("Delete…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                            .disabled(occurrence == nil && model.isSendingToGoogle)
+                    }
                 }
             }
         }
@@ -267,21 +248,40 @@ struct EventDetailView: View {
 
     private var summary: some View {
         let time = timeLine
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            if let calendarName {
-                GlassChip(calendarName)
-            }
+        return VStack(alignment: .leading, spacing: Space.s2) {
             ScreenTitle(entry.title)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(dateLine)
-                    .font(Typeface.body)
                 if entry.isAllDay {
-                    timeText(time)
+                    timeText("\(dateLine) · \(time)")
                 } else {
                     SwiftUI.TimelineView(.everyMinute) { context in
                         let countdown = EventTiming.countdown(to: entry.start, from: context.date)
-                        timeText(countdown.map { "\(time) · \($0)" } ?? time)
+                        timeText(["\(dateLine) · \(time)", countdown].compactMap(\.self).joined(separator: " · "))
                     }
+                }
+                if !entry.location.isEmpty { timeText(entry.location) }
+            }
+        }
+    }
+
+    /// What the event came from and what's attached to it.
+    @ViewBuilder private var links: some View {
+        let source = occurrence?.event.appointmentSource
+        let attached = occurrence?.event.attachments ?? []
+        if source != nil || !attached.isEmpty {
+            GlassGroup {
+                if let source {
+                    Button {
+                        if calendarHandoffs.openAppointmentSource?(source) != true {
+                            connectionNotice = "This chat isn’t available."
+                        }
+                    } label: {
+                        SettingsRow("From Messages · \(source.title)", systemImage: "bubble.left", hasChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(attached, id: \.id) { ref in
+                    AttachmentRow(ref: ref, model: model, onOpen: onOpen)
                 }
             }
         }
@@ -293,7 +293,7 @@ struct EventDetailView: View {
     }
 
     @ViewBuilder private var details: some View {
-        if calendarName != nil || alarmSet != nil {
+        if occurrence != nil || google != nil || alarmSet != nil {
             GlassGroup {
                 if let occurrence, occurrence.event.inviteUID == nil, model.invitationMailer != nil {
                     let count = occurrence.event.guests?.count ?? 0
@@ -304,19 +304,30 @@ struct EventDetailView: View {
                 }
                 if occurrence != nil || google != nil {
                     let alerts = alertNames
-                    detailRow("Alerts", alerts.isEmpty ? (google == nil ? "None" : "None set here") : alerts.joined(separator: ", "))
+                    detailRow("Alert", alerts.isEmpty ? (google == nil ? "None" : "None set here") : alerts.joined(separator: ", "))
                 }
                 if let occurrence {
-                    detailRow("Repeat", occurrence.event.repeatRule?.description(in: model.display) ?? "Never")
-                    detailRow("Calendar", "Totality · encrypted")
-                } else if case .device(let event) = entry.source {
-                    deviceDetails(event)
+                    detailRow("Repeats", occurrence.event.repeatRule?.description(in: model.display) ?? "Never")
+                } else if let google {
+                    detailRow("Repeats", google.repeats ? "In Google Calendar" : "Never")
                 }
                 if let alarmSet {
                     Text(alarmSet)
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .padding(.vertical, Space.s2)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var calendarCard: some View {
+        if calendarName != nil {
+            GlassGroup {
+                if occurrence != nil {
+                    detailRow("Calendar", "Totality · encrypted")
+                } else if case .device(let event) = entry.source {
+                    deviceDetails(event)
                 }
             }
         }
@@ -331,9 +342,6 @@ struct EventDetailView: View {
         case .device:
             detailRow("Calendar", "Read-only here. Totality doesn't encrypt this event.")
         case .google(let account, let link):
-            if let google {
-                detailRow("Repeat", google.repeats ? "Repeats in Google Calendar" : "Never")
-            }
             detailRow("Calendar", GoogleCalendarWording.origin(event.calendarTitle, canEdit: event.google?.canEdit == true))
             if event.google?.canAllowEditing == true || link != nil {
                 VStack(alignment: .leading, spacing: Space.s2) {
@@ -390,20 +398,6 @@ struct EventDetailView: View {
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-    }
-
-    @ViewBuilder private var actions: some View {
-        if occurrence != nil || google?.canEdit == true {
-            HStack(spacing: Space.s2) {
-                HeaderPill("Edit", isProminent: true, expands: true) {
-                    if occurrence != nil { editing = true } else { editingGoogle = true }
-                }
-                HeaderPill("Delete…", expands: true) {
-                    if occurrence != nil { confirmingDelete = true } else { confirmingGoogleDelete = true }
-                }
-                .disabled(occurrence == nil && model.isSendingToGoogle)
-            }
-        }
     }
 
     private func delete(_ occurrence: EventOccurrence, _ scope: EditScope) {
@@ -528,6 +522,18 @@ struct EventEditorView: View {
     @State private var addingGuests = false
     @State private var confirmedTime = false
     @State private var savingAppointment = false
+    /// The one line a new event is typed in.
+    @State private var line = ""
+    @State private var read: EventLine?
+    /// Once a time was set by hand, the line no longer changes it.
+    @State private var timeByHand = false
+    @State private var showingTimes: Bool
+    @State private var showingAlerts = false
+    @State private var showingMore: Bool
+    @State private var saved = false
+    @State private var began = false
+    @Environment(\.locale) private var locale
+    private let base: EventDraft
     @Environment(\.timeZone) private var editorTimeZone
     @Environment(\.calendarCalls) private var calendarCalls
     @FocusState private var typingTitle: Bool
@@ -543,127 +549,40 @@ struct EventEditorView: View {
         self.onDone = onDone
         self.onCancel = onCancel ?? onDone
         _draft = State(initialValue: draft)
+        base = draft
+        let isNew = occurrence == nil && google == nil
+        _showingTimes = State(initialValue: !isNew || appointment != nil)
+        _showingMore = State(initialValue: !isNew && (draft.frequency != nil || !draft.notes.isEmpty || !draft.attachments.isEmpty))
     }
+
+    /// A new event typed from nothing, which is read as one line.
+    private var typesOneLine: Bool { occurrence == nil && google == nil && appointment == nil }
 
     var body: some View {
         let theme = Theme.current
         return VStack(spacing: 0) {
             ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event", backTitle: "Cancel", isBackDisabled: savingAppointment, onBack: onCancel) {
-                if savingAppointment {
-                    ProgressView("Saving event…").labelsHidden()
-                } else {
-                    HeaderPill("Save", isProminent: true, action: save)
-                        .disabled(appointment?.needsTimeConfirmation == true && !confirmedTime)
-                }
+                if savingAppointment { ProgressView("Saving event…").labelsHidden() }
             }
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if appointment != nil {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            GlassGroup {
-                                LabeledContent("Calendar", value: "Totality").frame(minHeight: Metric.headerButton)
-                            }
-                            Text("Kept in Totality, encrypted with your key.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                        }
-                    } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            GlassGroup {
-                                VStack(alignment: .leading, spacing: Space.s3) {
-                                    PickerRow("Calendar", selection: $target) {
-                                        Text("Totality").tag(GoogleTarget?.none)
-                                        ForEach(model.googleTargets) { target in
-                                            Text("\(target.title) (\(target.account))").tag(Optional(target))
-                                        }
-                                    }
-                                    .onChange(of: target) { old, new in
-                                        // Moving to Google: mentions become plain words before anything is sent there.
-                                        // Moving back before saving puts the links back, if the words weren't changed.
-                                        if old == nil, new != nil {
-                                            notesBeforeGoogle = draft.notes
-                                            draft.notes = MentionText.unlinked(draft.notes)
-                                        } else if new == nil, let before = notesBeforeGoogle {
-                                            if draft.notes == MentionText.unlinked(before) { draft.notes = before }
-                                            notesBeforeGoogle = nil
-                                        }
-                                    }
-                                }
-                            }
-                            Text(isGoogle ? GoogleCalendarWording.savedToGoogle : "Kept in Totality, encrypted with your key.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                        }
-                    }
                     if let google {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
                                 Label("\(google.calendarTitle) (\(google.account))", systemImage: "calendar")
                                     .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
                             }
-                            Text(GoogleCalendarWording.savedToGoogle)
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
+                            caption(GoogleCalendarWording.savedToGoogle)
                         }
-                    }
-                    GlassGroup {
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            TextField("Title", text: $draft.title, prompt: .prompt("Title"))
-                                .font(Typeface.title)
-                                .focused($typingTitle)
-                                .raisedField()
-                            TextField("Location", text: $draft.location, prompt: .prompt("Location"))
-                                .raisedField()
-                        }
-                        .padding(.vertical, Space.s2)
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        GlassGroup {
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                EventTimeFields(allDay: $draft.isAllDay, start: $draft.start, end: $draft.end) {
-                                    if appointment != nil { confirmedTime = true }
-                                }
-                                if appointment?.needsTimeConfirmation == true, !confirmedTime {
-                                    HeaderPill("Use these times") { confirmedTime = true }
-                                }
-                            }
-                            .padding(.vertical, Space.s2)
-                        }
-                        if let appointment, !appointment.timeNote.isEmpty {
-                            Text(appointment.timeNote)
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                        }
+                        titleCard
+                        if let appointment, !appointment.timeNote.isEmpty { caption(appointment.timeNote) }
                     }
-                    .environment(\.timeZone, appointment == nil ? editorTimeZone : model.display.timeZone)
-                    if google != nil {
-                        if google?.repeats == true {
-                            GlassGroup {
-                                Text(GoogleCalendarWording.repeatStaysGoogle)
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(theme.textSecondary.color)
-                            }
-                        }
-                    } else {
-                        GlassGroup {
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                PickerRow("Repeat", selection: $draft.frequency) {
-                                    Text("Never").tag(RepeatRule.Frequency?.none)
-                                    ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
-                                }
-                                if draft.frequency != nil {
-                                    Toggle("Ends", isOn: repeatEnds)
-                                    if let until = draft.until {
-                                        DateTimeField("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let source = draft.appointmentSource { appointmentBacklink(source) }
-                    if target == nil {
+                    rows
+                    if target == nil, showingAlerts {
                         AlertsSection(
                             alerts: $draft.alerts, isAllDay: draft.isAllDay, start: draft.start, display: model.display,
                             allDayMinute: model.alertDefaults().allDayMinute,
@@ -672,53 +591,17 @@ struct EventEditorView: View {
                                 : ReminderPlanner.alertPrivacy
                         )
                     }
-                    GlassGroup {
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            if showingNotes || !draft.notes.isEmpty {
-                                if google == nil && target == nil {
-                                    MentionEditor(text: $draft.notes, active: true) { notes in
-                                        TextField("Notes", text: notes, prompt: .prompt("Notes"), axis: .vertical)
-                                            .lineLimit(3...8)
-                                            .raisedField(.block)
-                                    }
-                                } else {
-                                    // Google's events get plain words, never Totality's link codes.
-                                    TextField("Notes", text: $draft.notes, prompt: .prompt("Notes"), axis: .vertical)
-                                        .lineLimit(3...8)
-                                        .raisedField(.block)
-                                }
-                            } else {
-                                Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
-                            }
-                            ForEach(draft.attachments, id: \.id) { ref in
-                                HStack(spacing: Space.s2) {
-                                    Text(ref.preview.title).lineLimit(1)
-                                    Spacer()
-                                    Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
-                                        .labelStyle(.iconOnly)
-                                        .buttonStyle(TextPress())
-                                }
-                            }
-                            if occurrence == nil, google == nil, draft.inviteUID == nil, model.invitationMailer != nil {
-                                if target == nil {
-                                    Button(draft.guests.isEmpty ? "Add guests" : "Guests: \(draft.guests.count)",
-                                           systemImage: "person.badge.plus") { addingGuests = true }
-                                } else if !draft.guests.isEmpty {
-                                    Text("Guests aren’t added to a Google event from here.")
-                                }
-                            }
-                            if !isGoogle {
-                                Button(.reader) { attaching = true }
-                                if calendarCalls != nil || draft.callRoomID != nil {
-                                    Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
-                                        choosingCallChat = true
-                                    }
-                                }
-                            }
+                    if let source = draft.appointmentSource { appointmentBacklink(source) }
+                    if google?.repeats == true {
+                        GlassGroup {
+                            Text(GoogleCalendarWording.repeatStaysGoogle)
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
                         }
-                        .labelStyle(RowLabel())
-                        .padding(.vertical, Space.s2)
                     }
+                    more
+                    // Where it will be kept, when that isn't only here.
+                    if isGoogle, google == nil { caption(GoogleCalendarWording.savedToGoogle) }
                 }
                 .font(Typeface.body)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -726,13 +609,19 @@ struct EventEditorView: View {
                 .padding(Space.s4)
             }
             .topScrollFade()
+            HeaderPill(occurrence == nil && google == nil ? "Add" : "Save", isProminent: true, expands: true, action: save)
+                .disabled(savingAppointment || (appointment?.needsTimeConfirmation == true && !confirmedTime))
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
         }
         .background(Backdrop())
         .tint(Theme.current.accent.color)
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
-        .task { typingTitle = occurrence == nil && appointment == nil }
+        .task { begin() }
+        .onChange(of: line) { readLine() }
+        .onDisappear(perform: keep)
         .onChange(of: draft.isAllDay) { _, allDay in
             // A new event's alerts follow the kind of event, as long as they're still the starting ones.
             if occurrence == nil, google == nil { draft.alerts = model.alertsAfterSwitching(draft.alerts, toAllDay: allDay) }
@@ -778,6 +667,8 @@ struct EventEditorView: View {
             NavigationStack {
                 GoogleConfirmSheet(model: model, change: change) {
                     pending = nil
+                    saved = true
+                    model.keptNewEvent = nil
                     if let google { Task { await model.setDeviceAlerts(draft.alerts, for: google) } }
                     onDone()
                 } onCancel: {
@@ -791,6 +682,231 @@ struct EventEditorView: View {
         } message: {
             Text(model.notice ?? "")
         }
+    }
+
+    private var titleCard: some View {
+        GlassGroup {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                TextField("Title", text: typesOneLine ? $line : $draft.title, prompt: .prompt("Title"))
+                    .font(Typeface.title)
+                    .focused($typingTitle)
+                    .raisedField()
+                // What was understood, before anything is saved. Each opens the times to change them.
+                SideBySide {
+                    HeaderPill(dayChip) { showingTimes.toggle() }
+                    HeaderPill(timeChip) { showingTimes.toggle() }
+                    if typesOneLine, read?.hasPassed == true, !timeByHand {
+                        Label("Already passed", systemImage: "exclamationmark.triangle").font(Typeface.caption)
+                    }
+                }
+                if showingTimes {
+                    EventTimeFields(allDay: byHand(\.isAllDay), start: byHand(\.start), end: byHand(\.end)) {
+                        if appointment != nil { confirmedTime = true }
+                    }
+                }
+                if appointment?.needsTimeConfirmation == true, !confirmedTime {
+                    HeaderPill("Use these times") { confirmedTime = true }
+                }
+            }
+            .padding(.vertical, Space.s2)
+        }
+        .environment(\.timeZone, appointment == nil ? editorTimeZone : model.display.timeZone)
+    }
+
+    /// A time field's binding: using it takes the time over from the line.
+    private func byHand<Value: Equatable>(_ field: WritableKeyPath<EventDraft, Value>) -> Binding<Value> {
+        Binding(get: { draft[keyPath: field] }, set: {
+            guard draft[keyPath: field] != $0 else { return }
+            timeByHand = true
+            draft[keyPath: field] = $0
+        })
+    }
+
+    private var dayChip: String {
+        let style = Date.FormatStyle().weekday(.wide).month(.abbreviated).day()
+        let first = model.written(draft.start, style)
+        return model.display.isDate(draft.start, inSameDayAs: draft.end) ? first : "\(first) to \(model.written(draft.end, style))"
+    }
+
+    private var timeChip: String {
+        if draft.isAllDay { return "All day" }
+        let style = Date.FormatStyle(date: .omitted, time: .shortened)
+        return "\(model.written(draft.start, style)) to \(model.written(draft.end, style))"
+    }
+
+    private var rows: some View {
+        GlassGroup {
+            Label {
+                TextField("Place", text: $draft.location, prompt: .prompt("Place"))
+                    .raisedField()
+            } icon: {
+                Image(systemName: "mappin.and.ellipse")
+            }
+            .frame(minHeight: Metric.headerButton)
+            if occurrence == nil, google == nil, draft.inviteUID == nil, model.invitationMailer != nil {
+                if target == nil {
+                    row("Guests", guestLine, "person.2") { addingGuests = true }
+                } else if !draft.guests.isEmpty {
+                    Text("Guests aren’t added to a Google event from here.")
+                }
+            }
+            if !isGoogle, calendarCalls != nil || draft.callRoomID != nil {
+                row("Call in this chat", draft.callRoomID == nil ? "" : "Linked", "phone") { choosingCallChat = true }
+            }
+            if target == nil {
+                row("Alert", alertLine, "bell") { showingAlerts.toggle() }
+            }
+        }
+    }
+
+    private var guestLine: String {
+        switch draft.guests.count {
+        case 0: ""
+        case 1: draft.guests[0].name.isEmpty ? draft.guests[0].address : draft.guests[0].name
+        default: "\(draft.guests.count)"
+        }
+    }
+
+    private var alertLine: String {
+        draft.alerts.isEmpty ? "None" : draft.alerts.map { AlertOffset.name($0, allDay: draft.isAllDay) }.joined(separator: ", ")
+    }
+
+    private func row(_ name: String, _ value: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            SettingsRow(name, value: value, systemImage: icon, hasChevron: false)
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// What's rarely changed: the calendar, repeating, notes and attachments.
+    private var more: some View {
+        GlassGroup {
+            Button { showingMore.toggle() } label: {
+                SettingsRow("More", systemImage: showingMore ? "chevron.down" : "chevron.right", hasChevron: false)
+            }
+            .buttonStyle(.plain)
+            if showingMore {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if appointment != nil {
+                        LabeledContent("Calendar", value: "Totality").frame(minHeight: Metric.headerButton)
+                        caption("Kept in Totality, encrypted with your key.")
+                    } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
+                        PickerRow("Calendar", selection: $target) {
+                            Text("Totality").tag(GoogleTarget?.none)
+                            ForEach(model.googleTargets) { target in
+                                Text("\(target.title) (\(target.account))").tag(Optional(target))
+                            }
+                        }
+                        .onChange(of: target) { old, new in
+                            // Moving to Google: mentions become plain words before anything is sent there.
+                            // Moving back before saving puts the links back, if the words weren't changed.
+                            if old == nil, new != nil {
+                                notesBeforeGoogle = draft.notes
+                                draft.notes = MentionText.unlinked(draft.notes)
+                            } else if new == nil, let before = notesBeforeGoogle {
+                                if draft.notes == MentionText.unlinked(before) { draft.notes = before }
+                                notesBeforeGoogle = nil
+                            }
+                        }
+                        if !isGoogle { caption("Kept in Totality, encrypted with your key.") }
+                    }
+                    if google == nil {
+                        PickerRow("Repeat", selection: $draft.frequency) {
+                            Text("Never").tag(RepeatRule.Frequency?.none)
+                            ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
+                        }
+                        if draft.frequency != nil {
+                            Toggle("Ends", isOn: repeatEnds)
+                            if let until = draft.until {
+                                DateTimeField("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
+                            }
+                        }
+                    }
+                    if showingNotes || !draft.notes.isEmpty {
+                        if google == nil && target == nil {
+                            MentionEditor(text: $draft.notes, active: true) { notes in
+                                TextField("Notes", text: notes, prompt: .prompt("Notes"), axis: .vertical)
+                                    .lineLimit(3...8)
+                                    .raisedField(.block)
+                            }
+                        } else {
+                            // Google's events get plain words, never Totality's link codes.
+                            TextField("Notes", text: $draft.notes, prompt: .prompt("Notes"), axis: .vertical)
+                                .lineLimit(3...8)
+                                .raisedField(.block)
+                        }
+                    } else {
+                        Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
+                    }
+                    ForEach(draft.attachments, id: \.id) { ref in
+                        HStack(spacing: Space.s2) {
+                            Text(ref.preview.title).lineLimit(1)
+                            Spacer()
+                            Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(TextPress())
+                        }
+                    }
+                    if !isGoogle {
+                        Button(.reader) { attaching = true }
+                    }
+                    if typesOneLine, !line.isEmpty {
+                        Button("Clear", systemImage: "xmark") { clear() }
+                    }
+                }
+                .labelStyle(RowLabel())
+                .padding(.vertical, Space.s2)
+            }
+        }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    /// Puts back a new event that was closed without being saved.
+    private func begin() {
+        guard !began else { return }
+        began = true
+        #if DEBUG
+        if model.debugRoute == "m-repeat" { showingMore = true }
+        #endif
+        guard typesOneLine else { return }
+        typingTitle = true
+        guard let kept = model.keptNewEvent else { return }
+        var restored = kept.draft
+        if !kept.timeByHand {
+            restored.start = base.start
+            restored.end = base.end
+            restored.isAllDay = base.isAllDay
+        }
+        draft = restored
+        timeByHand = kept.timeByHand
+        line = kept.line
+    }
+
+    private func readLine() {
+        guard typesOneLine else { return }
+        let found = EventLine(line, now: model.currentDate, calendar: model.display, locale: locale)
+        read = found
+        // Open time fields would move the end again when the line moves the start.
+        if !timeByHand, found.readSomething { showingTimes = false }
+        draft.title = found.title
+        guard !timeByHand else { return }
+        draft = found.applied(to: draft, base: base, now: model.currentDate, calendar: model.display)
+    }
+
+    private func keep() {
+        guard typesOneLine, !saved else { return }
+        let typed = !line.isEmpty || !draft.location.isEmpty || !draft.notes.isEmpty || !draft.guests.isEmpty || !draft.attachments.isEmpty
+        model.keptNewEvent = typed ? KeptNewEvent(line: line, draft: draft, timeByHand: timeByHand) : nil
+    }
+
+    private func clear() {
+        model.keptNewEvent = nil
+        draft = base
+        timeByHand = false
+        line = ""
     }
 
     private func appointmentBacklink(_ source: AppointmentSource) -> some View {
@@ -864,12 +980,16 @@ struct EventEditorView: View {
         }
         Task {
             defer { savingAppointment = false }
-            let saved = if let occurrence {
+            let ok = if let occurrence {
                 await model.update(occurrence, with: draft, scope: scope)
             } else {
                 await model.create(draft)
             }
-            if saved { onDone() }
+            if ok {
+                saved = true
+                if typesOneLine { model.keptNewEvent = nil }
+                onDone()
+            }
         }
     }
 }

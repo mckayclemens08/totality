@@ -294,6 +294,8 @@ public final class CalendarModel {
     private var homeSampleDate: Date?
     /// Which mockup page a photograph asked for.
     @ObservationIgnored var debugRoute: String?
+    /// A new event closed without being saved, in memory only, so the next New event has it.
+    @ObservationIgnored var keptNewEvent: KeptNewEvent?
 
     func setHomeSampleDate(_ date: Date) {
         homeSampleDate = date

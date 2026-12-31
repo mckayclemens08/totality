@@ -16,6 +16,9 @@ public struct CalendarHomeView: View {
     @State private var showingSources = false
     @State private var showingAlerts = false
     @State private var searching = false
+    #if DEBUG
+    @State private var showingSampleInvite = false
+    #endif
     @State private var nowRequest = 0
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var movingForward = true
@@ -94,6 +97,12 @@ public struct CalendarHomeView: View {
         } message: {
             Text(model.notice ?? "")
         }
+        #if DEBUG
+        .sheet(isPresented: $showingSampleInvite) {
+            CalendarInviteSheet(data: CalendarModel.sampleInvite, sender: CalendarFileSender(address: "school@example.com", name: "Utah Snow School", proved: true), model: model,
+                                onClose: { showingSampleInvite = false }, onOpen: { _ in showingSampleInvite = false })
+        }
+        #endif
         .task {
             model.showFront()
             await model.load()
@@ -106,6 +115,11 @@ public struct CalendarHomeView: View {
             case "calendars": showingSources = true
             case "cal-alerts": showingAlerts = true
             case "cal-search": searching = true
+            case "event-new", "m-repeat-new": creating = model.newDraft()
+            case "cal-event", "cal-del", "guests", "m-repeat", "m-event":
+                // m-event is the hold menu, which a photograph can't open; the list it hangs from is shown.
+                if model.debugRoute != "m-event", let first = model.connectionSampleEntry { path = [first] }
+            case "invite-in": showingSampleInvite = true
             default: break
             }
             #endif
@@ -386,6 +400,7 @@ public struct CalendarHomeView: View {
                             ForEach(day.entries) { entry in
                                 EventTile(entry: entry, isNext: entry.id == next, detail: scheduleDetail(entry, on: day.day))
                                     .tappable { open(entry) }
+                                    .eventHoldMenu(entry, model: model)
                             }
                         } header: {
                             Text(scheduleHeading(day.day))
