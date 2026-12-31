@@ -229,3 +229,23 @@ struct Stage2AlarmsSyncTests {
         #expect(try await book.loadAlarmsRecord()?.alarms.first?.label == "Changed")
     }
 }
+
+@Suite struct LinkedAlarmTests {
+    private final class Removed: @unchecked Sendable { var ids: [UUID] = [] }
+
+    @Test("Only the alarms still to ring that came from that task are found, and removal goes to the Clock")
+    func madeFromATask() async throws {
+        let book = ClockBook(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
+        let source = TaskSource(module: .tasks, itemID: "task-1", title: "Train")
+        let ahead = ClockAlarm(hour: 6, minute: 0, date: Date().addingTimeInterval(3600), source: source)
+        let past = ClockAlarm(hour: 6, minute: 0, date: Date().addingTimeInterval(-3600), source: source)
+        let other = ClockAlarm(hour: 7, minute: 0)
+        try await book.save(ClockDevice(alarms: [ahead, past, other]))
+        let removed = Removed()
+        let module = ClockModule(book: book, removeAlarm: { removed.ids.append($0) }) { _ in throw CancellationError() }
+        #expect(await module.alarms(madeFrom: .tasks, itemID: "task-1") == [ahead.id])
+        #expect(await module.alarms(madeFrom: .tasks, itemID: "task-2").isEmpty)
+        await module.removeAlarm(ahead.id)
+        #expect(removed.ids == [ahead.id])
+    }
+}

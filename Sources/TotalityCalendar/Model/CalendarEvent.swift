@@ -106,6 +106,12 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     var deletedOccurrences: Set<Date>?
     var appointmentSource: AppointmentSource?
     var callRoomID: String?
+    /// People invited by email. All three are optional, so events saved by older versions still read,
+    /// and older versions read these.
+    var guests: [EventGuest]?
+    /// Who sent the invitation: the person's own address for guests they invited.
+    var organizer: String?
+    var inviteSequence: Int?
 
     public var isAvailableToAsk: Bool { inviteUID == nil && appointmentSource == nil }
     public let createdAt: Date

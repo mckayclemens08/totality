@@ -526,10 +526,16 @@ struct RootView: View {
     private var calendarConnectionsBody: some View {
         mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
+            .environment(\.calendarAlertsEditor, calendarAlertsEditor)
             .environment(\.calendarCalls, calendarCalls)
             .onChange(of: ObjectIdentifier(mail.current)) {
                 if case .email = calendarPresentation?.content { calendarPresentation = nil }
             }
+    }
+
+    private var calendarAlertsEditor: CalendarAlertsEditor? {
+        guard let calendar else { return nil }
+        return { onDone in AnyView(DefaultAlertsSheet(model: calendar, onDone: onDone)) }
     }
 
     private var calendarHandoffs: CalendarHandoffs {
@@ -559,6 +565,14 @@ struct RootView: View {
             chooseWeatherPlace: {
                 guard contentSession == session, open == .calendar, calendarPresentation == nil, let weather else { return }
                 calendarPresentation = CalendarPresentation(content: .weatherPlaces(weather))
+            },
+            freeTimeShares: {
+                guard contentSession == session else { return [] }
+                return groups?.agentGrants.map { FreeTimeShare(id: $0.group, name: $0.groupName) } ?? []
+            },
+            stopSharingFreeTime: { room in
+                guard contentSession == session else { return }
+                groups?.revokeGrant(room)
             }
         )
     }
@@ -3864,6 +3878,7 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
+            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition) }
             tasks?.applyDebugSample()
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
@@ -4099,6 +4114,7 @@ struct RootView: View {
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
             content.hiking.eventMaker = content.calendar
+            content.calendar.invitationMailer = MailInvitationMailer(account: mail)
             #if os(iOS)
             HikeActivitySetup.wire(content.hiking)
             SiriMessages.model = messages

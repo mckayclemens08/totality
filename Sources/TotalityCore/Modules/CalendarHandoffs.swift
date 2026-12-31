@@ -26,6 +26,9 @@ public struct EventEmailDraft: Hashable, Sendable {
 }
 
 public struct CalendarHandoffs: Sendable {
+    /// The groups this phone always shows its free time to, and how to stop one. Set by the app.
+    public var freeTimeShares: (@MainActor @Sendable () -> [FreeTimeShare])?
+    public var stopSharingFreeTime: (@MainActor @Sendable (String) -> Void)?
     public var reviewInvite: (@MainActor @Sendable (Data) -> Bool)?
     public var draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)?
     public var openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)?
@@ -37,13 +40,27 @@ public struct CalendarHandoffs: Sendable {
         draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)? = nil,
         openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)? = nil,
         composeEventEmail: (@MainActor @Sendable (EventEmailDraft) -> Bool)? = nil,
-        chooseWeatherPlace: (@MainActor @Sendable () -> Void)? = nil
+        chooseWeatherPlace: (@MainActor @Sendable () -> Void)? = nil,
+        freeTimeShares: (@MainActor @Sendable () -> [FreeTimeShare])? = nil,
+        stopSharingFreeTime: (@MainActor @Sendable (String) -> Void)? = nil
     ) {
+        self.freeTimeShares = freeTimeShares
+        self.stopSharingFreeTime = stopSharingFreeTime
         self.reviewInvite = reviewInvite
         self.draftAppointment = draftAppointment
         self.openAppointmentSource = openAppointmentSource
         self.composeEventEmail = composeEventEmail
         self.chooseWeatherPlace = chooseWeatherPlace
+    }
+}
+
+public struct FreeTimeShare: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
     }
 }
 

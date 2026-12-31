@@ -93,8 +93,8 @@ public enum TaskReminderPlanner {
         return body
     }
 
-    /// The places to watch, one per place reminder on an unfinished task, up to iOS's limit.
-    public static func places(_ tasks: [TaskItem], calendar: Calendar) -> [PlannedPlace] {
+    /// The places to watch, one per place reminder on an unfinished task, up to `limit`.
+    public static func places(_ tasks: [TaskItem], calendar: Calendar, limit: Int = placeLimit) -> [PlannedPlace] {
         var planned: [PlannedPlace] = []
         for task in tasks.sorted(by: { $0.order < $1.order }) where !task.isCompleted {
             for reminder in task.reminders {
@@ -106,6 +106,25 @@ public enum TaskReminderPlanner {
                 ))
             }
         }
-        return Array(planned.prefix(placeLimit))
+        return Array(planned.prefix(max(0, limit)))
+    }
+
+    /// The `limit` places nearest to where the iPhone last was, so moving near a waiting one swaps it in.
+    /// With no position known, the first ones in the tasks' order.
+    public static func nearest(
+        _ places: [PlannedPlace], latitude: Double?, longitude: Double?, limit: Int = placeLimit
+    ) -> [PlannedPlace] {
+        guard places.count > limit, let latitude, let longitude else { return Array(places.prefix(max(0, limit))) }
+        let shrink = cos(latitude * .pi / 180)
+        func distance(_ place: ReminderPlace) -> Double {
+            var east = abs(place.longitude - longitude)
+            if east > 180 { east = 360 - east }
+            return pow(place.latitude - latitude, 2) + pow(east * shrink, 2)
+        }
+        let sorted = places.enumerated().sorted {
+            let (left, right) = (distance($0.element.place), distance($1.element.place))
+            return left != right ? left < right : $0.offset < $1.offset
+        }
+        return sorted.prefix(max(0, limit)).map(\.element)
     }
 }

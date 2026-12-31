@@ -8,9 +8,14 @@ public struct ClockModule: ContentHandler {
     public let kinds: Set<ContentKind> = [.clockItems]
     private let book: ClockBook?
     private let maker: @Sendable (AlarmDraft) async throws -> AlarmMade
+    private let remover: @Sendable (UUID) async -> Void
 
     /// `makeAlarm` sets an alarm through the Clock's screens' model, so they show it at once.
-    public init(book: ClockBook?, makeAlarm: @escaping @Sendable (AlarmDraft) async throws -> AlarmMade) {
+    public init(
+        book: ClockBook?, removeAlarm: @escaping @Sendable (UUID) async -> Void = { _ in },
+        makeAlarm: @escaping @Sendable (AlarmDraft) async throws -> AlarmMade
+    ) {
+        remover = removeAlarm
         self.book = book
         maker = makeAlarm
     }
@@ -41,6 +46,16 @@ extension ClockModule: AlarmMaker {
     public func makeAlarm(_ draft: AlarmDraft) async throws -> AlarmMade {
         try await maker(draft)
     }
+
+    public func alarms(madeFrom module: ModuleID, itemID: String) async -> [UUID] {
+        guard let book, let device = try? await book.loadDevice() else { return [] }
+        let now = Date()
+        return device.alarms.filter { alarm in
+            alarm.source?.module == module && alarm.source?.itemID == itemID && (alarm.date.map { $0 > now } ?? true)
+        }.map(\.id)
+    }
+
+    public func removeAlarm(_ id: UUID) async { await remover(id) }
 }
 
 /// The Clock's search, apart so it can be tested without a store.

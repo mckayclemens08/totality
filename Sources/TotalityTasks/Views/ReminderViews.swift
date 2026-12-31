@@ -85,6 +85,7 @@ struct RemindersSheet: View {
                     HeaderPill("Ring again now") { Task { await model.change(taskID) { $0.snoozedUntil = nil } } }
                 }
             }
+            if model.waitingReminders > 0 { WaitingRemindersLine(count: model.waitingReminders) }
             SectionLabel("Reminder")
             if !task.reminders.isEmpty {
                 VStack(spacing: 0) {
@@ -856,5 +857,17 @@ struct PlaceSearch: View {
                 failed = (error as? MKError)?.code != .placemarkNotFound
             }
         }
+    }
+}
+
+/// Said wherever reminders are, so none is left out in silence when the iPhone is full.
+struct WaitingRemindersLine: View {
+    let count: Int
+
+    var body: some View {
+        Label(count == 1 ? "1 reminder is waiting for room" : "\(count) reminders are waiting for room",
+              systemImage: "bell.badge")
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
     }
 }

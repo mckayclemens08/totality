@@ -423,3 +423,91 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
     public var openCount: Int { liveTasks.filter { !$0.task.isCompleted }.count }
     public var displayName: String { list?.displayName ?? "Shared list" }
 }
+
+/// The changes a person can make to a shared list, as posts. Tasks and a group's list both make theirs
+/// here, so they're the same list with the same rules.
+extension SharedListState {
+    public func addPost(_ title: String, heading: UUID? = nil, at now: Date) -> SharedPost? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let list else { return nil }
+        let last = liveTasks.map(\.task.order).max() ?? 0
+        let task = TaskItem(title: trimmed, place: .anytime, listID: list.id, headingID: heading, order: last + 1, createdAt: now)
+        return SharedPost(kind: .task, task: task)
+    }
+
+    /// The task posted whole with its edit times, so it merges with anyone else's change. Nil when the task
+    /// is gone or nothing changed.
+    public func changePost(_ taskID: UUID, at now: Date, _ edit: (inout TaskItem) -> Void) -> SharedPost? {
+        guard let shared = tasks[taskID], !shared.removed else { return nil }
+        var edited = shared.task
+        edit(&edited)
+        guard edited != shared.task else { return nil }
+        edited.noteChanges(from: shared.task, at: now)
+        return SharedPost(kind: .task, task: edited)
+    }
+
+    /// Nil unless the person, if anyone, can edit.
+    public func assignPost(_ taskID: UUID, to username: String?, at now: Date) -> SharedPost? {
+        guard let shared = tasks[taskID], !shared.removed else { return nil }
+        if let username, member(username)?.role.canEdit != true { return nil }
+        return SharedPost(kind: .task, task: shared.task, assignment: .init(username: username, at: now))
+    }
+
+    public func renamePost(_ name: String, at now: Date) -> SharedPost? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var renamed = list, !trimmed.isEmpty, trimmed != renamed.name else { return nil }
+        renamed.name = trimmed
+        // Newer than what it replaces, even from a phone whose clock runs behind.
+        renamed.updatedAt = max(now, renamed.updatedAt.addingTimeInterval(0.001))
+        return SharedPost(kind: .list, list: renamed)
+    }
+
+    /// Drags a task onto another: above it when coming from below, below it when coming from above. Usually
+    /// one post; where the orders leave no room between two, the section is numbered again.
+    public func movePosts(_ taskID: UUID, onto targetID: UUID, at now: Date) -> [SharedPost] {
+        guard taskID != targetID, let moved = tasks[taskID], !moved.removed,
+              let target = tasks[targetID], !target.removed else { return [] }
+        let heading = target.task.headingID
+        var section = liveTasks.filter { $0.task.headingID == heading }
+        let from = section.firstIndex { $0.id == taskID }
+        guard let onto = section.firstIndex(where: { $0.id == targetID }) else { return [] }
+        let downward = from.map { $0 < onto } ?? false
+        section.removeAll { $0.id == taskID }
+        guard let at = section.firstIndex(where: { $0.id == targetID }) else { return [] }
+        let index = downward ? at + 1 : at
+        let above = index > 0 ? section[index - 1].task.order : nil
+        let below = index < section.count ? section[index].task.order : nil
+        let order: Double? = switch (above, below) {
+        case let (a?, b?): a < b && (a + b) / 2 > a && (a + b) / 2 < b ? (a + b) / 2 : nil
+        case let (a?, nil): a + 1
+        case let (nil, b?): b - 1
+        default: nil
+        }
+        if let order {
+            return [changePost(taskID, at: now) { $0.order = order; $0.headingID = heading }].compactMap { $0 }
+        }
+        section.insert(moved, at: index)
+        return section.enumerated().compactMap { number, item in
+            changePost(item.id, at: now) { $0.order = Double(number + 1); $0.headingID = heading }
+        }
+    }
+
+    /// Shows what was just sent, before the room sends it back.
+    mutating func showSent(_ post: SharedPost, by sender: String = "You") {
+        switch post.kind {
+        case .list: list = post.list ?? list
+        case .removeTask:
+            if let id = post.taskID { tasks[id]?.removed = true }
+        case .task:
+            guard let task = post.task else { return }
+            var shown = tasks[task.id] ?? SharedTask(task: task, assignee: nil, assignedAt: .distantPast, assignedBy: nil, addedBy: sender)
+            shown.task = task
+            if let assignment = post.assignment {
+                shown.assignee = assignment.username
+                shown.assignedAt = assignment.at
+            }
+            tasks[task.id] = shown
+        default: break
+        }
+    }
+}

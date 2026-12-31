@@ -374,7 +374,13 @@ enum ContentSetup {
                 refresh: { await refresh(.weather) }
             ),
             // Alarms other modules ask for go through the Clock's model, so its screens show them at once.
-            ClockModule(book: clockBook) { @MainActor [weak clock] draft in
+            ClockModule(book: clockBook, removeAlarm: { @MainActor [weak clock] id in
+                guard let clock else { return }
+                // Deleting from a book that was never read would save an empty one over it.
+                if clock.phase != .ready { await clock.loadStoredForHome() }
+                guard clock.phase == .ready else { return }
+                await clock.deleteAlarm(id)
+            }) { @MainActor [weak clock] draft in
                 guard let clock else { throw AlarmSchedulingError.failed }
                 return try await clock.make(draft)
             },
@@ -727,6 +733,9 @@ struct HomeGatedTaskReminders: TaskReminderScheduling {
     func access() async -> ReminderAccess { await inner.access() }
     func requestNotifications() async -> Bool { await inner.requestNotifications() }
     func requestAlwaysLocation() async { await inner.requestAlwaysLocation() }
+    func waitingReminders(planned: Int, places: Int) async -> Int {
+        await inner.waitingReminders(planned: planned, places: places)
+    }
 }
 
 /// Calendar's reminders, held back while Calendar is off Home. Removing Calendar clears what's waiting, and

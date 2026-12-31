@@ -7,6 +7,27 @@ enum CalendarSearch {
     /// How far either side of today to look: a repeating event's next occurrence, and device events.
     static let reach = 366
 
+    /// Device events from fifteen years back to a year on. The system reads at most four years at a time,
+    /// so it's asked in shorter pieces: the old years first, then the year either side of today.
+    static func searchSpans(today: CalendarDay, display: Calendar) -> [DateInterval] {
+        let recent = today.adding(days: -reach, in: display).start(in: display)
+        var spans: [DateInterval] = []
+        var start = today.adding(days: -reach * 15, in: display).start(in: display)
+        while start < recent {
+            let end = min(recent, start.addingTimeInterval(TimeInterval(reach * 3) * 86_400))
+            spans.append(DateInterval(start: start, end: end))
+            start = end
+        }
+        return spans + [DateInterval(start: recent, end: today.adding(days: reach, in: display).start(in: display))]
+    }
+
+    static func deviceEvents(_ devices: any DeviceCalendarSource, today: CalendarDay, display: Calendar, calendarIDs: Set<String>) -> [DeviceEvent] {
+        var seen: Set<String> = []
+        return searchSpans(today: today, display: display).flatMap {
+            devices.events(from: $0.start, to: $0.end, calendarIDs: calendarIDs).filter { seen.insert($0.id).inserted }
+        }
+    }
+
     static func hits(terms: [String], events: [CalendarEvent], deviceEvents: [DeviceEvent], display: Calendar, now: Date) -> [SearchHit] {
         guard !terms.isEmpty else { return [] }
         var found: [Found] = []

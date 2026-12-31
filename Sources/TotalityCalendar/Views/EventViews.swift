@@ -4,6 +4,7 @@ import TotalityUI
 
 /// One event, with edit and delete actions for Totality events and editable Google events.
 struct EventDetailView: View {
+    @State private var invitingGuests = false
     let entry: CalendarEntry
     let model: CalendarModel
     let onOpen: (ContentRef) -> Void
@@ -186,6 +187,11 @@ struct EventDetailView: View {
         } message: {
             Text(googleProblem ?? "")
         }
+        .sheet(isPresented: $invitingGuests) {
+            if let occurrence {
+                CalendarGuestsSheet(model: model, eventID: occurrence.event.id) { invitingGuests = false }
+            }
+        }
         .sheet(isPresented: $editing) {
             if let occurrence {
                 NavigationStack {
@@ -275,6 +281,13 @@ struct EventDetailView: View {
     @ViewBuilder private var details: some View {
         if calendarName != nil || alarmSet != nil {
             GlassGroup {
+                if let occurrence, occurrence.event.inviteUID == nil, model.invitationMailer != nil {
+                    let count = occurrence.event.guests?.count ?? 0
+                    Button { invitingGuests = true } label: {
+                        SettingsRow("Guests", value: count == 0 ? "None" : "\(count)", hasChevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if occurrence != nil || google != nil {
                     let alerts = alertNames
                     detailRow("Alerts", alerts.isEmpty ? (google == nil ? "None" : "None set here") : alerts.joined(separator: ", "))
@@ -666,7 +679,7 @@ struct EventEditorView: View {
                             }
                             if !isGoogle {
                                 Button(.reader) { attaching = true }
-                                if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
+                                if calendarCalls != nil || draft.callRoomID != nil {
                                     Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
                                         choosingCallChat = true
                                     }
