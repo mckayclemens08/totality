@@ -175,7 +175,8 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     /// depends on reading its own initial posts back from the room.
     public static func seeded(
         room: String, docID: UUID, title: String, blocks: [SharedBlock], owner: String,
-        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true, photos: [SharedDocPhoto] = []
+        invitees: [String: SharedRole], date: Date = Date(), isEncrypted: Bool = true, photos: [SharedDocPhoto] = [],
+        joined: Set<String> = []
     ) -> SharedDocState {
         var state = SharedDocState(room: room, isEncrypted: isEncrypted)
         state.docID = docID
@@ -188,7 +189,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
         for (person, role) in invitees.sorted(by: { $0.key < $1.key }) {
             let effective = role == .owner ? .editor : role
             state.roles[person] = effective.rawValue
-            list.append(SharedRoomMember(username: person, role: effective, isInvited: true))
+            list.append(SharedRoomMember(username: person, role: effective, isInvited: !joined.contains(person)))
         }
         state.members = list
         state.isComplete = true

@@ -53,7 +53,7 @@ struct PostDetailView: View {
                 page(post, sharedIsReady: sharedIsReady)
                     .pageHeader(onBack: nil) {
                         PageBar(onBack: { dismiss() }) {
-                            PageBarTitle(post?.isArticle == true ? "Article" : "Post")
+                            PageBarTitle(post?.isArticle == true ? "" : "Post")
                         } trailing: {
                             if let post {
                                 if let url = post.publicArticleURL {

@@ -95,7 +95,10 @@ public final class SharedDocsModel {
     /// The line under a doc in the Shared list: who else it's with, then whose it is. "With Carter Nielson ·
     /// You're the owner", or "With Carter Nielson · Owner: Carter · You can edit".
     public func detail(of doc: SharedDocState) -> String {
-        let others = doc.members.filter { $0.username != own }.map { firstName(of: $0.username) }
+        let everyone = doc.members.filter { $0.username != own }
+        // Once someone has joined, an invitation still waiting isn't someone it's shared with yet.
+        let here = everyone.filter { !$0.isInvited }
+        let others = (here.isEmpty ? everyone : here).map { firstName(of: $0.username) }
         if !doc.isComplete, others.isEmpty {
             return "Just you · Can't open on this device"
         }
@@ -577,7 +580,9 @@ extension SharedDocsModel {
         let model = SharedDocsModel(rooms: nil)
         func doc(_ room: String, _ title: String, _ text: String, with person: String) -> SharedDocState {
             SharedDocState.seeded(room: room, docID: UUID(), title: title,
-                                  blocks: [SharedBlock(order: 1, text: text)], owner: "mckay", invitees: [person: .editor])
+                                  blocks: [SharedBlock(order: 1, text: text)], owner: "mckay",
+                                  invitees: Dictionary([(person, .editor), ("priya", .editor)], uniquingKeysWith: { first, _ in first }),
+                                  joined: [person])
         }
         var plan = doc("!sample-plan", "Day plan", "Leave at 7. Arches first.", with: "dana")
         for (number, sender, text) in [(1, "dana", "Should we start earlier?"), (2, "mckay", "7 is fine, the lot is open.")] {
@@ -587,8 +592,8 @@ extension SharedDocsModel {
         model.own = "mckay"
         model.profiles = ["dana": PublicProfile(username: "dana", displayName: "Dana Whitfield", bio: nil, photo: nil),
                           "priya": PublicProfile(username: "priya", displayName: "Priya Nair", bio: nil, photo: nil)]
-        model.docs = [doc("!sample-route", "Route notes", "North ridge.", with: "priya"), plan]
-        model.invites = [SharedRoomInvite(room: "!sample-cabin", inviter: "priya", date: Date())]
+        model.docs = [doc("!sample-route-notes", "Route notes", "North ridge.", with: "priya"), plan]
+        model.invites = [SharedRoomInvite(room: "!sample-trail", inviter: "priya", date: Date())]
         model.phase = .ready
         return model
     }

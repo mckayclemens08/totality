@@ -5959,8 +5959,8 @@ struct RootView: View {
     }
 
     private var groupDocPresenter: GroupDocPresenter? {
-        guard let session = contentSession, let groups,
-              groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
+        // Offered before the groups have loaded: the sheet loads them, and says when you run none.
+        guard let session = contentSession, let groups else { return nil }
         return { title, text in
             AnyView(AddDocToGroupSheet(model: groups, title: title, text: text) { group in
                 guard contentSession == session else { return }
