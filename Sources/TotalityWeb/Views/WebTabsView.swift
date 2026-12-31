@@ -18,12 +18,17 @@ struct WebTabsView: View {
         _kind = State(initialValue: model.current.isPrivate ? .secret : .ordinary)
     }
 
-    private var shown: [WebTab] { model.tabs.filter { $0.isPrivate == (kind == .secret) } }
+    /// Every tab, so a private one is a single tap away. The Private pill narrows it to those.
+    private var shown: [WebTab] { kind == .secret ? model.tabs.filter(\.isPrivate) : model.tabs }
 
     var body: some View {
         VStack(spacing: Space.s3) {
             ModuleHeader("Tabs", backTitle: "Back", onBack: onClose) {
-                HeaderButton("New private tab", systemImage: "eye.slash") { add(isPrivate: true) }
+                if kind == .secret {
+                    HeaderButton("New tab", systemImage: "globe") { add(isPrivate: false) }
+                } else {
+                    HeaderButton("New private tab", systemImage: "eye.slash") { add(isPrivate: true) }
+                }
                 HeaderButton(kind == .secret ? "New private tab" : "New tab", systemImage: "plus") { add(isPrivate: kind == .secret) }
             }
             .keyboardShortcut(.cancelAction)

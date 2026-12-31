@@ -100,6 +100,8 @@ public struct WebHomeView: View {
             case .tabs: showingTabs = true
             case .downloads: showingDownloads = true
             case .search: startTyping()
+            case .bookmarks: showingLibrary = true
+            case .privacy: showingSettings = true
             case nil: return
             }
             model.requestedPanel = nil
@@ -332,6 +334,7 @@ public struct WebHomeView: View {
 
     /// One true line under the site's name. Missing protection is always said first.
     private func status(of page: WebPage) -> String {
+        if !model.isBlockingOn { return "Blocking is off" }
         if !model.isBlocking(page.url) { return "Blocking off for this site" }
         if !page.blockingIsOn { return "Trackers aren't blocked" }
         if model.isFromLink { return "From a link · closes on Done" }
@@ -527,17 +530,17 @@ public struct WebHomeView: View {
 
     private var menu: some View {
         Menu {
-            Button("New tab", systemImage: "plus.square") { startTab() }
-            Button("New private tab", systemImage: "eye.slash") { startTab(isPrivate: true) }
-            Button("Close tab", systemImage: "xmark.square") { model.close(tab) }
             if let page, let url = page.url {
-                Divider()
                 pageMenu(page, url: url)
+                Divider()
             }
-            Divider()
-            Button("Bookmarks and history", systemImage: "book") { showingLibrary = true }
+            Button("New private tab", systemImage: "eye.slash") { startTab(isPrivate: true) }
+            Button("Bookmarks and history", systemImage: "bookmark") { showingLibrary = true }
             Button("Downloads", systemImage: "arrow.down.circle") { showingDownloads = true }
-            Button("Web settings", systemImage: "gearshape") { showingSettings = true }
+            Button("Privacy", systemImage: "lock") { showingSettings = true }
+            Divider()
+            Button("New tab", systemImage: "plus.square") { startTab() }
+            Button("Close tab", systemImage: "xmark.square") { model.close(tab) }
         } label: {
             Image(systemName: "ellipsis")
                 .font(Typeface.body.weight(.medium))
@@ -559,15 +562,6 @@ public struct WebHomeView: View {
     }
 
     @ViewBuilder private func pageMenu(_ page: WebPage, url: URL) -> some View {
-        if let saved = model.bookmark(for: url) {
-            Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
-                bookmarkToRemove = saved
-            }
-        } else {
-            Button("Add bookmark", systemImage: "bookmark") {
-                Task { await model.addBookmark(title: page.title, url: url) }
-            }
-        }
         AskTotalityMenuButton(context: pageAskContext(page))
         if model.taskMaker != nil, !model.current.isPrivate {
             Button("Add to Tasks", systemImage: "checkmark.circle") {
@@ -581,7 +575,16 @@ public struct WebHomeView: View {
                 Task { await model.saveToReader(in: tabID, document: document) }
             }
         }
-        Section("Aa") {
+        if let saved = model.bookmark(for: url) {
+            Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
+                bookmarkToRemove = saved
+            }
+        } else {
+            Button("Add bookmark", systemImage: "bookmark") {
+                Task { await model.addBookmark(title: page.title, url: url) }
+            }
+        }
+        Section("Page") {
             Button("Find on page", systemImage: "magnifyingglass") { startFinding() }
             Button("Larger text", systemImage: "textformat.size.larger") { page.zoom(in: true) }
             Button("Smaller text", systemImage: "textformat.size.smaller") { page.zoom(in: false) }
@@ -592,14 +595,14 @@ public struct WebHomeView: View {
             }
             #endif
             Button("Print", systemImage: "printer") { page.printPage() }
+            if model.isBlockingOn, let site = WebSite.key(url) {
+                let isOn = model.isBlocking(url)
+                Button(isOn ? "Turn off blocking here" : "Turn on blocking here", systemImage: "shield.lefthalf.filled") {
+                    model.setBlocking(!isOn, for: site)
+                }
+            }
             Button("Open in Safari", systemImage: "safari") {
                 SafariLauncher.open(url)
-            }
-        }
-        if let site = WebSite.key(url) {
-            let isOn = model.isBlocking(url)
-            Button(isOn ? "Turn off blocking here" : "Turn on blocking here", systemImage: "shield.lefthalf.filled") {
-                model.setBlocking(!isOn, for: site)
             }
         }
     }
@@ -646,6 +649,9 @@ private struct WebDialogButtons: View {
         switch dialog.kind {
         case .alert:
             Button("OK") { page?.answer(dialog, true) }
+        case .permission:
+            Button("Allow") { page?.answer(dialog, true) }
+            Button("Don’t allow", role: .cancel) { page?.answer(dialog, false) }
         case .confirm:
             Button("OK") { page?.answer(dialog, true) }
             Button("Cancel", role: .cancel) { page?.answer(dialog, false) }
