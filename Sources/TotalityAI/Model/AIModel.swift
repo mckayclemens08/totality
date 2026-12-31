@@ -305,6 +305,12 @@ public final class AIModel {
         }
     }
 
+    /// What happened with a group's free/busy or updates, kept in the same sealed log.
+    public func noteGroupActivity(_ what: String, sent: Bool, at date: Date = Date()) async {
+        await appendActivity(AIActivityEntry(date: date, moduleName: "Groups", kind: .grant, what: what,
+                                             outcome: .ok, sent: sent))
+    }
+
     public func turnEverythingOff() async {
         guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()

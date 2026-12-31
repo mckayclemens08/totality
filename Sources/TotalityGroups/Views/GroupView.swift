@@ -95,6 +95,9 @@ public struct GroupView: View {
         .onChange(of: model.requestedCalendarEvent?.event, initial: true) {
             if Self.opensCalendar(model.requestedCalendarEvent?.group, in: group.room) { openTab.wrappedValue = "Calendar" }
         }
+        #if DEBUG
+        .onAppear { if model.debugOpensAsk == group.room { openTab.wrappedValue = "Agents" } }
+        #endif
         .navigationDestination(isPresented: $showingSettings) {
             GroupSettingsView(model: model, group: group) { page in
                 switch page {

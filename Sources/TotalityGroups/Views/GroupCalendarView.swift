@@ -30,7 +30,7 @@ struct GroupCalendarView: View {
                     set: { model.setVisible($0, group: group.room) }
                 ))
                 .font(Typeface.headline)
-                .tint(Theme.current.accent.color)
+                .toggleStyle(GlassToggleStyle())
                 .itemCard()
             } else if model.calendarFailures.contains(group.room) || group.listingIncomplete || model.isSaved(group) {
                 EmptyCard("Calendar couldn't load", systemImage: "exclamationmark.circle") {
@@ -89,7 +89,6 @@ struct GroupCalendarView: View {
     private func monthCard(marked: Set<Date>) -> some View {
         let grid = MonthGrid(containing: month, calendar: calendar)
         let chosen = day ?? calendar.startOfDay(for: .now)
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
         return VStack(spacing: Space.s2) {
             HStack(spacing: Space.s2) {
                 HeaderButton("Previous month", systemImage: "chevron.left") { move(-1) }
@@ -101,17 +100,30 @@ struct GroupCalendarView: View {
                 HeaderButton("Next month", systemImage: "chevron.right") { move(1) }
                 if model.canPost(to: .calendar, in: group) { HeaderButton("New event", systemImage: "plus") { making = true } }
             }
-            LazyVGrid(columns: columns, spacing: Space.s1) {
-                ForEach(Array(MonthGrid.weekdays(calendar).enumerated()), id: \.offset) { _, name in
-                    Text(name).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                        .accessibilityHidden(true)
+            // At most six weeks, so nothing here needs to be lazy.
+            Grid(horizontalSpacing: 0, verticalSpacing: Space.s1) {
+                GridRow {
+                    ForEach(Array(MonthGrid.weekdays(calendar).enumerated()), id: \.offset) { _, name in
+                        Text(name).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityHidden(true)
+                    }
                 }
-                ForEach(Array(grid.days.enumerated()), id: \.offset) { _, date in
-                    if let date { dayButton(date, isChosen: date == chosen, isMarked: marked.contains(date)) }
-                    else { Color.clear.frame(height: 1) }
+                ForEach(0..<grid.days.count / 7, id: \.self) { week in
+                    GridRow {
+                        ForEach(0..<7, id: \.self) { weekday in
+                            if let date = grid.days[week * 7 + weekday] {
+                                dayButton(date, isChosen: date == chosen, isMarked: marked.contains(date))
+                                    .frame(maxWidth: .infinity)
+                            } else {
+                                Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
+                            }
+                        }
+                    }
                 }
             }
         }
+        .fixedSize(horizontal: false, vertical: true)
         // Seven columns can't hold the largest sizes. VoiceOver reads each day in full.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .itemCard()
@@ -266,7 +278,7 @@ struct GroupEventDetail: View {
         return layout {
             ForEach(RSVP.allCases, id: \.self) { answer in
                 let mine = model.myAnswer(to: item, in: group) == answer
-                HeaderPill(answer.rawValue.capitalized, isProminent: mine, expands: true) { respond(answer) }
+                HeaderPill(answer.rawValue.capitalized, isProminent: mine, expands: true, primaryText: true) { respond(answer) }
                     .accessibilityAddTraits(mine ? .isSelected : [])
             }
         }
