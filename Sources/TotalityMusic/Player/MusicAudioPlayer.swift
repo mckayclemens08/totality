@@ -63,9 +63,31 @@ public final class MusicAudioPlayer {
     public private(set) var artworkData: Data?
     @ObservationIgnored private var engineConfigured = false
 
+    @ObservationIgnored private var sessionObservers: [any NSObjectProtocol] = []
+
+    /// A call or another app's sound, or headphones pulled out, pauses; nothing resumes by itself.
+    private func watchAudioSession() {
+        #if os(iOS)
+        let center = NotificationCenter.default
+        sessionObservers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+        ]
+        #endif
+    }
+
     public init(defaults: UserDefaults = .standard) {
         listeningHistory = DeviceListeningHistory(defaults: defaults)
         registerTransport()
+        watchAudioSession()
     }
 
     public var progress: Double {

@@ -3665,7 +3665,7 @@ struct RootView: View {
             return false
         }
         if target.module == .player, target.kind == "uploads" {
-            music?.selectTab(.uploads)
+            music?.showingConnections = true
             return false
         }
         if target.module == .clock, target.kind == "alarms" {
@@ -3805,6 +3805,7 @@ struct RootView: View {
             applyMailFixture(launch)
             if social == nil { social = makeSocial() }
             photos.applyDebugSample()
+            if launch.module == .photos { photos.applyDebugRoute(launch.scrollPosition) }
             if launch.module == .contacts {
                 contacts?.applyPeopleFixture(state: requestedDebugLaunch?.state.rawValue ?? "sample",
                                              page: launch.scrollPosition)
@@ -4802,6 +4803,7 @@ struct RootView: View {
                 GroupInviteKeychainStore(store: KeychainKeyStore(service: "app.totality.group-invites")).clearAll(account: id)
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
+                ContentSetup.removeKeptSongs(for: previous)
             }
             let departingOwner = NotificationHub.shared.owner ?? followedAccount
             #if os(iOS)

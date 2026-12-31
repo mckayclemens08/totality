@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import Observation
@@ -69,6 +70,8 @@ public final class PhotosModel {
     public internal(set) var isFull = false
     public internal(set) var isOffline = false
     public private(set) var isAdding = false
+    /// Set by Stop while an add runs: the item being read finishes, and no more are started.
+    private var stopRequested = false
     public private(set) var unreadable = 0
     public var notice: String?
     /// What would let Photos open, when it can't. Nil when there's nothing the person can do here.
@@ -91,6 +94,10 @@ public final class PhotosModel {
     }
     /// Photos per row in the library. Pinching changes it.
     public var columns = PhotosModel.defaultColumns
+    #if DEBUG
+    /// The screen a sample picture opens on, from `-at`.
+    var debugRoute: String?
+    #endif
 
     #if os(macOS)
     public static let defaultColumns = 6
@@ -310,10 +317,12 @@ public final class PhotosModel {
     public func add(picks: [Pick]) async {
         guard let library, !picks.isEmpty else { return }
         isAdding = true
+        stopRequested = false
         defer { isAdding = false }
         var added: [PhotoItem] = []
         var problems = AddProblems()
         for pick in picks {
+            if stopRequested { break }
             var made: [URL] = []
             do {
                 switch pick {
@@ -349,6 +358,11 @@ public final class PhotosModel {
         }
         notice = Self.addNotice(problems)
         await upload()
+    }
+
+    /// What's already in stays.
+    public func stopAdding() {
+        stopRequested = true
     }
 
     struct AddProblems: Equatable {
@@ -605,9 +619,24 @@ public final class PhotosModel {
 
     /// The camera and place, read from the original on this device.
     public func info(_ item: PhotoItem) async -> PhotoImport.Info? {
-        guard !item.details.isVideo else { return nil }
+        if item.details.isVideo { return await videoInfo(item) }
         guard let data = try? await original(item) else { return nil }
         return await Task.detached(priority: .userInitiated) { PhotoImport.info(from: data) }.value
+    }
+
+    /// Read through the sealed player's loader, so no plain copy of the movie is written.
+    private func videoInfo(_ item: PhotoItem) async -> PhotoImport.Info? {
+        guard let reader = try? await movie(item) else { return nil }
+        let loader = SealedMovieLoader(reader: reader, type: item.details.type)
+        let asset = loader.playerItem(for: item.id).asset
+        defer { withExtendedLifetime(loader) {} }
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        var values: [AVMetadataIdentifier: String] = [:]
+        for identifier in [AVMetadataIdentifier.commonIdentifierLocation, .commonIdentifierModel] {
+            guard let found = AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: identifier).first else { continue }
+            values[identifier] = try? await found.load(.stringValue)
+        }
+        return .video(location: values[.commonIdentifierLocation], camera: values[.commonIdentifierModel])
     }
 
     // MARK: Images
@@ -634,7 +663,7 @@ public final class PhotosModel {
         return image
     }
 
-    private func keep(_ image: CGImage, for id: UUID) {
+    func keep(_ image: CGImage, for id: UUID) {
         if thumbnails[id] == nil { thumbnailOrder.append(id) }
         thumbnails[id] = image
         while thumbnailOrder.count > Self.thumbnailsKept {

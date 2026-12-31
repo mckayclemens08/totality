@@ -68,6 +68,7 @@ public struct MusicProviderManager: Sendable {
     private let spotifyStore: (any KeyStore)?
     private let ytMusicStore: (any KeyStore)?
     private let spotifyRequest: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    private let googleRequest: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     public var spotifyClientID: String? {
         if let builtInSpotifyClientID { return builtInSpotifyClientID }
@@ -110,6 +111,9 @@ public struct MusicProviderManager: Sendable {
         ytMusicStore: (any KeyStore)? = nil,
         spotifyRequest: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
             try await URLSession.shared.data(for: $0)
+        },
+        googleRequest: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+            try await URLSession.shared.data(for: $0)
         }
     ) {
         let trimmedSpotify = spotifyClientID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -119,6 +123,7 @@ public struct MusicProviderManager: Sendable {
         self.spotifyStore = spotifyStore
         self.ytMusicStore = ytMusicStore
         self.spotifyRequest = spotifyRequest
+        self.googleRequest = googleRequest
     }
 
     // MARK: Connection Inspection
@@ -226,17 +231,9 @@ public struct MusicProviderManager: Sendable {
         return bundle
     }
 
-    public func fetchSpotifySavedTracks(limit: Int = 40) async throws -> [MusicTrack] {
-        let token = try await spotifyPlaybackToken()
-        var req = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/tracks?limit=\(limit)")!)
-        req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await spotifyRequest(req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["items"] as? [[String: Any]] else {
-            throw MusicProviderError.apiError("Couldn't read Spotify saved tracks.")
-        }
-        return items.compactMap { entry in
+    /// Every saved song, page by page. A failed page throws, so a partial library is never taken for the whole one.
+    public func fetchSpotifySavedTracks() async throws -> [MusicTrack] {
+        try await spotifyCollection(path: "me/tracks", query: [URLQueryItem(name: "limit", value: "50")]) { entry in
             (entry["item"] as? [String: Any] ?? entry["track"] as? [String: Any]).flatMap(spotifyTrack)
         }
     }
@@ -307,9 +304,17 @@ public struct MusicProviderManager: Sendable {
         request.httpBody = try JSONEncoder().encode(body)
         let (data, response) = try await spotifyRequest(request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw MusicProviderError.apiError("Spotify couldn’t update this playlist. Check that you can edit it.")
+            throw MusicProviderError.apiError(Self.spotifyCapacityMessage(data)
+                ?? "Spotify couldn’t update this playlist. Check that you can edit it.")
         }
         return data
+    }
+
+    /// Spotify lets this app's test registration have five people; the sixth is refused as "not registered".
+    nonisolated static func spotifyCapacityMessage(_ data: Data) -> String? {
+        let body = String(decoding: data, as: UTF8.self).lowercased()
+        guard body.contains("not registered") || body.contains("not be registered") else { return nil }
+        return "Spotify is full: Totality can connect five Spotify accounts, and all five are taken."
     }
 
     private func validSpotifyPlaylistID(_ id: String) -> Bool {
@@ -336,10 +341,11 @@ public struct MusicProviderManager: Sendable {
     }
 
     private func spotifyCollection<Item>(
-        path: String, decode: ([String: Any]) -> Item?
+        path: String, query: [URLQueryItem] = [], decode: ([String: Any]) -> Item?
     ) async throws -> [Item] {
         let api = URL(string: "https://api.spotify.com/v1/")!
-        let first = api.appending(path: path)
+        var first = api.appending(path: path)
+        if !query.isEmpty { first.append(queryItems: query) }
         var next: URL? = first
         var visited: Set<URL> = []
         var results: [Item] = []
@@ -353,6 +359,7 @@ public struct MusicProviderManager: Sendable {
             let (data, response) = try await spotifyRequest(request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 403 {
+                if let full = Self.spotifyCapacityMessage(data) { throw MusicProviderError.apiError(full) }
                 throw MusicProviderError.apiError("Spotify restricted access to this library or playlist.")
             }
             guard (200..<300).contains(http.statusCode),
@@ -444,13 +451,15 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "code_verifier", value: verifier),
         ]
         req.httpBody = body.percentEncodedQuery?.data(using: .utf8)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await googleRequest(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = json["access_token"] as? String else {
             throw MusicProviderError.apiError("Google sign-in for YouTube Music couldn't be completed.")
         }
+        // Google leaves the refresh token out when this account has already granted one, so keep what's stored.
         let refresh = json["refresh_token"] as? String
+            ?? loadToken(from: ytMusicStore, name: "ytmusic.oauth")?.refreshToken
         let expires = (json["expires_in"] as? Double) ?? 3600
         let bundle = OAuthTokenBundle(
             accessToken: access,
@@ -462,18 +471,82 @@ public struct MusicProviderManager: Sendable {
         return bundle
     }
 
-    public func fetchYouTubeLikedTracks(limit: Int = 30) async throws -> [MusicTrack] {
+    /// The kept access token, renewed with the refresh token once it has run out. A revoked sign-in is forgotten.
+    func youTubeAccessToken(renewing: Bool = false) async throws -> String {
         guard let token = loadToken(from: ytMusicStore, name: "ytmusic.oauth") else {
             throw MusicProviderError.notConnected("YouTube Music")
         }
-        var req = URLRequest(url: URL(string: "https://www.googleapis.com/youtube/v3/videos?part=snippet&myRating=like&maxResults=\(limit)")!)
-        req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: req)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let items = json["items"] as? [[String: Any]] else {
-            throw MusicProviderError.apiError("Couldn't read YouTube liked tracks.")
+        guard renewing || token.expiresAt.timeIntervalSinceNow <= 30 else { return token.accessToken }
+        let reconnect = MusicProviderError.apiError("Reconnect YouTube Music in Music settings.")
+        guard let googleClientID, let refresh = token.refreshToken else { throw reconnect }
+        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var body = URLComponents()
+        body.queryItems = [
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refresh),
+            URLQueryItem(name: "client_id", value: googleClientID),
+        ]
+        request.httpBody = body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
+        let (data, response) = try await googleRequest(request)
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        // Disconnected or reconnected while this was on its way: leave what's there alone.
+        guard loadToken(from: ytMusicStore, name: "ytmusic.oauth")?.accessToken == token.accessToken else {
+            throw MusicProviderError.apiError("The YouTube Music connection changed. Try again.")
         }
+        if json?["error"] as? String == "invalid_grant" {
+            disconnectYouTubeMusic()
+            throw reconnect
+        }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let access = json?["access_token"] as? String else {
+            throw MusicProviderError.apiError("YouTube Music couldn't refresh access. Try again.")
+        }
+        let updated = OAuthTokenBundle(
+            accessToken: access,
+            refreshToken: json?["refresh_token"] as? String ?? refresh,
+            expiresAt: Date().addingTimeInterval(json?["expires_in"] as? Double ?? 3600),
+            accountLabel: token.accountLabel,
+            scopes: token.scopes
+        )
+        try saveToken(updated, to: ytMusicStore, name: "ytmusic.oauth")
+        return access
+    }
+
+    private func youTubeData(_ url: URL) async throws -> (Data, URLResponse) {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        let access = try await youTubeAccessToken()
+        request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
+        let answer = try await googleRequest(request)
+        guard (answer.1 as? HTTPURLResponse)?.statusCode == 401 else { return answer }
+        let renewed = try await youTubeAccessToken(renewing: true)
+        request.setValue("Bearer \(renewed)", forHTTPHeaderField: "Authorization")
+        return try await googleRequest(request)
+    }
+
+    /// Every liked video, page by page.
+    public func fetchYouTubeLikedTracks() async throws -> [MusicTrack] {
+        var items: [[String: Any]] = []
+        var pageToken: String?
+        var seen: Set<String> = []
+        repeat {
+            try Task.checkCancellation()
+            var components = URLComponents(string: "https://www.googleapis.com/youtube/v3/videos")!
+            components.queryItems = [
+                URLQueryItem(name: "part", value: "snippet"),
+                URLQueryItem(name: "myRating", value: "like"),
+                URLQueryItem(name: "maxResults", value: "50"),
+            ] + (pageToken.map { [URLQueryItem(name: "pageToken", value: $0)] } ?? [])
+            let (data, response) = try await youTubeData(components.url!)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let page = json["items"] as? [[String: Any]] else {
+                throw MusicProviderError.apiError("Couldn't read YouTube liked tracks.")
+            }
+            items.append(contentsOf: page)
+            pageToken = (json["nextPageToken"] as? String).flatMap { seen.insert($0).inserted ? $0 : nil }
+        } while pageToken != nil
         return items.compactMap { item in
             guard let videoID = item["id"] as? String,
                   let snippet = item["snippet"] as? [String: Any],
@@ -493,12 +566,9 @@ public struct MusicProviderManager: Sendable {
 
     func publicYouTubeShareItem(for track: MusicTrack) async -> MusicShareItem? {
         guard track.source == .youTubeMusic, track.sourceID.wholeMatch(of: /[A-Za-z0-9_-]{11}/) != nil,
-              let token = loadToken(from: ytMusicStore, name: "ytmusic.oauth"),
               let url = URL(string: "https://www.googleapis.com/youtube/v3/videos?part=snippet,status&id=\(track.sourceID)")
         else { return nil }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await youTubeData(url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
         return Self.publicYouTubeShareItem(for: track, from: data)
     }
@@ -520,6 +590,19 @@ public struct MusicProviderManager: Sendable {
     }
 
     // MARK: Apple Music (MusicKit)
+
+    /// iOS keeps the permission, so Disconnect is remembered here, for this account on this iPhone.
+    var appleMusicDisconnected: Bool {
+        (try? spotifyStore?.load("apple.disconnected")) != nil
+    }
+
+    func setAppleMusicDisconnected(_ on: Bool) {
+        if on {
+            try? spotifyStore?.save(Data([1]), as: "apple.disconnected")
+        } else {
+            try? spotifyStore?.delete("apple.disconnected")
+        }
+    }
 
     var isAppleMusicPlaying: Bool {
         #if canImport(MusicKit)
@@ -622,10 +705,13 @@ public struct MusicProviderManager: Sendable {
         guard status == .authorized else {
             throw MusicProviderError.notConnected("Apple Music permission wasn't granted")
         }
-        var request = MusicLibraryRequest<Song>()
-        request.limit = 40
-        let response = try await request.response()
-        return response.items.map { song in
+        let songs: [Song] = try await Self.allPages(size: 100) { offset in
+            var request = MusicLibraryRequest<Song>()
+            request.limit = 100
+            request.offset = offset
+            return Array(try await request.response().items)
+        }
+        return songs.map { song in
             MusicTrack(
                 title: song.title,
                 artist: song.artistName,
@@ -641,21 +727,56 @@ public struct MusicProviderManager: Sendable {
         #endif
     }
 
-    public func playAppleMusicTrack(id rawID: String) async throws {
+    /// Reads offset pages until a short one. Any failed page fails the whole read.
+    static func allPages<Item>(size: Int, _ page: (Int) async throws -> [Item]) async throws -> [Item] {
+        var all: [Item] = []
+        while true {
+            try Task.checkCancellation()
+            let next = try await page(all.count)
+            all.append(contentsOf: next)
+            if next.count < size { return all }
+        }
+    }
+
+    #if canImport(MusicKit)
+    private func librarySongs(_ ids: [String]) async throws -> [Song] {
+        var request = MusicLibraryRequest<Song>()
+        request.filter(matching: \.id, memberOf: ids.map { MusicItemID($0) })
+        let found = try await request.response().items
+        let byID = Dictionary(found.map { ($0.id.rawValue, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
+    #endif
+
+    var appleMusicSongID: String? {
+        #if canImport(MusicKit)
+        currentAppleMusicSong?.id.rawValue
+        #else
+        nil
+        #endif
+    }
+
+    /// Adds a song to the system queue, right after the current one or at the end.
+    func queueAppleMusicTrack(id: String, next: Bool) async {
+        #if canImport(MusicKit)
+        guard let song = try? await librarySongs([id]).first else { return }
+        try? await ApplicationMusicPlayer.shared.queue.insert(song, position: next ? .afterCurrentEntry : .tail)
+        #endif
+    }
+
+    /// Plays `rawID` and hands Apple the songs that follow it, so they play on while the iPhone is locked.
+    public func playAppleMusicTrack(id rawID: String, then following: [String] = []) async throws {
         #if canImport(MusicKit)
         guard MusicAuthorization.currentStatus == .authorized else {
             throw MusicProviderError.notConnected("Apple Music permission")
         }
         do {
             // These identifiers come from MusicLibraryRequest and may identify library-only songs.
-            var request = MusicLibraryRequest<Song>()
-            request.filter(matching: \.id, equalTo: MusicItemID(rawID))
-            request.limit = 1
-            let response = try await request.response()
-            guard let song = response.items.first else {
+            let songs = try await librarySongs([rawID] + following)
+            guard songs.first?.id.rawValue == rawID else {
                 throw MusicProviderError.apiError("This song is no longer in your Apple Music library.")
             }
-            ApplicationMusicPlayer.shared.queue = [song]
+            ApplicationMusicPlayer.shared.queue = ApplicationMusicPlayer.Queue(for: songs)
             try await ApplicationMusicPlayer.shared.play()
         } catch let error as MusicTokenRequestError {
             switch error {

@@ -44,7 +44,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var spotifyPlaylistLoad: Task<RefreshOutcome, Never>?
     @State private var showingNowPlaying = false
-    @State private var showingLiked = false
+    @State private var selectedAlbum: String?
     @State private var showingQueue = false
     @State private var showingSpotifyPlayer = false
     @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
@@ -61,21 +61,36 @@ public struct MusicHomeView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
-                header
-                tabBar
+                if model.showingConnections {
+                    ModuleHeader("Connections", backTitle: "Back to Music", onBack: { model.showingConnections = false })
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                } else {
+                    header
+                    SearchBox("Songs, artists, albums", text: Bindable(model).searchQuery)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                    if !searching { tabBar }
+                }
                 RefreshStatusLine(refresher)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        switch model.activeTab {
-                        case .library:
-                            libraryContent(theme: theme)
-                        case .playlists:
-                            playlistsContent(theme: theme)
-                        case .uploads:
-                            uploadsAndServersContent(theme: theme)
-                        case .connections:
+                    LazyVStack(alignment: .leading, spacing: Space.s4) {
+                        if model.showingConnections {
                             connectionsContent(theme: theme)
+                            uploadsAndServersContent(theme: theme)
+                        } else {
+                            sourceFilterChip
+                            if searching {
+                                libraryContent(theme: theme)
+                            } else {
+                                switch model.activeTab {
+                                case .library: libraryContent(theme: theme)
+                                case .playlists: playlistsContent(theme: theme)
+                                case .liked: likedContent(theme: theme)
+                                case .albums: albumsContent(theme: theme)
+                                }
+                            }
                         }
                     }
                     .padding(Space.s4)
@@ -89,25 +104,6 @@ public struct MusicHomeView: View {
             .clearsBottomBar()
             .background(Backdrop())
             .navigationBarBackButtonHidden(true)
-            .navigationDestination(isPresented: $showingLiked) {
-                let liked = model.catalog.tracks.filter(\.isLiked)
-                ScrollView {
-                    if liked.isEmpty {
-                        EmptyCard("No liked songs yet", systemImage: "heart")
-                    } else {
-                        LazyVStack(spacing: Space.s2) {
-                            ForEach(liked) { track in
-                                trackRow(track, theme: theme, queue: liked)
-                            }
-                        }
-                        .itemCard()
-                    }
-                }
-                .padding(Space.s4)
-                .clearsBottomBar()
-                .background(Backdrop())
-                .navigationTitle("Liked")
-            }
             .sheet(isPresented: $showingQueue, onDismiss: playPendingSelection) {
                 ScrollView {
                     MusicUpNext(model: model) { track in
@@ -183,6 +179,8 @@ public struct MusicHomeView: View {
             .sheet(item: Bindable(model).activeYouTubeTrack, onDismiss: finishTrackShare) { track in
                 YouTubeTrackPlayerSheet(model: model, track: track) { position, rate in
                     model.youTubePlaybackSample(position: position, rate: rate, trackID: track.id)
+                } onEnded: {
+                    await model.youTubeEnded(trackID: track.id)
                 } onClose: {
                     model.activeYouTubeTrack = nil
                 } onShareHandoff: { handoff in
@@ -221,6 +219,13 @@ public struct MusicHomeView: View {
                     Task { await model.createPlaylist(name: name) }
                 }
             }
+            .alert("Low Data Mode is on", isPresented: Binding(
+                get: { model.lowDataDownload != nil },
+                set: { if !$0 { model.dismissLowDataDownload() } }
+            ), presenting: model.lowDataDownload) { waiting in
+                Button("Download") { Task { await model.keep(waiting, anyway: true) } }
+                Button("Cancel", role: .cancel) { model.dismissLowDataDownload() }
+            }
             .alert("Music", isPresented: Binding(
                 get: { !showingNowPlaying && model.notice != nil },
                 set: { if !$0 && !showingNowPlaying { model.notice = nil } }
@@ -230,8 +235,11 @@ public struct MusicHomeView: View {
                 Text(model.notice ?? "")
             }
         }
-        .edgeSwipeBack(onClose)
-        .onHomeShortcut(.liked, ready: model.phase == .ready) { showingLiked = true }
+        .edgeSwipeBack(model.showingConnections ? { model.showingConnections = false } : onClose)
+        .onHomeShortcut(.liked, ready: model.phase == .ready) {
+            model.searchQuery = ""
+            model.selectTab(.liked)
+        }
         .onHomeShortcut(.upNext, ready: model.phase == .ready) { showingQueue = true }
         .onChange(of: model.phase, initial: true) { _, phase in
             if phase == .ready { openRequestedPlayerIfNeeded() }
@@ -323,8 +331,17 @@ public struct MusicHomeView: View {
     private var header: some View {
         ModuleHeader("Music", onBack: onClose) {
             AskTotalityButton(context: AIAskContext(module: .player))
-            HeaderButton("Add audio files", systemImage: "plus") {
-                showingImporter = true
+            HeaderMenu("Add", systemImage: "plus") {
+                Button("Add audio files", systemImage: "square.and.arrow.up") { showingImporter = true }
+                Button("New playlist", systemImage: "music.note.list") { showingNewPlaylist = true }
+                Button("Connect a service", systemImage: "link") { model.showingConnections = true }
+            }
+            HeaderMenu("Music settings", systemImage: "ellipsis") {
+                Button("Connections", systemImage: "link") { model.showingConnections = true }
+                Picker("Show", selection: Bindable(model).selectedSourceFilter) {
+                    Text("All sources").tag(MusicSourceKind?.none)
+                    ForEach(MusicSourceKind.allCases, id: \.self) { Text($0.displayName).tag(Optional($0)) }
+                }
             }
         }
         .padding(.horizontal, Space.s4)
@@ -337,6 +354,66 @@ public struct MusicHomeView: View {
             .padding(.top, Space.s2)
     }
 
+    private var searching: Bool {
+        !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @ViewBuilder
+    private var sourceFilterChip: some View {
+        if let source = model.selectedSourceFilter {
+            HeaderPill("Only \(source.displayName)", systemImage: "xmark") { model.selectedSourceFilter = nil }
+                .accessibilityHint("Shows every source")
+        }
+    }
+
+    @ViewBuilder
+    private func likedContent(theme: Theme) -> some View {
+        let liked = model.likedTracks.filter { model.selectedSourceFilter == nil || $0.source == model.selectedSourceFilter }
+        if liked.isEmpty {
+            EmptyCard("No liked songs yet", systemImage: "heart")
+        } else {
+            trackList(liked, theme: theme, queue: liked)
+        }
+    }
+
+    @ViewBuilder
+    private func albumsContent(theme: Theme) -> some View {
+        let albums = model.albums
+        if let album = albums.first(where: { $0.id == selectedAlbum }) {
+            HeaderPill("All albums", systemImage: "chevron.left") { selectedAlbum = nil }
+            sectionHeader(album.name, theme: theme) {}
+            trackList(album.tracks, theme: theme, queue: album.tracks)
+        } else if albums.isEmpty {
+            EmptyCard("No albums yet", systemImage: "square.stack")
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(albums) { album in
+                    playlistRow(album.name, detail: album.artist.isEmpty ? nil : album.artist, artwork: nil, theme: theme) {
+                        selectedAlbum = album.id
+                    }
+                    .padding(.horizontal, Space.s3)
+                }
+            }
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        }
+    }
+
+    private func trackList(_ tracks: [MusicTrack], theme: Theme, queue: [MusicTrack]? = nil) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(tracks) { track in
+                if track.id != tracks.first?.id {
+                    Rectangle()
+                        .fill(theme.textPrimary.color.opacity(0.08))
+                        .frame(height: Space.hairline)
+                        .padding(.leading, Space.s8)
+                        .accessibilityHidden(true)
+                }
+                trackRow(track, theme: theme, queue: queue)
+            }
+        }
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+    }
+
     // MARK: Library Tab
 
     private var spotifyConnected: Bool {
@@ -345,33 +422,30 @@ public struct MusicHomeView: View {
 
     @ViewBuilder
     private func libraryContent(theme: Theme) -> some View {
-        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           model.selectedSourceFilter == nil {
-            MusicOverview(
-                model: model,
-                artwork: miniArtwork,
-                service: serviceTile,
-                openPlayer: {
-                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
-                },
-                openPlaylists: { model.selectTab(.playlists) },
-                openService: {
-                    let connected = connectedServices
-                    model.selectTab(connected == [.spotify] ? .playlists : .connections)
-                }
-            )
-        }
-
-        // The shared search box, whose placeholder meets AA (the bare field's was too faint).
-        SearchBox("Search songs, artists, or albums", text: Bindable(model).searchQuery)
-
-        FilterPills([MusicSourceKind?.none] + MusicSourceKind.allCases.map(Optional.some), selection: Bindable(model).selectedSourceFilter) {
-            $0?.displayName ?? "All"
-        }
+        Color.clear.frame(height: 0)
+            .accessibilityHidden(true)
+            .task(id: model.searchQuery) {
+                let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty, !model.catalog.servers.isEmpty else { return }
+                try? await Task.sleep(for: Motion.askingPause)
+                guard !Task.isCancelled else { return }
+                // Offline, the library's own matches still show.
+                _ = try? await model.searchServers(query)
+            }
 
         if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
            model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
             spotifySearchContent(theme: theme)
+        }
+
+        if let download = model.downloadProgress {
+            HStack(spacing: Space.s3) {
+                ProgressView()
+                Text("Downloading \(download.done + 1) of \(download.total)")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .itemCard()
         }
 
         if model.isImporting || model.isSyncing {
@@ -385,25 +459,35 @@ public struct MusicHomeView: View {
         }
 
         let tracks = model.filteredTracks
-        let searchingSpotify = spotifyConnected && !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let searchingSpotify = spotifyConnected && searching
             && (model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify)
         if tracks.isEmpty {
             if !searchingSpotify { libraryEmptyState() }
         } else {
-            LazyVStack(spacing: 0) {
-                ForEach(tracks) { track in
-                    if track.id != tracks.first?.id {
-                        Rectangle()
-                            .fill(theme.textPrimary.color.opacity(0.08))
-                            .frame(height: Space.hairline)
-                            .padding(.leading, Space.s8)
-                            .accessibilityHidden(true)
-                    }
-                    trackRow(track, theme: theme)
-                }
-            }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            trackList(tracks, theme: theme)
         }
+
+        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           model.selectedSourceFilter == nil {
+            MusicOverview(
+                model: model,
+                artwork: miniArtwork,
+                service: serviceTile,
+                openPlayer: {
+                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
+                },
+                openPlaylists: { model.selectTab(.playlists) },
+                openService: {
+                    let connected = connectedServices
+                    if connected == [.spotify] {
+                        model.selectTab(.playlists)
+                    } else {
+                        model.showingConnections = true
+                    }
+                }
+            )
+        }
+
     }
 
     private func libraryEmptyState() -> some View {
@@ -439,10 +523,10 @@ public struct MusicHomeView: View {
             } else if source == .upload || source == nil {
                 HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
                 if source == nil {
-                    HeaderPill("Connections") { model.selectTab(.connections) }
+                    HeaderPill("Connections") { model.showingConnections = true }
                 }
             } else {
-                HeaderPill("Connections", isProminent: !connected) { model.selectTab(.connections) }
+                HeaderPill("Connections", isProminent: !connected) { model.showingConnections = true }
             }
         }
     }
@@ -476,7 +560,7 @@ public struct MusicHomeView: View {
                                     .foregroundStyle(theme.accent.color)
                                 VStack(alignment: .leading, spacing: Space.s1) {
                                     Text(track.title).font(Typeface.headline)
-                                    Text(track.subtitle).font(Typeface.caption)
+                                    Text(track.rowDetail).font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
                             }
@@ -547,13 +631,15 @@ public struct MusicHomeView: View {
                         .font(Typeface.headline)
                         .foregroundStyle(isActive ? theme.accent.color : theme.textPrimary.color)
                         .lineLimit(1)
-                    Text("\(track.subtitle) · \(track.formatLabel)")
+                    Text(track.rowDetail)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
-                    Text(track.source.privacyBadge)
-                        .font(Typeface.micro)
-                        .foregroundStyle(track.source == .upload ? theme.success.color : theme.textSecondary.color)
+                    if model.keptTrackIDs.contains(track.id) {
+                        Text("Downloaded")
+                            .font(Typeface.micro)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                 }
                 Spacer(minLength: 0)
                 Text(track.formattedDuration)
@@ -572,6 +658,25 @@ public struct MusicHomeView: View {
                 Button("Add to playlist", systemImage: "music.note.list") { pendingTrackForPlaylist = track }
                 Button(track.isLiked ? "Unlike" : "Favorite", systemImage: track.isLiked ? "heart.slash" : "heart") {
                     Task { await model.toggleLike(track) }
+                }
+                if track.source == .openSubsonic {
+                    if model.keptTrackIDs.contains(track.id) {
+                        Button("Remove download", systemImage: "xmark.circle") { Task { await model.removeDownloads([track]) } }
+                    } else {
+                        Button(model.failedDownloads.contains(track.id) ? "Retry download" : "Download", systemImage: "arrow.down.circle") {
+                            Task { await model.keep([track]) }
+                        }
+                    }
+                    if !track.album.isEmpty {
+                        Button("Download album", systemImage: "square.and.arrow.down.on.square") {
+                            Task { await model.keep(model.albumTracks(of: track)) }
+                        }
+                        if model.albumTracks(of: track).contains(where: { model.keptTrackIDs.contains($0.id) }) {
+                            Button("Remove album download", systemImage: "xmark.circle") {
+                                Task { await model.removeDownloads(model.albumTracks(of: track)) }
+                            }
+                        }
+                    }
                 }
                 Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -799,7 +904,7 @@ public struct MusicHomeView: View {
     private func uploadsAndServersContent(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             SectionLabel("Your own files")
-            Text("Encrypted on this iPhone before they’re saved. Turn on sync to play them on your other devices (up to 2 GB each, 20 GB total).")
+            Text("Encrypted on this iPhone before they’re saved. Turn on sync to play them on your other devices (up to 2 GB each).")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -949,6 +1054,9 @@ public struct MusicHomeView: View {
                     Button("Refresh library", systemImage: "arrow.clockwise") {
                         Task { await model.connectAppleMusic() }
                     }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
+                        Task { await model.disconnectAppleMusic() }
+                    }
                 case .spotify:
                     Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncSpotify() } }
                     Button("Reconnect", systemImage: "link") { startSpotifyOAuth() }
@@ -957,6 +1065,7 @@ public struct MusicHomeView: View {
                     }
                 case .youTubeMusic:
                     Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncYouTubeMusic() } }
+                    Button("Reconnect", systemImage: "link") { startYouTubeOAuth() }
                     Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectYouTubeMusic() }
                     }
@@ -1295,6 +1404,8 @@ private struct SpotifyAddToPlaylistSheet: View {
     @State private var issue: String?
     @State private var loading = true
     @State private var adding = false
+    @State private var naming = false
+    @State private var newName = ""
 
     var body: some View {
         NavigationStack {
@@ -1312,17 +1423,44 @@ private struct SpotifyAddToPlaylistSheet: View {
                     EmptyCard("No Spotify playlists", systemImage: "music.note.list")
                 }
             }
-            .sheetHeader("Add to playlist", onClose: { dismiss() })
-        }
-        .task {
-            defer { loading = false }
-            do {
-                playlists = try await providers.fetchSpotifyPlaylists()
-            } catch is CancellationError {
-                return
-            } catch {
-                issue = error.localizedDescription
+            .sheetHeader("Add to playlist", onClose: { dismiss() }) {
+                HeaderButton("Refresh playlists", systemImage: "arrow.clockwise") { Task { await load() } }
+                HeaderButton("New private playlist", systemImage: "plus") {
+                    newName = ""
+                    naming = true
+                }
             }
+            .alert("New private playlist", isPresented: $naming) {
+                TextField("Name", text: $newName)
+                Button("Create and add") { Task { await createAndAdd() } }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+        .task { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        issue = nil
+        defer { loading = false }
+        do {
+            playlists = try await providers.fetchSpotifyPlaylists()
+        } catch is CancellationError {
+            return
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+
+    private func createAndAdd() async {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !adding else { return }
+        do {
+            let playlist = try await providers.createSpotifyPlaylist(name: name)
+            playlists.insert(playlist, at: 0)
+            await add(to: playlist)
+        } catch {
+            issue = error.localizedDescription
         }
     }
 
@@ -1393,33 +1531,105 @@ private struct PlaylistDetailSheet: View {
     let playlist: MusicPlaylist
     let onClose: () -> Void
     @State private var confirmingDelete = false
+    @State private var editing = false
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
-        let tracks = model.tracks(in: playlist)
+        // The sheet was opened with a copy; renames and reorders are read from the model.
+        let current = model.catalog.playlists.first { $0.id == playlist.id } ?? playlist
+        let tracks = model.tracks(in: current)
         NavigationStack {
-            PageList {
-                if tracks.isEmpty {
-                    EmptyCard("No tracks yet", systemImage: "music.note.list")
+            Group {
+                if editing, !tracks.isEmpty {
+                    editList(current, tracks)
                 } else {
-                    GlassGroup {
-                        ForEach(tracks) { track in
-                            MusicSheetRow(title: track.title, detail: track.subtitleAndSource) {
+                    playList(current, tracks)
+                }
+            }
+            .sheetHeader(current.name, onClose: onClose) {
+                HeaderButton(editing ? "Done editing" : "Edit playlist", systemImage: editing ? "checkmark" : "square.and.pencil") {
+                    editing.toggle()
+                }
+                HeaderMenu("Playlist options", systemImage: "ellipsis") {
+                    Button("Rename", systemImage: "pencil") {
+                        newName = current.name
+                        renaming = true
+                    }
+                    Button("Delete playlist", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                }
+            }
+            .alert("Rename playlist", isPresented: $renaming) {
+                TextField("Name", text: $newName)
+                Button("Save") { Task { await model.renamePlaylist(current.id, to: newName) } }
+                Button("Cancel", role: .cancel) {}
+            }
+            .confirmsPermanentDelete("Delete the playlist “\(current.name)”?", isPresented: $confirmingDelete) {
+                Task {
+                    await model.deletePlaylist(current)
+                    onClose()
+                }
+            }
+        }
+    }
+
+    private func playList(_ current: MusicPlaylist, _ tracks: [MusicTrack]) -> some View {
+        PageList {
+            if tracks.isEmpty {
+                EmptyCard("No tracks yet", systemImage: "music.note.list")
+            } else {
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Play", systemImage: "play.fill", isProminent: true, expands: true) {
+                        model.isShuffled = false
+                        Task { await model.play(tracks[0], in: tracks) }
+                    }
+                    HeaderPill("Shuffle", systemImage: "shuffle", expands: true) {
+                        model.isShuffled = true
+                        if let first = tracks.randomElement() { Task { await model.play(first, in: tracks) } }
+                    }
+                }
+                GlassGroup {
+                    ForEach(tracks) { track in
+                        HStack(spacing: Space.s2) {
+                            MusicSheetRow(title: track.title, detail: track.subtitle) {
                                 Task { await model.play(track, in: tracks) }
+                            }
+                            Spacer(minLength: 0)
+                            HeaderMenu("Options for \(track.title)", systemImage: "ellipsis") {
+                                Button(track.isLiked ? "Unlike" : "Favorite", systemImage: track.isLiked ? "heart.slash" : "heart") {
+                                    Task { await model.toggleLike(track) }
+                                }
+                                Button("Remove from playlist", systemImage: "minus.circle") {
+                                    Task { await model.removeFromPlaylist(track.id, playlist: current.id) }
+                                }
                             }
                         }
                     }
                 }
             }
-            .sheetHeader(playlist.name, onClose: onClose) {
-                HeaderButton("Delete playlist", systemImage: "trash") { confirmingDelete = true }
+        }
+    }
+
+    private func editList(_ current: MusicPlaylist, _ tracks: [MusicTrack]) -> some View {
+        List {
+            ForEach(tracks) { track in
+                Text(track.title)
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
             }
-            .confirmsPermanentDelete("Delete the playlist “\(playlist.name)”?", isPresented: $confirmingDelete) {
-                Task {
-                    await model.deletePlaylist(playlist)
-                    onClose()
-                }
+            .onMove { offsets, destination in
+                Task { await model.movePlaylistTracks(current.id, from: offsets, to: destination) }
+            }
+            .onDelete { offsets in
+                let ids = offsets.map { tracks[$0].id }
+                Task { for id in ids { await model.removeFromPlaylist(id, playlist: current.id) } }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Backdrop())
+        #if os(iOS)
+        .environment(\.editMode, .constant(.active))
+        #endif
     }
 }
 
@@ -1467,6 +1677,7 @@ private struct YouTubeTrackPlayerSheet: View {
     let model: MusicModel
     let track: MusicTrack
     let onPlaybackSample: (TimeInterval?, Double) -> Void
+    let onEnded: @MainActor () async -> Bool
     let onClose: () -> Void
     let onShareHandoff: (@escaping () -> Void) -> Void
     @State private var sharingItem: MusicShareItem?
@@ -1477,7 +1688,7 @@ private struct YouTubeTrackPlayerSheet: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: Space.s3) {
-                YouTubeEmbedWebView(videoID: track.sourceID) { position, rate, isCurrent in
+                YouTubeEmbedWebView(videoID: track.sourceID, autoplay: model.youTubeAutoplayID == track.id, onEnded: onEnded) { position, rate, isCurrent in
                     if isCurrentVideo != isCurrent { isCurrentVideo = isCurrent }
                     onPlaybackSample(position, rate)
                 }
@@ -1512,20 +1723,25 @@ private struct YouTubeTrackPlayerSheet: View {
 private final class YouTubeListeningObserver {
     var task: Task<Void, Never>?
 
-    func observe(_ view: WKWebView, videoID: String, sample: @escaping (TimeInterval?, Double, Bool) -> Void) {
+    func observe(
+        _ view: WKWebView, videoID: String, onEnded: @escaping @MainActor () async -> Bool,
+        sample: @escaping (TimeInterval?, Double, Bool) -> Void
+    ) {
         task?.cancel()
         // Read the existing embed's media clock without changing its controls or making a request.
         let script = """
             (() => {
                 if (location.origin !== 'https://www.youtube-nocookie.com') return null;
                 const video = document.querySelector('video');
-                if (!video || video.ended) return null;
+                if (!video) return null;
                 const id = document.getElementById('movie_player')?.getVideoData?.()?.video_id ?? '';
+                if (video.ended) return { id, ended: true };
                 return { id, time: video.currentTime, rate: video.playbackRate, playing: !video.paused && !video.seeking };
             })()
             """
         task = Task { @MainActor [weak view] in
             var confirmedPlayback = false
+            var ended = false
             while !Task.isCancelled, let view {
                 let result = try? await view.evaluateJavaScript(script, in: nil, contentWorld: .page)
                 guard !Task.isCancelled else { return }
@@ -1535,6 +1751,11 @@ private final class YouTubeListeningObserver {
                 confirmedPlayback = matches && (playing || confirmedPlayback)
                 let time = (media?["time"] as? Double).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
                 sample(playing ? time : nil, media?["rate"] as? Double ?? 1, confirmedPlayback)
+                let finished = matches && media?["ended"] as? Bool == true
+                if finished, !ended, await onEnded(), !Task.isCancelled {
+                    _ = try? await view.evaluateJavaScript("document.querySelector('video')?.play(); null", in: nil, contentWorld: .page)
+                }
+                ended = finished
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -1544,6 +1765,8 @@ private final class YouTubeListeningObserver {
 #if os(iOS)
 private struct YouTubeEmbedWebView: UIViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
@@ -1551,13 +1774,14 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        if autoplay { config.mediaTypesRequiringUserActionForPlayback = [] }
         let view = WKWebView(frame: .zero, configuration: config)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1") {
+        if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)?playsinline=1\(autoplay ? "&autoplay=1" : "")") {
             if view.url != url { view.load(URLRequest(url: url)) }
         }
     }
@@ -1569,13 +1793,15 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
 #elseif os(macOS)
 private struct YouTubeEmbedWebView: NSViewRepresentable {
     let videoID: String
+    var autoplay = false
+    let onEnded: @MainActor () async -> Bool
     let onPlaybackSample: (TimeInterval?, Double, Bool) -> Void
 
     func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero)
-        context.coordinator.observe(view, videoID: videoID, sample: onPlaybackSample)
+        context.coordinator.observe(view, videoID: videoID, onEnded: onEnded, sample: onPlaybackSample)
         return view
     }
 

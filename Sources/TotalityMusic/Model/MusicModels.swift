@@ -9,6 +9,9 @@ public enum MusicSourceKind: String, Codable, Sendable, CaseIterable, Hashable {
     case spotify
     case youTubeMusic
 
+    /// Speed is only for audio this app plays itself: the person's own files and server.
+    public var allowsSpeed: Bool { self == .upload || self == .openSubsonic }
+
     public var displayName: String {
         switch self {
         case .upload: "My Files"
@@ -144,6 +147,17 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         subtitle == source.displayName ? subtitle : "\(subtitle) · \(source.displayName)"
     }
 
+    /// A row's second line: the artist, then which service or place the song is from.
+    public var rowDetail: String {
+        let place = switch source {
+        case .upload: "your file"
+        case .openSubsonic: "your server"
+        default: source.displayName
+        }
+        let name = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? place : "\(name) · \(place)"
+    }
+
     public var subtitle: String {
         let parts = [artist, album].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         return parts.isEmpty ? source.displayName : parts.joined(separator: " · ")
@@ -185,6 +199,24 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
         return cleanArtist.isEmpty ? cleanTitle : "\(cleanTitle) — \(cleanArtist)"
     }
 
+    /// Searches on other services, so someone without this one can still open the song. Built here; nothing is asked.
+    public var otherServiceLinks: [(source: MusicSourceKind, url: URL)] {
+        let words = "\(title) \(artist)".trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return [] }
+        let places: [(MusicSourceKind, String, String)] = [
+            (.appleMusic, "https://music.apple.com/us/search", "term"),
+            (.youTubeMusic, "https://music.youtube.com/search", "q"),
+        ]
+        return places.compactMap { place, base, name in
+            guard place != source, var parts = URLComponents(string: base) else { return nil }
+            parts.queryItems = [URLQueryItem(name: name, value: words)]
+            return parts.url.map { (place, $0) }
+        }
+    }
+
+    /// The title and one link. Other services are offered where the song is opened, never pasted alongside.
+    public var shareText: String { "\(headline)\n\(url.absoluteString)" }
+
     public func chatRequest() -> ShareRequest {
         ShareRequest(
             ref: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline)),
@@ -193,7 +225,7 @@ public struct MusicShareItem: Identifiable, Equatable, Sendable {
             snippet: url.absoluteString,
             link: url,
             linkReason: nil,
-            text: "\(headline)\n\(url.absoluteString)"
+            text: shareText
         )
     }
 
@@ -343,10 +375,18 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
 public enum MusicFilterTab: String, CaseIterable, Identifiable, Sendable {
     case library = "Library"
     case playlists = "Playlists"
-    case uploads = "Files & servers"
-    case connections = "Connections"
+    case liked = "Liked"
+    case albums = "Albums"
 
     public var id: String { rawValue }
+}
+
+/// The library's songs that share an album name.
+public struct MusicAlbum: Identifiable, Equatable, Sendable {
+    public let name: String
+    public let artist: String
+    public let tracks: [MusicTrack]
+    public var id: String { "\(artist)\u{1F}\(name)" }
 }
 
 public enum MusicRepeatMode: String, Codable, Sendable, CaseIterable {

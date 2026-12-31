@@ -125,6 +125,13 @@ enum ContentSetup {
         }
     }
 
+    /// Kept songs are downloads, so they go when their account signs out.
+    static func removeKeptSongs(for account: String) {
+        guard let shared = try? sharedBase() else { return }
+        let folder = AccountDataMigration.folder(for: account, in: shared).appendingPathComponent("Music", isDirectory: true)
+        if let store = try? FileBlobStore(directory: folder) { MusicVault.removeAllKeptAudio(in: store) }
+    }
+
     private static func stores() throws -> (
         reader: FileBlobStore, calendar: FileBlobStore, web: FileBlobStore, mail: FileBlobStore, photos: FileBlobStore,
         googleCalendar: FileBlobStore, googleDrive: FileBlobStore, tasks: FileBlobStore, home: FileBlobStore,

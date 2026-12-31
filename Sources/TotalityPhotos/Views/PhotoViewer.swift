@@ -65,6 +65,13 @@ struct PhotoViewer: View {
     @ViewBuilder private func page(_ item: PhotoItem) -> some View {
         if item.details.isVideo {
             SealedVideoView(model: model, item: item).padding(.vertical, Space.s8)
+                .contentShape(Rectangle())
+                // A video doesn't zoom, so a swipe up is free to open its info.
+                .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { value in
+                    guard scope != .recentlyDeleted, value.translation.height < -80,
+                          abs(value.translation.height) > abs(value.translation.width) * 2 else { return }
+                    showingInfo = true
+                })
         } else {
             ZoomablePhoto(model: model, item: item, onClose: onClose)
         }
@@ -105,9 +112,7 @@ struct PhotoViewer: View {
                              tint: item.details.favourite ? theme.accent.color : nil) {
                     Task { await model.toggleFavourite(item) }
                 }
-                if !item.details.isVideo {
-                    actionButton("Info", systemImage: "info.circle") { showingInfo = true }
-                }
+                actionButton("Info", systemImage: "info.circle") { showingInfo = true }
                 if model.taskMaker != nil {
                     actionButton("Add to Tasks", systemImage: "checkmark.circle") {
                         let when = item.date.formatted(date: .abbreviated, time: .shortened)

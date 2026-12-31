@@ -210,11 +210,54 @@ public actor MusicVault {
         return added
     }
 
+    // MARK: Server songs kept on this iPhone
+
+    /// Never synced: the song already lives on the person's own server.
+    private static let keptSuffix = ".kept-audio"
+    private func keptName(_ id: UUID) -> String { id.uuidString.lowercased() + Self.keptSuffix }
+
+    /// Signing out takes every kept song with it; they come down again from the server.
+    public static func removeAllKeptAudio(in store: any BlobStore) {
+        for name in (try? store.names()) ?? [] where name.hasSuffix(keptSuffix) { try? store.delete(name) }
+    }
+
+    public func hasKeptAudio(for id: UUID) -> Bool { (try? store.exists(keptName(id))) == true }
+
+    public func keptTrackIDs() -> Set<UUID> {
+        Set(((try? store.names()) ?? []).compactMap { name in
+            name.hasSuffix(Self.keptSuffix) ? UUID(uuidString: String(name.dropLast(Self.keptSuffix.count))) : nil
+        })
+    }
+
+    public func keepAudio(_ data: Data, for track: MusicTrack) throws {
+        guard let rootKey else { throw MusicVaultError.closed }
+        let key = rootKey.objectKey(for: track.id, purpose: .musicAudio)
+        if let fileStore = store as? FileBlobStore {
+            let folder = (cacheDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent("MusicPlayback", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let plain = folder.appendingPathComponent("\(UUID().uuidString).download")
+            defer { try? FileManager.default.removeItem(at: plain) }
+            #if os(iOS)
+            try data.write(to: plain, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: plain, options: .atomic)
+            #endif
+            try ChunkedCipher.seal(file: plain, to: fileStore.location(of: keptName(track.id)), key: key, objectID: track.id)
+        } else {
+            try store.write(ContentCipher.seal(data, key: key, objectID: track.id), as: keptName(track.id))
+        }
+    }
+
+    public func removeKeptAudio(for id: UUID) { try? store.delete(keptName(id)) }
+
     /// Decrypts a sealed track into a protected temporary file for `AVAudioFile` / `AVAudioEngine` playback.
     public func preparePlayableFile(for track: MusicTrack) throws -> URL {
         guard let rootKey else { throw MusicVaultError.closed }
-        guard let blobID = UUID(uuidString: track.sourceID) else { throw MusicVaultError.missingAudioBlob(track.id) }
-        let audioName = blobID.uuidString.lowercased() + Self.audioSuffix
+        let kept = track.source == .openSubsonic
+        guard let blobID = kept ? track.id : UUID(uuidString: track.sourceID) else {
+            throw MusicVaultError.missingAudioBlob(track.id)
+        }
+        let audioName = kept ? keptName(blobID) : blobID.uuidString.lowercased() + Self.audioSuffix
         guard (try? store.exists(audioName)) == true else { throw MusicVaultError.missingAudioBlob(blobID) }
 
         let tempDir = (cacheDirectory ?? FileManager.default.temporaryDirectory).appendingPathComponent("MusicPlayback", isDirectory: true)

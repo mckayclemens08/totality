@@ -94,6 +94,8 @@ struct SyncSheet: View {
     }
 
     private func turn(_ on: Bool) async {
+        // With nothing to sync into, as in a sample, iOS is never asked for the library.
+        guard model.canSync else { return }
         if on, access == .notAsked { access = await PhotoKitSource.ask() }
         guard !on || access == .full || access == .limited else { return }
         await model.setSync(on: on)

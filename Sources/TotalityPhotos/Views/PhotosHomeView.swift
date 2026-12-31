@@ -2,6 +2,9 @@ import PhotosUI
 import SwiftUI
 import TotalityCore
 import TotalityUI
+#if os(iOS)
+import AVFoundation
+#endif
 
 /// The library: every photo, newest first, by month. Add opens Apple's picker, which asks for no access
 /// to the photo library. Only what the person picks is read.
@@ -16,6 +19,15 @@ public struct PhotosHomeView: View {
     @State private var showingSync = false
     @State private var showingGoogle = false
     @State private var showingPicker = false
+    @State private var query = ""
+    @State private var choosingSource = false
+    @State private var chosenSource: AddPhotosSheet.Source?
+    @State private var usingCamera = false
+    /// Set while Select is on.
+    @State private var selection: PhotoSelection?
+    @State private var sharingSelection = false
+    @State private var choosingAlbum = false
+    @State private var confirmingSelectionDelete = false
 
     /// The pills under the title (redesign, 2026-11-17). Videos and Favourites show their photos here.
     enum Tab: Hashable, CaseIterable {
@@ -23,10 +35,10 @@ public struct PhotosHomeView: View {
 
         var title: String {
             switch self {
-            case .library: "Library"
+            case .library: "Months"
             case .albums: "Albums"
             case .videos: "Videos"
-            case .favourites: "Favourites"
+            case .favourites: "Favorites"
             }
         }
 
@@ -64,12 +76,34 @@ public struct PhotosHomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
-                .overlay(alignment: .bottomTrailing) {
-                    if model.phase == .ready && !isLibraryEmpty {
-                        addButton
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if let selection {
+                        SelectionBar(
+                            canShare: model.sender != nil, isEmpty: selection.count == 0,
+                            onShare: { sharingSelection = true }, onAlbum: { choosingAlbum = true },
+                            onDelete: { confirmingSelectionDelete = true }
+                        )
                     }
                 }
                 .clearsBottomBar()
+                .sheet(isPresented: $sharingSelection) { ShareSheet(model: model, items: chosen, albumName: nil) }
+                .sheet(isPresented: $choosingAlbum) {
+                    AlbumPickerSheet(model: model, items: chosen) { selection = nil }
+                }
+                .confirmationDialog(
+                    chosen.count == 1 ? "Delete this photo?" : "Delete \(chosen.count) items?",
+                    isPresented: $confirmingSelectionDelete, titleVisibility: .visible
+                ) {
+                    Button("Delete", role: .destructive) {
+                        let items = chosen
+                        selection = nil
+                        Task { await model.moveToRecentlyDeleted(items) }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("They go to Recently deleted for \(PhotoLibrary.trashDays) days, on every device.")
+                }
+                .onChange(of: tab) { if tab == .albums { selection = nil } }
                 #if os(iOS)
                 // Photos draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
@@ -104,17 +138,66 @@ public struct PhotosHomeView: View {
         } message: {
             Text(model.notice ?? "")
         }
-        .photosPicker(isPresented: $showingPicker, selection: $picked, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
-        .task { await model.load() }
+        .sheet(isPresented: $choosingSource, onDismiss: openChosenSource) {
+            AddPhotosSheet(hasCamera: hasCamera, hasGoogle: model.canImportFromGoogle) { chosenSource = $0 }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $usingCamera) {
+            CameraPicker(kinds: .photosAndVideos, longestVideo: VideoImport.maxDuration) { result in
+                usingCamera = false
+                guard let result else { return }
+                let pick: PhotosModel.Pick = switch result {
+                case .photo(let data): .photo { data }
+                case .video(let url): .video { url }
+                }
+                Task { await model.add(picks: [pick]) }
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+        .photosPicker(isPresented: $showingPicker, selection: $picked, maxSelectionCount: PhotoSelection.limit, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared())
+        .task {
+            await model.load()
+            #if DEBUG
+            openDebugRoute()
+            #endif
+        }
         .sheet(isPresented: $showingGoogle) { GoogleImportSheet(model: model) }
         #if os(iOS)
         .sheet(isPresented: $showingSync) { SyncSheet(model: model) }
         #endif
-        .onHomeShortcut(.addPhotos, ready: model.phase == .ready) { showingPicker = true }
+        .onHomeShortcut(.addPhotos, ready: model.phase == .ready) { choosingSource = true }
         .onHomeShortcut(.albums, ready: model.phase == .ready) { tab = .albums }
         .onChange(of: model.requestedItem, initial: true) { openRequested() }
         .onChange(of: model.phase) { openRequested() }
     }
+
+    #if DEBUG
+    private func openDebugRoute() {
+        let library = model.items(in: .library)
+        switch model.debugRoute {
+        case "select", "toalbum":
+            var picked = PhotoSelection()
+            for item in library.prefix(3) { picked.toggle(item.id) }
+            selection = picked
+            choosingAlbum = model.debugRoute == "toalbum"
+        case "search": query = "snow"
+        case "albums": tab = .albums
+        case "album":
+            tab = .albums
+            if let album = model.albums.first { path = [.album(album.id)] }
+        case "trash":
+            tab = .albums
+            path = [.recentlyDeleted]
+        case "viewer": if let first = library.first { viewing = Viewing(scope: .library, start: first.id) }
+        case "add": choosingSource = true
+        #if os(iOS)
+        case "sync": showingSync = true
+        #endif
+        default: break
+        }
+    }
+    #endif
 
     /// A photo picked on the home tile opens in the viewer, over the library.
     private func openRequested() {
@@ -140,47 +223,96 @@ public struct PhotosHomeView: View {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
 
+    /// What's picked, as it is now.
+    private var chosen: [PhotoItem] {
+        guard let selection else { return [] }
+        let byID = Dictionary(model.items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return selection.ids.compactMap { byID[$0] }.filter { $0.details.trashed == nil }
+    }
+
+    private func pick(_ item: PhotoItem) {
+        if selection?.toggle(item.id) == false { model.notice = "Select up to \(PhotoSelection.limit) at a time." }
+    }
+
+    private func grid<Footer: View>(_ scope: PhotosModel.Scope, @ViewBuilder footer: @escaping () -> Footer) -> some View {
+        PhotoGrid(
+            model: model, scope: scope,
+            onOpen: { selection == nil ? open($0, in: scope) : pick($0) },
+            selection: selection, onStartSelecting: selection == nil ? { selection = PhotoSelection() } : nil,
+            footer: footer
+        )
+    }
+
     private var isLibraryEmpty: Bool { model.items(in: .library).isEmpty }
 
     /// The shared Photos header above the library filters.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s2) {
+            if let selection {
+                ModuleHeader(selection.title, backTitle: "Cancel selecting", onBack: { self.selection = nil }) {
+                    HeaderButton("Done", systemImage: "checkmark") { self.selection = nil }
+                }
+            } else {
             ModuleHeader("Photos", onBack: onClose) {
                 AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
-                    if model.canImportFromGoogle {
-                        HeaderButton("Add from Google Photos", systemImage: "square.and.arrow.down.on.square.fill") { showingGoogle = true }
-                    }
+                    HeaderButton("Add photos", systemImage: "plus") { choosingSource = true }
+                        .disabled(model.isAdding)
                     #if os(iOS)
                     if model.canSync {
-                        HeaderButton("Sync this iPhone", systemImage: model.isSyncing ? "hourglass" : "arrow.triangle.2.circlepath") {
-                            showingSync = true
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            Button(model.isSyncing ? "Syncing this iPhone" : "Sync this iPhone",
+                                   systemImage: "arrow.triangle.2.circlepath") { showingSync = true }
                         }
                     }
                     #endif
                 }
             }
-            if ready {
+            }
+            if ready && selection == nil {
+                if !isLibraryEmpty { SearchBox("Captions, albums", text: $query) }
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }
+                addingRow
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
     }
 
-    /// The accent + opens Apple's picker; while photos are adding it shows that instead.
-    @ViewBuilder private var addButton: some View {
+    private var hasCamera: Bool {
+        #if os(iOS)
+        CameraPicker.isAvailable
+        #else
+        false
+        #endif
+    }
+
+    private func openChosenSource() {
+        defer { chosenSource = nil }
+        switch chosenSource {
+        case .iPhone: showingPicker = true
+        case .google: showingGoogle = true
+        case .camera:
+            #if os(iOS)
+            if [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) {
+                model.notice = "Camera access is off. You can allow it in Settings, under Totality."
+            } else {
+                usingCamera = true
+            }
+            #endif
+        case nil: break
+        }
+    }
+
+    /// While photos are adding: a way to stop.
+    @ViewBuilder private var addingRow: some View {
         if model.isAdding {
-            ProgressView()
-                .accessibilityLabel("Adding photos")
-                .frame(width: Metric.addButton, height: Metric.addButton)
-                .neumorphic(.raised, in: Circle())
-                .padding(Space.s4)
-        } else {
-            AddButton("Add photos") { showingPicker = true }
-                .padding(Space.s4)
+            HStack(spacing: Space.s2) {
+                ProgressView().accessibilityLabel("Adding photos")
+                HeaderPill("Stop adding", systemImage: "stop.fill") { model.stopAdding() }
+            }
         }
     }
 
@@ -215,6 +347,9 @@ public struct PhotosHomeView: View {
             }
             .contentMargins(Space.s4, for: .scrollContent)
             .topScrollFade()
+        case .ready where !query.trimmingCharacters(in: .whitespaces).isEmpty && selection == nil:
+            // The viewer pages through the whole library, so a result opens among its neighbours.
+            PhotoSearchResultsView(model: model, query: query, onOpen: { open($0, in: .library) }) { path.append(.album($0)) }
         case .ready where tab == .albums:
             AlbumsScreen(model: model) { path.append($0) }
         case .ready where tab == .videos || tab == .favourites:
@@ -225,22 +360,19 @@ public struct PhotosHomeView: View {
                     title: tab == .videos ? "No videos yet" : "No favourites yet"
                 )
             } else {
-                PhotoGrid(model: model, scope: scope) { open($0, in: scope) } footer: { EmptyView() }
+                grid(scope) { EmptyView() }
             }
         case .ready where model.items(in: .library).isEmpty:
             EmptyCard(
                 "No photos yet", systemImage: "photo.on.rectangle",
                 detail: "Photos and videos are sealed here before they upload, so only your devices can see them."
             ) {
-                if model.isAdding {
-                    ProgressView().accessibilityLabel("Adding photos")
-                } else {
-                    HeaderPill("Add photos", systemImage: "plus") { showingPicker = true }
-                }
+                HeaderPill("Add photos", systemImage: "plus") { choosingSource = true }
+                    .disabled(model.isAdding)
             }
             .padding(.horizontal, Space.s4)
         case .ready:
-            PhotoGrid(model: model, scope: .library) { open($0, in: .library) } footer: { LibraryFooter(model: model) }
+            grid(.library) { LibraryFooter(model: model) }
         }
     }
 }
@@ -250,6 +382,9 @@ struct PhotoGrid<Footer: View>: View {
     let model: PhotosModel
     let scope: PhotosModel.Scope
     let onOpen: (PhotoItem) -> Void
+    var selection: PhotoSelection? = nil
+    /// Shows Select beside the newest month.
+    var onStartSelecting: (() -> Void)? = nil
     @ViewBuilder let footer: () -> Footer
     @State private var pinch: CGFloat = 1
 
@@ -266,26 +401,43 @@ struct PhotoGrid<Footer: View>: View {
                                 Button { onOpen(item) } label: {
                                     PhotoCell(model: model, item: item, showsDaysLeft: scope == .recentlyDeleted)
                                         .clipShape(RoundedRectangle(cornerRadius: Space.s1, style: .continuous))
+                                        .overlay(alignment: .topTrailing) {
+                                            if selection?.contains(item.id) == true {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(Typeface.title)
+                                                    .foregroundStyle(theme.accentOn.color, theme.accent.color)
+                                                    .padding(Space.s1)
+                                                    .accessibilityHidden(true)
+                                            }
+                                        }
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(selection?.contains(item.id) == true ? .isSelected : [])
                             }
                         }
                         .padding(.horizontal, gap)
                     } header: {
-                        Text(month.title)
+                        HStack {
+                            Text(month.title)
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer(minLength: Space.s2)
+                            if let onStartSelecting, month.id == model.months(in: scope).first?.id {
+                                Button("Select", action: onStartSelecting)
+                                    .buttonStyle(TextPress())
+                                    .foregroundStyle(theme.textPrimary.color)
+                            }
+                        }
                             .font(Typeface.callout.weight(.semibold))
                             .foregroundStyle(theme.textSecondary.color)
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(Backdrop())
-                            .accessibilityAddTraits(.isHeader)
                     }
                 }
                 footer()
             }
-            // Room for the + button under the last row.
-            .padding(.bottom, Metric.addButton + Space.s5)
+            .padding(.bottom, Space.s5)
         }
         .scaleEffect(pinch, anchor: .center)
         .gesture(
