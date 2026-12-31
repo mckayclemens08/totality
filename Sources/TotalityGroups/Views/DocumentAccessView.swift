@@ -11,6 +11,15 @@ struct DocumentAccessView: View {
     /// The doc is a whole folder, and every file in it is opened by the same people.
     var isFolder = false
 
+    @Environment(\.isOffline) private var disconnected
+    @State private var attempt = UUID()
+    private var offline: Bool {
+        #if DEBUG
+        if model.debugDocs { return model.debugDocState == "offline" }
+        #endif
+        return disconnected || model.docNeedsInternet(in: group)
+    }
+
     @State private var phase: Phase = .loading
     @State private var saveFailed = false
     @State private var confirmingRestore = false
@@ -31,8 +40,9 @@ struct DocumentAccessView: View {
         var id: String { warning.id }
     }
 
-    enum Phase: Equatable {
+    enum Phase: Equatable, Sendable {
         case loading
+        case saved([SavedGroup.AccessRow])
         case ready(GroupDocAccessSnapshot)
         case failed(String)
     }
@@ -43,6 +53,8 @@ struct DocumentAccessView: View {
                 switch phase {
                 case .loading:
                     loading
+                case .saved(let rows):
+                    savedList(rows)
                 case .failed(let message):
                     ProblemCard("Couldn’t load permissions", systemImage: "exclamationmark.triangle", detail: message) {
                         HeaderPill("Try again", isProminent: true) { Task { await load() } }
@@ -53,8 +65,8 @@ struct DocumentAccessView: View {
                     } else if saveFailed {
                         failedBanner
                     }
-                    if model.isWorking, !retrying { loading }
                     ready(snapshot)
+                        .disabled(offline)
                 }
             }
             .padding(Space.s4)
@@ -64,7 +76,8 @@ struct DocumentAccessView: View {
         .sheet(item: $confirming) { change in
             AccessConfirmSheet(warning: change.warning) { Task { await change.run() } }
         }
-        .task(id: model.privateMessageRevision) { await load() }
+        .task(id: offline) { await load() }
+        .task(id: model.privateMessageRevision) { await refreshRequests() }
         .confirmationDialog("Use the group’s access?", isPresented: $confirmingRestore, titleVisibility: .visible) {
             Button("Restore group access") { Task { await restoreGroup() } }
         } message: {
@@ -144,6 +157,7 @@ struct DocumentAccessView: View {
     }
 
     private func retry(_ report: GroupDocAccessReport, _ snapshot: GroupDocAccessSnapshot) async {
+        guard !offline else { return }
         retrying = true
         finished = await model.retryAccess(report, for: snapshot, in: model.group(group.room) ?? group)
         saveFailed = !finished
@@ -209,7 +223,7 @@ struct DocumentAccessView: View {
         }
         .itemCard()
         if !snapshot.addable.isEmpty {
-            HeaderPill("+ Add a person", expands: true) { addingPerson = true }
+            HeaderPill("+ Add a person", expands: true, primaryText: true) { addingPerson = true }
                 .disabled(model.isWorking)
                 .navigationDestination(isPresented: $addingPerson) {
                     AddPersonAccessView(snapshot: snapshot, isWorking: model.isWorking) { grants in
@@ -292,6 +306,7 @@ struct DocumentAccessView: View {
     }
 
     private func answer(_ request: GroupDocAccessRequest, approve: Bool, _ snapshot: GroupDocAccessSnapshot) async {
+        guard !offline else { return }
         saveFailed = false
         model.notice = nil
         let done = await model.answer(request, approve: approve, snapshot: snapshot, in: model.group(group.room) ?? group)
@@ -299,19 +314,104 @@ struct DocumentAccessView: View {
         await load()
     }
 
+    @ViewBuilder private func savedList(_ rows: [SavedGroup.AccessRow]) -> some View {
+        StateBanner("Offline · Last known permissions", systemImage: "wifi.slash")
+        LazyVStack(spacing: 0) {
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                AccessLine(title: row.title, level: row.level) {
+                    if let username = row.username {
+                        MemberFace(username, opens: false)
+                    } else {
+                        TileIconSquare(row.role == .guest ? "person" : "person.2",
+                                       color: row.role.map(Self.tone) ?? CoverTone.tone(for: row.title).color)
+                    }
+                }
+                if index + 1 < rows.count { RowLine() }
+            }
+        }
+        .itemCard()
+        if let folderName, let level = rows.first(where: { $0.role == .member })?.level {
+            Text("\(folderName), the folder this is in, gives members \(level.folderWord).")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+        }
+    }
+
+    private func refreshRequests() async {
+        guard case .ready(let snapshot) = phase, !offline else { return }
+        let id = attempt
+        let pending = try? await model.accessRequests(for: snapshot, in: model.group(group.room) ?? group)
+        guard !Task.isCancelled, id == attempt, !offline else { return }
+        requests = pending ?? []
+    }
+
+    /// A room read may ignore cancellation. End the wait independently of that read.
+    static func check(timeout: Duration = .seconds(4),
+                      read: @escaping @MainActor () async throws -> GroupDocAccessSnapshot) async -> Phase {
+        let (stream, result) = AsyncStream<Phase>.makeStream()
+        let worker = Task<Void, Never> {
+            do { result.yield(.ready(try await read())) }
+            catch { result.yield(.failed(GroupsModel.describe(error))) }
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            result.finish()
+        }
+        defer { worker.cancel(); timer.cancel(); result.finish() }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next() ?? .failed("Check your connection and try again.")
+    }
+
     private func load() async {
+        let id = UUID()
+        attempt = id
+        requests = []
+        let live = model.group(group.room) ?? group
+        #if DEBUG
+        if model.debugDocs {
+            let sample = GroupsModel.sampleDocAccess(doc, in: live)
+            phase = offline ? .saved(SavedGroup.AccessRow.rows(sample)) : .ready(sample)
+            return
+        }
+        #endif
+        if offline {
+            addingPerson = false
+            confirming = nil
+            confirmingRestore = false
+            if let rows = model.lastAccess(doc, in: live) {
+                phase = .saved(rows)
+            } else if case .ready(let previous) = phase, !model.closed,
+                      model.rooms.membership(in: doc.room) == .joined, model.ownRole(in: live)?.manages == true {
+                phase = .saved(SavedGroup.AccessRow.rows(previous))
+            } else {
+                phase = .failed("No saved permissions. Connect to the internet and try again.")
+            }
+            return
+        }
         if case .ready = phase {} else { phase = .loading }
-        do {
-            let live = model.group(group.room) ?? group
-            let snapshot = try await model.docAccessSnapshot(doc, in: live)
-            requests = (try? await model.accessRequests(for: snapshot, in: live)) ?? []
-            phase = .ready(snapshot)
-        } catch {
-            phase = .failed(GroupsModel.describe(error))
+        let next = await Self.check {
+            do { return try await model.docAccessSnapshot(doc, in: live) }
+            catch SharedRoomError.notAllowed {
+                if !Task.isCancelled, attempt == id { model.forgetAccess(doc, in: live) }
+                throw SharedRoomError.notAllowed
+            }
+        }
+        guard !Task.isCancelled, attempt == id else { return }
+        if offline {
+            phase = model.lastAccess(doc, in: live).map(Phase.saved)
+                ?? .failed("No saved permissions. Connect to the internet and try again.")
+            return
+        }
+        phase = next
+        if case .ready(let snapshot) = next {
+            model.rememberAccess(snapshot, in: live)
+            await refreshRequests()
         }
     }
 
     private func save(_ grants: GroupDocGrants, _ snapshot: GroupDocAccessSnapshot) async -> Bool {
+        guard !offline else { return false }
         saveFailed = false
         finished = false
         model.notice = nil
@@ -323,6 +423,7 @@ struct DocumentAccessView: View {
 
     /// A doc that follows the group takes a role's level from the role, so that's what changes.
     private func save(_ access: GroupDocAccess, for role: GroupCustomRole, _ snapshot: GroupDocAccessSnapshot) async {
+        guard !offline else { return }
         guard !snapshot.restricted else {
             _ = await save(snapshot.setting(access, for: role), snapshot)
             return
@@ -336,6 +437,7 @@ struct DocumentAccessView: View {
     }
 
     private func restoreGroup() async {
+        guard !offline else { return }
         saveFailed = false
         model.notice = nil
         let restored = await model.restoreGroupAccess(doc, in: model.group(group.room) ?? group)

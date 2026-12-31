@@ -130,17 +130,20 @@ extension GroupsModel {
         return role.manages && accessLevel >= GroupRole.owner.rawValue
     }
 
+    #if DEBUG
+    static func sampleDocAccess(_ doc: GroupDoc, in group: Group) -> GroupDocAccessSnapshot {
+        GroupDocAccessSnapshot(
+            doc: doc, restricted: false, roster: group.members.filter { $0.role != .owner },
+            grants: GroupDocGrants(roleGrants: [.admin: .edit, .member: .edit, .guest: .view], userGrants: ["sam": .comment]),
+            docDefault: .edit, callerIsOwner: true
+        )
+    }
+    #endif
+
     /// Reads a doc's access from fresh server state. Fails closed offline.
     public func docAccessSnapshot(_ doc: GroupDoc, in shown: Group) async throws -> GroupDocAccessSnapshot {
         #if DEBUG
-        if debugDocs {
-            let sam = GroupMember(username: "sam", role: .member)
-            return GroupDocAccessSnapshot(
-                doc: doc, restricted: true, roster: shown.members.filter { $0.role != .owner },
-                grants: GroupDocGrants(roleGrants: [.admin: .edit, .member: .edit, .guest: .view], userGrants: ["sam": .comment]),
-                docDefault: .edit, callerIsOwner: true
-            )
-        }
+        if debugDocs { return Self.sampleDocAccess(doc, in: shown) }
         #endif
         guard !closed else { throw SharedRoomError.notAllowed }
         let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)

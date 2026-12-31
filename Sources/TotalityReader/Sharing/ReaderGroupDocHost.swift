@@ -21,6 +21,23 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         self.articles = articles
     }
 
+    @MainActor public func keepPrivateCopy(title: String, text: String) async -> Bool {
+        await articles?()?.newNote(title: title + " — Your own copy", body: text) != nil
+    }
+
+    #if DEBUG
+    static func sampleCaret(room: String, state: String?, block: SharedBlock) -> Bool {
+        room == "!sample-doc-notes:totality.app" && state == "sample"
+            && block.order == 2 && block.text.hasPrefix("Dana is typing here")
+    }
+    #endif
+
+    static func warningText(_ text: String) -> String? {
+        let prefix = "> [!WARNING]\n> "
+        guard text.hasPrefix(prefix) else { return nil }
+        return String(text.dropFirst(prefix.count)).replacingOccurrences(of: "\n> ", with: "\n")
+    }
+
     /// Blocks a reader sees as text: not attachments, synced-block references or a source's marker.
     static func proseText(_ blocks: [SharedBlock]) -> [String] {
         blocks.map(\.text).filter {
@@ -331,6 +348,7 @@ private struct ReaderGroupDocView: View {
     @State private var isVoided: Bool
     @State private var accessLost = false
     @State private var showingComments = false
+    @State private var editingBody = false
     @State private var editor = WritingEditorController()
     /// Someone else's change came while something here was unsaved, so the page doesn't show it yet.
     @State private var theirChangesWait = false
@@ -340,7 +358,19 @@ private struct ReaderGroupDocView: View {
     @State private var title: String
     @State private var postedTitle: String
     @State private var titleRev: Int
-    @State private var commentDraft = ""
+    @Environment(\.groupAccessLine) private var accessLine
+    @Environment(\.docUsername) private var username
+    @Environment(\.docSampleState) private var sampleState
+    @Environment(\.groupDraftStore) private var drafts
+    @Environment(\.groupDraftRoom) private var groupRoom
+    @Environment(\.docGroupName) private var groupName
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.isOffline) private var offline
+    @State private var pending: GroupDocDraft?
+    @State private var savedCopy = false
+    @State private var copiedText: String?
+    @State private var rescuing = false
+    @State private var showingCopy = false
     @State private var isPostingComment = false
     @State private var errorMessage: String?
     /// Selected text the picker will turn into a synced block, and where it was.
@@ -523,7 +553,7 @@ private struct ReaderGroupDocView: View {
     }
 
     @ViewBuilder private var fileActions: some View {
-        Button(comments.isEmpty ? "Comments" : "Comments (\(comments.count))", systemImage: "bubble.left") { showingComments = true }
+        if !groupName.isEmpty { Text(groupName) }
         if canChange {
             Button("Rename…", systemImage: "pencil") { renaming = true }
         }
@@ -531,10 +561,66 @@ private struct ReaderGroupDocView: View {
     }
 
     var body: some View {
+        #if DEBUG
+        if sampleState != nil, room == "!sample-doc-notes:totality.app",
+           ["comments", "m-comment"].contains(DebugSampleAssets.page ?? "") {
+            // The route already owns a sheet. Presenting a second one during its
+            // transition can drop the request before the document appears.
+            Group {
+                if sampleState == "sample", DebugSampleAssets.page == "m-comment" {
+                    sampleCommentMenu
+                        .presentationBackground(.clear)
+                        .presentationBackgroundInteraction(.enabled)
+                        .presentationDragIndicator(.hidden)
+                } else {
+                    commentsContent.halfSheet()
+                }
+            }
+            .onChange(of: replay) { comments = Self.comments(replay, fileID: fileID) }
+        } else {
+            document
+        }
+        #else
+        document
+        #endif
+    }
+
+    #if DEBUG
+    @ViewBuilder private var sampleCommentMenu: some View {
+        #if os(iOS)
+        if #available(iOS 18, *) {
+            commentsSection(titled: false).containerBackground(.clear, for: .navigation)
+        } else {
+            commentsSection(titled: false)
+        }
+        #else
+        commentsSection(titled: false)
+        #endif
+    }
+    #endif
+
+    private var document: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: 0) {
-            if let file, let articles {
-                GroupFileView(attachment: file, title: fileTitle(file), model: articles) { fileActions }
+        return VStack(alignment: .leading, spacing: 0) {
+            if offline { OfflineLine().padding(.horizontal, Space.s4) }
+            if accessLost || isVoided {
+                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }.padding(Space.s4)
+            } else if file == nil {
+                PageBar(onBack: { dismiss() }) {
+                    PageBarTitle(docState.displayTitle, detail: attribution)
+                } trailing: {
+                    HeaderButton("Comments", systemImage: "bubble.left") { showingComments = true }
+                    HeaderMenu("More", systemImage: "ellipsis") { documentActions }
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s3)
+            }
+            if sampleState == "loading" {
+                LoadingCard("Docs", status: "Opening document")
+            } else if sampleState == "failed" {
+                ProblemCard("Couldn’t open document", systemImage: "exclamationmark.triangle", detail: "Check your connection and try again.")
+            } else if let file, let articles {
+                GroupFileView(attachment: file, title: fileTitle(file), model: articles, openComments: { showingComments = true }) { fileActions }
                     .id(file.id)
             } else if accessLost {
                 ProblemCard(
@@ -560,7 +646,7 @@ private struct ReaderGroupDocView: View {
             } else if canEdit {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     TextField("", text: $title, prompt: placeholder("Title"))
-                        .font(Typeface.title)
+                        .font(Typeface.display)
                         .textFieldStyle(.plain)
                         .foregroundStyle(theme.textPrimary.color)
                         .padding(.horizontal, Space.s4)
@@ -572,17 +658,19 @@ private struct ReaderGroupDocView: View {
                         attachmentStrip
                             .padding(.horizontal, Space.s4)
                     }
-                    WritingEditorView(controller: editor, webView: editor.webView)
-                        .frame(maxHeight: .infinity)
-                        .overlay {
-                            if baseProse == nil || editor.phase == .starting {
-                                ProgressView()
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            }
+                    ZStack(alignment: .topLeading) {
+                        WritingEditorView(controller: editor, webView: editor.webView)
+                            .opacity(previewing ? 0 : 1)
+                            .accessibilityHidden(previewing)
+                        if previewing {
+                            documentPreview
                         }
+                    }
+                    .frame(maxHeight: .infinity)
+                    if !previewing { privateCopyCard.padding(.horizontal, Space.s4) }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    WritingBar(controller: editor)
+                    WritingBar(controller: editor, beginGroupEdit: beginEditing)
                 }
             } else {
                 ScrollView {
@@ -601,7 +689,7 @@ private struct ReaderGroupDocView: View {
                                 SharedBlockText(text: block.text)
                             }
                         }
-                        commentsSection(titled: true)
+                        privateCopyCard
                     }
                     .padding(Space.s4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -617,6 +705,15 @@ private struct ReaderGroupDocView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Backdrop())
+        .sheet(isPresented: $showingCopy) {
+            NavigationStack {
+                ScrollView {
+                    Text(pending?.text ?? copiedText ?? (baseProse == nil ? DocBlocks.join(visibleProseBlocks.map(\.text)) : editor.text))
+                        .font(Typeface.body).padding(Space.s4).textSelection(.enabled)
+                }
+                    .sheetHeader("Your own copy", onClose: { showingCopy = false })
+            }
+        }
         .sheet(isPresented: $showingComments) {
             commentsSheet
         }
@@ -649,9 +746,20 @@ private struct ReaderGroupDocView: View {
         .task {
             await openEditorIfNeeded()
         }
-        .task(id: replay) { await take(replay) }
+        .onChange(of: editor.phase) {
+            if editingBody, editor.phase == .ready { editor.focus() }
+        }
+        .onChange(of: offline) { if !offline { Task { await flushAll() } } }
+        .onChange(of: accessLevel) {
+            if accessLevel < 50 { Task { await rescue() } }
+        }
+        .task(id: replay) {
+            await take(replay)
+            if pending != nil, !offline, canEdit { await saveBlocks() }
+        }
         .task(id: editor.revision) {
             guard canEdit, baseProse != nil, editor.revision != savedRevision else { return }
+            await checkpointWords()
             try? await Task.sleep(for: Self.savePause)
             guard !Task.isCancelled else { return }
             // On its own, so typing on doesn't stop a save that's under way.
@@ -664,57 +772,160 @@ private struct ReaderGroupDocView: View {
         }
     }
 
-    private var statusRow: some View {
-        let theme = Theme.current
-        let modeText = canEdit
-            ? (isSaving ? "Saving…" : (editor.revision == savedRevision ? "Saved" : "Editing"))
-            : (canComment ? "Can comment" : "View only")
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Label(modeText, systemImage: "lock")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            // Three buttons don't fit side by side on any iPhone, so the row slides.
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                    if canEdit {
-                        HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { Task { await openPicker() } }
-                    }
-                    let hasWebPage = publishing != nil && docState.docID != nil && !docState.isClosed && !isVoided && !accessLost
-                    if canStartArticle {
-                        PillMenu("Publish", systemImage: "newspaper") {
-                            Button("Publish as an article…", systemImage: "newspaper") { Task { await startArticle() } }
-                            if hasWebPage {
-                                Button(canPublish ? "Publish to the web…" : "Web", systemImage: "globe") { showingPublish = true }
+    private var previewing: Bool {
+        editor.phase != .ready || (!editingBody && pending == nil && (savedCopy || showsSampleCopy))
+    }
+
+    private func beginEditing() {
+        guard !editingBody else { return }
+        editingBody = true
+        if editor.phase == .ready { editor.focus() }
+    }
+
+    #if DEBUG
+    @ScaledMetric(relativeTo: .body) private var caretHeight = Space.s5
+    #endif
+
+    private var documentPreview: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if case .failed(let message) = editor.phase {
+                    Text(message).font(Typeface.callout)
+                    Button("Try again") { Task { await editor.retry() } }
+                }
+                LazyVStack(alignment: .leading, spacing: Space.s4) {
+                    if let pending {
+                        SharedBlockText(text: pending.text)
+                    } else {
+                        ForEach(visibleProseBlocks) { block in
+                            if let source = SyncedBlockText.referencedRoom(block.text) {
+                                SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false }
+                            } else if let warning = ReaderGroupDocHost.warningText(block.text) {
+                                HStack(spacing: Space.s3) {
+                                    Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.current.gold.color)
+                                    SharedBlockText(text: warning)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(Space.s4)
+                                .background(Theme.current.chip.color, in: RoundedRectangle(cornerRadius: Space.s4))
+                            } else {
+                                #if DEBUG
+                                if ReaderGroupDocHost.sampleCaret(room: room, state: sampleState, block: block) {
+                                    SharedBlockText(text: block.text)
+                                        .padding(.leading, Space.s1)
+                                        .overlay(alignment: .topLeading) {
+                                            Rectangle().fill(Theme.current.plum.color)
+                                                .frame(width: Space.hairline * 2, height: caretHeight)
+                                                .accessibilityHidden(true)
+                                        }
+                                } else {
+                                    SharedBlockText(text: block.text)
+                                }
+                                #else
+                                SharedBlockText(text: block.text)
+                                #endif
                             }
-                        }
-                        .disabled(isCopying)
-                    } else if hasWebPage {
-                        HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
-                    }
-                    if canEdit {
-                        HeaderPill(
-                            comments.isEmpty ? "Comments" : "Comments (\(comments.count))",
-                            systemImage: "bubble.left"
-                        ) {
-                            showingComments = true
                         }
                     }
                 }
+                .lineSpacing(Space.s1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: beginEditing)
+                .accessibilityAction(named: "Edit document") { beginEditing() }
+                privateCopyCard.padding(.top, Space.s3)
             }
-            .scrollClipDisabled()
+            .padding(Space.s4)
         }
     }
 
-    private var commentsSheet: some View {
-        NavigationStack {
-            ScrollView {
-                commentsSection(titled: false)
-                    .padding(Space.s4)
+    private var attribution: String {
+        guard let latest = docState.editors.values.max(by: { $0.1 < $1.1 }) else { return groupName }
+        let when = abs(latest.1.timeIntervalSinceNow) < 60 ? "now" : latest.1.formatted(.relative(presentation: .named))
+        return latest.0 + ", " + when
+    }
+
+    @ViewBuilder private var documentActions: some View {
+        if !groupName.isEmpty { Text(groupName) }
+        if canChange { Button("Rename", systemImage: "pencil") { renaming = true } }
+        if canEdit { Button("Synced block", systemImage: "arrow.triangle.2.circlepath") { beginEditing(); Task { await openPicker() } } }
+        if let articles {
+            Button("Save to my Reader", systemImage: "book") {
+                Task {
+                    await editor.flush()
+                    let body = baseProse == nil ? DocBlocks.join(visibleProseBlocks.map(\.text)) : editor.text
+                    savedCopy = await articles.newNote(title: title, body: body) != nil
+                    if savedCopy { copiedText = body }
+                    else { errorMessage = "Couldn’t save to Reader." }
+                }
             }
-            .background(Backdrop())
-            .sheetHeader("Comments", close: "Done", onClose: { showingComments = false })
         }
-        .halfSheet()
+        if canStartArticle { Button("Publish as an article…", systemImage: "newspaper") { Task { await startArticle() } }.disabled(isCopying) }
+        if publishing != nil && docState.docID != nil && !docState.isClosed {
+            Button(canPublish ? "Publish to the web…" : "Web", systemImage: "globe") { showingPublish = true }
+        }
+        if let groupMenu { groupMenu }
+    }
+
+    private var showsSampleCopy: Bool {
+        #if DEBUG
+        return sampleState == "sample"
+        #else
+        return false
+        #endif
+    }
+
+    private var statusRow: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if let accessLine { accessLine }
+            else {
+                Label(canEdit ? (isSaving ? "Saving…" : (editor.revision == savedRevision ? "Can edit" : "Editing"))
+                      : (canComment ? "Can comment" : "View only"), systemImage: "eye")
+                    .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
+    }
+
+    @ViewBuilder private var privateCopyCard: some View {
+            if (pending != nil && (offline || errorMessage != nil)) || savedCopy || showsSampleCopy {
+                Button { showingCopy = true } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .foregroundStyle(Theme.current.plum.color)
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Your own copy").font(Typeface.headline)
+                            #if DEBUG
+                            if showsSampleCopy {
+                                Text("Kept from Tuesday, when you were offline").font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                            #endif
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                    }.itemCard()
+                }
+            }
+    }
+
+    private var commentsSheet: some View {
+        NavigationStack { commentsContent }.halfSheet()
+    }
+
+    private var commentsContent: some View {
+        Group {
+            if sampleState == "loading" { LoadingCard("Comments", status: "Loading comments") }
+            else if sampleState == "failed" {
+                ProblemCard("Couldn’t load comments", systemImage: "exclamationmark.triangle", detail: "Check your connection and try again.")
+            } else {
+                commentsSection(titled: false)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+            }
+        }
+        .sheetHeader("Comments", close: "Close", onClose: {
+            if showingComments { showingComments = false } else { dismiss() }
+        })
     }
 
     private var attachmentStrip: some View {
@@ -726,44 +937,14 @@ private struct ReaderGroupDocView: View {
     }
 
     private func commentsSection(titled: Bool) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            if titled, !comments.isEmpty || canComment {
-                Text("Comments")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-            }
-            ForEach(comments) { comment in
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack(spacing: Space.s2) {
-                        Text(comment.author)
-                            .font(Typeface.caption.weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                        Spacer(minLength: 0)
-                        Text(comment.date.formatted(date: .abbreviated, time: .shortened))
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    CopiedCommentLabel(comment)
-                    Text(comment.text)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .itemCard()
-            }
-            if canComment {
-                HStack(alignment: .bottom, spacing: Space.s2) {
-                    TextField("", text: $commentDraft, prompt: placeholder("Write a comment…"), axis: .vertical)
-                        .font(Typeface.callout)
-                        .lineLimit(1...4)
-                        .raisedField()
-                    HeaderPill("Post", isProminent: true) {
-                        Task { await sendComment() }
-                    }
-                    .disabled(isPostingComment || commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+        GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isPostingComment, titled: titled) { value in
+            guard canComment, !isPostingComment else { return false }
+            isPostingComment = true
+            defer { isPostingComment = false }
+            do {
+                try await postComment(GroupDocCommentPost(targetID: fileID, text: value).encoded())
+                return true
+            } catch { return false }
         }
     }
 
@@ -772,11 +953,17 @@ private struct ReaderGroupDocView: View {
         await editor.start()
         guard canEdit, !accessLost else { return }
         let prose = visibleProseBlocks
-        let text = DocBlocks.join(prose.map(\.text))
+        if let draft = await drafts?.docDrafts()[room], draft.docID == docState.docID {
+            pending = draft
+        }
+        guard canEdit, baseProse == nil else { return }
+        let text = pending?.text ?? DocBlocks.join(prose.map(\.text))
         editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
         editor.load(text, docs: [])
-        baseProse = prose
-        savedRevision = editor.revision
+        baseProse = pending?.original.flatMap { try? JSONDecoder().decode([SharedBlock].self, from: $0) } ?? prose
+        theirChangesWait = pending != nil
+        savedRevision = pending == nil ? editor.revision : -1
+        if pending != nil { await saveBlocks() }
     }
 
     /// Someone else changed the doc while it's open. With nothing unsaved here, the editor takes the new text;
@@ -852,14 +1039,38 @@ private struct ReaderGroupDocView: View {
             postedTitle = posted
             title = posted
         } catch SharedRoomError.notAllowed {
+            await rescue()
             wipeLocalStateForAccessLoss()
         } catch {
             if case .notAllowed = error as? SharedRoomError {
+                await rescue()
                 wipeLocalStateForAccessLoss()
             } else {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Persist the editor revision before the network debounce. A later acknowledgement
+    /// removes only its own revision, even if more text arrived during the send.
+    private func checkpointWords() async {
+        guard let drafts, let id = docState.docID, let base = baseProse, editor.revision != savedRevision else { return }
+        let revision = editor.revision
+        let value = editor.text
+        let changes = DocBlocks.changes(from: base, to: value, current: docState.blocks)
+        do {
+            if changes.isEmpty {
+                if let pending { try await drafts.finishDraft(pending) }
+                if revision == editor.revision { pending = nil }
+                return
+            }
+            let payloads = try SharedDocPost.chunked(changes, first: SharedDocPost(kind: .blocks, docID: id),
+                                                      rest: .blocks, preserveBase: true) ?? []
+            let draft = GroupDocDraft(group: groupRoom, room: room, docID: id, title: title, text: value,
+                                      payloads: payloads, original: try JSONEncoder().encode(base))
+            try await drafts.keepDraft(draft)
+            if editor.revision == revision { pending = draft }
+        } catch { errorMessage = "Couldn’t save your changes on this device." }
     }
 
     /// Saves until nothing typed is left, so words typed during a save, even just before leaving, go out too.
@@ -878,8 +1089,11 @@ private struct ReaderGroupDocView: View {
         let revision = editor.revision
         let text = editor.text
         let proseMap = Dictionary(uniqueKeysWithValues: visibleProseBlocks.map { ($0.id, $0) })
+        let previous = pending
+        let original = previous?.original.flatMap { try? JSONDecoder().decode([SharedBlock].self, from: $0) }
         let changed = DocBlocks.changes(from: currentBase, to: text, current: proseMap)
         guard !changed.isEmpty else {
+            if let previous { try? await drafts?.finishDraft(previous); pending = nil }
             savedRevision = revision
             if theirChangesWait, editor.revision == revision { await show(visibleProseBlocks) }
             return true
@@ -887,25 +1101,48 @@ private struct ReaderGroupDocView: View {
         do {
             errorMessage = nil
             let first = SharedDocPost(kind: .blocks, docID: docID)
-            guard let payloads = try SharedDocPost.chunked(changed, first: first, rest: .blocks) else {
+            let payloads: [String]
+            if let previous, previous.text == text, original == nil || original == currentBase {
+                payloads = previous.payloads
+            } else {
+                payloads = try SharedDocPost.chunked(changed, first: first, rest: .blocks, preserveBase: true) ?? []
+            }
+            let draft = GroupDocDraft(group: groupRoom, room: room, docID: docID, title: title, text: text, payloads: payloads, original: try JSONEncoder().encode(currentBase))
+            try await drafts?.keepDraft(draft)
+            pending = draft
+            guard !payloads.isEmpty else {
                 errorMessage = "That paragraph is too long to send."
+                await rescue()
                 return false
             }
-            for payload in payloads {
-                try await postMutation(payload)
-            }
+            guard canEdit else { await rescue(); return false }
+            let alreadySent = Set(replay.sanitizedHistory.events.compactMap { event -> String? in
+                guard case .post(_, let sender, _, let body) = event, sender.lowercased() == username?.lowercased() else { return nil }
+                return body
+            })
+            for payload in payloads where !alreadySent.contains(payload) { try await postMutation(payload) }
+            try await drafts?.finishDraft(draft)
+            if pending?.id == draft.id { pending = nil }
             // Advance local base so repeated saves produce incremental diffs cleanly.
-            let nextBlocks = DocBlocks.applying(changed, to: currentBase)
+            let sent = payloads.compactMap(SharedDocPost.decode).flatMap { $0.blocks ?? [] }
+            let nextBlocks = DocBlocks.applying(sent, to: currentBase)
             baseProse = nextBlocks
             savedRevision = revision
             if theirChangesWait, editor.revision == revision {
-                await show(DocBlocks.applying(changed, to: visibleProseBlocks))
+                var merged = docState
+                for payload in payloads where !alreadySent.contains(payload) {
+                    if let post = SharedDocPost.decode(payload) { _ = merged.apply(post, sender: username ?? "", date: .now) }
+                }
+                docState = merged
+                await show(visibleProseBlocks)
             }
             return true
         } catch SharedRoomError.notAllowed {
+            await rescue()
             wipeLocalStateForAccessLoss()
         } catch {
             if case .notAllowed = error as? SharedRoomError {
+                await rescue()
                 wipeLocalStateForAccessLoss()
             } else {
                 errorMessage = error.localizedDescription
@@ -914,45 +1151,28 @@ private struct ReaderGroupDocView: View {
         return false
     }
 
-    private func sendComment() async {
-        guard canComment, !isPostingComment else { return }
-        let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        isPostingComment = true
-        defer { isPostingComment = false }
-        do {
-            errorMessage = nil
-            let body = try GroupDocCommentPost(targetID: fileID, text: trimmed).encoded()
-            try await postComment(body)
-            comments.append(GroupDocComment(
-                id: UUID().uuidString,
-                targetID: fileID,
-                author: "You",
-                date: Date(),
-                text: String(trimmed.prefix(GroupDocCommentPost.maxLength))
-            ))
-            commentDraft = ""
-        } catch SharedRoomError.notAllowed {
-            wipeLocalStateForAccessLoss()
-        } catch {
-            if case .notAllowed = error as? SharedRoomError {
-                wipeLocalStateForAccessLoss()
-            } else {
-                errorMessage = error.localizedDescription
-            }
+    private func rescue() async {
+        guard !rescuing, let pending, let articles else { return }
+        rescuing = true
+        defer { rescuing = false }
+        if await articles.newNote(title: pending.title + " — Your own copy", body: pending.text) != nil {
+            try? await drafts?.finishDraft(pending)
+            if self.pending?.id == pending.id { self.pending = nil }
+            copiedText = pending.text
+            savedCopy = true
         }
     }
 
     private func wipeLocalStateForAccessLoss() {
         accessLost = true
         showingComments = false
+        showingCopy = false
         docState = SharedDocState(room: room, isEncrypted: true)
         baseProse = nil
         comments = []
         title = ""
         postedTitle = ""
         titleRev = 0
-        commentDraft = ""
         errorMessage = nil
         editor.load("", docs: [])
         GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()

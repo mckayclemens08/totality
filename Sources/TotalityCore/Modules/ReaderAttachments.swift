@@ -1,7 +1,7 @@
 import Foundation
 
 /// A selectable library item. For a note, byteCount is the source size, since its PDF is made on selection.
-public struct ReaderAttachment: Identifiable, Equatable, Sendable {
+public struct ReaderAttachment: Codable, Identifiable, Equatable, Sendable {
     public let ref: ContentRef
     public let filename: String
     public let mimeType: String

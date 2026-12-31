@@ -146,7 +146,15 @@ struct DebugScreenLaunch: Equatable, Sendable {
         } else {
             facesPath = nil
         }
-        let state = State(rawValue: rawState) ?? .normal
+        var state = State(rawValue: rawState) ?? .normal
+        let docPages = ["gfile", "comments", "m-comment"]
+        let page = normalized.hasPrefix("groups:") ? String(normalized.dropFirst(7)) : normalized
+        if page == "gdocs" || (page == "groups" && scrollPosition == "gdocs") {
+            state = State(rawValue: GroupsModel.docsLaunchState(rawState)) ?? .normal
+        }
+        if docPages.contains(page) || ["gdocs", "access", "wiki", "gfolder", "gselect", "gadd"].contains(page) {
+            return DebugScreenLaunch(screen: "groups", state: state, scrollPosition: scrollPosition ?? page, facesPath: facesPath)
+        }
         return DebugScreenLaunch(screen: normalized, state: state, scrollPosition: scrollPosition, facesPath: facesPath)
     }
 

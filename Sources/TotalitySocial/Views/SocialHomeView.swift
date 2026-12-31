@@ -10,12 +10,11 @@ public struct SocialHomeView: View {
     let onClose: () -> Void
     let sharedRevision: @MainActor () -> [UUID]?
     @State private var path = NavigationPath()
-    @State private var typing = false
     @State private var composing = false
     @State private var publishedPost: UUID?
     /// Friends is Following narrowed to the posts only friends can see (Friends and Close friends).
     @State private var friendsOnly = false
-    @State private var tab = SocialTab.feed
+    @State private var showingPrivacy = false
     @State private var newStory = false
     @State private var showingActivity = false
     @State private var showingRequests = false
@@ -39,24 +38,21 @@ public struct SocialHomeView: View {
         case people(String, followers: Bool)
         /// Someone on Bluesky, read-only (issue 303).
         case blueskyProfile(String)
+        case findPeople
+        case saved
+        case tag(String)
     }
 
     public var body: some View {
         NavigationStack(path: $path) {
-            tabScreen
+            VStack(spacing: 0) {
+                header
+                content
+            }
             .background(Backdrop().ignoresSafeArea())
-            // Inside the tab bar's inset, so the note sits just above the bar rather than over it.
             .noticeBanner($model.notice)
-            .tracksKeyboard($typing)
             // Swiping in from the left edge goes back to the app's home, as in every other module.
             .edgeSwipeBack(onClose)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                // Typing needs the room more than the tabs do, and a bar riding on the keys gets hit by mistake.
-                if !typing {
-                    SocialTabBar(selected: tab, feedTitle: model.feed.name, me: model.me, onSelect: select)
-                }
-            }
-            // Outside the tab bar's inset, so the tabs sit on top of the shared bar.
             .clearsBottomBar()
             .navigationDestination(for: Route.self) { route in
                 Group {
@@ -73,7 +69,15 @@ public struct SocialHomeView: View {
                     case .sharedPost(let shared):
                         PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
                             .edgeSwipeBack(back)
-                    case .profile(let name): SocialProfileView(model: model, username: name, open: open)
+                    case .findPeople: PeopleSearchView(model: model, onBack: back, open: open)
+                            .edgeSwipeBack(back)
+                            .noticeBanner($model.notice)
+                    case .saved: SavedPostsView(model: model, onBack: back, open: open)
+                            .edgeSwipeBack(back)
+                            .noticeBanner($model.notice)
+                    case .tag(let name): TagPostsView(model: model, name: name, onBack: back, open: open)
+                            .edgeSwipeBack(back)
+                    case .profile(let name): SocialProfileView(model: model, username: name, open: open, onActivity: { showingActivity = true })
                             .edgeSwipeBack(back)
                             .noticeBanner($model.notice)
                     case .people(let name, let followers): FollowListView(model: model, username: name, followers: followers, open: open)
@@ -108,8 +112,11 @@ public struct SocialHomeView: View {
         // A tapped tag leaves the post or profile it was tapped in and shows the feed filtered to it.
         .onChange(of: model.tagRequests) { _, _ in
             path = NavigationPath()
-            tab = .feed
             watching = nil
+            if let name = model.tag {
+                model.tag = nil
+                path.append(Route.tag(name))
+            }
         }
         .sheet(isPresented: $showingActivity, onDismiss: {
             guard let target = activityTarget else { return }
@@ -149,10 +156,14 @@ public struct SocialHomeView: View {
             model.homeRequest = nil
             switch request {
             case .compose: composing = true
-            case .search: tab = .search
+            case .search: open(.findPeople)
             case .followRequests: showingRequests = true
             }
         }
+        .sheet(isPresented: $showingPrivacy) { SocialSettingsView(model: model, onEditCover: nil) { showingPrivacy = false } }
+        #if DEBUG
+        .onAppear { openDebugPage() }
+        #endif
         .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
         .modifier(RequestedNavObservers(
             model: model,
@@ -209,7 +220,6 @@ public struct SocialHomeView: View {
         model.requestedPost = nil
         model.activeSharedRoom = room
         path = NavigationPath()
-        tab = .feed
         model.feed = .following
         if let targetPost {
             open(.post(targetPost))
@@ -250,77 +260,97 @@ public struct SocialHomeView: View {
     func select(_ picked: SocialTab) {
         model.onManualNavigation?()
         switch picked.destination(me: model.me) {
-        case .show(let next): tab = next
+        case .show(.search): open(.findPeople)
+        case .show(.saved): open(.saved)
+        case .show(.profile): if let me = model.me { open(.profile(me)) }
+        case .show: path = NavigationPath()
         case .compose: composing = true
         case nil: break
         }
     }
 
-    @ViewBuilder
-    private var tabScreen: some View {
-        switch tab {
-        case .feed, .newPost:
-            VStack(spacing: 0) {
-                header
-                content
-            }
-        case .search:
-            PeopleSearchView(model: model) { name in open(.profile(name)) }
-        case .saved:
-            SavedPostsView(model: model, open: open)
-        case .profile:
-            if let me = model.me { SocialProfileView(model: model, username: me, open: open, isTab: true) }
+    #if DEBUG
+    /// `-show social -at PAGE`, on made-up data.
+    private func openDebugPage() {
+        guard let page = model.debugPage else { return }
+        model.debugPage = nil
+        switch page {
+        case "soc-following": model.feed = .following
+        case "soc-friends": model.feed = .following; friendsOnly = true
+        case "saved": open(.saved)
+        case "findpeople": open(.findPeople)
+        case "tag": open(.tag("wasatch"))
+        case "soc-privacy": showingPrivacy = true
+        default: break
         }
     }
+    #endif
 
-    /// The feeds as plain words, the chosen one in full ink (approved redesign, 2026-12-05).
+    /// The same front header as Mail and Messages: the title, then the page's own buttons.
     private var header: some View {
         HStack(spacing: Space.s2) {
-            HeaderButton("Back to home", systemImage: "chevron.left", action: onClose)
-            // All three words show on every iPhone at the usual text size; only larger text scrolls.
-            ViewThatFits(in: .horizontal) {
-                feedWords(spacing: Space.s4, font: Typeface.headline)
-                feedWords(spacing: Space.s3, font: Typeface.callout)
-                feedWords(spacing: Space.s2, font: Typeface.callout)
-                feedWords(spacing: Space.s2, font: Typeface.tileRow.weight(.medium))
-                ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3, font: Typeface.callout) }
-            }
+            ScreenTitle("Social")
             Spacer(minLength: 0)
-            ActivityButton(module: .social) { showingActivity = true }
-            AskTotalityButton(context: AIAskContext(module: .social))
+            HeaderButton("New post", systemImage: "plus") { select(.newPost) }
+            HeaderButton("Find people", systemImage: "magnifyingglass") { select(.search) }
+            HeaderButton("Your profile", systemImage: "person") { select(.profile) }
+                .disabled(model.me == nil)
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s1)
     }
 
-    private func feedWords(spacing: CGFloat, font: Font) -> some View {
-        HStack(spacing: spacing) {
-            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .forYou; friendsOnly = false }
-            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .following; friendsOnly = false }
-            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.onManualNavigation?(); model.activeSharedRoom = nil; model.feed = .following; friendsOnly = true }
+    private var feedPills: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s2) {
+                FilterPill("For You", isSelected: model.feed == .forYou) { show(.forYou, friends: false) }
+                FilterPill("Following", isSelected: model.feed == .following && !friendsOnly) { show(.following, friends: false) }
+                FilterPill("Friends", isSelected: model.feed == .following && friendsOnly) { show(.following, friends: true) }
+            }
+            .padding(.vertical, Space.s1)
         }
+        .scrollClipDisabled()
+    }
+
+    private func show(_ feed: SocialModel.Feed, friends: Bool) {
+        model.onManualNavigation?()
+        model.activeSharedRoom = nil
+        model.feed = feed
+        friendsOnly = friends
     }
 
     private var content: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.s5) {
-                if let failure = feedFailure {
-                    FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
-                } else if model.phase != .offline && model.feedRefresher.problem == Refresher.offlineLine {
-                    RefreshStatusLine(model.feedRefresher)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.s4) {
+                    Color.clear.frame(height: 0).id("top")
+                    if let failure = feedFailure {
+                        FailedRefreshCard(hasSaved: !visiblePosts.isEmpty, failure, refresher: model.feedRefresher)
+                    } else if model.phase != .offline && model.feedRefresher.problem == Refresher.offlineLine {
+                        RefreshStatusLine(model.feedRefresher)
+                    }
+                    if model.me != nil {
+                        StoryRowView(model: model, onOpen: openStories) { newStory = true }
+                    }
+                    feedPills
+                    feedContent
                 }
-                if model.me != nil {
-                    StoryRowView(model: model, onOpen: openStories) { newStory = true }
-                }
-                feedContent
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s4)
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s3)
-            .padding(.bottom, Space.s4)
+            .topScrollFade()
+            .pullsToRefresh(with: model.feedRefresher)
+            .overlay(alignment: .top) {
+                if model.newPostsWaiting {
+                    HeaderPill("New posts", isProminent: true) {
+                        withMotion(Motion.smooth) { proxy.scrollTo("top", anchor: .top) }
+                        Task { await model.refresh() }
+                    }
+                    .padding(.top, Space.s2)
+                }
+            }
         }
-        .topScrollFade()
-        .pullsToRefresh(with: model.feedRefresher)
     }
 
     private var visiblePosts: [SocialPost] {
@@ -356,7 +386,6 @@ public struct SocialHomeView: View {
                     .foregroundStyle(Theme.current.textSecondary.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.feed == .forYou, !model.tags.isEmpty || model.tag != nil { tagChips }
             feedPosts
         }
     }
@@ -409,46 +438,6 @@ public struct SocialHomeView: View {
         return base
     }
 
-    /// The top tags, plus the one being filtered when a tapped #tag isn't among them.
-    private var chipTags: [String] {
-        guard let tag = model.tag, !model.tags.contains(tag) else { return model.tags }
-        return [tag] + model.tags
-    }
-
-    private var tagChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                FilterPill("All", isSelected: model.tag == nil) { model.tag = nil }
-                ForEach(chipTags, id: \.self) { tag in
-                    FilterPill("#" + tag, isSelected: model.tag == tag) { model.tag = tag }
-                }
-            }
-            .padding(.vertical, Space.s2)
-        }
-        .scrollClipDisabled()
-    }
-}
-
-/// A feed's name as a plain word: full ink when it's the one showing, quiet otherwise.
-private struct FeedTab: View {
-    let title: String
-    let font: Font
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Text(title)
-                .font(font)
-                .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textTertiary.color)
-                .fixedSize()
-                .frame(minHeight: Metric.headerButton)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
 }
 
 /// A grid of post cards, with two staggered columns on the feed and My Profile.

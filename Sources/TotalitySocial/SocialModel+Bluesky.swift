@@ -22,13 +22,13 @@ extension SocialModel {
 
     /// For you with Bluesky mixed in, or Following with your Bluesky follows, when Bluesky is on.
     var mixedForYou: [SocialPost] {
-        // Mixing into the saved feed would move the reader.
-        guard blueskyOn, tag == nil, !holdsNewPosts else { return forYou }
+        // The saved copy kept these as shown, so they're here from the first frame.
+        guard blueskyOn, tag == nil else { return forYou }
         return BlueskyRules.mix(forYou, blueskyPosts.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
     }
 
     var mixedFollowing: [SocialPost] {
-        guard blueskyOn, !blueskyFollowing.isEmpty, !holdsNewPosts else { return following }
+        guard blueskyOn, !blueskyFollowing.isEmpty else { return following }
         return (following + blueskyFollowing.filter { !blueskyHiddenSet.contains($0.bluesky?.did ?? "") })
             .sorted { $0.feedDate > $1.feedDate }
     }
@@ -48,7 +48,12 @@ extension SocialModel {
             let page = try await blueskyClient.discover(hidden: blueskyHiddenSet)
             let posts = await withBlueskyViewer(page.posts, turn: turn)
             try requireBluesky(turn)
-            blueskyPosts = posts
+            if holdsNewPosts {
+                noteWaiting(posts, beyond: blueskyPosts)
+                blueskyPosts = held(blueskyPosts, fresh: posts) { _ in true }
+            } else {
+                blueskyPosts = posts
+            }
             blueskyProblem = nil
         } catch is CancellationError {
             return
@@ -59,7 +64,14 @@ extension SocialModel {
         if let account = blueskyAccount, account.session != nil, isCurrentBluesky(turn),
            let timeline = try? await account.timeline(), isCurrentBluesky(turn) {
             let posts = await withBlueskyViewer(timeline, turn: turn)
-            if isCurrentBluesky(turn), account.session != nil { blueskyFollowing = posts }
+            if isCurrentBluesky(turn), account.session != nil {
+                if holdsNewPosts {
+                    noteWaiting(posts, beyond: blueskyFollowing)
+                    blueskyFollowing = held(blueskyFollowing, fresh: posts) { _ in true }
+                } else {
+                    blueskyFollowing = posts
+                }
+            }
         }
         await loadBlueskyAvatars(blueskyPosts + blueskyFollowing, turn: turn)
     }

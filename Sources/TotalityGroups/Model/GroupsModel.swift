@@ -105,8 +105,17 @@ public final class GroupsModel {
     /// The Docs list is made up for a screenshot, so nothing reads over it.
     @ObservationIgnored var debugDocs = false
     @ObservationIgnored var debugDocsPage: String?
+    @ObservationIgnored var debugDocHistory: SharedRoomHistory?
+    @ObservationIgnored var debugDocState = ""
     func debugSignIn(as username: String) { ownUsername = username }
     #endif
+    /// The notice to show. A made-up screen has no rooms to connect to, so it shows none.
+    var shownNotice: String? {
+        #if DEBUG
+        if debugDocs { return nil }
+        #endif
+        return notice
+    }
     /// How far a deletion has got, 0 to 1, while one runs.
     public internal(set) var deletionProgress: Double?
     /// Rooms a deletion that stopped part way couldn't empty, by group.
@@ -349,6 +358,9 @@ public final class GroupsModel {
     @ObservationIgnored var docRemovalWait: TimeInterval = 5
     /// Work on a folder that Totality being left shouldn't cut off partway: a copy being made, a piece being sent.
     @ObservationIgnored var folderSteps = 0
+    @ObservationIgnored var cancelledFolderIDs = Set<UUID>()
+    @ObservationIgnored var continuedFolders = Set<UUID>()
+    @ObservationIgnored var folderContinuations: [UUID: FolderContinuation] = [:]
     @ObservationIgnored var folderTasks: [String: Task<Void, Never>] = [:]
     /// Whether the last file that didn't make it failed for want of a connection.
     @ObservationIgnored var uploadLostConnection = false
@@ -384,6 +396,8 @@ public final class GroupsModel {
     private let namesFile: URL?
     private(set) var cachedNames: [String: String]
     /// Where what Groups last showed is kept, sealed. Set by the app before the first load.
+    @ObservationIgnored var editingDocs = Set<String>()
+    @ObservationIgnored var replayingDocs = false
     @ObservationIgnored public var snapshotStore: SavedSnapshotStore?
     /// What was last shown, by room. Only for showing: see `GroupsModel+Saved`.
     var savedGroups: [String: SavedGroup] = [:]
@@ -672,6 +686,9 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
+        #if DEBUG
+        if debugDocs { return }
+        #endif
         _ = await refresh(checking: nil)
         if !waiting.isEmpty, !drainingWaiting { Task { await drainWaiting() } }
         scheduleOwnedDocPoolTopUps()
@@ -683,6 +700,9 @@ public final class GroupsModel {
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
     func refresh(checking target: String?) async -> [GroupChannel]? {
+        #if DEBUG
+        if debugDocs { return nil }
+        #endif
         var result: [GroupChannel]?
         guard !closed else { return result }
         if snapshotStore != nil {
@@ -938,6 +958,14 @@ public final class GroupsModel {
                 openChannel?(created.room, "#\(created.name)")
             }
             let currentGroups = groups.filter { !behind.contains($0.room) }
+            if snapshotStore != nil {
+                Task {
+                    await replayDocDrafts()
+                    for group in currentGroups where !closed && folderUploads[group.room] == nil {
+                        await restoreFolder(in: group)
+                    }
+                }
+            }
             let visibleChannels: [GroupChannel] = currentGroups.flatMap { self.channels(of: $0) }
             let readable = visibleChannels.filter { $0.kind == .wiki || $0.kind == .adminWiki }
             let allowed = Set(readable.map(\.room))

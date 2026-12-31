@@ -47,10 +47,19 @@ extension GroupsModel {
         phase = .ready
     }
 
+    nonisolated public static func docsLaunchState(_ state: String) -> String {
+        switch state {
+        case "new": "empty"
+        case "fail": "failed"
+        default: state
+        }
+    }
+
     public static let debugTrailCrew = "!sample-trail-crew:totality.app"
 
     /// Made-up Docs for screenshots of the Trail Crew group, over `applyDebugSample`. Memory only.
     public func applyDebugDocs(state: String, page: String) {
+        debugDocs = true
         applyDebugSample()
         let room = Self.debugTrailCrew
         let channels = [
@@ -99,17 +108,24 @@ extension GroupsModel {
         let gear = wikiPage("Shared gear", in: start.id, 2)
         let pages = [start, wikiPage("How we plan a trip", in: start.id, 1), gear, wikiPage("Winter safety", in: start.id, 3),
                      wikiPage("Stoves", in: gear.id, 4), wikiPage("Tents", in: gear.id, 5), wikiPage("Water filters", in: gear.id, 6),
-                     wikiPage("Where we meet", in: nil, 7)].map { page in
-            var page = page
-            // One front page, so the list opens straight onto it.
-            if page.title == "Where we meet" { page.parent = start.id }
-            return page
-        }
-        wikis[channels[1].room] = Wiki(saved: pages)
+        ]
+        // The eighth sits further down, so the front page lists three.
+        wikis[channels[1].room] = Wiki(saved: pages + [wikiPage("Fuel", in: pages[4].id, 7)])
 
+        invites = []
+        confirmedInvites = []
+        verifiedLinkInvites = [:]
         debugDocs = true
         debugDocsPage = page
+        debugDocState = state
+        debugDocHistory = nil
+        if ["gfile", "comments", "m-comment"].contains(page) {
+            debugDocHistory = Self.trailNotes(empty: state == "empty")
+            docsLoadState[room] = .ready(rows)
+            return
+        }
         switch state {
+        case "loading": docsLoadState[room] = .loading
         case "empty":
             docsLoadState[room] = .empty
             wikis[channels[1].room] = Wiki(saved: [])
@@ -122,6 +138,41 @@ extension GroupsModel {
                 folderUploads[room] = GroupFolderUpload(id: UUID(), name: "Uintas trip", total: 596, left: left)
             }
         }
+    }
+}
+#endif
+
+#if DEBUG
+extension GroupsModel {
+    static func trailNotes(empty: Bool) -> SharedRoomHistory {
+        let words = empty ? [] : [
+            "Leave the [Lake Blanche](https://maps.apple.com/?q=Lake%20Blanche%20Utah) lot by 7. The first mile is icy, so microspikes on at the bridge.",
+            "Dana is typing here and the turn at the second cairn is easy to miss.",
+            "> [!WARNING]\n> No fires above 10,000 feet."
+        ]
+        let blocks = words.enumerated().map { index, text in
+            ["id": UUID().uuidString, "order": index + 1, "text": text, "rev": 1, "deleted": false] as [String: Any]
+        }
+        let body: [String: Any] = ["v": 1, "kind": "doc", "docID": UUID().uuidString, "title": "Route notes", "blocks": blocks]
+        let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        var events: [SharedRoomEvent] = [
+            .roles(["mckay": 100, "Dana": 75]),
+            .post(id: "notes", sender: "Dana", date: .now, body: String(decoding: data, as: UTF8.self))
+        ]
+        if !empty {
+            for (id, author, text) in [("bench", "Dana", "The spot by Naomi is too close. Let’s use the bench above it."),
+                                       ("agree", "mckay", "Agreed, it’s flatter too."), ("map", "mckay", "Map updated.")] {
+                if let body = try? GroupDocCommentPost(text: text).encoded() {
+                    events.append(.post(id: id, sender: author, date: .now, body: body))
+                }
+            }
+            if let change = try? GroupCommentChange(.resolve, event: "map").encoded() {
+                events.append(.post(id: "resolved", sender: "mckay", date: .now, body: change))
+            }
+        }
+        return SharedRoomHistory(events: events, members: [SharedRoomMember(username: "mckay", role: .owner),
+                                                          SharedRoomMember(username: "Dana", level: 75)],
+                                 isEncrypted: true)
     }
 }
 #endif

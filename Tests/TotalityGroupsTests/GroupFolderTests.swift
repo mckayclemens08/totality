@@ -691,3 +691,103 @@ struct GroupFolderTests {
         #expect(GroupDocAttachment.shownFolder([String(repeating: "a", count: 500)]).first?.count == 100)
     }
 }
+
+extension GroupFolderTests {
+    @Test func sealedCheckpointAt312RestoresOnlyTheRemaining284AndCancelSurvivesRelaunch() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (owner, room) = try await start(rooms)
+        let group = try #require(owner.group(room))
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: "owner", baseDirectory: directory)
+        let source = Shelf([trip.id: ReaderPage(files: (1...596).map { Shelf.file("Private scan \($0).pdf") })])
+        let folder = try await GroupFolder.reading(trip, from: source)
+        var upload = GroupFolderUpload(id: folder.id, name: folder.name, total: 596, left: Array(folder.files.dropFirst(312)))
+        upload.isPaused = true
+        owner.snapshotStore = store
+        owner.folderUploads[room] = upload
+        #expect(await owner.checkpoint(upload.id, group))
+        let account = SavedSnapshotStore.accountDirectory(for: "owner", in: directory)
+        for url in try FileManager.default.contentsOfDirectory(at: account, includingPropertiesForKeys: nil) {
+            #expect(try Data(contentsOf: url).range(of: Data("Private scan".utf8)) == nil)
+            #expect(!url.lastPathComponent.contains("Private"))
+        }
+        let next = GroupsModel(rooms: rooms)
+        next.docHosts = owner.docHosts
+        next.readerAttachments = source
+        await next.load()
+        next.snapshotStore = .encrypted(rootKey: key, account: "owner", baseDirectory: directory)
+        await next.restoreFolder(in: group)
+        let restored = try #require(next.folderUploads[room])
+        #expect(restored.done == 312 && restored.total == 596 && restored.isPaused)
+        #expect(restored.left.map(\.id) == upload.left.map(\.id))
+        #expect(restored.left.first?.name == "Private scan 313.pdf")
+        #expect(await source.copies.isEmpty)
+        next.stopFolder(in: group)
+        for _ in 0..<100 where await store.load(FolderCheckpoint.self, key: "groups.folder." + room) != nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await next.restoreFolder(in: group)
+        #expect(next.folderUploads[room] == nil)
+    }
+
+    @Test func refusedFileIsRetriedAloneAfterReopening() async throws {
+        let source = shelf()
+        let folder = try await GroupFolder.reading(trip, from: source)
+        var upload = GroupFolderUpload(id: folder.id, name: folder.name, total: folder.files.count, left: [])
+        upload.refused = [folder.files[1]]
+        upload.problem = "Try again"
+        let data = try JSONEncoder().encode(FolderCheckpoint(upload))
+        let resumed = try JSONDecoder().decode(FolderCheckpoint.self, from: data).restore(source: source)
+        #expect(resumed.left.map(\.name) == ["Permit.pdf"])
+        #expect(resumed.done == 4)
+        let copy = try await resumed.left[0].copy()
+        defer { ReaderCopies.remove(copy) }
+        #expect(await source.copies.count == 1)
+    }
+}
+
+extension GroupFolderTests {
+    @Test func retryAfterRelaunchReadsOnlyTheFailedSource() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (first, room) = try await start(rooms)
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        first.snapshotStore = .encrypted(rootKey: key, account: "owner", baseDirectory: directory)
+        let source = shelf(missing: ["Permit.pdf"])
+        first.readerAttachments = source
+        try await add(try await GroupFolder.reading(trip, from: source), first, room)
+        await first.folderTasks[room]?.value
+        #expect(first.folderUploads[room]?.done == 4)
+        let restarted = GroupsModel(rooms: rooms)
+        restarted.docHosts = first.docHosts
+        let restoredSource = shelf()
+        restarted.readerAttachments = restoredSource
+        await restarted.load()
+        restarted.snapshotStore = .encrypted(rootKey: key, account: "owner", baseDirectory: directory)
+        let group = try #require(restarted.group(room))
+        await restarted.restoreFolder(in: group)
+        await restarted.folderTasks[room]?.value
+        #expect(restarted.folderUploads[room]?.unread == ["Permit.pdf"])
+        restarted.retryFolder(in: group)
+        await restarted.folderTasks[room]?.value
+        #expect(restarted.folderUploads[room] == nil)
+        #expect(await restoredSource.copies.map(\.lastPathComponent) == ["Permit.pdf"])
+        let files = try await rows(restarted, room)
+        #expect(files.count == 5)
+        #expect(Set(files.map(\.id)).count == 5)
+        #expect(Set(files.map { $0.doc.room }).count == 1)
+    }
+
+    @Test func duplicateNormalizedPathsAreReviewedOnce() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let (model, room) = try await start(rooms)
+        let source = Shelf([trip.id: ReaderPage(files: ["Trail:map.pdf", "Trail-map.pdf"].map(Shelf.file))])
+        let picked = try await GroupFolder.reading(trip, from: source)
+        let reviewed = model.withoutKnown(picked, in: try #require(model.group(room)))
+        #expect(reviewed.known == 1)
+        #expect(reviewed.files.count == 1)
+    }
+}

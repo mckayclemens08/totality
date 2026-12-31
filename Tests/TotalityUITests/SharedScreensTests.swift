@@ -1,8 +1,29 @@
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalityUI
 
 @Suite struct SharedScreensTests {
+    @Test func commentControlsKeepDraftsAndOnlyOfferEditsToTheirAuthor() {
+        let own = GroupDocComment(id: "mine", author: "Sam", date: .now, text: "Agreed")
+        var copied = own
+        copied.copiedBy = "Dana"
+        #expect(DocumentCommentControls.owns(own, username: "sam"))
+        #expect(!DocumentCommentControls.owns(own, username: "Dana"))
+        #expect(!DocumentCommentControls.owns(copied, username: "sam"))
+        let other = GroupDocComment(id: "other", author: "Dana", date: .now, text: "Bring water")
+        let resolved = GroupDocComment(id: "done", author: "Sam", date: .now, text: "Done", resolved: true)
+        #expect(DocumentCommentControls.firstOpenReply(in: [other, resolved, own], username: "sam") == "mine")
+        #expect(DocumentCommentControls.firstOpenReply(in: [other, resolved, copied], username: "sam") == nil)
+        #expect(DocumentCommentControls.addingMention(to: "") == "@")
+        #expect(DocumentCommentControls.addingMention(to: "Ask") == "Ask @")
+        #expect(DocumentCommentControls.addingMention(to: "Ask ") == "Ask @")
+        #expect(DocumentCommentControls.showsMicrophone(draft: "", editing: false, listening: false))
+        #expect(!DocumentCommentControls.showsMicrophone(draft: "Yes", editing: false, listening: false))
+        #expect(DocumentCommentControls.showsMicrophone(draft: "Yes", editing: false, listening: true))
+        #expect(!DocumentCommentControls.showsMicrophone(draft: "", editing: true, listening: false))
+    }
+
     @Test func theChooserCountsWhatItAdds() {
         #expect(ChooserKinds.photos.addTitle(0) == "Add")
         #expect(ChooserKinds.photos.addTitle(1) == "Add 1 photo")

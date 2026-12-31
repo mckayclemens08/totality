@@ -698,6 +698,7 @@ struct ConversionNotice: View {
 struct WritingBar: View {
     let controller: WritingEditorController
     var compact = false
+    var beginGroupEdit: (() -> Void)? = nil
 
     @State private var showsCommands = false
     @State private var linkAddress = ""
@@ -720,7 +721,11 @@ struct WritingBar: View {
                     controller.dismissSlash()
                 }
             }
-            WritingFormatBar(controller: controller, compact: compact) { showsCommands = true }
+            if let beginGroupEdit {
+                groupTools(beginGroupEdit)
+            } else {
+                WritingFormatBar(controller: controller, compact: compact) { showsCommands = true }
+            }
         }
         .padding(.bottom, Space.s2)
         .sheet(isPresented: $showsCommands) {
@@ -743,6 +748,54 @@ struct WritingBar: View {
         .onChange(of: controller.linkRequest) {
             if let address = controller.linkRequest { linkAddress = address }
         }
+    }
+
+    private func groupTools(_ begin: @escaping () -> Void) -> some View {
+        let format = controller.format
+        return HStack(spacing: 0) {
+            tool("Insert block", "plus") { begin(); showsCommands = true }
+            Menu {
+                ForEach(1...3, id: \.self) { level in
+                    Button("Heading \(level)") { begin(); controller.run("heading", level) }
+                }
+                Button("Numbered list") { begin(); controller.run("numbered") }
+                Button("Footnote") { begin(); controller.run("footnote") }
+                Button("Undo") { begin(); controller.run("undo") }
+                Button("Redo") { begin(); controller.run("redo") }
+                #if os(iOS)
+                Button("Hide keyboard") { controller.run("blur") }
+                #endif
+            } label: {
+                Image(systemName: "textformat").frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+            }.accessibilityLabel("Formatting")
+            tool("Bold", "bold", format.bold) { begin(); controller.run("bold") }
+            tool("Italic", "italic", format.italic) { begin(); controller.run("italic") }
+            tool("Bulleted list", "list.bullet", format.list == "bullet") { begin(); controller.run("bullet") }
+            tool("Checklist", "checklist", format.list == "task") { begin(); controller.run("task") }
+            tool("Link", "link", !format.link.isEmpty) { begin(); controller.linkRequest = format.link }
+            tool("Quote", "text.quote", format.quote) { begin(); controller.run("quote") }
+        }
+        .font(Typeface.callout)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .padding(.horizontal, Space.s2)
+        .padding(.vertical, Space.s1)
+        .neumorphic(.raised, in: Capsule())
+        .padding(.horizontal, Space.s4)
+        .allowsHitTesting(controller.phase == .ready)
+    }
+
+    private func tool(_ name: String, _ symbol: String, _ selected: Bool = false,
+                      action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                .background { if selected { Circle().fill(Theme.current.chip.color) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

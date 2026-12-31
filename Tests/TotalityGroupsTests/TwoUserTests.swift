@@ -254,6 +254,52 @@ import TotalityCore
 /// Batch 13: the owner restricts a doc from the Access screen and a second account loses, then regains, it.
 @MainActor
 @Suite struct DocAccessTwoUserTests {
+    @Test func offlinePermissionsAreForTheManagerOnlyAndDisappearOnRemoval() async throws {
+        let rooms = FakeRooms()
+        let account = UUID(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let key = try ContentRootKey.generate()
+        let store = SavedSnapshotStore.encrypted(rootKey: key, account: account.uuidString, baseDirectory: directory)
+        let owner = GroupsModel(rooms: rooms, accountID: account)
+        owner.snapshotStore = store
+        owner.savedIsRead = true
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let id = try #require(await owner.createHostedDoc(kind: .reader, title: "Route notes", in: try g(owner, room)))
+        await owner.load()
+        let group = try g(owner, room)
+        let doc = try #require(group.docs.first { $0.room == id })
+        await owner.loadDocs(in: group)
+        let snapshot = try await owner.docAccessSnapshot(doc, in: group)
+        owner.rememberAccess(snapshot, in: group)
+        await owner.savingSaved?.value
+        rooms.unavailableReason = "Offline"
+        let reopened = GroupsModel(rooms: rooms, accountID: account)
+        reopened.snapshotStore = store
+        await reopened.restoreSaved()
+        let saved = try #require(reopened.savedGroup(room))
+        let rows = try #require(reopened.lastAccess(doc, in: saved))
+        #expect(rows.first { $0.role == .member }?.level == snapshot.access(for: .member))
+        #expect(!reopened.canManageAccess(of: doc, in: saved, accessLevel: 100))
+
+        let other = GroupsModel(rooms: rooms, accountID: UUID())
+        other.snapshotStore = store
+        await other.restoreSaved()
+        #expect(other.lastAccess(doc, in: saved) == nil)
+        rooms.rooms[id]?.joined.remove("mckay")
+        let removed = GroupsModel(rooms: rooms, accountID: account)
+        removed.snapshotStore = store
+        await removed.restoreSaved()
+        #expect(removed.savedGroups[room]?.accessRows?[id] == nil)
+        await removed.savingSaved?.value
+    }
+
     @Test("Owner removes a member from one doc, then restores group access")
     func ownerRestrictsAndRestores() async throws {
         let rooms = FakeRooms()
@@ -697,4 +743,110 @@ private struct ExportTwoUserMissing: Error {}
     @Test("Two-user live: hand a group over, close the new owner's app halfway, and finish",
           .disabled("Waits for the second account on another iPhone."))
     func live() {}
+}
+
+@MainActor
+@Suite struct OfflineDocsTwoUserTests {
+    @Test func replayRejectsForgedCommentChangesEvenFromOwnerAndRevokedAuthor() throws {
+        let add = try GroupDocCommentPost(text: "Bring the permit").encoded()
+        let replace = try GroupCommentChange(.edit, event: "comment", text: "Forged").encoded()
+        let delete = try GroupCommentChange(.delete, event: "comment").encoded()
+        var history = SharedRoomHistory(events: [
+            .roles(["ana": 100, "sam": 50]),
+            .post(id: "comment", sender: "sam", date: .now, body: add),
+            .post(id: "forge", sender: "ana", date: .now, body: replace),
+            .post(id: "remove", sender: "ana", date: .now, body: delete),
+            .roles(["ana": 100, "sam": 0]),
+            .post(id: "late", sender: "sam", date: .now, body: replace)
+        ], members: [], isEncrypted: true)
+        for id in ["comment", "forge", "remove", "late"] { history.messageTypes[id] = SharedRoomMarker.groupDocComment }
+        let replay = GroupDocReplay.replay(history, owner: "ana")
+        #expect(replay.comments.map(\.text) == ["Bring the permit"])
+        #expect(replay.refused == 3)
+    }
+
+    #if DEBUG
+    @Test func directDocumentLaunchHasItsOwnReplayAndActionableReply() throws {
+        for page in ["gfile", "comments", "m-comment"] {
+            let model = DebugGroupsPreview.documentModel(page: page, state: "sample", host: StubGroupDocHost(docKind: .reader))
+            #expect(model.snapshotStore == nil)
+            #expect(model.docHosts[.reader] != nil)
+            let history = try #require(model.debugDocHistory)
+            let replay = GroupDocReplay.replay(history, owner: "mckay")
+            #expect(replay.isComplete)
+            #expect(replay.comments.first { $0.author == model.ownUsername && $0.resolved != true }?.id == "agree")
+            #expect(history.events.contains { event in
+                if case .post(_, _, _, let body) = event {
+                    return body.contains("[Lake Blanche]") && body.contains("Dana is typing here")
+                }
+                return false
+            })
+        }
+    }
+
+    @Test func trailNotesAreInMemoryAndNeverOpenARoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        model.snapshotStore = .encrypted(rootKey: try ContentRootKey.generate(), account: "test", baseDirectory: directory)
+        model.savedIsRead = true
+        for page in ["comments", "gfile", "m-comment"] {
+            for state in ["sample", "empty", "failed", "loading", "offline"] {
+                model.applyDebugDocs(state: state, page: page)
+                await model.load()
+                let group = try #require(model.groups.first)
+                model.ensureDocPoolTopUp(in: group)
+                await model.loadDocs(in: group)
+                let history = try #require(model.debugDocHistory)
+                let notes = try #require(group.docs.first { $0.room == "!sample-doc-notes:totality.app" })
+                #expect(model.canManageAccess(of: notes, in: group, accessLevel: 100))
+                let snapshot = try await model.docAccessSnapshot(notes, in: group)
+                #expect(snapshot == GroupsModel.sampleDocAccess(notes, in: group))
+                #expect(GroupDocAccessLine.words(members: snapshot.access(for: .member), guests: snapshot.access(for: .guest)) == "Members can edit, guests can view")
+                let replay = GroupDocReplay.replay(history, owner: "mckay")
+                #expect(replay.isComplete)
+                #expect(replay.comments.count == (state == "empty" ? 0 : 3))
+                #expect(replay.comments.filter { $0.resolved == true }.count == (state == "empty" ? 0 : 1))
+            }
+        }
+        #expect(rooms.rooms.isEmpty)
+        #expect(rooms.historyReads.isEmpty)
+        #expect(rooms.accessCheckReads.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+    #endif
+}
+
+extension OfflineDocsTwoUserTests {
+    @Test func sampleFixturesAndLaunchArgumentsAreDebugOnly() throws {
+        let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for (path, marker) in [
+            ("Sources/TotalityGroups/Model/GroupsDebugSample.swift", "static func trailNotes"),
+            ("Sources/TotalityGroups/Views/DebugGroupsPreview.swift", "func documentModel"),
+            ("App/Totality/RootView.swift", "debugDocumentSheet"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "sampleCaret"),
+            ("Sources/TotalityGroups/Views/GroupDocsView.swift", "private func samplePost"),
+            ("Sources/TotalityGroups/Model/GroupsModel+Access.swift", "static func sampleDocAccess"),
+            ("Sources/TotalityReader/Sharing/ReaderGroupDocHost.swift", "DebugSampleAssets.page"),
+            ("Sources/TotalityUI/GroupDocComments.swift", "DebugSampleAssets.page"),
+            ("App/Totality/InstantOpenSupport.swift", "let docPages ="),
+            ("App/Totality/RootView.swift", "groups?.applyDebugDocs")
+        ] {
+            let source = try String(contentsOf: repo.appending(path: path), encoding: .utf8)
+            var conditions: [String] = []
+            var found = false
+            for line in source.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#if ") { conditions.append(trimmed) }
+                if trimmed.hasPrefix("#else"), !conditions.isEmpty { conditions[conditions.count - 1] = trimmed }
+                if trimmed.hasPrefix("#endif"), !conditions.isEmpty { conditions.removeLast() }
+                if line.contains(marker) {
+                    found = true
+                    #expect(conditions.contains("#if DEBUG"))
+                }
+            }
+            #expect(found)
+        }
+    }
 }

@@ -4,6 +4,7 @@
 <dict>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
+		<string>app.totality.ios.folder.*</string>
 		<string>app.totality.client.refresh</string>
 		<string>app.totality.photos.sync</string>
 	</array>

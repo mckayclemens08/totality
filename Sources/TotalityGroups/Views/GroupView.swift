@@ -14,6 +14,8 @@ public struct GroupView: View {
     @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
     @State private var confirmingDelete = false
+    @State private var pendingWiki: WikiPagePlace?
+    @State private var wikiPage: WikiPagePlace?
     @State private var linkOpens: String?
     /// The folder open in Docs, and the rows chosen there. Either takes over the page.
     @State private var docPath: [String] = []
@@ -44,7 +46,7 @@ public struct GroupView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if !isFullPage { header }
 
-            if let notice = model.notice {
+            if let notice = model.shownNotice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")
                     .onTapGesture { model.notice = nil }
             }
@@ -59,16 +61,23 @@ public struct GroupView: View {
             } else if agentsRoom == group.room, model.showsAgents(in: group) {
                 GroupAgentsView(model: model, group: group).id(group.room)
             } else if docsRoom == group.room {
-                GroupDocsView(model: model, group: group, path: $docPath, chosen: $chosenDocs).id(group.room)
+                GroupDocsView(model: model, group: group, path: $docPath, chosen: $chosenDocs, wikiPage: $wikiPage).id(group.room)
             } else {
                 channelList
             }
         }
         .modifier(docsRouting)
+        .navigationDestination(item: $wikiPage) { place in
+            WikiScreen(model: model, group: group, start: place)
+        }
         .onChange(of: model.requestedHandover, initial: true) {
             if model.takeHandoverRequest(for: group) { sheet = .newOwner }
         }
         .sheet(item: $sheet, onDismiss: {
+            if let pendingWiki {
+                self.pendingWiki = nil
+                wikiPage = pendingWiki
+            }
             if let linkOpens {
                 self.linkOpens = nil
                 model.openingDoc = linkOpens
@@ -76,7 +85,10 @@ public struct GroupView: View {
         }) { sheet in
             switch sheet {
             case .search:
-                GroupSearchView(model: model, group: group) { room in
+                GroupSearchView(model: model, group: group, openWiki: { page in
+                    pendingWiki = page
+                    self.sheet = nil
+                }) { room in
                     showDocument(room)
                     self.sheet = nil
                 }

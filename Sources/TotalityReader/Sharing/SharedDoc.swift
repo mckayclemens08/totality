@@ -82,7 +82,7 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     /// Posts carrying `blocks`, each under the size limit. The first is `kind`; the rest are `rest`.
     /// Nil when one block alone is too big to send.
     public static func chunked(
-        _ blocks: [SharedBlock], first: SharedDocPost, rest: Kind
+        _ blocks: [SharedBlock], first: SharedDocPost, rest: Kind, preserveBase: Bool = false
     ) throws -> [String]? {
         var posts: [SharedDocPost] = []
         var current = first
@@ -90,7 +90,7 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
         for block in blocks {
             var block = block
             // A long paragraph goes without the words it started from, which only help when two people edit it.
-            if (block.was?.utf8.count ?? 0) + block.text.utf8.count > byteLimit / 2 { block.was = nil }
+            if !preserveBase, (block.was?.utf8.count ?? 0) + block.text.utf8.count > byteLimit / 2 { block.was = nil }
             var trial = current
             trial.blocks?.append(block)
             if try trial.encoded().utf8.count <= byteLimit {

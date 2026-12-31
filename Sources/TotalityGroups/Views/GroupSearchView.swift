@@ -6,6 +6,7 @@ import TotalityUI
 struct GroupSearchView: View {
     let model: GroupsModel
     let group: Group
+    let openWiki: (WikiPagePlace) -> Void
     let openDocument: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -122,10 +123,10 @@ struct GroupSearchView: View {
             }
         }
         .sheet(item: $selection, onDismiss: { model.linkedReply = nil; attempt += 1 }) { row in
-            if let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
+            if let current, allowed(current).contains(where: { $0.room == row.id.room }),
                let id = UUID(uuidString: row.id.event) {
                 switch row.kind {
-                case .wiki: WikiScreen(model: model, group: current, start: WikiPagePlace(channel: channel, id: id))
+                case .wiki: EmptyView()
                 case .calendar: GroupEventDetail(model: model, group: current, id: id)
                 case .forum:
                     ForumTopicView(model: model, group: current, forum: $forum,
@@ -224,7 +225,9 @@ struct GroupSearchView: View {
               row.expires.map({ $0 > .now }) ?? true,
               page.hits[row.kind]?.contains(where: { $0.id == row.id }) == true else { return }
         remember()
-        if row.kind == .messages {
+        if row.kind == .wiki, let id = UUID(uuidString: row.id.event) {
+            openWiki(WikiPagePlace(channel: channel, id: id))
+        } else if row.kind == .messages {
             dismiss()
             model.openSearchMessage?(channel.room, channel.name, row.id.event, row.parent)
         } else {

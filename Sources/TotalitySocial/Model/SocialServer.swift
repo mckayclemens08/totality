@@ -40,6 +40,8 @@ public protocol SocialServer: Sendable {
     func following(before: Date?) async throws -> [SocialPost]
     func posts(by username: String, before: Date?) async throws -> [SocialPost]
     func post(_ id: UUID) async throws -> SocialPost?
+    /// Those of these posts this person may still see, in one request.
+    func posts(withIDs ids: [UUID]) async throws -> [SocialPost]
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
     func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID
     /// `group` is the page it goes out under, for a new article. The server refuses one you may not publish for.
@@ -402,6 +404,12 @@ public struct RestSocialServer: SocialServer {
         // a full combined page keeps the profile cursor valid even when one list dominates it.
         let page = (posts + reposts).sorted { $0.feedDate > $1.feedDate }.prefix(SocialPage.size)
         return await withRepostCounts(Array(page))
+    }
+
+    public func posts(withIDs ids: [UUID]) async throws -> [SocialPost] {
+        let wanted = ids.map { $0.uuidString.lowercased() }
+        let posts = try await rpc("social_posts_with", ["p_ids": wanted], as: PostRow.self).map(\.post)
+        return await withRepostCounts(posts)
     }
 
     public func post(_ id: UUID) async throws -> SocialPost? {
@@ -873,4 +881,8 @@ public extension SocialServer {
     func unpublishArticle(_ id: UUID) async throws {
         throw SocialError.refused("Articles aren’t available on this server.")
     }
+}
+
+extension SocialServer {
+    public func posts(withIDs ids: [UUID]) async throws -> [SocialPost] { throw SocialError.refused("not available") }
 }

@@ -230,9 +230,22 @@ struct RootView: View {
         let callsFixture = request.module == .calls && CallsListState.fixture(request.state.rawValue) != nil
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
+        guard docsFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
+    }
+    @State private var debugDocument: GroupsModel?
+    private struct DebugDocumentSheet: Identifiable {
+        let id: String
+        let model: GroupsModel
+    }
+    @State private var debugDocumentSheet: DebugDocumentSheet?
+    private var documentPage: String? {
+        guard let request = requestedDebugLaunch, request.module == .groups,
+              request.state != .normal, let page = request.scrollPosition,
+              ["gfile", "comments", "m-comment"].contains(page) else { return nil }
+        return page
     }
     @State private var debugApplied = false
     @State private var showingContactsSettingsDebug = false
@@ -1990,8 +2003,9 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if target.module == .groups, let page = debugLaunch.scrollPosition {
-                                groups?.applyDebugDocs(state: debugLaunch.state.rawValue, page: page)
+                            if let documentPage, let debugDocument {
+                                debugDocumentSheet = DebugDocumentSheet(id: documentPage, model: debugDocument)
+                            } else if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
                             } else if !routeDebugContentTarget(target) {
                                 open = target.module
@@ -2466,6 +2480,9 @@ struct RootView: View {
             .sheet(isPresented: $showingJoinGroupDebug) {
                 DebugGroupsPreview.joinGroupView { showingJoinGroupDebug = false }
                     .presentationDetents([.fraction(0.65), .large])
+            }
+            .sheet(item: $debugDocumentSheet) { sheet in
+                DebugGroupsPreview.documentView(model: sheet.model)
             }
             .sheet(isPresented: $showingHandoverDebug) {
                 DebugGroupsPreview.handoverView { showingHandoverDebug = false }
@@ -3753,6 +3770,24 @@ struct RootView: View {
 
     /// Feeds a `-show NAME -as STATE` launch flag straight into the real model (no overlays).
     private func applyDebugState(_ launch: DebugScreenLaunch) {
+        // After the sample below, every time it's applied.
+        defer {
+            if launch.module == .groups, let page = launch.scrollPosition {
+                if page == documentPage, let request = requestedDebugLaunch {
+                    DebugSampleAssets.page = page
+                    if debugDocument == nil {
+                        debugDocument = DebugGroupsPreview.documentModel(
+                            page: page, state: request.state.rawValue, host: ReaderGroupDocHost())
+                    }
+                } else {
+                    if ["gfile", "comments", "m-comment"].contains(page) {
+                        DebugSampleAssets.page = page
+                        groups?.docHosts[.reader] = ReaderGroupDocHost()
+                    }
+                    groups?.applyDebugDocs(state: (requestedDebugLaunch?.state ?? launch.state).rawValue, page: page)
+                }
+            }
+        }
         if launch.state == .sample, let facesPath = launch.facesPath {
             DebugSampleAssets.facesFolder = URL(fileURLWithPath: facesPath)
         }
@@ -4049,6 +4084,10 @@ struct RootView: View {
             }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             groups = groupModel
+            #if DEBUG
+            // Made after the screenshot's state was applied, when that state isn't the sample.
+            if let debugLaunch, debugLaunch.module == .groups { applyDebugState(debugLaunch) }
+            #endif
             groupModel?.documentEditor = content.registry.documentEditor
             // Database rules draft posts for a group's text channels; each one is posted only once approved.
             DatabaseAutomationHooks.shared.channels = { [weak groupModel] docRoom in
@@ -4060,6 +4099,12 @@ struct RootView: View {
                 try await messages.postApproved(text, to: room)
             }
             groupModel?.docHosts = content.registry.groupDocHosts
+            #if DEBUG
+            if let debugLaunch, debugLaunch.module == .groups, let page = debugLaunch.scrollPosition,
+               ["gfile", "comments", "m-comment"].contains(page) {
+                groupModel?.docHosts[.reader] = ReaderGroupDocHost()
+            }
+            #endif
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
             groupModel?.modelSettings = GroupModelSettingsProvider { [weak model = content.ai] done in
@@ -4438,7 +4483,7 @@ struct RootView: View {
         // Seed before any Home refresh can start, including when the model is recreated.
         if debugLaunch?.state == .sample {
             let sample = SocialModel(server: server)
-            sample.applyDebugSample()
+            sample.applyDebugSample(page: debugLaunch?.module == .social ? debugLaunch?.scrollPosition : nil)
             return sample
         }
         #endif

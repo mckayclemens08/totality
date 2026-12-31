@@ -742,6 +742,11 @@ private final class SendableBox<Value>: @unchecked Sendable {
 
 struct StubGroupDocHost: GroupDocHosting, Sendable {
     let docKind: GroupDocKind
+    var rescue: (@MainActor @Sendable (String, String) -> Bool)? = nil
+
+    @MainActor func keepPrivateCopy(title: String, text: String) async -> Bool {
+        rescue?(title, text) ?? false
+    }
 
     private struct Envelope: Codable {
         var v: Int = 1

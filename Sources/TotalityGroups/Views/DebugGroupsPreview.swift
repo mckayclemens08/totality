@@ -27,6 +27,20 @@ public enum DebugGroupsPreview {
         ]
     )
 
+    public static func documentModel(page: String, state: String, host: any GroupDocHosting) -> GroupsModel {
+        let model = GroupsModel(rooms: PreviewGroupRooms())
+        model.docHosts[.reader] = host
+        model.applyDebugDocs(state: state, page: page)
+        return model
+    }
+
+    @ViewBuilder public static func documentView(model: GroupsModel) -> some View {
+        if let group = model.group(GroupsModel.debugTrailCrew) {
+            GroupDocsView(model: model, group: group, path: .constant([]), chosen: .constant(nil), wikiPage: .constant(nil),
+                          directDocument: true)
+        }
+    }
+
     public static func newGroupView(onDone: @escaping () -> Void) -> some View {
         NewGroupView(model: makeModel()) { _ in onDone() }
     }
