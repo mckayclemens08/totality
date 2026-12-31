@@ -146,7 +146,11 @@ public actor NewsLibrary {
             }
             for article in record.saved {
                 let url = article.url.absoluteString
-                if choices.saved[url] == nil {
+                if let kept = choices.saved[url] {
+                    // The text arrives after the save. It moves the entry on without changing its place.
+                    guard kept.article.text != article.text || kept.article.linkOnly != article.linkOnly else { continue }
+                    choices.saved[url] = .init(article: article, updatedAt: kept.updatedAt.addingTimeInterval(0.001))
+                } else {
                     choices.saved[url] = .init(article: article, updatedAt: now)
                     choices.removedSaved[url] = nil
                 }

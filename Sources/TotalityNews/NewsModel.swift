@@ -11,6 +11,11 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     var page = Page.today
     var reading: NewsArticle?
     private(set) var justHidden: NewsArticle?
+    private(set) var justRemoved: NewsArticle?
+    /// The row the person opened a story from and how far down it sat, so the list comes back there.
+    @ObservationIgnored var place: (url: URL, height: Double)?
+    /// Reads a publisher's page when a story is saved. The app lends Web's.
+    @ObservationIgnored public var articleReader: (any ArticleReading)?
     /// Keeps the open story's publisher link valid after a refresh drops it from the feeds.
     private var readingLinks: [UUID: URL] = [:]
     #if DEBUG
@@ -82,6 +87,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         topStories = []
         reading = nil
         justHidden = nil
+        justRemoved = nil
+        place = nil
         readingLinks = [:]
         page = .today
         publisherResults = []
@@ -355,15 +362,56 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         }
     }
 
+    /// Saved at once. The article follows, and if it can't, the link stays.
     func toggleSaved(_ article: NewsArticle) async {
+        if let kept = record.saved.first(where: { $0.url == article.url }) {
+            justRemoved = kept
+            await change { $0.saved.removeAll { $0.url == article.url } }
+            return
+        }
+        justRemoved = nil
+        var saved = article
+        saved.text = article.text ?? article.feedText
+        saved.feedText = nil
+        saved.linkOnly = nil
+        let entry = saved
         await change { record in
-            if record.saved.contains(where: { $0.url == article.url }) {
-                record.saved.removeAll { $0.url == article.url }
-            } else {
-                record.saved.insert(article, at: 0)
-            }
+            if !record.saved.contains(where: { $0.url == entry.url }) { record.saved.insert(entry, at: 0) }
+        }
+        await keepText(of: entry)
+    }
+
+    /// One story's text is capped by the reader; all of them together stay small enough to sync.
+    nonisolated static let maxKeptCharacters = 1_000_000
+
+    private func keepText(of article: NewsArticle) async {
+        var text = article.text
+        if text == nil {
+            guard let articleReader, isSaved(article) else { return }
+            text = await articleReader.articleText(at: article.url)
+        }
+        let found = text
+        await change { record in
+            guard let index = record.saved.firstIndex(where: { $0.url == article.url }) else { return }
+            let others = record.saved.reduce(0) { $0 + ($1.url == article.url ? 0 : $1.text?.count ?? 0) }
+            let fits = found.map { others + $0.count <= Self.maxKeptCharacters } ?? false
+            record.saved[index].text = fits ? found : nil
+            record.saved[index].linkOnly = fits ? nil : true
         }
     }
+
+    func undoRemove() async {
+        guard let article = justRemoved else { return }
+        justRemoved = nil
+        await change { record in
+            if !record.saved.contains(where: { $0.url == article.url }) { record.saved.insert(article, at: 0) }
+        }
+    }
+
+    func dismissRemoved() { justRemoved = nil }
+
+    /// The saved copy of a story, which carries its article, or the story as it came.
+    func kept(_ article: NewsArticle) -> NewsArticle { record.saved.first { $0.url == article.url } ?? article }
 
     private func change(_ update: @Sendable (inout NewsRecord) -> Void) async {
         guard active else { return }
@@ -395,23 +443,22 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         let source = article.source.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = article.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = article.trimmedSummary
-        guard !summary.isEmpty else { return nil }
+        let full = article.text ?? ""
+        guard !full.isEmpty || !summary.isEmpty else { return nil }
         let cleanTitle = title.isEmpty ? "News story" : title
         let attribution = source.isEmpty ? cleanTitle : "\(source) — \(cleanTitle)"
-        let boundedSummary = summary.count > maxSpokenSummaryCharacters
-            ? String(summary.prefix(maxSpokenSummaryCharacters))
-            : summary
+        let boundedSummary = full.isEmpty ? String(summary.prefix(maxSpokenSummaryCharacters)) : full
         let parts = [source, cleanTitle, boundedSummary].filter { !$0.isEmpty }
         return ListenStory(ref: ref, attribution: attribution, spokenText: parts.joined(separator: ". "))
     }
 
     public func canListen(to article: NewsArticle) -> Bool {
-        active && !article.trimmedSummary.isEmpty
+        active && (kept(article).text != nil || !article.trimmedSummary.isEmpty)
     }
 
     public func listenToSummary(of article: NewsArticle) {
         guard canListen(to: article) else { return }
-        onListen?(article, reference(article))
+        onListen?(kept(article), reference(article))
     }
 
     public func reference(_ article: NewsArticle) -> ContentRef {
@@ -443,6 +490,28 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
         return url.host?.isEmpty == false && url.user == nil && url.password == nil
     }
+
+    #if DEBUG
+    /// `-show news -as STATE`: the real screens, with nothing asked of the account or a publisher.
+    public func applyDebugState(_ state: String) {
+        isSample = true
+        hasAttemptedLoad = true
+        switch state {
+        case "offline":
+            headlineNotice = "\(record.sources.count) news sources couldn’t refresh."
+            return
+        case "loading", "failed", "empty":
+            record = NewsRecord(sources: [])
+            topStories = []
+            discovered = []
+        default:
+            return
+        }
+        loading = state == "loading"
+        hasAttemptedLoad = state != "loading"
+        topStoriesFailed = state == "failed"
+    }
+    #endif
 
     var headlinesFailedWithoutStories: Bool {
         !loading && !loadingTopStories && todayStories.isEmpty && (headlineNotice != nil || topStoriesFailed)

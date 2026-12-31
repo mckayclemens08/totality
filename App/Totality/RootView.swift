@@ -3927,6 +3927,10 @@ struct RootView: View {
         case .normal, .offline:
             // `.offline` flows through `effectiveIsOffline` -> `@Environment(\.isOffline)`
             if launch.state == .offline && launch.module == .weather { weather?.applyDebugState("offline") }
+            if launch.state == .offline && launch.module == .news {
+                news?.applyDebugSample()
+                news?.applyDebugState("offline")
+            }
         case .sample:
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
@@ -3976,6 +3980,7 @@ struct RootView: View {
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
             case .clock: clock?.applyDebugState("empty")
             case .weather: weather?.applyDebugState("empty")
+            case .news: news?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -4002,6 +4007,7 @@ struct RootView: View {
                 messages.markRefreshFailed()
             case .clock: clock?.applyDebugState("failed")
             case .weather: weather?.applyDebugState("failed")
+            case .news: news?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -4013,6 +4019,7 @@ struct RootView: View {
             case .messages: messages.skipsAutomaticLoad = true
             case .clock: clock?.applyDebugState("loading")
             case .weather: weather?.applyDebugState("loading")
+            case .news: news?.applyDebugState("loading")
             default: break
             }
         }

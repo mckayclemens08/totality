@@ -35,7 +35,67 @@ public struct RowAction: Identifiable {
     }
 }
 
+/// Row swipes for rows that share one card and so can't sit in a `List`. Swiping right far enough does
+/// `leading`; swiping left shows `trailing` to tap. Both must also be in the row's hold menu.
+private struct SwipeInCard: ViewModifier {
+    let leading: RowAction
+    let trailing: RowAction
+    @State private var drag = 0.0
+    @State private var open = false
+    private let reach = 80.0
+
+    func body(content: Content) -> some View {
+        let offset = min(max(drag + (open ? -reach : 0), -reach), reach)
+        content
+            .disabled(offset != 0)
+            .offset(x: offset)
+            .background {
+                HStack {
+                    if offset > 0 { button(leading) }
+                    Spacer(minLength: 0)
+                    if offset < 0 { button(trailing) }
+                }
+            }
+            .clipped()
+            .contentShape(Rectangle())
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 24)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) * 2 || drag != 0 else { return }
+                        drag = value.translation.width
+                    }
+                    .onEnded { _ in
+                        let end = drag + (open ? -reach : 0)
+                        drag = 0
+                        open = end <= -reach / 2
+                        if end >= reach { leading.action() }
+                    }
+            )
+            .accessibilityAction(named: leading.title) { leading.action() }
+            .accessibilityAction(named: trailing.title) { trailing.action() }
+    }
+
+    private func button(_ item: RowAction) -> some View {
+        Button {
+            open = false
+            item.action()
+        } label: {
+            Label(item.title, systemImage: item.systemImage)
+                .labelStyle(.iconOnly)
+                .frame(width: reach)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+        }
+        .foregroundStyle(item.tint(in: Theme.current))
+        .accessibilityLabel(item.title)
+    }
+}
+
 extension View {
+    public func swipeInCard(leading: RowAction, trailing: RowAction) -> some View {
+        modifier(SwipeInCard(leading: leading, trailing: trailing))
+    }
+
     /// Applies standard Totality row swipes AND mirrors every action into the row's hold menu
     /// (Rulings C2 and C3).
     /// - `leading`: swiping right does the good thing (read, done, reply, pin, star).

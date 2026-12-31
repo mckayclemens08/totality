@@ -80,7 +80,7 @@ final class NewsXML: NSObject, XMLParserDelegate {
         guard let depth = entryDepth, path.count > depth else { return }
         let name = path[depth]
         guard ["link", "title", "summary", "description", "encoded", "content", "pubDate", "published", "updated", "date", "capSeverity"].contains(name),
-              fields[name, default: ""].count < 16_000 else { return }
+              fields[name, default: ""].count < (name == "encoded" || name == "content" ? 40_000 : 16_000) else { return }
         fields[name, default: ""].append(contentsOf: string.prefix(8_000))
     }
 
@@ -99,7 +99,8 @@ final class NewsXML: NSObject, XMLParserDelegate {
             ?? Self.firstHTMLImage(in: fields["encoded"] ?? fields["content"] ?? fields["description"] ?? fields["summary"] ?? "", base: url)
         let rawSeverity = fields["capSeverity"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let weatherSeverity = rawSeverity.flatMap { ["Extreme", "Severe", "Moderate", "Minor"].contains($0) ? $0 : nil }
-        entries.append(NewsArticle(title: title, summary: summary, source: source.name, url: url, date: rawDate.flatMap(Self.date), feedURL: source.url, imageURL: resolvedImage, weatherSeverity: weatherSeverity))
+        entries.append(NewsArticle(title: title, summary: summary, source: source.name, url: url, date: rawDate.flatMap(Self.date), feedURL: source.url, imageURL: resolvedImage, weatherSeverity: weatherSeverity,
+                                   feedText: Self.fullText(fields["encoded"] ?? fields["content"] ?? "")))
     }
 
     private static func firstHTMLImage(in html: String, base: URL) -> URL? {
@@ -119,6 +120,15 @@ final class NewsXML: NSObject, XMLParserDelegate {
             .replacingOccurrences(of: "&amp;", with: "&")
             .replacingOccurrences(of: "&quot;", with: "\"")
         return String(plain.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(limit))
+    }
+
+    /// Long enough to be the article rather than a teaser. Paragraphs stay apart.
+    static func fullText(_ html: String) -> String? {
+        let unread = html.replacingOccurrences(of: "(?is)<(script|style|figure)\\b.*?</\\1>", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "(?i)</(p|div|li|h[1-6]|blockquote)>|<br\\s*/?>", with: "\u{2029}", options: .regularExpression)
+        let paragraphs = unread.split(separator: "\u{2029}").map { text(String($0), limit: 20_000) }.filter { !$0.isEmpty }
+        let joined = paragraphs.joined(separator: "\n\n")
+        return joined.count >= 1_200 ? String(joined.prefix(20_000)) : nil
     }
 
     private static func date(_ raw: String) -> Date? {

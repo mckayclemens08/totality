@@ -35,28 +35,31 @@ public struct NewsHomeView: View {
         return VStack(spacing: 0) {
             VStack(spacing: Space.s4) {
                 header.padding(.horizontal, Space.s4).padding(.top, Space.s2)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        if let article = model.reading {
+                // The list stays under an open story, so Back finds it where it was.
+                ZStack {
+                    listScroll
+                        .opacity(model.reading == nil ? 1 : 0)
+                        .allowsHitTesting(model.reading == nil)
+                        .accessibilityHidden(model.reading != nil)
+                    if let article = model.reading {
+                        ScrollView {
                             storyPage(article)
-                        } else {
-                            pageContent
+                                .padding(.horizontal, Space.s4)
+                                .padding(.bottom, Space.s4)
                         }
+                        .id(article.url)
                     }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.bottom, Space.s4)
                 }
-                .id(model.reading?.url.absoluteString ?? String(describing: model.page))
-                .modifier(ScrolledIn { scrolled in
-                    guard model.reading == nil, model.page == .today else { return }
-                    let stories = model.todayStories
-                    held = scrolled && !stories.isEmpty ? held ?? stories : nil
-                })
-                .refreshable { await reload() }
             }
             if model.justHidden != nil {
                 UndoBar("Story hidden", onUndo: { Task { await model.undoHide(); held = nil } },
                         onDismiss: { model.dismissHidden() })
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s3)
+            }
+            if model.justRemoved != nil {
+                UndoBar("Removed from Saved", onUndo: { Task { await model.undoRemove() } },
+                        onDismiss: { model.dismissRemoved() })
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s3)
             }
@@ -92,11 +95,40 @@ public struct NewsHomeView: View {
         }
     }
 
+    private var listScroll: some View {
+        GeometryReader { viewport in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) { pageContent }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.bottom, Space.s4)
+                }
+                .coordinateSpace(name: Self.listSpace)
+                .modifier(ScrolledIn { scrolled in
+                    guard model.reading == nil, model.page == .today else { return }
+                    let stories = model.todayStories
+                    held = scrolled && !stories.isEmpty ? held ?? stories : nil
+                })
+                .refreshable { await reload() }
+                .environment(\.newsViewportHeight, viewport.size.height)
+                .task {
+                    // Back from the publisher's page builds this list again.
+                    guard let place = model.place else { return }
+                    scroll.scrollTo(place.url, anchor: UnitPoint(x: 0.5, y: place.height))
+                }
+            }
+        }
+        .id(model.page)
+    }
+
+    static let listSpace = "news-list"
+
     static let searchDisclosure = "Your words go to Wikidata and GDELT, not to Totality."
 
     private func show(_ page: NewsModel.Page) {
         model.stopReading()
         held = nil
+        model.place = nil
         model.page = page
     }
 
@@ -396,6 +428,16 @@ public struct NewsHomeView: View {
                 saveButton(article)
             }
             .contextMenu { storyActions(article) }
+            .modifier(NewsPlace(url: article.url, model: model))
+            .swipeInCard(
+                leading: RowAction(model.isSaved(article) ? "Remove" : "Save", systemImage: "bookmark") {
+                    Task { await model.toggleSaved(article) }
+                },
+                trailing: RowAction("Hide", systemImage: "xmark", role: .destructive) {
+                    held = nil
+                    Task { await model.hide(article) }
+                }
+            )
         }
     }
 
@@ -432,10 +474,12 @@ public struct NewsHomeView: View {
                 .padding(Space.s2)
         }
         .contextMenu { storyActions(article) }
+        .modifier(NewsPlace(url: article.url, model: model))
     }
 
     private func byline(_ article: NewsArticle) -> String {
         article.source + (article.date.map { " · " + $0.ago(.numeric, unitsStyle: .abbreviated) } ?? "")
+            + (model.isSaved(article) ? model.kept(article).linkOnly == true ? " · Link only" : " · Saved" : "")
     }
 
     @ViewBuilder
@@ -460,7 +504,9 @@ public struct NewsHomeView: View {
             Text(article.title)
                 .font(Typeface.display)
                 .accessibilityAddTraits(.isHeader)
-            if !article.trimmedSummary.isEmpty {
+            if let text = model.kept(article).text {
+                Text(text).font(Typeface.body).textSelection(.enabled)
+            } else if !article.trimmedSummary.isEmpty {
                 Text(article.trimmedSummary).font(Typeface.body)
             }
             wideButton("Read it at " + article.source, systemImage: "globe") { onOpen(model.reference(article)) }
@@ -502,7 +548,7 @@ public struct NewsHomeView: View {
             Task { await model.toggleSaved(article) }
         }
         if model.onListen != nil, model.canListen(to: article) {
-            Button("Listen to summary", systemImage: "play") { model.listenToSummary(of: article) }
+            Button(model.kept(article).text == nil ? "Listen to summary" : "Listen", systemImage: "play") { model.listenToSummary(of: article) }
         }
         if chatSharePresenter != nil, let request = article.messageShare {
             Button("Send in a chat", systemImage: "square.and.arrow.up") { chatShare = request }
@@ -538,6 +584,49 @@ public struct NewsHomeView: View {
         .buttonStyle(SoftPress())
         .accessibilityLabel(saved ? "Remove from Saved" : "Save article")
     }
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var newsViewportHeight: CGFloat = 0
+}
+
+/// Notes where a row sat when it was tapped. `scrollTo` puts that point of the row at the same point of
+/// the list, so the share of the free height is what brings it back exactly.
+private struct NewsPlace: ViewModifier {
+    let url: URL
+    let model: NewsModel
+    @Environment(\.newsViewportHeight) private var viewport
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                GeometryReader { row in
+                    let frame = row.frame(in: .named(NewsHomeView.listSpace))
+                    Color.clear.preference(key: NewsRowTop.self, value: frame.minY / max(viewport - frame.height, 1))
+                }
+            }
+            .modifier(NewsRowMemory(url: url, model: model))
+            .id(url)
+    }
+}
+
+private struct NewsRowMemory: ViewModifier {
+    let url: URL
+    let model: NewsModel
+    @State private var top = 0.0
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(NewsRowTop.self) { value in
+                Task { @MainActor in top = value }
+            }
+            .simultaneousGesture(TapGesture().onEnded { model.place = (url, min(max(top, 0), 1)) })
+    }
+}
+
+private struct NewsRowTop: PreferenceKey {
+    static let defaultValue = 0.0
+    static func reduce(value: inout Double, nextValue: () -> Double) { value = nextValue() }
 }
 
 /// Says whether the person has scrolled into the list. Before iOS 18 it says nothing.

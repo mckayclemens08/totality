@@ -354,6 +354,7 @@ enum ContentSetup {
         }
         let newsLibrary = NewsLibrary(store: stores.news, rootKey: rootKey)
         let news = NewsModel(library: newsLibrary)
+        news.articleReader = WebArticleReader()
         let healthVault = HealthVault(store: stores.health, rootKey: rootKey)
         let registry = try ModuleRegistry(handlers: [
             ReaderModule(vault: readerVault, drive: reader.drive, refresh: { await refresh(.reader) }),

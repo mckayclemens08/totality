@@ -53,6 +53,13 @@ public struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil
     var weatherSeverity: String? = nil
+    // All optional, so an older app version still opens the record.
+    /// The feed's own full article, when it sends one. Only on this phone until the story is saved.
+    var feedText: String? = nil
+    /// The article kept with a saved story, as plain text.
+    var text: String? = nil
+    /// Saved, but the publisher gave no article to keep.
+    var linkOnly: Bool? = nil
 
     var messageShare: ShareRequest? {
         guard let link = ShareRequest.shareableWebLink(url), NewsNetwork.allows(link) else { return nil }
