@@ -95,7 +95,7 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
 export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
-<p class="lead">Last updated 23 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
+<p class="lead">Last updated 26 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
@@ -127,8 +127,10 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>You can report a person, a post, or a comment. A report holds who sent it, who it's about, the public post or comment it's about if there is one, the reason you picked, and when. Reports are stored readable on the server and go to Totality's moderator, who for now is the person who runs Totality. The person you report can't see your report. Friends and Close-friends posts are end-to-end encrypted, so a report about one gives the moderator only the person and the reason, never the post. Nothing deletes reports on a timer: each one is kept until the moderator deletes it.</p>
 
 <h2>Keeping and deleting Social posts</h2>
-<p>Your posts, comments, likes, and follows are kept until you delete them. Deleting a public post removes it from Totality's database right away, along with its likes and comments. You can delete your own comments, and any comment on your own posts. A report about a post you delete still says who it was about and why, but no longer points to the post. Totality doesn't keep separate backups of its database, so a deleted post is gone from it at once.</p>
+<p>Your posts, comments, likes, and follows are kept until you delete them. Deleting a public post removes it from Totality's database right away, along with its likes and comments. You can delete your own comments, and any comment on your own posts. A report about a post you delete still says who it was about and why, but no longer points to the post. Backups can still hold a deleted post for about a week, as below.</p>
 <p>Deleting a Friends or Close-friends post tells everyone in that room to remove it, and their apps stop showing it. The encrypted copy stays on the Matrix server, which can't read it, and anyone who already saw the post may have kept a copy.</p>
+<h2>Backups</h2>
+<p>Every night the server makes a backup, so an accident can't wipe out what people keep in Totality. It holds the account database, messages, files, and mailboxes. The account database, with usernames, profiles, public posts, and hashed passwords, is sealed with a key that isn't kept on any of Totality's servers. Your private content stays sealed to your own key there too, so nobody can read it from a backup. The last seven nights are kept, so something you delete is gone from Totality right away and from the backups about a week later.</p>
 <h2>Deleting your account, and contact</h2>
 <p>The app can't delete a whole account yet. Until it can, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else, to have your account and its data deleted, or with any question about privacy.</p>
 
