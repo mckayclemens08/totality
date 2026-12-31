@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import TotalityCore
 import TotalityUI
 
 extension HikingModel {
@@ -45,6 +46,10 @@ extension HikingModel {
             ),
         ]
         phase = .ready
+        groupHiking = nil
+        hikingGroups = [HikingGroup(room: "!crew:sample", name: "Trail Crew", people: ["you", "dana"], me: "you",
+                                    records: ["dana": HikingRecord(onBoard: true, season: Season.current(now), miles: 146, feet: 52_300)],
+                                    canAddEvents: true)]
     }
 }
 #endif

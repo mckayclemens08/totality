@@ -23,6 +23,9 @@ public struct HikingHomeView: View {
     @State private var showsRecording = false
     @State private var showsStatistics = false
     @State private var showsTemplates = false
+    #if DEBUG
+    @State private var debugPlan: TripTemplate?
+    #endif
     @State private var showsImporter = false
     @State private var showsUnits = false
     @State private var importing: ImportChoice?
@@ -112,6 +115,9 @@ public struct HikingHomeView: View {
         .sheet(item: $importing) { choice in
             GPXImportView(model: model, url: choice.url) { importing = nil }
         }
+        #if DEBUG
+        .sheet(item: $debugPlan) { plan in PlanAgainSheet(model: model, template: plan) { debugPlan = nil } }
+        #endif
         .sheet(isPresented: $showsTemplates) {
             TemplatesView(model: model) { showsTemplates = false }
         }
@@ -264,9 +270,12 @@ public struct HikingHomeView: View {
         case "hsaved": showsSaved = true
         case "hikes": showsHikes = true
         case "hstats": showsStatistics = true
-        case "plan": showsTemplates = true
-        case "ranked", "rankset", "m-rank": openBoard = model.saved.first
-        case "m-hiked": showsHikes = true
+        case "plan":
+            debugPlan = model.saved.first.map {
+                TripTemplate(trailID: $0.id, trailName: $0.name, trailMetres: $0.metres,
+                             packing: ["Water", "Snacks", "Layers", "Map", "Headlamp", "Sunscreen", "Hat", "Poles", "First aid"])
+            }
+        case "ranked", "rankset": openBoard = model.saved.first
         default: break
         }
     }

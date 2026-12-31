@@ -4259,6 +4259,7 @@ struct RootView: View {
                 homeGroup = room
             }
             groupModel?.placeForecaster = { [registry = content.registry] in registry.placeForecaster }
+            content.hiking.groupHiking = groupModel
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources

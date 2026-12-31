@@ -2265,6 +2265,7 @@ public final class GroupsModel {
             await load()
             return false
         }
+        await withdrawHikingRecord(from: group)
         do {
             try await rooms.leave(group.room)
             await searchStorage?()?.leave(group.room)

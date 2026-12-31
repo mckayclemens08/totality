@@ -89,7 +89,8 @@ extension HikingModel {
     ) async throws -> [BoardEntry] {
         guard let boards else { throw BoardError.notSignedIn }
         guard let ref = TimedClimb.boardRef(trail) else { return [] }
-        let entries = try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope)
+        // The server never hears of the group: everyone's times are read, and filtered here.
+        let entries = try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope == .group ? .everyone : scope)
         if scope == .group {
             return GroupBoardFilter.filter(entries, optedInHandles: groupOptedIn)
         }

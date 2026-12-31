@@ -103,6 +103,8 @@ public struct TripProgress: Sendable, Equatable {
     /// Nothing can make tasks or events right now (signed out, or the module is off).
     public var missingCalendar = false
     public var missingTasks = false
+    /// The event's ID on a group's calendar, the same on a retry.
+    public var eventID = UUID()
 
     public init() {}
 
