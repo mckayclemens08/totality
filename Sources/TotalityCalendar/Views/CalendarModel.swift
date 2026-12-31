@@ -277,7 +277,7 @@ public final class CalendarModel {
     private var requestedDay: CalendarDay?
     @ObservationIgnored public var saveAlertDefaults: (CalendarAlertDefaults) -> Void = { NotificationHub.shared.preferences.calendarAlerts = $0 }
     /// Cached forecasts for the days showing, only within ten days of today.
-    private(set) var forecasts: [CalendarDay: DayForecast] = [:]
+    var forecasts: [CalendarDay: DayForecast] = [:]
 
     public let display: Calendar
     public let weekSpan: Int
@@ -1961,6 +1961,13 @@ extension CalendarModel {
         let read = UUID()
         forecastRead = read
         let day = selectedDay
+        #if DEBUG
+        // The sample has no Weather to read, so its own day signs stand in.
+        if debugRoute != nil, let sample = forecasts[day] {
+            dayForecast = sample
+            return
+        }
+        #endif
         let locations = forecastLocations
         let date = day.start(in: display)
         if !locations.isEmpty, let provider = registry.placeForecaster {

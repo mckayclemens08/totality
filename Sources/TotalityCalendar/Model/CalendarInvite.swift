@@ -361,13 +361,15 @@ struct CalendarInvite: Sendable {
             return calendar.date(byAdding: DateComponents(day: totalDays, hour: hours, minute: minutes, second: seconds), to: start)
         }
 
+        static let maxCount = 500
+
         func recurrence(in calendar: Calendar, from start: Date) throws -> RepeatRule {
             var parts: [String: String] = [:]
             for item in value.uppercased().split(separator: ";") {
                 let pair = item.split(separator: "=", maxSplits: 1).map(String.init)
                 guard pair.count == 2, parts.updateValue(pair[1], forKey: pair[0]) == nil else { throw Problem.unsupportedRepeat }
             }
-            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL", "BYDAY", "WKST"]),
+            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "COUNT", "INTERVAL", "BYDAY", "WKST"]),
                   let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }),
                   let interval = parts["INTERVAL"].map({ Int($0) }) ?? 1, (1...RepeatSpacing.maxInterval).contains(interval) else {
                 throw Problem.unsupportedRepeat
@@ -384,6 +386,20 @@ struct CalendarInvite: Sendable {
                 guard spacing.weekdays.contains(calendar.component(.weekday, from: start)) else { throw Problem.unsupportedRepeat }
             }
             if let first = parts["WKST"] { spacing.weekStart = try weekday(Substring(first)) }
+            if let total = parts["COUNT"] {
+                // Kept as the last date it comes to, which is how Calendar ends a repeat.
+                guard parts["UNTIL"] == nil, let count = Int(total), (1...Self.maxCount).contains(count) else { throw Problem.unsupportedRepeat }
+                let open = RepeatRule(frequency: frequency, spacing: spacing)
+                let event = CalendarEvent(
+                    id: UUID(), title: "", location: "", notes: "", start: start, end: start, isAllDay: false,
+                    timeZoneID: calendar.timeZone.identifier, repeatRule: open)
+                let longest = [RepeatRule.Frequency.daily: 1, .weekly: 7, .monthly: 31, .yearly: 366][frequency] ?? 366
+                let first = CalendarDay(start, in: calendar)
+                let days = min(count * interval * longest, Self.maxCount * 366)
+                let dates = event.occurrences(from: first, through: first.adding(days: days, in: calendar), in: calendar)
+                guard dates.count >= count else { throw Problem.unsupportedRepeat }
+                return RepeatRule(frequency: frequency, until: CalendarDay(dates[count - 1].start, in: calendar), spacing: spacing)
+            }
             guard let until = parts["UNTIL"] else { return RepeatRule(frequency: frequency, spacing: spacing) }
             guard let property = Property("UNTIL:\(until)"),
                   let parsed = property.date(floating: calendar.timeZone) else { throw Problem.invalid }

@@ -217,7 +217,8 @@ struct DatabaseDocView: View {
             Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $retyping) { property in
-            DatabaseTypeSheet(property: property, rows: state.rows, members: state.members) { kind in
+            DatabaseTypeSheet(property: property, rows: state.rows, members: state.members,
+                              startsAt: samplePage == "db-type" ? .number : nil) { kind in
                 await convert(property, to: kind)
             }
         }

@@ -55,6 +55,35 @@ extension CalendarModel {
         sampleWeather = HourForecast(temperature: 41, conditions: "Clear", systemImage: "cloud.sun")
         debugEntry = connectionSampleEntry
         applyDebugSources()
+        // As anyone whose events are backed up sees it.
+        isSynced = true
+        for (date, sign) in [(25, "snowflake"), (26, "sun.max"), (27, "sun.max")] {
+            let day = events[0].start.addingTimeInterval(TimeInterval((date - 25) * 86_400))
+            forecasts[CalendarDay(day, in: display)] = DayForecast(
+                day: day, place: "Holladay", high: 34, low: 21, unit: "\u{00B0}F", conditions: sign == "snowflake" ? "Snow" : "Sunny",
+                systemImage: sign, chance: nil)
+        }
+        if page == "cal-search" {
+            for (number, title, year, month, date) in [(206, "Dentist", 2026, 6, 24), (207, "Dentist, crown", 2019, 3, 3)] {
+                let start = display.date(from: DateComponents(year: year, month: month, day: date, hour: 10)) ?? Date()
+                events.append(CalendarEvent(
+                    id: UUID(uuidString: "00000000-0000-0000-0000-\(String(format: "%012d", number))")!, title: title, location: "",
+                    notes: "", start: start, end: start.addingTimeInterval(3_600), isAllDay: false, timeZoneID: display.timeZone.identifier))
+            }
+        }
+        if page == "invite-in" {
+            invitationMailer = Self.sampleMailer
+            let start = display.date(from: DateComponents(year: 2027, month: 1, day: 9, hour: 12)) ?? Date()
+            events.append(CalendarEvent(
+                id: UUID(uuidString: "00000000-0000-0000-0000-000000000208")!, title: "Cabin weekend", location: "", notes: "",
+                start: start, end: start.addingTimeInterval(3_600), isAllDay: false, timeZoneID: display.timeZone.identifier))
+        }
+        if page == "guests" {
+            events[0].guests = [
+                EventGuest(address: "sam@example.com", name: "Sam Okafor", answer: .yes, invited: true),
+                EventGuest(address: "jo@example.com"),
+            ]
+        }
         if page == "event-new" {
             var draft = newDraft()
             draft.guests = [EventGuest(address: "sam@example.com", name: "Sam")]
@@ -101,11 +130,19 @@ extension CalendarModel {
         }
     }
 
+    private final class SampleMailer: InvitationMailer {
+        var ownAddresses: [String] { ["alex@example.com"] }
+        func send(_ mail: InvitationMail) async -> [String] { [] }
+    }
+
+    /// Held here, as the model keeps its mailer weakly or not at all.
+    private static let sampleMailer = SampleMailer()
+
     static let sampleInvite = Data([
         "BEGIN:VCALENDAR", "VERSION:2.0", "METHOD:REQUEST", "BEGIN:VEVENT", "UID:sample-avalanche",
         "SUMMARY:Avalanche course", "DTSTART:20270109T150000Z", "DTEND:20270109T230000Z",
         "RRULE:FREQ=WEEKLY;COUNT=3", "EXDATE:20270116T150000Z",
-        "ORGANIZER;CN=Utah Snow School:mailto:school@example.com", "END:VEVENT", "END:VCALENDAR", "",
+        "ORGANIZER;CN=Utah Snow School:mailto:school@example.com", "ATTENDEE:mailto:alex@example.com", "END:VEVENT", "END:VCALENDAR", "",
     ].joined(separator: "\r\n").utf8)
 
     func openDebugMode() {

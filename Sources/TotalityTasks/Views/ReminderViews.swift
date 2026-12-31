@@ -50,6 +50,15 @@ struct RemindersSheet: View {
                 }
             }
             .background(Backdrop())
+            .safeAreaInset(edge: .bottom) {
+                if model.tasks.contains(where: { $0.id == taskID }) {
+                    HeaderPill("Done", isProminent: true, expands: true) { finish() }
+                        .disabled(!canSave)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.bottom, Space.s2)
+                        .background(Backdrop())
+                }
+            }
             .sheetHeader("Remind me", close: "Cancel", onClose: onDone)
         }
         .tint(theme.accent.color)
@@ -57,7 +66,11 @@ struct RemindersSheet: View {
         #if DEBUG
         .onAppear {
             if model.samplePage == "remind-place", place == nil {
-                place = ReminderPlace(name: "REI, Salt Lake City", latitude: 40.7062, longitude: -111.8880)
+                let found = ReminderPlace(name: "REI, Salt Lake City", latitude: 40.7062, longitude: -111.8880)
+                placeID = model.tasks.first { $0.id == taskID }?.reminders.first(where: \.isPlace)?.id
+                saved = found
+                place = found
+                chosenMode = .place
             }
         }
         #endif
@@ -96,9 +109,11 @@ struct RemindersSheet: View {
                     button: "Change in Settings"
                 )
             }
-            if !task.reminders.isEmpty {
+            let edited = mode == .place && place != nil ? task.reminders.first { $0.id == placeID } : nil
+            let listed = task.reminders.filter { $0.id != edited?.id }
+            if !listed.isEmpty {
                 VStack(spacing: 0) {
-                    ForEach(task.reminders) { reminder in
+                    ForEach(listed) { reminder in
                         reminderRow(reminder, task: task, paused: reminder.isPlace ? !access.placeWorks : !access.timeWorks)
                     }
                 }
@@ -114,6 +129,9 @@ struct RemindersSheet: View {
             }
             if mode == .place {
                 PlaceReminderEditor(saved: ReminderPlace.saved(in: model.tasks), place: $place)
+                if let edited {
+                    HeaderPill("Remove reminder", expands: true, isDestructive: true) { remove(edited) }
+                }
             }
             if hasTime || hasPlace || mode == .place {
                 VStack(alignment: .leading, spacing: Space.s3) {
@@ -146,9 +164,16 @@ struct RemindersSheet: View {
                     if hasTime, task.nagging != nil { NaggingCard(model: model, task: task, showsToggle: false) }
                 }
             }
-            HeaderPill("Done", isProminent: true, expands: true) { finish() }
-                .disabled(!canSave)
         }
+    }
+
+    private func remove(_ reminder: TaskReminder) {
+        if placeID == reminder.id {
+            placeID = nil
+            place = nil
+            saved = nil
+        }
+        Task { await model.removeReminder(taskID, reminder.id) }
     }
 
     private func finish() {
@@ -209,12 +234,7 @@ struct RemindersSheet: View {
             }
             .buttonStyle(.plain)
             Button {
-                if placeID == reminder.id {
-                    placeID = nil
-                    place = nil
-                    saved = nil
-                }
-                Task { await model.removeReminder(taskID, reminder.id) }
+                remove(reminder)
             } label: {
                 Image(systemName: "xmark")
                     .font(Typeface.micro)
@@ -630,28 +650,47 @@ struct PlaceReminderEditor: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
-            Button {
-                searching = true
-            } label: {
-                HStack(spacing: Space.s3) {
-                    IconTile(systemImage: "mappin.and.ellipse")
-                    Text(place?.name ?? "Pick a place")
+            HStack(spacing: Space.s3) {
+                Button {
+                    searching = true
+                } label: {
+                    IconTile(systemImage: "mappin.and.ellipse").touchTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Pick a place")
+                if place == nil {
+                    Button { searching = true } label: {
+                        Text("Pick a place")
+                            .font(Typeface.body)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }), prompt: .prompt("Name"))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityLabel("Place name")
+                }
+                Button {
+                    searching = true
+                } label: {
                     Image(systemName: "chevron.right")
                         .font(Typeface.caption)
-                        .foregroundStyle(theme.textTertiary.color)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedIcon()
+                        .touchTarget()
                 }
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .buttonStyle(.plain)
+                .accessibilityLabel("Find another place")
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2)
+            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .disabled(locator.loading)
             FlowRow {
-                ForEach(Array(saved.prefix(3)), id: \.self) { known in
-                    FilterPill(known.name, isSelected: isAt(known)) { choose(known) }
+                ForEach(Array(saved.filter { !isAt($0) }.prefix(3)), id: \.self) { known in
+                    FilterPill(known.name, isSelected: false) { choose(known) }
                 }
                 FilterPill("Here", systemImage: "location", isSelected: false) {
                     if locator.needsPermission { askingForLocation = true }
@@ -671,9 +710,6 @@ struct PlaceReminderEditor: View {
                     direction("When I arrive", arriving: true, current: current)
                     direction("When I leave", arriving: false, current: current)
                 }
-                TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }), prompt: .prompt("Name"))
-                    .font(Typeface.body)
-                    .raisedField()
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text("Radius · \(current.radiusFeet.formatted(.number.precision(.fractionLength(0)))) ft")
                         .font(Typeface.body.weight(.semibold))

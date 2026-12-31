@@ -20,6 +20,11 @@ struct DatabaseRowEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
     @State private var confirmingRemove = false
+    @State private var confirmingDiscard = false
+    @State private var isGone = false
+
+    /// A row that exists saves itself; only a new one waits to be added.
+    private var isDirty: Bool { canEdit && !isNew && !isGone && row.values != original.values }
 
     init(row: DBRow, properties: [DBProperty], members: [SharedRoomMember], canEdit: Bool, isNew: Bool,
          buttons: [DBAutomation] = [], onButton: @escaping (DBAutomation, UUID) async -> DBRow? = { _, _ in nil },
@@ -62,10 +67,14 @@ struct DatabaseRowEditor: View {
                 .disabled(!canEdit || isBusy)
             }
             .background(Backdrop())
-            .sheetHeader(title, close: canEdit ? "Cancel" : "Done", onClose: { dismiss() }) {
-                if canEdit {
-                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: isNew ? nil : original)) } }.disabled(isBusy)
+            .sheetHeader(title, close: canEdit && isNew ? "Cancel" : "Done", onClose: close) {
+                if canEdit, isNew {
+                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row, from: nil)) } }.disabled(isBusy)
                 }
+            }
+            .confirmationDialog("Couldn’t save this row", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                Button("Discard changes", role: .destructive) { dismiss() }
+                Button("Keep editing", role: .cancel) {}
             }
             .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
                 Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
@@ -73,8 +82,31 @@ struct DatabaseRowEditor: View {
                 Text("Everyone with access to this database loses it.")
             }
         }
-        .interactiveDismissDisabled(isBusy)
+        // Held until what was typed is saved, a moment after the typing stops.
+        .interactiveDismissDisabled(isBusy || isDirty)
+        .task(id: row.values) {
+            guard isDirty else { return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled else { return }
+            // Its own task, so more typing doesn't cancel a save already on its way.
+            Task { await save() }
+        }
         .fullSheet()
+    }
+
+    @discardableResult private func save() async -> Bool {
+        guard isDirty else { return true }
+        let sent = row
+        guard await onAction(.save(sent, from: original)) else { return false }
+        original = sent
+        return true
+    }
+
+    private func close() {
+        guard isDirty else { return dismiss() }
+        Task {
+            if await save() { dismiss() } else { confirmingDiscard = true }
+        }
     }
 
     /// Only the cells the button changed move here, so anything being typed stays.
@@ -94,7 +126,10 @@ struct DatabaseRowEditor: View {
     private func run(_ action: Action) async {
         isBusy = true
         defer { isBusy = false }
-        if await onAction(action) { dismiss() }
+        if await onAction(action) {
+            isGone = true
+            dismiss()
+        }
     }
 
     private func text(_ property: DBProperty) -> Binding<String> {

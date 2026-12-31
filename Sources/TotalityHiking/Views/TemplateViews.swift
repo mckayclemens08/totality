@@ -411,7 +411,7 @@ struct ReviewTripView: View {
             }
             .topScrollFade()
         }
-        .padding(.top, Space.s2)
+        .headerTop()
         .background(Backdrop())
         .task { await model.loadHikingGroups() }
         .sheetFitsContent()
