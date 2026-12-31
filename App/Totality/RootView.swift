@@ -1823,6 +1823,9 @@ struct RootView: View {
             )),
             groupScreen: groups.flatMap { model in
                 guard let homeGroup else { return nil }
+                if model.wasRemoved(from: homeGroup) {
+                    return AnyView(GroupRemovedView(model: model, room: homeGroup) { self.homeGroup = nil }.padding(Space.s4))
+                }
                 if let group = model.group(homeGroup) ?? model.savedGroup(homeGroup) {
                     return AnyView(GroupView(model: model, group: group).onAppear { AppTiming.shared.end(module: .groups) })
                 }
@@ -3805,7 +3808,12 @@ struct RootView: View {
         // After the sample below, every time it's applied.
         defer {
             if launch.module == .groups, let page = launch.scrollPosition {
-                if DebugGroupsPreview.samplePages.contains(page) {
+                if page == "gchat" {
+                    messages.managedChats["sample-gchat"] = "#general"
+                    messages.earlierRooms["sample-gchat"] = "sample-earlier"
+                    messages.requestedChat = "sample-gchat"
+                    bringUp(.messages)
+                } else if DebugGroupsPreview.samplePages.contains(page) {
                     if groupPageDebug == nil { groupPageDebug = DebugGroupPage(id: page) }
                 } else if page == documentPage, let request = requestedDebugLaunch {
                     DebugSampleAssets.page = page
@@ -4979,7 +4987,11 @@ struct RootView: View {
             return true
         }
         model.readerAttachments = registry?.readerAttachments
-        model.openChannel = { [messages] room, name in
+        model.channelPreview = { [messages] room in
+            messages.chats.first { $0.id == room }.flatMap(messages.homeLastLine)
+        }
+        model.openChannel = { [messages, weak model] room, name in
+            messages.earlierRooms[room] = model?.earlierRoom(behind: room)
             messages.managedChats[room] = name
             messages.requestedChat = room
             bringUp(.messages)

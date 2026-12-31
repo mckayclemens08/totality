@@ -49,7 +49,7 @@ struct Forum: Sendable {
     }
 
     enum Filter: String, CaseIterable {
-        case popular = "Popular", new = "New", unanswered = "Unanswered"
+        case popular = "Popular", new = "New", unanswered = "Unanswered", answered = "Answered"
     }
 
     private(set) var items: [UUID: Item] = [:]
@@ -99,6 +99,7 @@ struct Forum: Sendable {
         }
         return order.compactMap { items[$0] }.filter { item in
             item.topic == nil && (filter != .unanswered || item.answer == nil)
+                && (filter != .answered || item.answer != nil)
                 && selected.isSubset(of: item.tags.map { $0.lowercased() })
         }.sorted { a, b in
             if filter == .popular, counts[a.id] != counts[b.id] {

@@ -86,7 +86,8 @@ public enum DebugGroupsPreview {
     }
 
     /// The pages over Trail Crew, for `-show groups -at <page>`. Nil for any other name.
-    public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles"]
+    public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles",
+                                                   "group", "m-group", "m-channel", "gmute", "gsearch", "removed", "gforum", "topic", "m-topic"]
 
     @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
         pageContent(page, onDone: onDone)
@@ -97,6 +98,13 @@ public enum DebugGroupsPreview {
     @ViewBuilder private static func pageContent(_ page: String, onDone: @escaping () -> Void) -> some View {
         let model = makeModel(inviting: page == "invite")
         switch page {
+        // A held menu can't be opened by a launch option, so the menu routes show the page it's on.
+        case "group", "m-group", "m-channel", "gforum": groupPage(forum: page == "gforum")
+        case "gmute": GroupNotificationsSheet(model: talking(), group: talkingGroup, onClose: onDone)
+        case "gsearch": GroupSearchView(model: talking(), group: talkingGroup, openWiki: { _ in }, openDocument: { _ in })
+        case "removed": GroupRemovedView(model: removedModel(), room: sampleGroup.room, onClose: onDone)
+            .padding(Space.s4).frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
+        case "topic", "m-topic": topicPage()
         case "newgroup": newGroupView(onDone: onDone)
         case "joinlink": joinGroupView(onDone: onDone)
         case "members": NavigationStack { GroupMembersView(model: model, group: sampleGroup) }
@@ -114,6 +122,71 @@ public enum DebugGroupsPreview {
                           current: .base(.admin), roles: sampleGroup.roles, onPick: { _ in }, onClose: onDone)
         default: NavigationStack { GroupRolesView(model: model, group: sampleGroup) }
         }
+    }
+
+    /// Trail Crew with talk in it: previews, a waiting channel and three forum topics. Memory only.
+    private static let talkingGroup: Group = {
+        var group = Group(room: sampleGroup.room, name: "Trail Crew", template: .club, showStatus: false,
+                          channels: ["general", "gear", "random"].enumerated().map {
+                              GroupChannel(room: "!\($0.element):preview.invalid", name: $0.element, order: $0.offset)
+                          } + [GroupChannel(room: "!forum:preview.invalid", name: "forum", order: 3, kind: .forum),
+                               GroupChannel(room: "!calendar:preview.invalid", name: "calendar", order: 4, kind: .calendar)],
+                          members: sampleGroup.members)
+        group.roles = sampleGroup.roles
+        return group
+    }()
+
+    private static func talking() -> GroupsModel {
+        let model = makeModel()
+        model.groups = [talkingGroup]
+        for channel in talkingGroup.channels { model.verified.insert(GroupsModel.pair(talkingGroup.room, channel)) }
+        model.unread["!general:preview.invalid"] = 2
+        let lines = ["!general:preview.invalid": "Dana: Trailhead at 7, bring layers",
+                     "!gear:preview.invalid": "Sam: I have the spare stove", "!random:preview.invalid": "Priya: Photos are up"]
+        model.channelPreview = { lines[$0] }
+        return model
+    }
+
+    private static func groupPage(forum: Bool) -> some View {
+        let model = talking()
+        if forum { model.showingForum = talkingGroup.room }
+        return NavigationStack {
+            GroupView(model: model, group: talkingGroup).padding(Space.s4)
+                .frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
+        }
+    }
+
+    private static let sampleTopic = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+
+    static func forumHistory() -> SharedRoomHistory {
+        let tent = sampleTopic, answer = UUID(), driving = UUID(), course = UUID()
+        let posts: [(String, ForumPost)] = [
+            ("priya", ForumPost(kind: .topic, id: course, title: "Avalanche course dates", tags: [], body: "")),
+            ("priya", ForumPost(kind: .lock, topic: course, locked: true)),
+            ("leo", ForumPost(kind: .topic, id: driving, title: "Who’s driving Friday?", tags: ["Trips"], body: "")),
+            ("priya", ForumPost(kind: .topic, id: tent, title: "Best tent for wind?", tags: ["Gear"], body: "")),
+            ("sam", ForumPost(kind: .reply, id: answer, topic: tent, body: "Anything with a low ridge and eight stakes. Mine held at 50 mph on Naomi.")),
+            ("leo", ForumPost(kind: .reply, id: UUID(), topic: tent, body: "Bring extra cord whatever you pick.")),
+            ("dana", ForumPost(kind: .reply, id: UUID(), topic: tent, body: "We have two in shared gear.")),
+            ("priya", ForumPost(kind: .answer, topic: tent, reply: answer)),
+        ]
+        let events = posts.enumerated().compactMap { index, post -> SharedRoomEvent? in
+            guard let body = try? post.1.encoded() else { return nil }
+            return .post(id: "forum\(index)", sender: post.0, date: .now.addingTimeInterval(Double(index - 100) * 60), body: body)
+        }
+        return SharedRoomHistory(events: events, members: talkingGroup.members.map { SharedRoomMember(username: $0.username, level: $0.role.rawValue) },
+                                 isEncrypted: true)
+    }
+
+    private static func topicPage() -> some View {
+        ForumTopicView(model: talking(), group: talkingGroup,
+                       forum: .constant(Forum.reading(history: forumHistory(), group: talkingGroup)), id: sampleTopic)
+    }
+
+    private static func removedModel() -> GroupsModel {
+        let model = makeModel()
+        model.showSampleRemoval(room: sampleGroup.room, name: "Trail Crew", by: "@dana:preview.invalid")
+        return model
     }
 
     private static func creating(_ model: GroupsModel) -> GroupsModel {
@@ -196,7 +269,8 @@ private final class PreviewGroupRooms: GroupRooms {
         room == "!trail-crew:preview.invalid" ? [SharedRoomMember(username: "mckay", role: .owner)] : []
     }
     func history(of room: String) async throws -> SharedRoomHistory {
-        SharedRoomHistory(events: [], members: [], isEncrypted: true)
+        room == "!forum:preview.invalid" ? DebugGroupsPreview.forumHistory()
+            : SharedRoomHistory(events: [], members: [], isEncrypted: true)
     }
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
         SharedRoomHistory(events: [], members: [], isEncrypted: true)

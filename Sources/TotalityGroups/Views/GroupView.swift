@@ -26,7 +26,7 @@ public struct GroupView: View {
     @State private var chosenDocs: Set<String>?
 
     enum Sheet: String, Identifiable {
-        case availability, settings, ownerLeave, search, export, deleting, newOwner
+        case availability, settings, ownerLeave, search, export, deleting, newOwner, notifications
         var id: String { rawValue }
     }
 
@@ -42,9 +42,23 @@ public struct GroupView: View {
     /// Whether Docs is showing a folder or choosing, with a header of its own.
     private var isFullPage: Bool { docsRoom == group.room && (!docPath.isEmpty || chosenDocs != nil) }
 
-    /// Agents comes after Forum once someone turns on Ask here, or a request waits for this person.
+    /// Chat always. Another tab shows when it has something in it, this person can add there,
+    /// or it's the one open. What isn't known yet counts as something.
+    static func shownTabs(docs: Bool, calendar: Bool, forum: Bool, agents: Bool, open: String) -> [String] {
+        [("Chat", true), ("Docs", docs), ("Calendar", calendar), ("Forum", forum), ("Agents", agents)]
+            .filter { $0.1 || $0.0 == open }.map(\.0)
+    }
+
     private var tabs: [String] {
-        model.showsAgents(in: group) ? ["Chat", "Docs", "Calendar", "Forum", "Agents"] : ["Chat", "Docs", "Calendar", "Forum"]
+        let unknown = model.isSaved(group) || group.listingIncomplete
+        let owner = ownRole == .owner
+        let calendar = group.channels.first { $0.kind == .calendar }
+        let forum = group.channels.first { $0.kind == .forum }
+        return Self.shownTabs(
+            docs: unknown || !group.docs.isEmpty || group.channels.contains { $0.kind == .wiki } || model.canCreateDocs(in: group),
+            calendar: unknown || (calendar != nil && model.calendars[group.room]?.items.isEmpty != true) || model.canAddEvent(in: group),
+            forum: unknown || forum.map { model.readForums[$0.room]?.items.isEmpty != true || model.canWrite(.forum, in: group) } ?? owner,
+            agents: model.showsAgents(in: group), open: openTab.wrappedValue)
     }
 
     public var body: some View {
@@ -132,6 +146,7 @@ public struct GroupView: View {
             case .newOwner: NewOwnerView(model: model, group: group, onInvite: { afterHandover = true; self.sheet = nil }) { self.sheet = nil }
             case .availability: GroupAvailabilityView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
+            case .notifications: GroupNotificationsSheet(model: model, group: group) { self.sheet = nil }
             case .export: GroupExportView(model: model, group: group) { self.sheet = nil }
             case .deleting: GroupDeletingView(model: model, group: group) { self.sheet = nil }
             }
@@ -222,8 +237,13 @@ public struct GroupView: View {
             Spacer(minLength: Space.s2)
             HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
             HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
-                if model.muting != nil { GroupMuteButton(model: model, group: group) }
                 Button("People", systemImage: "person.2") { showingPeople = true }
+                if model.muting != nil { Button("Notifications", systemImage: "bell") { sheet = .notifications } }
+                if model.showingForum == group.room {
+                    Picker("Sort topics", selection: Binding(get: { model.forumSort }, set: { model.forumSort = $0 })) {
+                        ForEach([Forum.Filter.popular, .new, .unanswered], id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                }
                 if model.agentsAvailable(in: group) {
                     Button("Who’s free", systemImage: "clock") { sheet = .availability }
                 }
@@ -375,6 +395,31 @@ public struct GroupView: View {
                 }
                 .itemCard()
             }
+            earlierCard(channels)
+        }
+    }
+
+    /// The chats from before the group changed hands, one card under today's channels.
+    @ViewBuilder private func earlierCard(_ channels: [GroupChannel]) -> some View {
+        let older = channels.compactMap { channel in model.earlierRoom(of: channel, in: group).map { (channel, $0) } }
+        if !older.isEmpty {
+            SectionLabel("Earlier")
+            Menu {
+                ForEach(older, id: \.1) { channel, room in
+                    Button("#\(channel.name)") { model.openChannel?(room, "Earlier in #\(channel.name)") }
+                }
+            } label: {
+                HStack(spacing: Space.s3) {
+                    Image(systemName: "clock").font(Typeface.body).fixedIcon().accessibilityHidden(true)
+                    Text("Earlier messages").font(Typeface.headline)
+                    Spacer(minLength: Space.s2)
+                    Image(systemName: "chevron.right").font(Typeface.caption).fixedIcon().accessibilityHidden(true)
+                }
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .itemCard()
+            } primaryAction: {
+                if older.count == 1 { model.openChannel?(older[0].1, "Earlier in #\(older[0].0.name)") }
+            }
         }
     }
 
@@ -390,9 +435,17 @@ public struct GroupView: View {
                     .font(Typeface.body).fixedIcon()
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                Text(channel.name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(channel.name)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    if let line = model.channelPreview?(channel.room), !model.isSaved(group) {
+                        Text(line)
+                            .font(count > 0 ? Typeface.caption.weight(.semibold) : Typeface.caption)
+                            .foregroundStyle(count > 0 ? theme.textPrimary.color : theme.textSecondary.color)
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: Space.s2)
                 if !model.canPost(in: channel, of: group), !model.isSaved(group) {
                     if model.isSettled(channel, in: group) { tag("Read only", systemImage: "eye") }

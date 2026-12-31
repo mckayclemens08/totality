@@ -35,7 +35,7 @@ struct ForumTopicView: View {
             if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
             if let forum = model.withWaiting(forum, in: group), let topic = forum.items[id] {
                 let replies = forum.replies(to: topic)
-                header(topic)
+                header(topic, replies: replies.count)
                 discussion(topic, replies: replies)
                 composer(topic)
                     .sheet(isPresented: $deleting) { deleteSheet(topic, count: replies.count) }
@@ -69,56 +69,56 @@ struct ForumTopicView: View {
         }
     }
 
-    private func header(_ topic: Forum.Item) -> some View {
-        HStack(spacing: Space.s3) {
-            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text(topic.title ?? "").font(Typeface.headline)
-                Text(([group.name, "Forum"] + topic.tags).joined(separator: " · "))
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
-            Spacer(minLength: Space.s1)
-            if manages(topic) && !model.isWaitingPost(topic.id) {
-                HeaderMenu("More for this topic", systemImage: "ellipsis") {
+    private func header(_ topic: Forum.Item, replies: Int) -> some View {
+        ModuleHeader(topic.title ?? "", backTitle: "Back", onBack: { dismiss() }) {
+            HeaderMenu("More for this topic", systemImage: "ellipsis") {
+                Button("Quote in chat", systemImage: "quote.opening") { quote = topic }.disabled(channels.isEmpty)
+                Button("Copy link", systemImage: "link") { copy(topic) }
+                if manages(topic) && !model.isWaitingPost(topic.id) {
                     if topic.lockedBy == nil && topic.author == model.ownUsername {
-                        Button("Edit") { editing = topic }
+                        Button("Edit", systemImage: "square.and.pencil") { editing = topic }
                     }
-                    Button(topic.lockedBy == nil ? "Lock" : "Unlock") {
+                    Button(topic.lockedBy == nil ? "Lock" : "Unlock", systemImage: "lock") {
                         send(ForumPost(kind: .lock, topic: id, locked: topic.lockedBy == nil))
                     }
-                    Button("Delete", role: .destructive) { deleting = true }
+                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
                 }
-                .disabled(sending)
             }
+            .disabled(sending)
         }
     }
 
     private func discussion(_ topic: Forum.Item, replies: [Forum.Item]) -> some View {
-        ScrollViewReader { scroller in
+        let answer = replies.first { $0.id == topic.answer }
+        let others = replies.filter { $0.id != answer?.id }
+        return ScrollViewReader { scroller in
             PageScroll {
                 LazyVStack(alignment: .leading, spacing: Space.s3) {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        if !topic.body.isEmpty { Text(MentionText.attributed(topic.body).linkingAddresses(webOnly: true)).font(Typeface.body) }
-                        HStack(spacing: Space.s1) {
-                            Text(byline(topic))
-                            if !topic.tags.isEmpty {
-                                Image(systemName: "tag")
-                                Text(topic.tags.joined(separator: " · "))
+                    Text(topic.title ?? "").font(Typeface.screenTitle).accessibilityAddTraits(.isHeader)
+                    Text(([topic.author, ActivitySections.when(topic.date, now: .now)] + topic.tags
+                          + (topic.edited ? ["Edited"] : [])).joined(separator: " · "))
+                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    if !topic.body.isEmpty { Text(MentionText.attributed(topic.body).linkingAddresses(webOnly: true)).font(Typeface.body) }
+                    if model.isWaitingPost(topic.id) { WaitingMark() }
+                    if let answer {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Label("Answer", systemImage: "checkmark").font(Typeface.callout)
+                                .accessibilityLabel("Marked answer by \(topic.markedBy ?? topic.author)")
+                            row(answer, topic: topic, showsFace: false)
+                        }
+                        .itemCard()
+                        .id(answer.id)
+                    }
+                    if !others.isEmpty {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            ForEach(others) { reply in
+                                row(reply, topic: topic, showsFace: true)
+                                    .padding(.leading, reply.parent == nil || reply.parent == answer?.id ? 0 : Space.s5 + Space.s1)
+                                    .id(reply.id)
+                                if reply.id != others.last?.id { Divider() }
                             }
                         }
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        if model.isWaitingPost(topic.id) { WaitingMark() }
-                    }
-                    .itemCard()
-                    HStack(spacing: Space.s2) {
-                        SectionLabel(replies.count == 1 ? "1 reply" : "\(replies.count) replies")
-                        Text("Oldest first").font(Typeface.caption)
-                    }
-                    .foregroundStyle(theme.textSecondary.color)
-                    ForEach(replies) { reply in
-                        row(reply, topic: topic)
-                            .padding(.leading, reply.parent == nil ? 0 : Space.s5 + Space.s1)
-                            .id(reply.id)
+                        .itemCard()
                     }
                 }
             }
@@ -133,48 +133,40 @@ struct ForumTopicView: View {
         return "\(item.author) · \(age)" + (item.edited ? " · Edited" : "")
     }
 
-    private func row(_ reply: Forum.Item, topic: Forum.Item) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: Space.s2) {
-                MemberFace(reply.author, diameter: Space.s6)
-                Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                Spacer()
-                if !model.isWaitingPost(reply.id) {
-                    HeaderMenu("More for this reply", systemImage: "ellipsis") {
-                        if topic.lockedBy == nil && reply.author == model.ownUsername {
-                            Button("Edit") { editing = reply }
-                        }
-                        if topic.lockedBy == nil && manages(topic) {
-                            let marked = topic.answer == reply.id
-                            Button(marked ? "Clear answer" : "Mark as answer") {
-                                send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
-                            }
-                        }
-                        Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
-                        Button("Copy link") { copy(reply) }
-                        if manages(reply) {
-                            Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
-                        }
-                    }
-                    .disabled(sending)
-                }
-            }
-            VStack(alignment: .leading, spacing: Space.s2) {
-                if topic.answer == reply.id {
-                    Label("Marked answer by \(topic.markedBy ?? topic.author)", systemImage: "checkmark")
-                        .font(Typeface.callout)
-                }
+    /// One reply. Holding it offers what can be done with it.
+    private func row(_ reply: Forum.Item, topic: Forum.Item, showsFace: Bool) -> some View {
+        HStack(alignment: .top, spacing: Space.s3) {
+            if showsFace { MemberFace(reply.author, diameter: Space.s6).accessibilityHidden(true) }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                if showsFace { Text(byline(reply)).font(Typeface.headline) }
                 Text(MentionText.attributed(reply.body).linkingAddresses(webOnly: true)).font(Typeface.body)
+                if !showsFace { Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
                 if model.isWaitingPost(reply.id) { WaitingMark() }
-                else if topic.lockedBy == nil, model.canWrite(.forum, in: group) {
-                    Button("Reply") { draft.parent = reply; writing = true }
-                        .disabled(sending)
-                        .buttonStyle(TextPress()).font(Typeface.caption)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if !model.isWaitingPost(reply.id) && !sending {
+                if topic.lockedBy == nil && model.canWrite(.forum, in: group) {
+                    Button("Reply", systemImage: "arrowshape.turn.up.left") { draft.parent = reply; writing = true }
+                }
+                if topic.lockedBy == nil && reply.author == model.ownUsername {
+                    Button("Edit", systemImage: "square.and.pencil") { editing = reply }
+                }
+                if topic.lockedBy == nil && manages(topic) {
+                    let marked = topic.answer == reply.id
+                    Button(marked ? "Clear answer" : "Mark as answer", systemImage: "checkmark") {
+                        send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
+                    }
+                }
+                Button("Quote in chat", systemImage: "quote.opening") { quote = reply }.disabled(channels.isEmpty)
+                Button("Copy link", systemImage: "link") { copy(reply) }
+                if manages(reply) {
+                    Button("Delete", systemImage: "trash", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
                 }
             }
-            .padding(.leading, Space.s6 + Space.s2)
         }
-        .itemCard()
     }
 
     @ViewBuilder private func composer(_ topic: Forum.Item) -> some View {

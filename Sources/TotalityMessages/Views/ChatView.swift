@@ -231,6 +231,12 @@ struct ChatView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Metric.tileGap) {
+                    if model.threadRoot == nil, let earlier = messages.earlierRooms[model.chatID] {
+                        HeaderPill("Earlier messages", systemImage: "clock") {
+                            messages.managedChats[earlier] = "Earlier messages"
+                            messages.requestedChat = earlier
+                        }
+                    }
                     if model.channelAccess == nil && model.threadRoot == nil && !keepsEncryptionVisible {
                         EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
