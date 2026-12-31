@@ -36,10 +36,12 @@ struct AddFoodSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     SearchBox("Search foods", text: $query)
-                        .onSubmit {
-                            chosenScope = .all
-                            if model.toldFoodSearch { Task { await search() } } else { asking = true }
-                        }
+                        .onSubmit { chosenScope = .all; Task { await search() } }
+                    // Who gets the words, under the field where they're typed.
+                    Text(Self.searchDisclosure)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     FilterPills(Scope.allCases, selection: Binding(get: { scope }, set: { chosenScope = $0 })) { $0.name }
                     if searching {
                         LoadingCard("Food", status: "Searching")
@@ -80,15 +82,7 @@ struct AddFoodSheet: View {
                             }
                         }
                     }
-                    if searchesDatabases, !model.toldFoodSearch {
-                        HeaderPill("Search food databases", systemImage: "magnifyingglass", expands: true) { asking = true }
-                    }
                     HeaderPill("Make your own food", systemImage: "plus", expands: true) { making = true }
-                    Text("Open Food Facts and USDA. A search sends only your words, through Totality's server.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
                 }
                 .padding(Space.s4)
             }
@@ -111,18 +105,6 @@ struct AddFoodSheet: View {
                     model: model, food: food, meal: meal, existing: nil, date: date,
                     last: model.recentEntries.first { $0.food.id == food.id }, onDone: onDone
                 )
-            }
-            .alert("Search food databases?", isPresented: $asking) {
-                Button("Search") {
-                    Task {
-                        await model.acknowledgeFoodSearch()
-                        chosenScope = .all
-                        await search()
-                    }
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(Self.searchDisclosure)
             }
             .task(id: "\(searchesDatabases) \(query)") {
                 // Searches once typing pauses, only for words the person's own foods don't answer or
@@ -154,8 +136,7 @@ struct AddFoodSheet: View {
     }
 
     @State private var didSearch = false
-    @State private var asking = false
-    static let searchDisclosure = "Your words go to Open Food Facts and USDA, through Totality's server."
+    static let searchDisclosure = "Open Food Facts and USDA. A search sends only your words, through Totality's server."
     @State private var didScan = false
 
     private var scope: Scope {
@@ -232,7 +213,8 @@ struct AddFoodSheet: View {
         canRetry = false
         defer { searching = false }
         do {
-            guard let found = try await model.searchOutside(words), words == query else { return }
+            let found = try await model.searchFoods(words)
+            guard words == query else { return }
             results = found
             didSearch = true
         } catch is CancellationError {

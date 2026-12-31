@@ -51,28 +51,16 @@ private actor SearchedWords: FoodLookup {
     func barcode(_ code: String) async throws -> FoodItem? { nil }
 }
 
-/// EXT-08: who gets the words is said first, once for each account, and only the words go.
+/// EXT-08: who gets the words is said under the field, with no question first, and only the words go.
 @MainActor
 @Suite struct FoodSearchDisclosureTests {
-    @Test func nothingTypedLeavesUntilTheAccountWasTold() async throws {
-        let store = MemoryBlobStore()
-        let key = try ContentRootKey.generate()
+    @Test func theFirstSearchGoesAtOnceAndSendsOnlyTheWords() async throws {
         let lookup = SearchedWords()
-        func open(_ store: MemoryBlobStore, _ key: ContentRootKey) async -> HealthModel {
-            let model = HealthModel(vault: HealthVault(store: store, rootKey: key), book: nil, source: RecordingHealthSource(),
-                                    foods: lookup, defaults: isolatedDefaults())
-            await model.load()
-            return model
-        }
-        let model = await open(store, key)
-        #expect(try await model.searchOutside("yogurt") == nil)
-        #expect(await lookup.asked.isEmpty)
-        await model.acknowledgeFoodSearch()
-        _ = try await model.searchOutside(" yogurt ")
+        let model = HealthModel(vault: HealthVault(store: MemoryBlobStore(), rootKey: try .generate()), book: nil,
+                                source: RecordingHealthSource(), foods: lookup, defaults: isolatedDefaults())
+        await model.load()
+        _ = try await model.searchFoods(" yogurt ")
         #expect(await lookup.asked == ["yogurt"])
-
-        #expect(await open(store, key).toldFoodSearch, "told stays told")
-        #expect(await !open(MemoryBlobStore(), try .generate()).toldFoodSearch, "another account is told itself")
         #expect(AddFoodSheet.searchDisclosure.contains("Open Food Facts") && AddFoodSheet.searchDisclosure.contains("USDA"))
     }
 }

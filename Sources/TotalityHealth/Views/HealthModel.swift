@@ -347,29 +347,12 @@ public final class HealthModel {
         next.updatedAt = now()
         if let body { next.body = body }
         do {
-            try await keep(next)
+            if let vault { try await vault.save(.settings(next)) } else { try await book?.save(next) }
+            settings = next
+            contents.settings = next
         } catch {
             notice = "Your goals couldn't be saved. Try again."
         }
-    }
-
-    private func keep(_ next: HealthSettings) async throws {
-        if let vault { try await vault.save(.settings(next)) } else { try await book?.save(next) }
-        settings = next
-        contents.settings = next
-    }
-
-    var toldFoodSearch: Bool { settings.toldFoodSearch == true }
-
-    /// Remembered with the account's own settings. Only just newer than they were, so it never wins over
-    /// goals changed on another device since.
-    func acknowledgeFoodSearch() async {
-        var next = settings
-        next.toldFoodSearch = true
-        next.updatedAt = next.updatedAt.addingTimeInterval(0.001)
-        // If it can't be kept it still holds for now, and is asked again next time.
-        settings = next
-        try? await keep(next)
     }
 
     public var goals: HealthGoals { settings.goals }
