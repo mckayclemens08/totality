@@ -12,6 +12,8 @@ struct SharedListScreen: View {
     @State var openTask: UUID?
     @State private var sheet: Sheet?
     @State private var adding = false
+    @State private var renaming = false
+    @State private var newName = ""
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -77,6 +79,11 @@ struct SharedListScreen: View {
         }
         .motion(Motion.smooth, value: openTask)
         .chatShareSheet(item: $chatShare)
+        .alert("Rename list", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") { Task { await shared.rename(room, to: newName) } }
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .people: PeopleSheet(shared: shared, room: room, onShare: { self.sheet = .share }, onLeft: onBack) { self.sheet = nil }
@@ -96,6 +103,12 @@ struct SharedListScreen: View {
         let people = list.members.filter { !$0.isInvited }.map(\.username).sorted { a, _ in a == shared.own }
         return VStack(spacing: Space.s3) {
             ModuleHeader(list.displayName, backTitle: "Back", onBack: onBack) {
+                if shared.canEdit(room), list.isComplete {
+                    HeaderButton("Rename", systemImage: "pencil") {
+                        newName = list.displayName
+                        renaming = true
+                    }
+                }
                 HeaderButton("People", systemImage: "person.2") { sheet = .people }
                 if shared.isOwner(room) {
                     HeaderButton("Share", systemImage: "person.badge.plus") { sheet = .share }
@@ -132,6 +145,9 @@ struct SharedListScreen: View {
         }
         ForEach(tasks) { task in
             SharedTaskRow(shared: shared, list: list, task: task, model: model) { openTask = task.id }
+                .reorderable(task.id, enabled: shared.canEdit(room)) { moved in
+                    Task { await shared.move(moved, onto: task.id, in: room) }
+                }
         }
     }
 
@@ -169,6 +185,8 @@ struct SharedTaskScreen: View {
     @State private var commenting = false
     @State private var draft = ""
     @State private var assigning = false
+    @State private var renaming = false
+    @State private var newTitle = ""
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -188,6 +206,10 @@ struct SharedTaskScreen: View {
                             }
                         }
                         if shared.canEdit(room) {
+                            Button("Rename", systemImage: "pencil") {
+                                newTitle = task.task.title
+                                renaming = true
+                            }
                             Button("Assign", systemImage: "person.crop.circle.badge.plus") { assigning = true }
                             Button("Remove from the list", systemImage: "trash", role: .destructive) {
                                 onBack()
@@ -238,6 +260,15 @@ struct SharedTaskScreen: View {
         }
         .sheet(isPresented: $assigning) {
             AssignSheet(shared: shared, room: room, taskID: taskID) { assigning = false }
+        }
+        .alert("Rename task", isPresented: $renaming) {
+            TextField("Task", text: $newTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Rename") {
+                let title = newTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !title.isEmpty else { return }
+                Task { await shared.change(taskID, in: room) { $0.title = title } }
+            }
         }
         .chatShareSheet(item: $chatShare)
     }
@@ -336,5 +367,20 @@ struct CommentSheet: View {
         }
         .tint(theme.accent.color)
         .halfSheet()
+    }
+}
+
+extension View {
+    /// Drag a task onto another to reorder a shared list.
+    @ViewBuilder func reorderable(_ id: UUID, enabled: Bool, onDrop move: @escaping (UUID) -> Void) -> some View {
+        if enabled {
+            draggable(id.uuidString).dropDestination(for: String.self) { items, _ in
+                guard let moved = items.first.flatMap(UUID.init(uuidString:)), moved != id else { return false }
+                move(moved)
+                return true
+            }
+        } else {
+            self
+        }
     }
 }

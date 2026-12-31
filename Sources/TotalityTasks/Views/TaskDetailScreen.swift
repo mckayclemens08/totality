@@ -21,6 +21,9 @@ struct TaskDetailScreen: View {
         .contentShape(Rectangle())
         .background(Backdrop())
         .edgeSwipeBack(onBack)
+        .onChange(of: model.pendingDelete) { _, pending in
+            if pending?.tasks.contains(where: { $0.id == taskID }) == true { onBack() }
+        }
         .sheet(item: $scheduling) { target in
             ScheduleSheet(model: model, target: target) { scheduling = nil }
         }
@@ -65,7 +68,6 @@ struct TaskEditor: View {
     @State private var base: TaskItem
     @State private var newItem = ""
     @State private var newTag = ""
-    @State private var confirmingDelete = false
     @State private var editingRepeat = false
     @State private var editingReminders = false
     @State private var showsTags = false
@@ -135,16 +137,6 @@ struct TaskEditor: View {
         .sheet(isPresented: $editingReminders) {
             RemindersSheet(model: model, taskID: task.id) { editingReminders = false }
         }
-        .confirmationDialog("Delete this task?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Task", role: .destructive) {
-                Task {
-                    await model.delete(task.id)
-                    if !model.tasks.contains(where: { $0.id == task.id }) { onBack() }
-                }
-            }
-        } message: {
-            Text("It's removed from all your devices.")
-        }
     }
 
     private func header(onEditTags: @escaping () -> Void) -> some View {
@@ -163,7 +155,13 @@ struct TaskEditor: View {
                 if chatSharePresenter != nil {
                     Button("Send in a chat", systemImage: "bubble.left") { chatShare = draft.messageShare(in: model.calendar) }
                 }
-                Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    Task {
+                        // What was just typed is kept, so Undo brings it back too.
+                        await save()
+                        await model.delete(tasks: [task.id])
+                    }
+                }
             }
         }
         .padding(.horizontal, Space.s4)

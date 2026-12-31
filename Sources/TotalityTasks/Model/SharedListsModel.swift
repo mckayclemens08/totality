@@ -417,6 +417,7 @@ public final class SharedListsModel {
         myRole(in: room) == .owner
     }
 
+    @discardableResult
     private func send(_ post: SharedPost, to room: String) async -> Bool {
         guard canEdit(room) || post.kind == .comment else {
             notice = "You can view this list. Ask its owner if you'd like to edit it."
@@ -427,22 +428,27 @@ public final class SharedListsModel {
 
     @discardableResult
     public func add(_ title: String, to room: String, heading: UUID? = nil) async -> Bool {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let list = list(room)?.list else { return false }
-        let last = self.list(room)?.liveTasks.map(\.task.order).max() ?? 0
-        let task = TaskItem(title: trimmed, place: .anytime, listID: list.id, headingID: heading, order: last + 1, createdAt: clock())
-        return await send(SharedPost(kind: .task, task: task), to: room)
+        guard let post = list(room)?.addPost(title, heading: heading, at: clock()) else { return false }
+        return await send(post, to: room)
     }
 
     /// Changes a task's parts and posts it whole; the edit times make it merge with anyone else's change.
     @discardableResult
     public func change(_ taskID: UUID, in room: String, _ edit: (inout TaskItem) -> Void) async -> Bool {
-        guard let current = list(room)?.tasks[taskID]?.task else { return false }
-        var edited = current
-        edit(&edited)
-        guard edited != current else { return true }
-        edited.noteChanges(from: current, at: clock())
-        return await send(SharedPost(kind: .task, task: edited), to: room)
+        guard let state = list(room), state.tasks[taskID] != nil else { return false }
+        guard let post = state.changePost(taskID, at: clock(), edit) else { return true }
+        return await send(post, to: room)
+    }
+
+    public func rename(_ room: String, to name: String) async {
+        guard let post = list(room)?.renamePost(name, at: clock()) else { return }
+        await send(post, to: room)
+    }
+
+    public func move(_ taskID: UUID, onto target: UUID, in room: String) async {
+        for post in list(room)?.movePosts(taskID, onto: target, at: clock()) ?? [] {
+            guard await send(post, to: room) else { return }
+        }
     }
 
     /// Ticks it off, or back on, for everyone in the list.
@@ -458,13 +464,13 @@ public final class SharedListsModel {
     /// Gives a task to someone who can edit, or to nobody. `messageThem` also posts a line in your chat with
     /// them, which is off unless chosen because it sends a message.
     public func assign(_ taskID: UUID, in room: String, to username: String?, messageThem: Bool = false) async {
-        guard let state = list(room), let shared = state.tasks[taskID] else { return }
+        guard let state = list(room), let shared = state.tasks[taskID], !shared.removed else { return }
         if let username, state.member(username)?.role.canEdit != true {
             notice = "Only people who can edit can be given a task."
             return
         }
-        let post = SharedPost(kind: .task, task: shared.task, assignment: .init(username: username, at: clock()))
-        guard await send(post, to: room), messageThem, let username, username != own, let rooms else { return }
+        guard let post = state.assignPost(taskID, to: username, at: clock()),
+              await send(post, to: room), messageThem, let username, username != own, let rooms else { return }
         do {
             try await rooms.message("I gave you “\(shared.task.displayTitle)” in \(state.displayName), in Tasks.", to: username)
         } catch {

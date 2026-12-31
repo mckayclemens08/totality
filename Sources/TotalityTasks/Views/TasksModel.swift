@@ -18,6 +18,8 @@ public final class TasksModel {
         public let title: String
         /// What the Undo bar says instead of "Completed …", like "Eli replied, so the task is done".
         public var line: String? = nil
+        /// The snooze that ticking it off cleared, so Undo can put it back.
+        var snoozedUntil: Date?
     }
 
     /// How long Undo stays after completing a task.
@@ -109,6 +111,10 @@ public final class TasksModel {
 
     /// Deleted a moment ago, still held here for Undo.
     public private(set) var pendingDelete: PendingDelete?
+    /// A delete that waits to hear whether the tasks' alarms stay.
+    public private(set) var alarmQuestion: AlarmQuestion?
+    /// How many reminders the iPhone has no room for yet. They're set as earlier ones ring.
+    public private(set) var waitingReminders = 0
     /// How long Undo stays after deleting. Then the delete is for good (owner, 2026-11-18). Tests shorten it.
     @ObservationIgnored public var deleteUndoTime = Duration.seconds(5)
 
@@ -146,6 +152,8 @@ public final class TasksModel {
         unreadable = 0
         lingering = []
         lastCompleted = nil
+        alarmQuestion = nil
+        waitingReminders = 0
         notice = nil
         phase = .loading
     }
@@ -388,7 +396,7 @@ public final class TasksModel {
         let at = clock()
         guard await finish(id, at: at) else { return }
         completions += 1
-        showUndo(Completion(id: id, title: task.displayTitle))
+        showUndo(Completion(id: id, title: task.displayTitle, snoozedUntil: task.snoozedUntil))
     }
 
     /// Keeps a just-completed task ticked in place for a moment, with Undo for a few seconds.
@@ -412,6 +420,7 @@ public final class TasksModel {
         undoTimer?.cancel()
         lingering.remove(last.id)
         await unfinish(last.id)
+        if let until = last.snoozedUntil { await change(last.id) { $0.snoozedUntil = until } }
         await keepWaiting(last.id)
     }
 
@@ -518,6 +527,17 @@ public struct PendingDelete: Equatable, Sendable {
 
     /// "3 tasks deleted", "“Hegel paper” deleted".
     public let title: String
+    /// Alarms the person chose to delete with them.
+    var alarms: [UUID] = []
+}
+
+/// Tasks about to be deleted that have alarms still to ring.
+public struct AlarmQuestion: Equatable, Sendable {
+    let tasks: Set<UUID>
+    let lists: Set<UUID>
+    public let alarms: [UUID]
+
+    public var title: String { alarms.count == 1 ? "Keep its alarm?" : "Keep the alarms?" }
 }
 
 /// Where a task can be moved: one of the fixed lists, or a project or area.
@@ -702,10 +722,34 @@ extension TasksModel {
     /// Deletes tasks and lists with no question asked. They vanish at once, Undo can bring them back for
     /// a few seconds, and then they're gone for good. Deleting an area or project takes everything in it.
     public func delete(tasks ids: Set<UUID>, lists listIDs: Set<UUID> = []) async {
+        await hold(tasks: ids, lists: listIDs, removing: nil)
+    }
+
+    /// The answer to whether the alarms stay. Either way the delete can still be undone.
+    public func answerAlarmQuestion(keepAlarms: Bool) async {
+        guard let question = alarmQuestion else { return }
+        alarmQuestion = nil
+        await hold(tasks: question.tasks, lists: question.lists, removing: keepAlarms ? [] : question.alarms)
+    }
+
+    public func cancelAlarmQuestion() { alarmQuestion = nil }
+
+    /// `removing` is nil until the person has been asked about alarms. They go only with the delete for
+    /// good, so Undo has nothing to set again.
+    private func hold(tasks ids: Set<UUID>, lists listIDs: Set<UUID>, removing: [UUID]?) async {
         await finishPendingDelete()
         var goneLists = listIDs
         for area in lists where listIDs.contains(area.id) && area.kind == .area {
             goneLists.formUnion(lists.filter { $0.areaID == area.id }.map(\.id))
+        }
+        let going = tasks.filter { ids.contains($0.id) || ($0.listID.map(goneLists.contains) ?? false) }
+        if let alarmMaker, removing == nil {
+            var alarms: [UUID] = []
+            for task in going { alarms += await alarmMaker.alarms(madeFrom: .tasks, itemID: task.id.uuidString) }
+            if !alarms.isEmpty {
+                alarmQuestion = AlarmQuestion(tasks: ids, lists: listIDs, alarms: alarms)
+                return
+            }
         }
         let heldLists = lists.filter { goneLists.contains($0.id) }
         let heldTasks = tasks.filter { ids.contains($0.id) || ($0.listID.map(goneLists.contains) ?? false) }
@@ -725,7 +769,7 @@ extension TasksModel {
             title = heldTasks.count == 1 ? "1 task deleted" : "\(heldTasks.count) tasks deleted"
         }
         pendingDelete = PendingDelete(
-            tasks: heldTasks, lists: heldLists, until: clock().addingTimeInterval(Self.seconds(wait)), title: title
+            tasks: heldTasks, lists: heldLists, until: clock().addingTimeInterval(Self.seconds(wait)), title: title, alarms: removing ?? []
         )
         deleteTimer?.cancel()
         deleteTimer = Task { [weak self] in
@@ -759,6 +803,8 @@ extension TasksModel {
         if failed {
             notice = "Some of that couldn't be deleted on this device. It's back in place."
             await load()
+        } else {
+            for alarm in pending.alarms { await alarmMaker?.removeAlarm(alarm) }
         }
     }
 
@@ -993,9 +1039,11 @@ extension TasksModel {
         guard let reminderCenter, phase == .ready else { return }
         let names = Dictionary(lists.map { ($0.id, $0.displayName) }, uniquingKeysWith: { a, _ in a })
         let now = clock()
-        let planned = TaskReminderPlanner.plan(tasks, listNames: names, now: now, calendar: calendar)
-        let places = TaskReminderPlanner.places(tasks, calendar: calendar)
+        // Everything goes over: the iPhone's side keeps the soonest and the nearest, and counts the rest.
+        let planned = TaskReminderPlanner.plan(tasks, listNames: names, now: now, calendar: calendar, budget: .max)
+        let places = TaskReminderPlanner.places(tasks, calendar: calendar, limit: .max)
         await reminderCenter.replace(with: planned, places: places)
+        waitingReminders = await reminderCenter.waitingReminders(planned: planned.count, places: places.count)
         reminderAccess = await reminderCenter.access()
     }
 }
