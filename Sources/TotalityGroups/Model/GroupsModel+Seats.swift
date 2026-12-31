@@ -35,6 +35,27 @@ extension GroupsModel {
         agentStore.saveInviteTimestamps(all)
     }
 
+    /// How long an invitation still holds its seat, or nil when this phone doesn't know when it was sent.
+    public func lapses(_ username: String, in room: String, now: Date = Date()) -> String? {
+        mergedInviteTimestamps(in: room)[username.lowercased()].map { Self.lapseText(sentAt: $0, now: now) }
+    }
+
+    static func lapseText(sentAt: Date, now: Date) -> String {
+        let left = sentAt.addingTimeInterval(GroupLimits.inviteSeatLifetime).timeIntervalSince(now)
+        guard left > 0 else { return "Lapsed" }
+        let days = Int((left / 86_400).rounded(.up))
+        return days == 1 ? "Lapses in 1 day" : "Lapses in \(days) days"
+    }
+
+    /// People from your other groups who aren't in this one, to pick from without typing.
+    public func inviteCandidates(for group: Group) -> [String] {
+        var taken = Set(group.members.map { $0.username.lowercased() })
+        if let own = ownUsername { taken.insert(own.lowercased()) }
+        return groups.filter { $0.room != group.room }.flatMap(\.members)
+            .filter { !$0.isInvited && taken.insert($0.username.lowercased()).inserted }
+            .map(\.username)
+    }
+
     func isInviteExpired(_ username: String, in room: String, now: Date = Date()) -> Bool {
         guard let sentAt = mergedInviteTimestamps(in: room)[username.lowercased()] else { return false }
         return now.timeIntervalSince(sentAt) >= GroupLimits.inviteSeatLifetime

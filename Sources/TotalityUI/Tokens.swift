@@ -401,6 +401,12 @@ public enum Motion {
     }
 }
 
+/// The same, with something to do once it has settled.
+@MainActor
+public func withMotion(_ animation: Animation, _ body: () -> Void, completion: @escaping () -> Void) {
+    withAnimation(Motion.resolved(animation, reduceMotion: Motion.isReduced), body, completion: completion)
+}
+
 /// `withAnimation` with one of the `Motion` springs, which turns to a short fade under Reduce Motion.
 @MainActor
 @discardableResult

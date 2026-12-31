@@ -155,6 +155,8 @@ public final class MessagesModel {
     /// One for each chat or thread, so a file on its way is known to every screen showing the chat.
     var deliveries: [String: LiveDelivery] = [:]
     var parkedOutbox: [String: [OutboxItem]] = [:]
+    /// A group channel's chat from before the group changed hands, by the channel's room.
+    public var earlierRooms: [String: String] = [:]
     public internal(set) var chats: [ChatSummary] = [] {
         didSet { if chats != oldValue { alertRevision += 1 } }
     }
@@ -1229,6 +1231,7 @@ public final class MessagesModel {
     }
 
     public func forgetManagedChat(_ id: String) {
+        dropKept(of: id)
         managedChats[id] = nil
         if pendingContactDraft?.chat == id { pendingContactDraft = nil }
         if requestedChat == id { requestedChat = nil }

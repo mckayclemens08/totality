@@ -191,6 +191,11 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
     /// sent them; anything else is ignored. Nil until a group post has come from one.
     public static func reading(_ history: SharedRoomHistory, room: String, knownRemoved: Set<String> = []) -> Group? {
+        replay(history, room: room, knownRemoved: knownRemoved, joining: nil)
+    }
+
+    static func replay(_ history: SharedRoomHistory, room: String, knownRemoved: Set<String>,
+                       joining: ((JoinActivity) -> Void)?) -> Group? {
         guard history.isEncrypted else { return nil }
         var levels: [String: Int] = [:]
         var maxHistorical: [String: Int] = [:]
@@ -249,7 +254,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     let key = user.lowercased()
                     maxHistorical[key] = max(maxHistorical[key] ?? 0, level)
                 }
-            case .post(_, let sender, let date, let body):
+            case .post(let eventID, let sender, let date, let body):
                 lastDate = max(lastDate, date)
                 missed(until: date)
                 if let step = HandoverStep.decode(body) {
@@ -262,8 +267,26 @@ public struct Group: Hashable, Sendable, Identifiable {
                 }
                 let decoded = GroupPost.decode(body)
                 if decoded?.kind == .supports, decoded?.features?.contains(GroupHandover.feature) == true { knowsHandover.insert(sender.lowercased()) }
-                guard let post = decoded,
-                      !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
+                guard let post = decoded else { continue }
+                if let joining, post.kind == .memberInvited, let username = post.username {
+                    let handle = GroupsModel.handle(username)
+                    let pending = roles.invited.contains { $0.username == handle }
+                    let started = roles.adding[handle]?.isInvitation == true
+                    _ = roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date)
+                    let waiting = roles.invited.contains { $0.username == handle }
+                    if !pending && waiting {
+                        joining(JoinActivity(id: eventID, date: date, username: handle, decision: .asked(by: sender)))
+                    } else if pending && !waiting {
+                        // A finish post alone can also mean cleanup. Never infer rejection from a departure.
+                        if history.members.contains(where: { $0.username.lowercased() == handle && !$0.isInvited }) {
+                            joining(JoinActivity(id: eventID, date: date, username: handle, decision: .admitted))
+                        } else if !started && !history.members.contains(where: { $0.username.lowercased() == handle }) {
+                            joining(JoinActivity(id: eventID, date: date, username: handle, decision: .declined))
+                        }
+                    }
+                    continue
+                }
+                guard !roles.take(post, from: sender, levels: levels, docDefault: header?.docDefault ?? .edit, at: date) else { continue }
                 // Someone whose custom role lets them may rename a channel the group already lists, and no more.
                 let renames = post.kind == .channel && post.channelKind == .text && roles.renames(sender, levels: levels)
                     && post.room.flatMap { channels[$0] }.map { $0.kind == .text && $0.order == post.order } == true

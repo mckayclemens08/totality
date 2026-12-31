@@ -128,7 +128,7 @@ struct NowPlayingSheet: View {
                 let closes = following == true
                     && PlayerSwipe.closes(dragged: value.translation.height, predicted: value.predictedEndTranslation.height, height: height)
                 following = nil
-                withAnimation(.easeOut(duration: 0.2)) { drag = closes ? height : 0 } completion: {
+                withMotion(Motion.snappy, { drag = closes ? height : 0 }) {
                     guard closes else { return }
                     var still = Transaction()
                     still.disablesAnimations = true

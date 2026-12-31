@@ -1162,7 +1162,7 @@ final class ReaderPDFView: PDFView {
         setCurrentSelection(selection, animate: false)
         let words = selection.string ?? ""
         let (marking, more) = choices(for: selection, words: words)
-        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = words }
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in Clipboard.copy(words) }
         let shown = SampleEditMenu(UIMenu(children: marking + more + [copy]))
         sample = shown
         let menu = UIEditMenuInteraction(delegate: shown)

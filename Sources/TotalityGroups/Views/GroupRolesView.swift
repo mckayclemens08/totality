@@ -4,6 +4,7 @@ import TotalityUI
 
 /// A group's roles (approved mockup 2026-12-23): its own first, then the built-in ones, with who has each.
 struct GroupRolesView: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     @State private var making = false
@@ -15,12 +16,14 @@ struct GroupRolesView: View {
         let canEdit = model.canEditRoles(in: live)
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                if model.stale.contains(live.room) || live.listingIncomplete || live.roles.isIncomplete {
+                if model.group(group.room).flatMap({ model.ownRole(in: $0) })?.manages != true {
+                    EmptyCard("Only admins can manage roles", systemImage: "lock")
+                } else if model.stale.contains(live.room) || live.listingIncomplete || live.roles.isIncomplete {
                     if model.refreshing {
                         LoadingCard("Roles", status: "Opening roles")
                     } else {
                         ProblemCard("Couldn’t load roles", systemImage: "exclamationmark.triangle",
-                                    detail: live.roles.isIncomplete ? "@\(live.owner ?? "The owner")’s phone hasn’t sent them to this one yet." : "Check your connection.") {
+                                    detail: live.roles.isIncomplete ? "\(live.owner.map { personName($0, faces) } ?? "The owner")’s phone hasn’t sent them to this one yet." : "Check your connection.") {
                             HeaderPill("Try again", isProminent: true, expands: true) { Task { await model.load() } }
                         }
                     }
@@ -29,40 +32,56 @@ struct GroupRolesView: View {
                         RoleWorkCard(work: work, isWorking: model.isWorking) { Task { await model.retryRoles(in: live) } }
                     }
                     if !waiting.isEmpty {
-                        StateBanner("Waiting for \(waiting.map { "@\($0.username)" }.formatted(.list(type: .and)))", systemImage: "clock",
-                                    detail: "The owner and every admin need the latest Totality before roles can change.")
-                    }
-                    if let notice = model.notice {
-                        StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
-                    }
-                    if !live.roles.list.isEmpty {
-                        VStack(spacing: Space.s4) {
-                            ForEach(live.roles.list) { role in
-                                NavigationLink {
-                                    RoleEditorView(model: model, group: live, role: role, isNew: false) {}
-                                } label: {
-                                    row(role.name, people: live.members.filter { $0.customRole?.id == role.id }, opens: true)
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(!canEdit || model.isWorking)
+                        SectionLabel("Waiting for")
+                        LazyVStack(spacing: Space.s3) {
+                            ForEach(waiting) { person in
+                                RolePersonLine(person: person)
                             }
                         }
                         .itemCard()
                     }
-                    VStack(spacing: Space.s4) {
+                    if let notice = model.notice {
+                        StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
+                    }
+                    VStack(spacing: Space.s3) {
                         ForEach(GroupRole.allCases.reversed()) { role in
-                            row(role.name, people: live.members.filter { $0.role == role && $0.customRole == nil }, opens: false)
+                            if role != GroupRole.allCases.last { RowLine() }
+                            row(role.name, people: live.members.filter { !$0.isInvited && $0.role == role && $0.customRole == nil }, opens: false)
                         }
                     }
                     .itemCard()
-                    HeaderPill("New role", systemImage: "plus", isProminent: true, expands: true) { making = true }
-                        .disabled(!canEdit || model.isWorking)
+                    if !live.roles.list.isEmpty {
+                        SectionLabel("Yours")
+                        ForEach(live.roles.list) { role in
+                            NavigationLink {
+                                RoleEditorView(model: model, group: live, role: role, isNew: false) {}
+                            } label: {
+                                row(role.name, detail: role.summary,
+                                    people: live.members.filter { !$0.isInvited && $0.customRole?.id == role.id }, opens: true)
+                                    .itemCard()
+                            }
+                            .buttonStyle(SoftPress())
+                            .disabled(!canEdit || model.isWorking)
+                        }
+                    }
+                    HStack(spacing: Space.s2) {
+                        Text("People who join with a link become").font(Typeface.tileRow.weight(.medium)).foregroundStyle(Theme.current.textPrimary.color)
+                        Spacer(minLength: Space.s2)
+                        Text(GroupRole.member.name).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+                    }
+                    .itemCard()
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .pushedHeader("Roles")
+        .clippedAboveBar()
+        .clearsBottomBar()
+        .pushedHeader("Roles") {
+            HeaderButton("New role", systemImage: "plus") { making = true }
+                .disabled(!canEdit || model.isWorking)
+        }
         .task { await model.askAboutRoles(in: live) }
         .onAppear { model.appeared() }
         .onDisappear { model.disappeared() }
@@ -71,25 +90,36 @@ struct GroupRolesView: View {
         }
     }
 
-    private func row(_ name: String, people: [GroupMember], opens: Bool) -> some View {
+    private func row(_ name: String, detail: String? = nil, people: [GroupMember], opens: Bool) -> some View {
         let theme = Theme.current
-        let own = model.ownUsername?.lowercased()
-        let names = people.prefix(4).map { $0.username.lowercased() == own ? "You" : "@\($0.username)" }
-        let more = people.count - names.count
         return HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                Text(names.isEmpty ? "No one" : names.joined(separator: ", ") + (more > 0 ? " and \(more) more" : ""))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.leading)
+                if let detail {
+                    Text(detail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .multilineTextAlignment(.leading)
+                }
             }
             Spacer(minLength: Space.s2)
             Text("\(people.count)").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-            if opens { RoleChevron() }
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct RolePersonLine: View {
+    let person: GroupMember
+    @Environment(\.peopleFaces) private var faces
+
+    var body: some View {
+        HStack(spacing: Space.s3) {
+            MemberFace(person.username)
+            Text(personName(person.username, faces)).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: 0)
+        }
     }
 }
 
@@ -215,6 +245,7 @@ extension GroupDocAccess {
 }
 
 struct RoleEditorView: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     /// As it was when this opened, whatever other phones have done to it since.
@@ -225,6 +256,7 @@ struct RoleEditorView: View {
     @State private var confirming = false
     @State private var deleting = false
     @State private var saving = false
+    @State private var viewing = false
     @Environment(\.dismiss) private var dismiss
 
     init(model: GroupsModel, group: Group, role: GroupCustomRole, isNew: Bool, onSaved: @escaping () -> Void) {
@@ -253,11 +285,15 @@ struct RoleEditorView: View {
                 if let notice = model.notice {
                     StateBanner(notice, systemImage: "exclamationmark.circle").onTapGesture { model.notice = nil }
                 }
+                HeaderPill("See the group as \(shownName)", systemImage: "eye", expands: true) { viewing = true }
                 SwiftUI.Group {
-                    TextField("", text: $role.name, prompt: placeholder("Role name")).font(Typeface.headline).raisedField()
                     channels
                     docs
                     peopleCard
+                    exceptions
+                    SectionLabel("Name")
+                    TextField("", text: $role.name, prompt: placeholder("Role name")).font(Typeface.body).raisedField()
+                        .accessibilityLabel("Role name")
                 }
                 .disabled(saving)
                 if !isNew {
@@ -267,6 +303,8 @@ struct RoleEditorView: View {
             }
             .padding(Space.s4)
         }
+        .navigationDestination(isPresented: $viewing) { RoleViewAsView(group: live, role: role, name: shownName) }
+        .task { if model.docsLoadState[live.room] == nil { await model.loadDocs(in: live) } }
         .background(Backdrop().ignoresSafeArea())
         .pushedHeader(original.name, isBackDisabled: saving) {
             HeaderPill(saving ? "Saving…" : "Save", isProminent: true) {
@@ -280,7 +318,7 @@ struct RoleEditorView: View {
             Button("Take away", role: .destructive) { save() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(difference.sentence(for: Self.names(people), several: people.count > 1))
+            Text(difference.sentence(for: Self.names(people, faces: faces), several: people.count > 1))
         }
         .sheet(isPresented: $deleting) {
             DeleteRoleView(model: model, group: live, role: original) { deleted in
@@ -295,76 +333,119 @@ struct RoleEditorView: View {
         return lost.count == 1 ? "Take \(lost[0]) away from \(original.name)?" : "Take access away from \(original.name)?"
     }
 
-    static func names(_ people: [GroupMember]) -> String {
-        guard people.count > 3 else { return people.map { "@\($0.username)" }.formatted(.list(type: .and)) }
-        return (people.prefix(2).map { "@\($0.username)" } + ["\(people.count - 2) more"]).formatted(.list(type: .and))
+    static func names(_ people: [GroupMember], faces: (any PeopleFaces)? = nil) -> String {
+        guard people.count > 3 else { return people.map { personName($0.username, faces) }.formatted(.list(type: .and)) }
+        return (people.prefix(2).map { personName($0.username, faces) } + ["\(people.count - 2) more"]).formatted(.list(type: .and))
+    }
+
+    private var shownName: String { GroupNames.role(role.name) ?? original.name }
+
+    private var channelList: [GroupChannel] { live.channels.filter { $0.kind != .adminWiki } }
+
+    private static func title(_ channel: GroupChannel) -> String {
+        channel.kind == .text || channel.kind == .voice ? channel.name : channel.name.capitalized
     }
 
     private var channels: some View {
-        let list = live.channels.filter { $0.kind != .adminWiki }
-        let different = list.filter { role.access(toChannel: $0.room) != role.channels }.count
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("All channels, new ones too")
-            FilterPills(RoleChannelAccess.allCases, selection: $role.channels, wraps: true, title: \.name)
-            NavigationLink {
-                RoleExceptionsView(
-                    title: "Channels", search: "Search channels", everything: "all channels",
-                    items: list.map { RoleExceptionItem(id: $0.room, name: $0.kind == .text || $0.kind == .voice ? $0.name : $0.name.capitalized, image: Self.image($0.kind)) },
-                    options: RoleChannelAccess.allCases, name: \.name, standard: role.channels, exceptions: $role.channelExceptions,
-                    footer: "People without access can still see a channel’s name."
-                )
-            } label: { differentIn(different, "channel") }
-                .buttonStyle(.plain)
-            Toggle("Add and rename channels", isOn: $role.addsChannels).font(Typeface.body).toggleStyle(GlassToggleStyle())
+        card("Channels") {
+            toggle("Make channels", $role.addsChannels)
+            RowLine()
+            RoleMenuRow(title: "All channels", image: nil, options: RoleChannelAccess.allCases, selection: $role.channels,
+                        isDifferent: false, label: \.exceptionName)
         }
-        .itemCard()
     }
 
     private var docs: some View {
-        let list = model.roleDocs(in: live)
-        let different = list.filter { role.access(toDoc: $0.doc.room) != role.docs }.count
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("Docs that follow group access")
-            FilterPills(GroupDocAccess.allCases, selection: $role.docs, wraps: true, title: \.roleName)
-            NavigationLink {
-                RoleExceptionsView(
-                    title: "Docs", search: "Search docs", everything: "all docs",
-                    items: list.map { RoleExceptionItem(id: $0.doc.room, name: $0.title, image: "doc") },
-                    options: GroupDocAccess.allCases, name: \.roleName, standard: role.docs, exceptions: $role.docExceptions,
-                    footer: nil
-                )
-            } label: { differentIn(different, "doc") }
-                .buttonStyle(.plain)
+        card("Docs") {
+            RoleMenuRow(title: "All docs", image: nil, options: GroupDocAccess.allCases, selection: $role.docs,
+                        isDifferent: false, label: \.roleName)
         }
-        .itemCard()
-        .task { if model.docsLoadState[live.room] == nil { await model.loadDocs(in: live) } }
     }
 
+    /// Removing always comes with inviting, so one switch moves the other.
     private var peopleCard: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            SectionLabel("People")
-            FilterPills(RolePeopleAccess.allCases, selection: $role.people, wraps: true, title: \.name)
+        card("People") {
+            toggle("Invite", Binding(get: { role.people != .neither }, set: { role.people = $0 ? .invite : .neither }))
+            RowLine()
+            toggle("Remove", Binding(get: { role.people == .inviteAndRemove }, set: { role.people = $0 ? .inviteAndRemove : .invite }))
             if role.people != .neither {
+                RowLine()
                 RoleMenuRow(title: "Invited people join as", image: nil, options: joinable.map(\.join), selection: $role.joinAs, isDifferent: false) { join in
                     joinable.first { $0.join == join }?.name ?? GroupRole.member.name
                 }
             }
         }
-        .itemCard()
     }
 
-    private func differentIn(_ count: Int, _ noun: String) -> some View {
+    private var exceptions: some View {
+        let list = channelList
+        let docList = model.roleDocs(in: live)
+        let differentChannels = list.filter { role.access(toChannel: $0.room) != role.channels }
+        let differentDocs = docList.filter { role.access(toDoc: $0.doc.room) != role.docs }
+        return card("Exceptions") {
+            ForEach(differentChannels) { channel in
+                fact(Self.title(channel), role.access(toChannel: channel.room).exceptionName)
+                RowLine()
+            }
+            ForEach(differentDocs, id: \.doc.room) { doc in
+                fact(doc.title, role.access(toDoc: doc.doc.room).roleName)
+                RowLine()
+            }
+            NavigationLink {
+                RoleExceptionsView(
+                    title: "Channels", search: "Search channels", everything: "all channels",
+                    items: list.map { RoleExceptionItem(id: $0.room, name: Self.title($0), image: Self.image($0.kind)) },
+                    options: RoleChannelAccess.allCases, name: \.exceptionName, standard: role.channels, exceptions: $role.channelExceptions,
+                    footer: "People without access can still see a channel’s name."
+                )
+            } label: { open("Channel exceptions") }
+                .buttonStyle(.plain)
+            RowLine()
+            NavigationLink {
+                RoleExceptionsView(
+                    title: "Docs", search: "Search docs", everything: "all docs",
+                    items: docList.map { RoleExceptionItem(id: $0.doc.room, name: $0.title, image: "doc") },
+                    options: GroupDocAccess.allCases, name: \.roleName, standard: role.docs, exceptions: $role.docExceptions,
+                    footer: nil
+                )
+            } label: { open("Doc exceptions") }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func card(_ title: String, @ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            SectionLabel(title)
+            VStack(spacing: Space.s2) { content() }.itemCard()
+        }
+    }
+
+    private func toggle(_ title: String, _ value: Binding<Bool>) -> some View {
+        Toggle(title, isOn: value)
+            .font(Typeface.tileRow.weight(.medium))
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .toggleStyle(GlassToggleStyle())
+            .frame(minHeight: Metric.headerButton)
+    }
+
+    private func fact(_ title: String, _ value: String) -> some View {
         HStack(spacing: Space.s2) {
-            Text("Different in").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+            Text(title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(Theme.current.textPrimary.color)
             Spacer(minLength: Space.s2)
-            Text(count == 0 ? "None" : "\(count) \(noun)\(count == 1 ? "" : "s")")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
+            Text(value).font(Typeface.callout).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .frame(minHeight: Metric.headerButton)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func open(_ title: String) -> some View {
+        HStack(spacing: Space.s2) {
+            Text(title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer(minLength: Space.s2)
             RoleChevron()
         }
         .frame(minHeight: Metric.headerButton)
         .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
     }
 
     static func image(_ kind: ChannelKind) -> String {
@@ -494,6 +575,7 @@ struct RoleMenuRow<Access: Hashable>: View {
 
 /// Everyone with the role moves to another before it goes.
 private struct DeleteRoleView: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     let role: GroupCustomRole
@@ -513,10 +595,13 @@ private struct DeleteRoleView: View {
                     .font(Typeface.screenTitle)
                     .accessibilityAddTraits(.isHeader)
                 if !people.isEmpty {
-                    Text("Move \(RoleEditorView.names(people)) to").font(Typeface.body)
+                    LazyVStack(spacing: Space.s3) {
+                        ForEach(people) { person in RolePersonLine(person: person) }
+                    }
+                    Text("Move to").font(Typeface.body)
                     FilterPills(choices, selection: $choice, wraps: true, title: title).disabled(working)
                     Text(choice == .base(.guest) ? "They lose every channel and doc until someone adds them."
-                        : model.difference(from: .custom(role.id), to: choice, in: live).sentence(for: RoleEditorView.names(people), several: people.count > 1))
+                        : model.difference(from: .custom(role.id), to: choice, in: live).sentence(for: RoleEditorView.names(people, faces: faces), several: people.count > 1))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -547,5 +632,64 @@ private struct DeleteRoleView: View {
         case .base(let role): role.name
         case .custom(let id): live.roles.role(id)?.name ?? ""
         }
+    }
+}
+
+extension RoleChannelAccess {
+    /// How a role's channel setting reads in its editor.
+    var exceptionName: String {
+        switch self {
+        case .noAccess: "Hidden"
+        case .read: "Can see"
+        case .post: "Can post"
+        }
+    }
+}
+
+/// The channels someone with a role would find. It only lists names this phone already has and opens nothing.
+struct RoleViewAsView: View {
+    let group: Group
+    let role: GroupCustomRole
+    let name: String
+    @Environment(\.dismiss) private var dismiss
+
+    static func channels(for role: GroupCustomRole, in group: Group) -> [GroupChannel] {
+        group.channels.filter { $0.kind != .adminWiki && role.access(toChannel: $0.room) != .noAccess }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        let shown = Self.channels(for: role, in: group)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                HeaderPill("Stop", isProminent: true, expands: true) { dismiss() }
+                if shown.isEmpty {
+                    EmptyCard("No channels", systemImage: "number")
+                } else {
+                    LazyVStack(spacing: Space.s3) {
+                        ForEach(shown) { channel in
+                            if channel.id != shown.first?.id { RowLine() }
+                            HStack(spacing: Space.s3) {
+                                Image(systemName: role.channelExceptions[channel.room] != nil ? "lock" : RoleEditorView.image(channel.kind))
+                                    .fixedIcon().frame(width: Space.s5).accessibilityHidden(true)
+                                Text(channel.kind == .text || channel.kind == .voice ? channel.name : channel.name.capitalized)
+                                    .font(Typeface.tileRow.weight(.medium))
+                                Spacer(minLength: 0)
+                                if role.access(toChannel: channel.room) == .read {
+                                    Text("Can see").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(minHeight: Metric.headerButton)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .itemCard()
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .pushedHeader("As \(name)")
     }
 }

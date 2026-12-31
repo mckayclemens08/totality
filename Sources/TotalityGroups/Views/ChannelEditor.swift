@@ -3,6 +3,7 @@ import TotalityCore
 import TotalityUI
 
 struct ChannelEditor: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     let channel: GroupChannel?
@@ -60,6 +61,12 @@ struct ChannelEditor: View {
                         .tint(Theme.current.accent.color)
                         .disabled(model.groupMuted(group) || model.updatingMutes)
                         .itemCard()
+                        // The group's own mute silences mentions too, so the rule is only shown without it.
+                        if !model.groupMuted(group) {
+                            Text("A direct @ still gets through a muted channel.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
                     }
                     if let channel, channel.kind == .text, let earlier = model.earlierRoom(of: channel, in: group) {
                         HeaderPill("Earlier messages", systemImage: "clock", expands: true) {
@@ -95,7 +102,7 @@ struct ChannelEditor: View {
                             if !loaded && failure == nil { ProgressView() }
                             ForEach(loaded ? guests : []) { guest in
                                 let handle = guest.username.lowercased()
-                                Toggle("@\(guest.username)", isOn: Binding(get: { selected.contains(handle) }, set: { on in
+                                Toggle(personName(guest.username, faces), isOn: Binding(get: { selected.contains(handle) }, set: { on in
                                     if on { selected.insert(handle) } else { selected.remove(handle) }
                                 }))
                                 .toggleStyle(GlassToggleStyle())

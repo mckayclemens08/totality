@@ -228,6 +228,10 @@ public struct GroupPillRow: View {
                     ForEach(model.keptPills(saved: savedPills)) { pill in
                         FilterPill(pill.name, badge: pill.unread, isSelected: selected == pill.room) { choose(pill.room) }
                     }
+                    // A group this person was taken out of keeps its pill until the notice is closed.
+                    ForEach(model.removedRooms, id: \.room) { removed in
+                        FilterPill(removed.name, isSelected: selected == removed.room) { choose(removed.room) }
+                    }
                     if visible.count < model.groups.count {
                         FilterPill("Hidden", isSelected: false) { model.showingHidden = true }
                     }

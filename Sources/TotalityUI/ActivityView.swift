@@ -5,9 +5,23 @@ import TotalityCore
 /// It reads `ActivityLog`, which the notifications hub fills on this phone.
 public struct ActivityView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.peopleFaces) private var faces
+    private let backTitle: String
+    /// Photos the screen it's opened from already holds. Nothing is asked for.
+    private let photos: (@MainActor (String) -> Data?)?
     /// Nil is everything (the bell); a module is that module only (Social's heart).
     private let module: ModuleID?
     private let title: String
+    private let transient: [ActivityLog.Entry]
+    private let localLog: ActivityLog?
+    private let localAction: ((NotificationTarget, NotificationAction) async -> Void)?
+    /// Opened on one module's pill (Social's). Every other way in is as before.
+    private let selected: ModuleID?
+    /// What "Mark all read" covers: the pill in view when opened on one, else the whole screen.
+    private var readScope: ModuleID? {
+        if selected != nil, case .module(let shown) = filter { return shown }
+        return module
+    }
     private let onOpen: (ActivityLog.Entry) -> Void
     private let onClose: () -> Void
     @State private var filter: Filter = .all
@@ -19,17 +33,37 @@ public struct ActivityView: View {
         case all, mentions, module(ModuleID)
     }
 
-    public init(module: ModuleID? = nil, title: String = "Activity", onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
+    public init(module: ModuleID? = nil, title: String = "Activity",
+                transient: [ActivityLog.Entry] = [], selected: ModuleID? = nil, backTitle: String = "Close",
+                photos: (@MainActor (String) -> Data?)? = nil, localLog: ActivityLog? = nil,
+                localAction: ((NotificationTarget, NotificationAction) async -> Void)? = nil, onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
         self.module = module
+        self.backTitle = backTitle
+        self.photos = photos
         self.title = title
+        self.transient = transient
+        self.localLog = localLog
+        self.localAction = localAction
+        self.selected = selected
+        _filter = State(initialValue: selected.map(Filter.module) ?? .all)
         self.onOpen = onOpen
         self.onClose = onClose
     }
 
-    private var log: ActivityLog { NotificationHub.shared.activity }
+    private var log: ActivityLog { localLog ?? NotificationHub.shared.activity }
 
     private var scoped: [ActivityLog.Entry] {
-        log.entries.filter { module == nil || $0.module == module }
+        let saved = log.entries.filter { module == nil || $0.module == module }
+        guard !transient.isEmpty else { return saved }
+        // Both sources arrive newest first. Room-only rows never enter the saved log.
+        var remaining = transient[...]
+        var result: [ActivityLog.Entry] = []
+        for entry in saved {
+            while let first = remaining.first, first.date >= entry.date { result.append(remaining.removeFirst()) }
+            result.append(entry)
+        }
+        result.append(contentsOf: remaining)
+        return result
     }
 
     private var shown: [ActivityLog.Entry] {
@@ -43,7 +77,8 @@ public struct ActivityView: View {
     /// All, Mentions when there are any, then one per module that has something, in the order Home uses.
     private var filters: [Filter] {
         guard module == nil else { return [] }
-        let present = Set(scoped.map(\.module))
+        // The pill it opened on stays even with nothing in it.
+        let present = Set(scoped.map(\.module)).union(selected.map { [$0] } ?? [])
         let modules = ModuleEntry.all.map(\.id).filter(present.contains)
         return [.all] + (scoped.contains(where: \.isMention) ? [.mentions] : []) + modules.map(Filter.module)
     }
@@ -56,15 +91,54 @@ public struct ActivityView: View {
         }
     }
 
+    static func pillIcon(_ filter: Filter) -> String? {
+        guard case .module(let id) = filter else { return nil }
+        return id == .social ? "heart" : ModuleEntry.all.first { $0.id == id }?.systemImage
+    }
+
+    /// Who the entry is about, when it's about one person: named by whoever wrote it, or the username a
+    /// profile or request opens.
+    static func person(of entry: ActivityLog.Entry) -> String? {
+        if let person = entry.person { return person }
+        guard entry.target.module == .social, ["profile", "request"].contains(entry.target.kind) else { return nil }
+        return entry.target.item
+    }
+
+    /// Each module's color, as on Home.
+    private static func tint(_ module: ModuleID, _ theme: Theme) -> Color {
+        switch module {
+        case .messages, .mail, .weather: theme.blue.color
+        case .tasks: theme.teal.color
+        case .social, .health, .calendar: theme.clay.color
+        case .reader, .photos: theme.gold.color
+        case .contacts, .player, .groups: theme.plum.color
+        case .hiking, .news: theme.pine.color
+        default: theme.textSecondary.color
+        }
+    }
+
+    @ViewBuilder
+    private func mark(_ entry: ActivityLog.Entry) -> some View {
+        if let person = Self.person(of: entry) {
+            PersonFace(photo: photos?(person) ?? faces?.photo(of: person), name: faces?.shownName(of: person) ?? person, diameter: Self.markSide)
+                .accessibilityHidden(true)
+        } else {
+            TileIconSquare(ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell",
+                           color: Self.tint(entry.module, Theme.current), size: Self.markSide)
+        }
+    }
+
+    private static let markSide: CGFloat = 40
+
     public var body: some View {
         let theme = Theme.current
         ZStack {
             Backdrop().ignoresSafeArea()
             VStack(spacing: Space.s3) {
-                ModuleHeader(title, backTitle: "Close", onBack: onClose) {
-                    if log.unreadCount(module: module) > 0 {
-                        HeaderPill("Mark all read") {
-                            let changed = withMotion(Motion.snappy) { log.markAllRead(module: module) }
+                ModuleHeader(title, backTitle: backTitle, onBack: onClose) {
+                    if log.unreadCount(module: readScope) > 0 {
+                        HeaderButton("Mark all read", systemImage: "checkmark") {
+                            let changed = withMotion(Motion.snappy) { log.markAllRead(module: readScope) }
                             guard !changed.isEmpty else { return }
                             undoIDs = changed
                             Haptics.play(.done)
@@ -76,8 +150,8 @@ public struct ActivityView: View {
                 .padding(.top, Space.s2)
                 // The pills, and the list without them, bring some of the usual gap themselves.
                 .padding(.bottom, -Space.s1)
-                if filters.count > 2 {
-                    FilterPills(filters, selection: $filter, title: name)
+                if filters.count > 2 || selected != nil {
+                    FilterPills(filters, selection: $filter, icon: Self.pillIcon, title: name)
                         .padding(.horizontal, Space.s4)
                 }
                 ScrollView {
@@ -97,7 +171,19 @@ public struct ActivityView: View {
                                 GlassGroup {
                                     ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
                                         if index > 0 { Divider().overlay(theme.textPrimary.color.opacity(Glass.chip)) }
-                                        row(entry)
+                                        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                                        layout {
+                                            row(entry)
+                                            if Self.canApprove(entry) {
+                                                HeaderPill("Approve", isProminent: true) {
+                                                    Task {
+                                                        let target = entry.target.owned(by: log.owner)
+                                                        if let localAction { await localAction(target, .approve) }
+                                                        else if localLog == nil { await NotificationHub.shared.respond(to: target, action: .approve, text: nil) }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -107,15 +193,19 @@ public struct ActivityView: View {
                     .padding(.top, Space.s2)
                     .padding(.bottom, Space.s6)
                 }
-                .refreshable { await Self.refresh() }
+                .refreshable { if localLog == nil { await Self.refresh() } }
             }
         }
         .task {
             // What's already here shows at once; a slow module (a Matrix sync) fills in as it arrives,
             // and the loading card gives way after a few seconds either way.
+            guard localLog == nil else { return }
             refreshing = true
             await Self.refresh()
             refreshing = false
+        }
+        .onChange(of: log.unreadCount(module: .social)) { _, _ in
+            if localLog == nil { Task { await NotificationHub.shared.updateBadge() } }
         }
         .onChange(of: filters) { if !filters.contains(filter) { filter = .all } }
         .toastNotice($notice, onUndo: {
@@ -142,22 +232,21 @@ public struct ActivityView: View {
 
     private func row(_ entry: ActivityLog.Entry) -> some View {
         let theme = Theme.current
-        let symbol = ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell"
-        let text = entry.shownBody(showsPrivateText: NotificationHub.shared.preferences.showsPrivateText)
+        #if DEBUG
+        let showsPrivate = localLog != nil || NotificationHub.shared.preferences.showsPrivateText
+        #else
+        let showsPrivate = NotificationHub.shared.preferences.showsPrivateText
+        #endif
+        let text = entry.shownBody(showsPrivateText: showsPrivate)
         return Button {
-            log.markRead(entry.id)
+            if !transient.contains(where: { $0.id == entry.id }) { log.markRead(entry.id) }
             onOpen(entry)
         } label: {
-            HStack(alignment: .top, spacing: Space.s3) {
-                Image(systemName: entry.isMention ? "at" : symbol)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .fixedIcon()
-                    .frame(width: Space.s5)
-                    .accessibilityHidden(true)
+            HStack(alignment: .center, spacing: Space.s3) {
+                mark(entry)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(entry.title)
-                        .font(Typeface.callout)
+                        .font(Typeface.callout.weight(.semibold))
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(typeSize.isAccessibilitySize ? 6 : 2)
                     if !text.isEmpty {
@@ -166,15 +255,14 @@ public struct ActivityView: View {
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(typeSize.isAccessibilitySize ? 6 : 2)
                     }
-                    Text(ActivitySections.when(entry.date, now: Date()) + (module == nil ? " · " + name(.module(entry.module)) : ""))
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
+                    if typeSize.isAccessibilitySize { time(entry) }
                 }
                 Spacer(minLength: 0)
+                // A row with Approve has no room for the time beside it, as in the mockup.
+                if !typeSize.isAccessibilitySize && !Self.canApprove(entry) { time(entry) }
                 // At the end of the row, so read and unread titles start at the same place.
                 Circle().fill(theme.accent.color)
                     .frame(width: Space.s2, height: Space.s2)
-                    .padding(.top, Space.s1 * 1.5)
                     .opacity(entry.read ? 0 : 1)
                     .accessibilityHidden(true)
             }
@@ -185,6 +273,17 @@ public struct ActivityView: View {
         .buttonStyle(SoftPress())
         .accessibilityElement(children: .combine)
         .accessibilityHint(entry.read ? "Opens it" : "Unread. Opens it")
+    }
+
+    private func time(_ entry: ActivityLog.Entry) -> some View {
+        Text(ActivitySections.when(entry.date, now: Date()))
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .fixedSize()
+    }
+
+    private static func canApprove(_ entry: ActivityLog.Entry) -> Bool {
+        entry.module == .social && entry.target.kind == "request" && entry.target.event != nil
     }
 }
 

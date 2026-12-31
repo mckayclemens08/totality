@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import TotalityCore
 
-/// Verified preview information displayed to the applicant before tapping "Ask to join".
+/// What the link itself says, opened with the key in it. It doesn't make the group public.
 public struct LookedUpInvitePreview: Sendable, Equatable {
     public let parsedLink: InviteLink
     public let serverLink: LookedUpInviteLink
@@ -15,7 +15,7 @@ public struct LookedUpInvitePreview: Sendable, Equatable {
     }
 
     /// The server lets each person use a link once, whatever came of it.
-    var isUsedUp: Bool { serverLink.myRequest.map { ["completed", "cancelled", "expired"].contains($0.status) } ?? false }
+    var isUsedUp: Bool { existingRequest?.isTerminal == true || (serverLink.myRequest.map { ["completed", "cancelled", "expired"].contains($0.status) } ?? false) }
 
     public init(
         parsedLink: InviteLink,
@@ -133,8 +133,26 @@ extension GroupsModel {
     }
 
     public func originalInviteURL(for linkId: String, now: Date = Date()) -> String? {
-        guard let account = inviteAccountID, let keychain = inviteKeychain else { return nil }
-        return keychain.originalURL(for: linkId, account: account, now: now)
+        guard !closed, let link = activeInviteLinks.values.lazy.flatMap({ $0 }).first(where: { $0.id == linkId }),
+              let live = group(link.groupRoomId), live.room == link.groupRoomId, !stale.contains(live.room),
+              !live.listingIncomplete, ownRole(in: live)?.manages == true,
+              link.role == "member", link.hasEnded != true, link.revokedAt == nil,
+              link.expiresAt > now, link.usesCount < link.maxUses else { return nil }
+        return link.originalURL
+    }
+
+    /// Recheck at the tap, even when the row was drawn before a demotion.
+    func copyableURL(for link: StoredCreatedInviteLink) async -> String? {
+        guard activeInviteLinks[link.groupRoomId]?.contains(where: { $0.id == link.id }) == true,
+              let url = originalInviteURL(for: link.id),
+              let members = try? await rooms.freshMembers(of: link.groupRoomId),
+              members.contains(where: {
+                  !$0.isInvited && $0.username.lowercased() == ownUsername?.lowercased() && $0.level >= GroupRole.manageLevel
+              }), originalInviteURL(for: link.id) == url else { return nil }
+        if let account = inviteAccountID, let inviteKeychain {
+            guard inviteKeychain.originalURL(for: link.id, account: account) == url else { return nil }
+        }
+        return url
     }
 
     @discardableResult
@@ -326,6 +344,13 @@ extension GroupsModel {
 
     @discardableResult
     public func askToJoin(_ lookedUp: LookedUpInvitePreview, now: Date = Date()) async throws -> PersistedJoinRequest {
+        let link = lookedUp.serverLink
+        let key = link.id.lowercased()
+        guard !lookedUp.isUsedUp, !lookedUp.isAsked, link.role == "member",
+              link.expiresAtSec > Int64(now.timeIntervalSince1970), link.usesCount < link.maxUses,
+              !pendingJoinRequests.contains(where: { $0.linkId.lowercased() == key && $0.status != "staged" }),
+              redeemingLinks.insert(key).inserted else { throw GroupInviteServiceError.unusableCode }
+        defer { redeemingLinks.remove(key) }
         guard !closed else { throw GroupInviteServiceError.unavailable }
         guard let service = inviteService, let signer = inviteSigner else {
             throw GroupInviteServiceError.unavailable

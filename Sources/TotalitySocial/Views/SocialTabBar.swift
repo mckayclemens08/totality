@@ -75,7 +75,11 @@ struct SavedPostsView: View {
                         }
                     }
                 }
-                RefreshStatusLine(model.savedRefresher)
+                if model.phase == .offline {
+                    OfflineLine()
+                } else {
+                    RefreshStatusLine(model.savedRefresher)
+                }
                 Text("Only you can see these.")
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
@@ -136,11 +140,18 @@ struct TagPostsView: View {
     let open: (SocialHomeView.Route) -> Void
     @State private var posts: [SocialPost]?
     @State private var failure: String?
+    @State private var count: Int?
 
     var body: some View {
         ScrollView {
             VStack(spacing: Space.s4) {
                 ModuleHeader("#" + name, backTitle: "Back", onBack: onBack)
+                if let count {
+                    Text(count == 1 ? "1 post in the last 30 days" : "\(count.formatted()) posts in the last 30 days")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(.top, -Space.s3)
+                }
                 if let posts, !posts.isEmpty {
                     PostSquares(model: model, posts: posts) { open(.post($0.id)) }
                 } else if posts != nil {
@@ -157,6 +168,7 @@ struct TagPostsView: View {
         .background(Backdrop().ignoresSafeArea())
         .hidesNavigationBar()
         .task { await load() }
+        .task { count = await model.tagCount(name) }
     }
 
     private func load() async {

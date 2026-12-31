@@ -228,12 +228,20 @@ extension GroupsModel {
 
     // MARK: Words handed back
 
+    /// Words that couldn't be sent to a group this person has since left. No screen of that group can hand them back.
+    public var strandedDraft: StrandedDraft? {
+        guard phase == .ready, !isIncomplete else { return nil }
+        return returnedDrafts.first {
+            group($0.group) == nil && !unresolvedRooms.contains($0.group) && rooms.membership(in: $0.group) == .left
+        }.map { StrandedDraft(id: $0.id, text: [$0.title, $0.body].filter { !$0.isEmpty }.joined(separator: "\n")) }
+    }
+
     func returnedDraft(in group: Group, topic: UUID?) -> GroupDraft? {
         returnedDrafts.first { $0.group == group.room && $0.topic == topic }
     }
 
     /// It was posted or thrown away.
-    func dropDraft(_ id: UUID) async {
+    public func dropDraft(_ id: UUID) async {
         guard returnedDrafts.contains(where: { $0.id == id }) else { return }
         returnedDrafts.removeAll { $0.id == id }
         try? await writeWaiting()
@@ -404,4 +412,9 @@ extension GroupsModel: OutboxSource {
     }
 
     public func reviewOutbox(_ id: String) -> Bool { false }
+}
+
+public struct StrandedDraft: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let text: String
 }

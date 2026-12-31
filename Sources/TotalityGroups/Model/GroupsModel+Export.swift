@@ -65,6 +65,7 @@ extension GroupsModel {
         _ group: Group,
         includeDocs: Bool,
         includeChat: Bool,
+        includeFiles: Bool = true,
         progress: @escaping @MainActor (String, Double) -> Void
     ) async throws -> GroupExportFile {
         guard canExport(group) else { throw GroupExportError.notAllowed }
@@ -89,7 +90,9 @@ extension GroupsModel {
             guard let kind = doc.docKind, let host = docHosts[kind],
                   let opened = try? await openDocState(doc, in: group),
                   let export = host.export(room: doc.room, replay: opened.state.replay) else { continue }
-            exports.append(export)
+            var kept = export
+            if !includeFiles { kept.attachments = [] }
+            exports.append(kept)
         }
         let fileBytes = exports.flatMap(\.attachments).reduce(Int64(0)) { $0 + Int64($1.byteCount) }
         // The zip, plus one sealed and one opened copy of the largest file at a time, plus room for text.

@@ -850,3 +850,70 @@ extension OfflineDocsTwoUserTests {
         }
     }
 }
+
+@MainActor
+@Suite struct MemberRightsTwoUserTests {
+    @Test func guestCannotInviteChangeRolesOrRemove() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(try await owner.invite("ana", as: .guest, to: #require(owner.group(room))))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let guest = GroupsModel(rooms: rooms)
+        await guest.load()
+        let group = try #require(guest.group(room))
+        let dana = try #require(group.members.first { $0.role == .owner })
+        #expect(guest.ownRole(in: group) == .guest)
+        #expect(!guest.canInvite(to: group))
+        #expect(await guest.invite("leo", as: .member, to: group) == false)
+        #expect(await guest.inviteWithRole("leo", to: group) == false)
+        #expect(await guest.give(.base(.member), to: dana, in: group) == false)
+        #expect(await guest.remove(dana, from: group) == false)
+        #expect(rooms.rooms[room]?.invited.contains("leo") == false)
+        #expect(rooms.rooms[room]?.joined.contains(dana.username) == true)
+    }
+
+    @Test func demotionBlocksCopyEvenBeforeTheSheetReloads() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(try await owner.invite("ana", as: .admin, to: #require(owner.group(room))))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let account = UUID()
+        let admin = GroupsModel(rooms: rooms, accountID: account, inviteKeyStore: LinkKeys())
+        await admin.load()
+        let group = try #require(admin.group(room))
+        let url = InviteLink.generate().urlString
+        let link = StoredCreatedInviteLink(id: UUID().uuidString, groupRoomId: room, role: "member",
+                                           maxUses: 5, usesCount: 1, authorityGeneration: 1,
+                                           expiresAt: .distantFuture, createdAt: .now, originalURL: url)
+        admin.inviteKeychain?.saveCreatedLink(link, account: account)
+        admin.loadInviteLinks(for: group)
+        #expect(await admin.copyableURL(for: link) == url)
+        rooms.me = "mckay"
+        try await rooms.setLevel(GroupRole.member.rawValue, for: "ana", in: room)
+        rooms.me = "ana"
+        #expect(await admin.copyableURL(for: link) == nil)
+        await admin.load()
+        #expect(admin.originalInviteURL(for: link.id) == nil)
+    }
+
+    @Test func linkDoesNotRestoreEarlierAdminPower() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        try await rooms.invite("ana", level: GroupRole.admin.rawValue, to: room)
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        #expect(await owner.makeLinkMember("ana", mxid: "@ana:usetotality.com", in: room) == true)
+        rooms.me = "ana"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        let group = try #require(member.group(room))
+        #expect(member.ownRole(in: group) == .member)
+        #expect(!member.canInvite(to: group))
+    }
+}

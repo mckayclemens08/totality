@@ -9,6 +9,9 @@ public struct GroupsSnapshot: Codable, Equatable, Sendable {
     var groups: [SavedGroup] = []
     /// Names of the groups you're in, so a group you're taken out of can be named once.
     var names: [String: String] = [:]
+    /// Who said no to a request for a doc, and when each was opened. Older copies have neither.
+    var declines: [String: GroupDocAccessDecline]?
+    var opened: [String: Date]?
 }
 
 struct SavedGroup: Codable, Equatable, Sendable {
@@ -278,6 +281,7 @@ extension GroupsModel {
         }
         savedGroups = found
         adoptNames(mine?.names ?? [:])
+        adoptDocNotes(declines: mine?.declines ?? [:], opened: mine?.opened ?? [:])
         // What went while the app was closed goes from the file too, not only from here.
         if let mine, Set(found.values.map(\.room)) != Set(mine.groups.map(\.room))
             || mine.groups.contains(where: {
@@ -298,6 +302,16 @@ extension GroupsModel {
         return copy
     }
 
+    /// Declines and opened dates once sat in plain settings. They move into the sealed copy.
+    private func adoptDocNotes(declines: [String: GroupDocAccessDecline], opened: [String: Date]) {
+        let plainDeclines = agentStore.declinedDocRequests(), plainOpened = agentStore.openedDocDates()
+        docDeclinesKept = declines.merging(plainDeclines) { a, _ in a }.merging(docDeclinesKept) { _, now in now }
+        docOpenedKept = opened.merging(plainOpened) { a, b in max(a, b) }.merging(docOpenedKept) { a, b in max(a, b) }
+        guard !plainDeclines.isEmpty || !plainOpened.isEmpty else { return }
+        agentStore.removeDocNotes()
+        saveSaved()
+    }
+
     /// Signing out takes the saved copy too, after any save already on its way.
     func eraseSaved() {
         guard let store = snapshotStore else { return }
@@ -307,6 +321,8 @@ extension GroupsModel {
         savedIsRead = false
         savedGroups = [:]
         readForums = [:]
+        (docDeclinesKept, docOpenedKept) = ([:], [:])
+        agentStore.removeDocNotes()
         eraseWaiting(from: store)
         Task {
             await saving?.value
@@ -400,6 +416,18 @@ extension GroupsModel {
     }
 
     /// One save at a time, always of the latest, so an older copy never lands after a newer one.
+    /// A channel or doc this person was removed from leaves the saved copy, with what was in it.
+    func dropSaved(_ room: String, of group: String) {
+        guard let saved = savedGroups[group],
+              saved.channels.contains(where: { $0.room == room }) || saved.docs?.contains(where: { $0.room == room }) == true else { return }
+        var copy = saved.keeping { $0.room != room }
+        copy.docs = saved.docs?.filter { $0.room != room }
+        copy.retainAccess(from: saved)
+        savedGroups[group] = copy
+        savedLostAccess = true
+        saveSaved()
+    }
+
     func saveSaved() {
         guard !closed, let store = snapshotStore, savedIsRead else { return }
         savedNeedsSaving = true
@@ -410,7 +438,8 @@ extension GroupsModel {
                 let losing = savedLostAccess
                 savedLostAccess = false
                 let copy = GroupsSnapshot(account: inviteAccountID?.uuidString,
-                                          groups: savedGroups.values.sorted { $0.room < $1.room }, names: namesToSave)
+                                          groups: savedGroups.values.sorted { $0.room < $1.room }, names: namesToSave,
+                                          declines: docDeclinesKept, opened: docOpenedKept)
                 do {
                     try await store.save(copy, key: GroupsSnapshot.key)
                     discardNamesFile()

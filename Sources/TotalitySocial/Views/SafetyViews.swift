@@ -33,6 +33,7 @@ struct ReportSheet: View {
             onReport: { reason in
                 await model.report(username, post: post, comment: comment, reason: reason)
             },
+            onBlock: model.canBlock(username) ? { await model.blockAfterReport(username) } : nil,
             onClose: onClose
         )
     }

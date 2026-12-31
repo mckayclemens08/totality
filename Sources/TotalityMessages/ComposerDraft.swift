@@ -66,6 +66,13 @@ public struct ComposerStore: Sendable {
         return child
     }
 
+    /// This room's or thread's words and files only. The others stay.
+    func erase() throws {
+        try authorized {
+            if FileManager.default.fileExists(atPath: directory.path) { try FileManager.default.removeItem(at: directory) }
+        }
+    }
+
     func revoke() throws {
         try session.lock.withLock {
             session.revoked = true

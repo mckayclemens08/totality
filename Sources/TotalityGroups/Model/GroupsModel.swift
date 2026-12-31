@@ -227,6 +227,9 @@ public final class GroupsModel {
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
+    /// A channel's last line, from the chats already open in memory. Never saved.
+    @ObservationIgnored public var channelPreview: ((String) -> String?)?
+    var forumSort = Forum.Filter.popular
     /// Opens a channel alert directly through Messages' alert opener so the request stays arriving
     /// until the exact message event or thread exists and is selected.
     @ObservationIgnored public var channelMessageOpener: (@MainActor (NotificationTarget, UUID, String) async -> AlertOpenResult)?
@@ -299,12 +302,15 @@ public final class GroupsModel {
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
     /// Restricted doc rooms this account requested access to via encrypted private message in this session.
     var localPendingDocRequests: Set<String> = []
-    var localDocDeclines: [String: GroupDocAccessDecline] = [:]
+    /// Kept in the sealed Groups copy (GroupsModel+Saved.swift).
+    var docDeclinesKept: [String: GroupDocAccessDecline] = [:]
+    var docOpenedKept: [String: Date] = [:]
     var failedAgentRequests: [String: [UUID: [String: AgentPost]]] = [:]
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]
     var localPrivateInvites: [UUID: SentInvite] = [:]
     /// Decision A3: timestamps for pending invites per group room, holding seats for 7 days.
+    var redeemingLinks = Set<String>()
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
@@ -389,6 +395,10 @@ public final class GroupsModel {
         let id: String
         let room: String
         let name: String
+        var by = ""
+
+        /// Who did it, as a username.
+        var remover: String { String(by.drop { $0 == "@" }.prefix { $0 != ":" }) }
     }
 
     private(set) var removals: [Removal] = []
@@ -615,6 +625,25 @@ public final class GroupsModel {
         group.retired.filter { verified.contains(Self.pair(group.room, $0)) }
     }
 
+    /// The groups this person was taken out of and hasn't closed the notice for.
+    var removedRooms: [(room: String, name: String)] { removals.map { ($0.room, $0.name) } }
+
+    public func wasRemoved(from room: String) -> Bool { removals.contains { $0.room == room } }
+
+    /// The channel's chat from before the group changed hands, for the chat itself to link to.
+    public func earlierRoom(behind room: String) -> String? {
+        for group in groups {
+            if let channel = group.channels.first(where: { $0.room == room }) { return earlierRoom(of: channel, in: group) }
+        }
+        return nil
+    }
+
+    #if DEBUG
+    func showSampleRemoval(room: String, name: String, by: String) {
+        removals = [Removal(id: "sample-removal", room: room, name: name, by: by)]
+    }
+    #endif
+
     func dismiss(_ removal: Removal) {
         guard !closed, removals.contains(where: { $0.id == removal.id }) else { return }
         removals.removeAll { $0.id == removal.id }
@@ -747,6 +776,11 @@ public final class GroupsModel {
                 forgetWiki(old)
             }
             await storage?.retain(Set(joinedGroups))
+            if let storage {
+                // Access to one channel can go while the group stays.
+                let lost = await storage.indexedRooms().filter { rooms.membership(in: $0) != .joined }
+                await storage.forget(rooms: lost)
+            }
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
             if !departed.isEmpty {
                 forgetCalendars(departed)
@@ -880,9 +914,9 @@ public final class GroupsModel {
                 switch change {
                 case .ownLeave:
                     names[room] = nil
-                case .kicked(_, let id), .banned(_, let id):
+                case .kicked(let by, let id), .banned(let by, let id):
                     if dismissed.contains(id) { names[room] = nil }
-                    else { removals.append(Removal(id: id, room: room, name: name)) }
+                    else { removals.append(Removal(id: id, room: room, name: name, by: by)) }
                 }
             }
             // Membership changes come from a dictionary. A sync must not swap
@@ -1003,6 +1037,8 @@ public final class GroupsModel {
             calendars = fresh
             calendarFailures = failures
             agentBoards = agentBoards.filter { fresh[$0.key] != nil }
+            await forgetLostRooms(groups)
+            guard !closed, number == loadNumber else { return result }
             updateSaved()
             await updateReminders()
             if !closed, number == loadNumber { await answerStandingAgentRequests() }
@@ -1118,6 +1154,17 @@ public final class GroupsModel {
         let plan: [Piece]
         var total: Int { plan.count + 1 }
 
+        /// The checklist shown while the group is made.
+        var steps: [CreationStep] {
+            let chats = plan.filter { $0.kind == .text }.map(\.name)
+            return [
+                CreationStep(title: "Group and keys", isDone: room != nil && posted),
+                CreationStep(title: chats.formatted(.list(type: .and).locale(Locale(identifier: "en_US@hours=h12"))),
+                             isDone: !missing.contains { $0.kind == .text }),
+                CreationStep(title: "Docs and calendar", isDone: !missing.contains { $0.kind != .text }),
+            ]
+        }
+
         init(name: String, template: GroupTemplate, showStatus: Bool) {
             self.name = name
             self.template = template
@@ -1133,9 +1180,32 @@ public final class GroupsModel {
         let stage: String
         let completed: Int
         let total: Int
+        var steps: [CreationStep] = []
+        /// Set once the group exists, so it can be opened while the rest is made.
+        var room: String?
+    }
+
+    struct CreationStep: Equatable, Identifiable {
+        let title: String
+        let isDone: Bool
+        var id: String { title }
     }
 
     private(set) var creationProgress: CreationProgress?
+
+    #if DEBUG
+    /// Halfway through making a group, for the sample screens.
+    func signSample(as username: String) { ownUsername = username }
+
+    func showSampleCreation(_ name: String) {
+        var setup = Setup(name: name, template: .club, showStatus: false)
+        setup.room = "!sample:totality"
+        setup.details = .confirmed
+        setup.missing.removeAll { $0.kind == .text }
+        creationProgress = CreationProgress(stage: "Making channels", completed: 2, total: setup.total,
+                                            steps: setup.steps, room: setup.room)
+    }
+    #endif
     private(set) var setups: [String: Setup] = [:]
     var pendingSetup: Setup? { setups.keys.sorted().first.flatMap { setups[$0] } }
 
@@ -1191,7 +1261,8 @@ public final class GroupsModel {
         }
         func progress(_ stage: String) {
             creationProgress = CreationProgress(stage: stage,
-                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total)
+                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total,
+                steps: setup.steps, room: setup.posted ? setup.room : nil)
         }
         let room: String
         do {
@@ -1296,6 +1367,11 @@ public final class GroupsModel {
     func clearChannelCopies(_ id: String) {
         loadNumber += 1
         refreshing = false
+        dropChannelCopies(id)
+    }
+
+    /// The same without setting aside a refresh that's on its way.
+    func dropChannelCopies(_ id: String) {
         wikis[id] = nil
         wikiFailures.remove(id)
         calendars[id] = nil

@@ -8,6 +8,7 @@ struct GroupArticlesView: View {
     let model: GroupsModel
     let group: Group
     @State private var turningOff = false
+    @State private var takingDown: GroupPageArticle?
     @State private var isTurningOn = false
     @Environment(\.peopleFaces) private var faces
     @Environment(\.openURL) private var openURL
@@ -39,11 +40,12 @@ struct GroupArticlesView: View {
                     if let before = state.waitsFor {
                         StateBanner(before.isEmpty ? "Waiting for the owner before you" : "Waiting for \(firstName(before, faces))", systemImage: "clock",
                                     detail: "Articles are yours to change once their phone has opened Totality.")
-                    } else if isOwner {
+                    }
+                    published(state)
+                    if state.waitsFor == nil, isOwner {
                         ownerSwitch(isOn: true)
                         whoCanPublish(state)
                     }
-                    published(state)
                 }
             }
             .padding(Space.s4)
@@ -56,6 +58,14 @@ struct GroupArticlesView: View {
         .onDisappear {
             model.disappeared()
             model.notice = nil
+        }
+        .confirmationDialog("Unpublish this article?", isPresented: Binding(
+            get: { takingDown != nil }, set: { if !$0 { takingDown = nil } }
+        ), titleVisibility: .visible, presenting: takingDown) { article in
+            Button("Unpublish", role: .destructive) { Task { await model.takeDown(article, in: live) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It’s taken down for everyone. Copies readers saved stay.")
         }
         .confirmationDialog("Stop publishing as \(live.name)?", isPresented: $turningOff, titleVisibility: .visible) {
             Button("Stop and take down", role: .destructive) { Task { await model.turnOffArticles(in: live) } }
@@ -183,9 +193,7 @@ struct GroupArticlesView: View {
                     Button("Copy link", systemImage: "link") { Clipboard.copy(url.absoluteString) }
                 }
                 if mayTakeDown {
-                    Button("Unpublish", systemImage: "trash", role: .destructive) {
-                        Task { await model.takeDown(article, in: live) }
-                    }
+                    Button("Unpublish", systemImage: "trash", role: .destructive) { takingDown = article }
                 }
             }
         }

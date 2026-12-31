@@ -90,10 +90,10 @@ extension MessagesModel {
     }
 
     func sampleChat(_ id: String) -> ChatModel {
-        let title = id == "sample-thread" ? "general" : id == "sample-leave" ? "Book club" : chats.first { $0.id == id }?.title ?? "Dana Whitfield"
+        let title = id == "sample-thread" || id == "sample-gchat" ? "general" : id == "sample-leave" ? "Book club" : chats.first { $0.id == id }?.title ?? "Dana Whitfield"
         let attached = DebugSampleAssets.page == "attached"
         let model = ChatModel(channel: SampleChannel(id: id, title: title, attached: attached), ownUserID: Self.sampleOwn, threadRoot: id == "sample-thread" ? "$root" : nil)
-        if id == "sample-thread" { model.manage(title: title) }
+        if id == "sample-thread" || id == "sample-gchat" { model.manage(title: title) }
         let picture = DebugSampleAssets.picture("trail") ?? DebugSampleAssets.picture("pine1")
         model.sharedContent = SharedContentHooks(
             resolve: { _, _ in
@@ -172,7 +172,7 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
         ) : nil
     }
 
-    var isGroup: Bool { ["sample-bookclub", "sample-leave", "sample-thread", "sample-ana-notes"].contains(id) }
+    var isGroup: Bool { ["sample-bookclub", "sample-leave", "sample-thread", "sample-gchat", "sample-ana-notes"].contains(id) }
     var channelAccess: ChannelAccess? { id == "sample-ana-notes" ? ChannelAccess(level: ChannelPower.follower) : nil }
     var channelMembers: Int { channelAccess == nil ? 0 : 215 }
     var otherPerson: String? { isGroup ? nil : MessagesModel.sampleID("dana_w") }

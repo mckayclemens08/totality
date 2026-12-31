@@ -230,7 +230,7 @@ extension GroupsModel {
         }
         // A no is kept on this phone, so it holds when the message that said it can't be read again.
         var declined = docDeclines
-        let openedSince = agentStore.openedDocDates()
+        let openedSince = docOpenedKept
         for (room, decline) in ledger.ownDeclined where decline.date > openedSince[room] ?? .distantPast {
             declined[room] = decline
         }
@@ -240,12 +240,12 @@ extension GroupsModel {
     }
 
     private var docDeclines: [String: GroupDocAccessDecline] {
-        agentStore.declinedDocRequests().merging(localDocDeclines) { _, now in now }
+        docDeclinesKept
     }
 
     private func keep(_ declines: [String: GroupDocAccessDecline]) {
-        localDocDeclines = declines
-        agentStore.saveDeclinedDocRequests(declines)
+        docDeclinesKept = declines
+        saveSaved()
     }
 
     /// Forgets a no once the doc has opened, so being taken off it later doesn't bring the old answer back.
@@ -253,9 +253,10 @@ extension GroupsModel {
         var declined = docDeclines
         declined[room] = nil
         keep(declined)
-        var opened = agentStore.openedDocDates()
+        var opened = docOpenedKept
         opened[room] = .now
-        agentStore.saveOpenedDocDates(opened)
+        docOpenedKept = opened
+        saveSaved()
     }
 
     /// What this account asked for and hasn't been let into, for the Docs list. Approvers' docs keep

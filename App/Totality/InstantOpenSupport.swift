@@ -147,6 +147,12 @@ struct DebugScreenLaunch: Equatable, Sendable {
             facesPath = nil
         }
         var state = State(rawValue: rawState) ?? .normal
+        if ["profile", "profile-me", "follows", "m-profile", "m-follow"].contains(normalized) {
+            return DebugScreenLaunch(screen: "social", state: state, scrollPosition: normalized, facesPath: facesPath)
+        }
+        if ["lock", "m-ntf2"].contains(normalized) {
+            return DebugScreenLaunch(screen: "notifications", state: state, scrollPosition: normalized, facesPath: facesPath)
+        }
         let docPages = ["gfile", "comments", "m-comment"]
         let page = normalized.hasPrefix("groups:") ? String(normalized.dropFirst(7)) : normalized
         if page == "gdocs" || (page == "groups" && scrollPosition == "gdocs") {

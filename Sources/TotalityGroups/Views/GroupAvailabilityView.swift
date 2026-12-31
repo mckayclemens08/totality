@@ -4,6 +4,7 @@ import TotalityUI
 
 /// Sharing when you're busy, free or focusing with one group, and what its members share (approved mockup X12).
 struct GroupAvailabilityView: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     let onDone: () -> Void
@@ -68,7 +69,7 @@ struct GroupAvailabilityView: View {
                     HStack(spacing: Space.s3) {
                         MemberFace(person.member.username)
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            Text("@\(person.member.username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                            Text(personName(person.member.username, faces)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                             Text(person.status.label(at: now)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         }
                         Spacer(minLength: 0)

@@ -233,7 +233,9 @@ struct RootView: View {
         let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
         let readerFixture = request.module == .reader && (ReaderModel.bookRoutes.contains(request.scrollPosition ?? "") || ReaderModel.journalRoutes.contains(request.scrollPosition ?? ""))
             && request.state != .sample
-        guard readerFixture || docsFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
+            || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
+        guard readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -253,9 +255,9 @@ struct RootView: View {
     @State private var showingContactsSettingsDebug = false
     @State private var showingNotificationsDebug = false
     @State private var showingReportDebug = false
-    @State private var showingNewGroupDebug = false
-    @State private var showingJoinGroupDebug = false
     @State private var showingHandoverDebug = false
+    @State private var groupPageDebug: DebugGroupPage?
+    fileprivate struct DebugGroupPage: Identifiable { let id: String }
     #endif
     /// True when a Home refresh failed, shown as an inline recovery card above saved tiles.
     @State private var homeRefreshFailed = false
@@ -1555,7 +1557,8 @@ struct RootView: View {
         // Open reading pages and photo selections each supply their own bottom controls.
         if module == .reader, reader?.showsLibraryBar == false { return false }
         return !(module == .photos && photos.isSelecting) && showsMiniPlayer && MainNavTab.showsBar(
-            in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls
+            in: module, inChatList: messages.showsListNavigation, inMailList: mail.current.showsInboxControls,
+            inSocialList: social?.showsListNavigation ?? true
         )
     }
 
@@ -1824,24 +1827,30 @@ struct RootView: View {
             )),
             groupScreen: groups.flatMap { model in
                 guard let homeGroup else { return nil }
+                if model.wasRemoved(from: homeGroup) {
+                    return AnyView(GroupRemovedView(model: model, room: homeGroup) { self.homeGroup = nil }.padding(Space.s4))
+                }
                 if let group = model.group(homeGroup) ?? model.savedGroup(homeGroup) {
                     return AnyView(GroupView(model: model, group: group).onAppear { AppTiming.shared.end(module: .groups) })
                 }
                 let invite = model.invites.first { $0.room == homeGroup }
                 let isRetrying = invite.map { model.joining == $0 } ?? false
                 let failed = !isRetrying && (invite.map { model.failedJoins.contains($0) || model.pendingChannels.contains($0) } ?? false)
-                return AnyView(
-                    VStack(spacing: Space.s4) {
-                        ModuleHeader("Group", backTitle: "Home", onBack: { self.homeGroup = nil })
-                        if failed, let invite {
+                let name = model.pendingJoinRequests.first { $0.groupRoomId == homeGroup }?.groupName
+                if failed, let invite {
+                    return AnyView(
+                        VStack(spacing: Space.s4) {
+                            ModuleHeader(name ?? "Group", backTitle: "Home", onBack: { self.homeGroup = nil })
                             ProblemCard("Couldn’t finish joining", systemImage: "exclamationmark.triangle", detail: "Try again to finish opening this group.") {
                                 HeaderPill("Try again", isProminent: true) { Task { await model.join(invite, openImmediately: true) } }
                             }
-                        } else {
-                            LoadingCard("Joining", status: "Opening your group as soon as it’s ready")
                         }
-                    }
-                    .padding(Space.s4)
+                        .padding(Space.s4)
+                    )
+                }
+                return AnyView(
+                    GroupJoiningView(name: name, onBack: { self.homeGroup = nil }) { await model.refreshOpenGroup(homeGroup) }
+                        .padding(Space.s4)
                 )
             },
             notices: homeNotices,
@@ -1980,20 +1989,24 @@ struct RootView: View {
                     case "home:newgroup":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
-                        showingNewGroupDebug = true
+                        groupPageDebug = DebugGroupPage(id: "newgroup")
                     case "home:joingroup":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
-                        showingJoinGroupDebug = true
+                        groupPageDebug = DebugGroupPage(id: "joinlink")
                     case "home:handover":
                         prepareContent()
                         applyDebugState(DebugScreenLaunch(screen: "home", state: .sample, scrollPosition: nil, facesPath: debugLaunch.facesPath))
                         showingHandoverDebug = true
                     case "activity":
-                        showingActivity = true
+                        if debugLaunch.state == .sample {
+                            social = makeSocial()
+                            showingNotificationsDebug = true
+                        } else { showingActivity = true }
                     case "outbox":
                         showingOutbox = true
                     case "notifications":
+                        if debugLaunch.state == .sample { social = makeSocial() }
                         showingNotificationsDebug = true
                     case "report":
                         showingReportDebug = true
@@ -2007,7 +2020,10 @@ struct RootView: View {
                         if let target = debugLaunch.contentTarget {
                             prepareContent()
                             applyDebugState(debugLaunch)
-                            if let documentPage, let debugDocument {
+                            if target.module == .reader, debugLaunch.scrollPosition == "article", debugLaunch.state == .sample {
+                                if social == nil { social = makeSocial() }
+                                open = .social
+                            } else if let documentPage, let debugDocument {
                                 debugDocumentSheet = DebugDocumentSheet(id: documentPage, model: debugDocument)
                             } else if target.module == .groups, debugLaunch.scrollPosition != nil {
                                 homeGroup = GroupsModel.debugTrailCrew
@@ -2243,6 +2259,12 @@ struct RootView: View {
             MailHomeView(
                 model: mail.current, onClose: closeModule, onOpenLink: openMailLink,
                 loadArticles: {
+                    #if DEBUG
+                    if let debugLaunch, debugLaunch.state != .normal {
+                        if social == nil { social = makeSocial() }
+                        return try social?.sampleArticleMail() ?? []
+                    }
+                    #endif
                     guard let server = makeArticleServer() else { return [] }
                     return try await server.articleMail()
                 },
@@ -2252,6 +2274,12 @@ struct RootView: View {
                     bringUp(.social)
                 },
                 unsubscribeArticle: { handle in
+                    #if DEBUG
+                    if let debugLaunch, debugLaunch.state != .normal {
+                        _ = try await social?.articleSubscription(handle, subscribe: false)
+                        return
+                    }
+                    #endif
                     guard let server = makeArticleServer() else { throw SocialError.signedOut }
                     _ = try await server.articleSubscription(handle, subscribe: false)
                 },
@@ -2425,7 +2453,7 @@ struct RootView: View {
                 if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
             }
             .sheet(isPresented: gate($showingActivity), onDismiss: openActivityTarget) {
-                ActivityView(onOpen: { entry in
+                GroupAwareActivity(model: groups, room: homeGroup, onOpen: { entry in
                     activityTarget = entry.target
                     showingActivity = false
                 }) { showingActivity = false }
@@ -2465,6 +2493,12 @@ struct RootView: View {
                 contacts?.sampleSettings { showingContactsSettingsDebug = false }
             }
             .sheet(isPresented: $showingNotificationsDebug) {
+                if let social, let launch = debugLaunch, launch.state == .sample,
+                   launch.screen == "activity" || ["lock", "m-ntf2"].contains(launch.scrollPosition ?? "") {
+                    SocialDebugAlerts(model: social, page: launch.scrollPosition ?? "activity") {
+                        showingNotificationsDebug = false
+                    }
+                } else {
                 NavigationStack {
                     NotificationsSettingsView(hub: .shared)
                         .toolbar {
@@ -2473,18 +2507,12 @@ struct RootView: View {
                             }
                         }
                 }
+                }
             }
             .sheet(isPresented: $showingReportDebug) {
                 UnifiedReportSheet(target: .chat(name: "Trail Crew"), onReport: { _ in true }, onClose: { showingReportDebug = false })
             }
-            .sheet(isPresented: $showingNewGroupDebug) {
-                DebugGroupsPreview.newGroupView { showingNewGroupDebug = false }
-                    .presentationDetents([.fraction(0.75), .large])
-            }
-            .sheet(isPresented: $showingJoinGroupDebug) {
-                DebugGroupsPreview.joinGroupView { showingJoinGroupDebug = false }
-                    .presentationDetents([.fraction(0.65), .large])
-            }
+            .modifier(DebugGroupPages(page: $groupPageDebug))
             .sheet(item: $debugDocumentSheet) { sheet in
                 DebugGroupsPreview.documentView(model: sheet.model)
             }
@@ -2494,6 +2522,7 @@ struct RootView: View {
             }
             #endif
             .modifier(contentSheets(presenter: presenter))
+            .modifier(StrandedDraftAlert(groups: groups))
     }
 
     private func contentSheets(presenter: ModuleID?) -> some ViewModifier {
@@ -3776,8 +3805,17 @@ struct RootView: View {
     private func applyDebugState(_ launch: DebugScreenLaunch) {
         // After the sample below, every time it's applied.
         defer {
-            if launch.module == .groups, let page = launch.scrollPosition {
-                if page == documentPage, let request = requestedDebugLaunch {
+            if launch.module == .groups {
+                let page = launch.scrollPosition ?? "group"
+                if page == "gchat" {
+                    messages.managedChats["sample-gchat"] = "#general"
+                    messages.earlierRooms["sample-gchat"] = "sample-earlier"
+                    messages.requestedChat = "sample-gchat"
+                    bringUp(.messages)
+                } else if DebugGroupsPreview.samplePages.contains(page) {
+                    DebugGroupsPreview.pageState = requestedDebugLaunch?.state.rawValue ?? launch.state.rawValue
+                    if groupPageDebug == nil { groupPageDebug = DebugGroupPage(id: page) }
+                } else if page == documentPage, let request = requestedDebugLaunch {
                     DebugSampleAssets.page = page
                     if debugDocument == nil {
                         debugDocument = DebugGroupsPreview.documentModel(
@@ -4485,15 +4523,18 @@ struct RootView: View {
     /// Social for whoever is signed in. Friends and Close-friends posts ride Messages' Matrix connection,
     /// in their own encrypted rooms, which only the iPhone build has.
     private func makeSocial() -> SocialModel? {
-        guard let server = makeArticleServer() else { return nil }
         #if DEBUG
-        // Seed before any Home refresh can start, including when the model is recreated.
-        if debugLaunch?.state == .sample {
-            let sample = SocialModel(server: server)
-            sample.applyDebugSample(page: debugLaunch?.module == .social ? debugLaunch?.scrollPosition : nil)
-            return sample
+        // With `-as`, Social is given an address that goes nowhere and no Messages, so nothing reaches the
+        // network or the account. Seeded before any Home refresh can start, and again if it's recreated.
+        if let debugLaunch, debugLaunch.state != .normal {
+            let page = debugLaunch.module == .mail ? "mail" : debugLaunch.scrollPosition
+            let state = debugLaunch.module == .social || debugLaunch.isSpecialScreen
+                ? requestedDebugLaunch?.state ?? debugLaunch.state : debugLaunch.state
+            let still = SocialModel.isolatedSample(state.rawValue, page: page)
+            return still
         }
         #endif
+        guard let server = makeArticleServer() else { return nil }
         #if canImport(MatrixRustSDK)
         let rooms: (any SharedRooms)? = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.social)
         #else
@@ -4512,6 +4553,7 @@ struct RootView: View {
             return BlueskyActivity(owner: owner, rootKey: key)
         })
         model.taskMaker = registry?.taskMaker
+        model.readerAttachments = registry?.readerAttachments
         model.receiver = registry?.receiver(for: .social)
         model.sharedRoomLookup = { [weak model] room in
             guard let model else { return false }
@@ -4535,6 +4577,12 @@ struct RootView: View {
             else { return }
             reader.listen.play(track)
         }
+        model.onStoryReaction = { [weak model] name in
+            startLinkedChat(name, storyHeart: true) { [weak model] message in
+                guard let model, social === model else { return }
+                model.notice = message
+            }
+        }
         model.onWriteArticle = {
             Task {
                 guard let reader, await reader.openNewArticle() else { return }
@@ -4552,6 +4600,9 @@ struct RootView: View {
             stageShare(request, from: .social)
         }
         model.blockList = messages.blockList
+        model.sharedGroupName = { name in
+            groups?.groups.first { group in group.members.contains { $0.username.lowercased() == name.lowercased() } }?.name
+        }
         model.accountID = SignedInAccount.shared.id
         model.snapshotStore = snapshotStore
         (messages.blockList as? AppBlockList)?.social = model
@@ -4939,7 +4990,11 @@ struct RootView: View {
             return true
         }
         model.readerAttachments = registry?.readerAttachments
-        model.openChannel = { [messages] room, name in
+        model.channelPreview = { [messages] room in
+            messages.chats.first { $0.id == room }.flatMap(messages.homeLastLine)
+        }
+        model.openChannel = { [messages, weak model] room, name in
+            messages.earlierRooms[room] = model?.earlierRoom(behind: room)
             messages.managedChats[room] = name
             messages.requestedChat = room
             bringUp(.messages)
@@ -5272,6 +5327,7 @@ struct RootView: View {
         reader?.taskMaker = maker
         web?.taskMaker = maker
         social?.taskMaker = maker
+        social?.readerAttachments = registry.readerAttachments
         social?.receiver = registry.receiver(for: .social)
         tasks?.replyWatchers = [MailReplyWatcher(model: mail)]
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
@@ -5827,7 +5883,7 @@ struct RootView: View {
         }))
     }
 
-    private func startLinkedChat(_ name: String, feedback: @escaping @MainActor (String?) -> Void) {
+    private func startLinkedChat(_ name: String, storyHeart: Bool = false, feedback: @escaping @MainActor (String?) -> Void) {
         let presenter = open
         let session = contentSession
         guard let session else {
@@ -5842,6 +5898,10 @@ struct RootView: View {
             guard contentSession == session, open == presenter else { return }
             switch result {
             case .success(let chat):
+                if storyHeart, !messages.stageContactDraft("❤️", in: chat, owner: session.owner) {
+                    feedback("Couldn't open a reply to that story.")
+                    return
+                }
                 messages.requestedChat = chat
                 bringUp(.messages)
             case .failure(let error):
@@ -6092,3 +6152,50 @@ private struct AccountHookListeners: ViewModifier {
             }
     }
 }
+
+/// Words written for a group this person has since left: offered once to copy, then dropped.
+private struct StrandedDraftAlert: ViewModifier {
+    let groups: GroupsModel?
+
+    func body(content: Content) -> some View {
+        content.alert("Your post wasn’t sent", isPresented: Binding(
+            get: { groups?.strandedDraft != nil }, set: { _ in }
+        ), presenting: groups?.strandedDraft) { draft in
+            Button("Copy") {
+                Clipboard.copy(draft.text)
+                Task { await groups?.dropDraft(draft.id) }
+            }
+            Button("Discard", role: .destructive) { Task { await groups?.dropDraft(draft.id) } }
+        } message: { draft in
+            Text(draft.text)
+        }
+    }
+}
+
+#if DEBUG
+/// The made-up Groups pages a launch route shows. Whole pages fill the screen, as when they're opened for real.
+private struct DebugGroupPages: ViewModifier {
+    @Binding var page: RootView.DebugGroupPage?
+
+    private func shown(full: Bool) -> Binding<RootView.DebugGroupPage?> {
+        Binding(get: { page.flatMap { DebugGroupsPreview.fullPages.contains($0.id) == full ? $0 : nil } },
+                set: { page = $0 })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(item: shown(full: true)) { item in
+                DebugGroupsPreview.samplePage(item.id) { page = nil }
+                    .background(Backdrop().ignoresSafeArea())
+            }
+            .sheet(item: shown(full: false)) { item in
+                if ["newgroup", "invite", "joinlink"].contains(item.id) {
+                    DebugGroupsPreview.samplePage(item.id) { page = nil }
+                } else {
+                    DebugGroupsPreview.samplePage(item.id) { page = nil }
+                        .presentationDetents(DebugGroupsPreview.detents(for: item.id))
+                }
+            }
+    }
+}
+#endif

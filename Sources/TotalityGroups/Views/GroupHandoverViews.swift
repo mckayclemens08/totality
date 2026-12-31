@@ -2,9 +2,16 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Someone's name in any list of a group, with @username only where there's no name.
+@MainActor
+func personName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
+    guard let name = faces?.shownName(of: username).trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }
+    return name
+}
+
 @MainActor
 func firstName(_ username: String, _ faces: (any PeopleFaces)?) -> String {
-    guard let name = faces?.shownName(of: username), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }
+    guard let name = faces?.shownName(of: username).trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty, name.lowercased() != username.lowercased() else { return "@\(username)" }
     return name.split(separator: " ").first.map(String.init) ?? name
 }
 
@@ -123,7 +130,7 @@ struct NewOwnerView: View {
                             .onTapGesture { model.notice = nil }
                     }
                     if !people.isEmpty {
-                        VStack(spacing: Space.s4) {
+                        LazyVStack(spacing: Space.s4) {
                             ForEach(people) { person in row(person) }
                         }
                         .itemCard()
@@ -149,7 +156,7 @@ struct NewOwnerView: View {
                 if let member {
                     let name = firstName(member.username, faces)
                     VStack(spacing: Space.s3) {
-                        Text("You stay the owner until the move to \(name) finishes.")
+                        Text("\(name) has to accept. You stay as an admin. Until then you can cancel.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         HeaderPill("Ask \(name)", isProminent: true, expands: true) { confirming = true }
@@ -159,7 +166,7 @@ struct NewOwnerView: View {
                 }
             }
             .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("New owner", onClose: onDone)
+            .sheetHeader("Hand over \(group.name)", onClose: onDone)
             .confirmationDialog(member.map { "Hand \(group.name) to \(firstName($0.username, faces))?" } ?? "",
                                 isPresented: $confirming, titleVisibility: .visible) {
                 if let member {
@@ -173,6 +180,13 @@ struct NewOwnerView: View {
             }
         }
         .task {
+            #if DEBUG
+            if faces is TrailFaces {
+                chosen = people.first?.username
+                isLoading = false
+                return
+            }
+            #endif
             await model.load()
             isLoading = false
         }
@@ -195,16 +209,15 @@ struct NewOwnerView: View {
 
     private func row(_ person: GroupMember) -> some View {
         let theme = Theme.current, isChosen = person.username == chosen
-        let shown = faces?.shownName(of: person.username) ?? person.username
+        let shown = personName(person.username, faces)
         return Button { chosen = person.username } label: {
             HStack(spacing: Space.s3) {
                 MemberFace(person.username, opens: false)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(shown).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                    Text("@\(person.username)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    Text(person.roleName).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
                 Spacer(minLength: Space.s2)
-                Text(person.roleName).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
                     .font(Typeface.headline).fixedIcon()
                     .foregroundStyle((isChosen ? theme.accent : theme.textSecondary).color)

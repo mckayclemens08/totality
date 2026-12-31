@@ -8,7 +8,7 @@ struct ForumView: View {
     let group: Group
     @State private var forum: Forum?
     @State private var problem: String?
-    @State private var filter = Forum.Filter.popular
+    @State private var answeredOnly = false
     @State private var tags = Set<String>()
     @State private var opened: Forum.Item?
 
@@ -68,7 +68,7 @@ struct ForumView: View {
     private func openLink() {
         guard let forum, let id = model.linkedTopic else { return }
         model.linkedTopic = nil
-        guard let reply = model.linkedReply, forum.items[reply]?.topic == id else {
+        guard let reply = model.linkedReply, reply == id || forum.items[reply]?.topic == id else {
             model.notice = "That reply isn't available."
             return
         }
@@ -76,56 +76,77 @@ struct ForumView: View {
     }
 
     @ViewBuilder private func list(_ forum: Forum) -> some View {
+        let filter = answeredOnly ? .answered : model.forumSort
         let topics = forum.topics(filter, tags: tags)
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
-                ForEach(Forum.Filter.allCases, id: \.self) { choice in
-                    FilterPill(choice.rawValue, isSelected: filter == choice) { filter = choice }
+                FilterPill("All", isSelected: tags.isEmpty && !answeredOnly && model.forumSort != .unanswered) {
+                    tags = []; answeredOnly = false
+                    if model.forumSort == .unanswered { model.forumSort = .popular }
                 }
                 ForEach(forum.tags, id: \.self) { tag in
-                    let selected = tags.contains(tag)
-                    FilterPill(selected ? "\(tag) ×" : tag, isSelected: selected) {
-                        if selected { tags.remove(tag) } else { tags.insert(tag) }
+                    FilterPill(tag, isSelected: tags.contains(tag)) {
+                        if tags.contains(tag) { tags.remove(tag) } else { tags.insert(tag) }
                     }
                 }
+                FilterPill("Answered", isSelected: answeredOnly) { answeredOnly.toggle() }
             }
         }
         .scrollClipDisabled()
         if topics.isEmpty {
-            if tags.isEmpty && filter != .unanswered {
+            if tags.isEmpty && (filter == .popular || filter == .new) {
                 EmptyCard("No topics yet", systemImage: "text.bubble")
             } else {
                 let names = tags.sorted().formatted(.list(type: .and))
-                let title = "No " + (filter == .unanswered ? "unanswered " : "") + (names.isEmpty ? "" : names + " ") + "topics"
-                EmptyCard(title, systemImage: "line.3.horizontal.decrease") {
-                    HeaderPill("Clear filters") { tags.removeAll(); filter = .popular }
+                let kind = filter == .unanswered ? "unanswered " : filter == .answered ? "answered " : ""
+                EmptyCard("No " + kind + (names.isEmpty ? "" : names + " ") + "topics", systemImage: "line.3.horizontal.decrease") {
+                    HeaderPill("Clear filters") { tags = []; answeredOnly = false; model.forumSort = .popular }
                 }
             }
         }
-        ForEach(topics) { topic in
-            Button { opened = topic } label: {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    Text(topic.title ?? "").font(Typeface.headline)
-                    if model.isWaitingPost(topic.id) { WaitingMark() }
-                    Text(metadata(topic, count: forum.replyCount(topic.id)))
-                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                    if topic.answer != nil {
-                        Label("Answered", systemImage: "checkmark").font(Typeface.micro)
-                    }
+        if !topics.isEmpty {
+            LazyVStack(spacing: Space.s3) {
+                ForEach(topics) { topic in
+                    row(topic, forum: forum)
+                    if topic.id != topics.last?.id { Divider() }
                 }
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .multilineTextAlignment(.leading)
-                .itemCard()
             }
-            .buttonStyle(SoftPress())
+            .itemCard()
         }
     }
 
-    private func metadata(_ topic: Forum.Item, count: Int) -> String {
-        let replies = count == 1 ? "1 reply" : "\(count) replies"
-        var details = [topic.author] + topic.tags + [replies, ActivitySections.when(topic.date, now: .now)]
-        if topic.edited { details.append("Edited") }
-        return details.joined(separator: " · ")
+    private func row(_ topic: Forum.Item, forum: Forum) -> some View {
+        let theme = Theme.current
+        let count = forum.replyCount(topic.id)
+        let line = Self.detail(topic, answeredBy: topic.answer.flatMap { forum.items[$0]?.author })
+        return Button { opened = topic } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: topic.lockedBy == nil ? "bubble" : "lock")
+                    .font(Typeface.body).fixedIcon().padding(Space.s2)
+                    .background(RoundedRectangle(cornerRadius: Space.s2).stroke(theme.textSecondary.color.opacity(0.35)))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(topic.title ?? "").font(Typeface.headline)
+                    Text(line).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    if model.isWaitingPost(topic.id) { WaitingMark() }
+                }
+                Spacer(minLength: Space.s2)
+                Text("\(count)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    .accessibilityLabel(count == 1 ? "1 reply" : "\(count) replies")
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            .multilineTextAlignment(.leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+    }
+
+    /// The line under a topic's title: its tags, then whether it's locked or who answered it.
+    static func detail(_ topic: Forum.Item, answeredBy: String?) -> String {
+        var parts = topic.tags
+        if topic.lockedBy != nil { parts.append("Locked") }
+        else if let answeredBy { parts.append("Answered by \(answeredBy)") }
+        return parts.isEmpty ? topic.author : parts.joined(separator: " · ")
     }
 }
 

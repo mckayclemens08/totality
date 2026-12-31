@@ -386,8 +386,9 @@ public enum MainNavTab: Sendable, Equatable {
 
     /// The bar floats over a module's front page. A page with its own back arrow and no bar in the
     /// design (a chat, a mail being read, Calls) shows none.
-    public static func showsBar(in module: ModuleID, inChatList: Bool, inMailList: Bool) -> Bool {
+    public static func showsBar(in module: ModuleID, inChatList: Bool, inMailList: Bool, inSocialList: Bool = true) -> Bool {
         switch module {
+        case .social: inSocialList
         case .calls: false
         case .messages: inChatList
         case .mail: inMailList

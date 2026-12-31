@@ -5,6 +5,7 @@ import TotalityUI
 /// A Guest's channels (mockup "Guest access and removal"): admins and the owner choose which channels a Guest
 /// reads and posts in. Changes save together; a channel that didn't change is named until it's checked.
 struct GuestChannelsView: View {
+    @Environment(\.peopleFaces) private var faces
     let model: GroupsModel
     let group: Group
     let member: GroupMember
@@ -48,7 +49,7 @@ struct GuestChannelsView: View {
         return HStack(spacing: Space.s3) {
             MemberFace(member.username)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("@\(member.username)")
+                Text(personName(member.username, faces))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                 Text(GroupRole.guest.name)
@@ -63,7 +64,7 @@ struct GuestChannelsView: View {
         let theme = Theme.current
         if !result.stillIn.isEmpty {
             ProblemCard("Still in " + result.stillIn.map { "#\($0)" }.joined(separator: ", "), systemImage: "number",
-                        detail: "@\(member.username) may still receive new messages here.") {
+                        detail: "\(personName(member.username, faces)) may still receive new messages here.") {
                 HeaderPill("Try again") { Task { await save() } }
             }
         }

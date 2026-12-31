@@ -43,13 +43,19 @@ struct GroupSearchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            ModuleHeader("Search", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
+            ModuleHeader("Search \(group.name)", backTitle: "Close", onBack: { dismiss() }) {
+                if !recentQueries.isEmpty {
+                    HeaderMenu("More for search", systemImage: "ellipsis") {
+                        Button("Clear recent searches", systemImage: "clock.badge.xmark") { updateRecent(nil) }
+                    }
+                }
+            }
             .padding(.bottom, Space.s1)
             SearchBox("Search \(group.name)", text: $query)
                 .focused($typing)
                 .onSubmit { remember() }
             if failed {
-                StateBanner("Couldn't index \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
+                StateBanner("Couldn't search \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
                 HeaderPill("Try again") {
                     Task {
                         await model.load()
@@ -109,6 +115,10 @@ struct GroupSearchView: View {
         .onChange(of: current) {
             if current == nil { page = .init(); recentQueries = []; dismiss() }
         }
+        .onChange(of: current.map(allowed) ?? []) { before, now in
+            // A channel closed to this person while searching takes its results with it.
+            if !Set(before).isSubset(of: now) { page = .init(); attempt += 1 }
+        }
         .onReceive(NotificationCenter.default.publisher(for: GroupSearchStore.changed).receive(on: DispatchQueue.main)) { note in
             guard let source = note.object as? GroupSearchStore, source === store,
                   note.userInfo?["group"] as? String == group.room,
@@ -141,14 +151,15 @@ struct GroupSearchView: View {
 
     @ViewBuilder private var recent: some View {
         if !recentQueries.isEmpty {
-            SectionLabel("Recent searches")
-            ForEach(recentQueries, id: \.self) { value in
-                Button { query = value; remember() } label: {
-                    Label(value, systemImage: "clock").font(Typeface.body).itemCard()
+            SectionLabel("Recent")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    ForEach(recentQueries, id: \.self) { value in
+                        FilterPill(value, isSelected: false) { query = value; remember() }
+                    }
                 }
-                .buttonStyle(SoftPress())
             }
-            HeaderPill("Clear recent searches") { updateRecent(nil) }
+            .scrollClipDisabled()
         } else if !indexing && !failed {
             EmptyCard("No recent searches", systemImage: "magnifyingglass")
         }
@@ -163,33 +174,53 @@ struct GroupSearchView: View {
                 HeaderPill("Clear search") { query = ""; typing = true }
             }
         }
-        ForEach(SearchRow.Kind.allCases, id: \.self) { kind in
-            let rows = (page.hits[kind] ?? []).filter { (kind == .documents ? docs : rooms).contains($0.id.room) }
-            if !rows.isEmpty {
-                Text(kind.rawValue).font(Typeface.headline).accessibilityAddTraits(.isHeader)
-                ForEach(rows) { row in
+        let found = SearchRow.Kind.allCases.flatMap { kind in
+            (page.hits[kind] ?? []).filter { (kind == .documents ? docs : rooms).contains($0.id.room) }
+        }
+        if !found.isEmpty {
+            LazyVStack(spacing: Space.s3) {
+                ForEach(found) { row in
                     Button { open(row) } label: {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            HStack(spacing: Space.s2) {
-                                Text("\(row.label) · @\(row.author)")
-                                Spacer()
-                                Text(row.date, style: .date)
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: Self.symbol(row.kind)).font(Typeface.body).fixedIcon()
+                                .frame(width: Space.s6).accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text(row.label).font(Typeface.headline)
+                                Text(snippet(row.text, terms)).font(Typeface.caption).lineLimit(2)
                             }
-                            .font(Typeface.caption)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            Text(snippet(row.text, terms)).font(Typeface.body)
+                            Spacer(minLength: Space.s2)
+                            if row.kind == .messages {
+                                Text(ActivitySections.when(row.date, now: .now)).font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            } else {
+                                Image(systemName: "chevron.right").font(Typeface.caption).fixedIcon().accessibilityHidden(true)
+                            }
                         }
-                        .itemCard()
+                        .multilineTextAlignment(.leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(SoftPress())
-                }
-                if page.more.contains(kind) {
-                    HeaderPill("Show more") {
-                        limits[kind, default: 50] += 50
-                        Task { await refresh() }
-                    }
+                    .accessibilityHint("From @\(row.author)")
+                    if row.id != found.last?.id { Divider() }
                 }
             }
+            .itemCard()
+        }
+        ForEach(SearchRow.Kind.allCases.filter { page.more.contains($0) }, id: \.self) { kind in
+            HeaderPill("More \(kind.rawValue.lowercased())") {
+                limits[kind, default: 50] += 50
+                Task { await refresh() }
+            }
+        }
+    }
+
+    private static func symbol(_ kind: SearchRow.Kind) -> String {
+        switch kind {
+        case .messages: "number"
+        case .documents: "doc.text"
+        case .wiki: "book"
+        case .calendar: "calendar"
+        case .forum: "bubble"
         }
     }
 
@@ -294,7 +325,9 @@ struct GroupSearchView: View {
             recentQueries = previous.recent
             if model.channelState(in: current) != .ready || current.listingIncomplete { failures.record(group.name) }
             for channel in current.channels where channel.kind != .voice && !channels.contains(channel) {
-                guard let role = model.ownRole(in: current), role >= .member,
+                // A channel closed to this person is no failure, and isn't named as one.
+                guard model.rooms.membership(in: channel.room) == .joined,
+                      let role = model.ownRole(in: current), role >= .member,
                       channel.kind != .adminWiki || role.manages else { continue }
                 failures.record(channel.name)
             }

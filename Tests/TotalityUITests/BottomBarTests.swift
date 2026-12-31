@@ -22,6 +22,8 @@ struct BottomBarTests {
 
     @Test func pagesWithTheirOwnBackArrowShowNoBar() {
         #expect(!MainNavTab.showsBar(in: .calls, inChatList: true, inMailList: true))
+        #expect(!MainNavTab.showsBar(in: .social, inChatList: true, inMailList: true, inSocialList: false))
+        #expect(MainNavTab.showsBar(in: .social, inChatList: false, inMailList: false))
         #expect(!MainNavTab.showsBar(in: .messages, inChatList: false, inMailList: true))
         #expect(!MainNavTab.showsBar(in: .mail, inChatList: true, inMailList: false))
         #expect(MainNavTab.showsBar(in: .messages, inChatList: true, inMailList: false))

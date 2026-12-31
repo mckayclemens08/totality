@@ -8,6 +8,7 @@ import SwiftUI
 /// A sheet closes instead of going back: name its button Close, Cancel or Done, and it's an ✕.
 public struct ModuleHeader<Trailing: View>: View {
     let title: String
+    let subtitle: String?
     let onBack: (() -> Void)?
     let backTitle: String
     let isBackDisabled: Bool
@@ -15,10 +16,11 @@ public struct ModuleHeader<Trailing: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(
-        _ title: String, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?,
+        _ title: String, subtitle: String? = nil, backTitle: String = "Home", isBackDisabled: Bool = false, onBack: (() -> Void)?,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.title = title
+        self.subtitle = subtitle
         self.backTitle = backTitle
         self.isBackDisabled = isBackDisabled
         self.onBack = onBack
@@ -66,10 +68,15 @@ public struct ModuleHeader<Trailing: View>: View {
     }
 
     private var name: some View {
-        Text(title)
-            .font(Typeface.screenTitle)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .accessibilityAddTraits(.isHeader)
+        VStack(spacing: 0) {
+            Text(title)
+                .font(Typeface.screenTitle)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
     }
 }
 

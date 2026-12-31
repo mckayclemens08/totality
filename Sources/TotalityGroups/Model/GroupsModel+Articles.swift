@@ -99,6 +99,10 @@ extension GroupsModel {
 
     func loadArticles(in shown: Group) async {
         let group = self.group(shown.room) ?? shown
+        #if DEBUG
+        // The made-up list the launch routes show has no server behind it.
+        if groupPages == nil, articlePages[group.room]?.phase == .on { return }
+        #endif
         guard let groupPages else {
             articlePages[group.room] = GroupArticles(phase: .failed(GroupPageError.unavailable.localizedDescription))
             return

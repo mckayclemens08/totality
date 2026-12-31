@@ -233,7 +233,8 @@ private struct LargePDFPage: View {
         }
         ForEach(Array(own.words.enumerated()), id: \.offset) { _, words in
             Text(words.text)
-                .font(.system(size: words.size))
+                // The page's own lettering, as PDFMarks writes it into a PDF, not the app's type.
+                .font(Font(CTFontCreateUIFontForLanguage(.system, words.size, nil)!))
                 .foregroundStyle(words.color)
                 .frame(width: words.rect.width, height: words.rect.height, alignment: .topLeading)
                 .offset(x: words.rect.minX, y: words.rect.minY)

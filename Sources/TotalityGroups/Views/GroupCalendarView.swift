@@ -21,11 +21,17 @@ struct GroupCalendarView: View {
                     EmptyCard("The owner hasn't set up the calendar yet", systemImage: "calendar")
                 }
             } else if let events = model.shownCalendar(of: group) {
-                settings
                 if events.hasUnreadable {
                     StateBanner("Some events couldn't be opened.", systemImage: "lock")
                 }
                 agenda(events)
+                Toggle("Show in my calendar", isOn: Binding(
+                    get: { model.visibleLayers.contains(group.room) },
+                    set: { model.setVisible($0, group: group.room) }
+                ))
+                .font(Typeface.headline)
+                .tint(Theme.current.accent.color)
+                .itemCard()
             } else if model.calendarFailures.contains(group.room) || group.listingIncomplete || model.isSaved(group) {
                 EmptyCard("Calendar couldn't load", systemImage: "exclamationmark.circle") {
                     HeaderPill("Try again") { Task { await model.load() } }
@@ -50,87 +56,103 @@ struct GroupCalendarView: View {
         }
     }
 
-    private var settings: some View {
-        VStack(spacing: Space.s2) {
-            Toggle("Show in my Calendar", isOn: Binding(
-                get: { model.visibleLayers.contains(group.room) },
-                set: { model.setVisible($0, group: group.room) }
-            ))
-            Toggle("Reminders", isOn: Binding(
-                get: { !model.mutedLayers.contains(group.room) },
-                set: { value in Task { await model.setReminders(value, group: group.room) } }
-            ))
-        }
-        .font(Typeface.callout)
-        .tint(Theme.current.accent.color)
-        .itemCard()
-    }
-
     @ViewBuilder private func agenda(_ events: GroupCalendar) -> some View {
         if let interval = calendar.dateInterval(of: .month, for: month) {
-            let days = calendar.range(of: .day, in: .month, for: month) ?? 1..<1
-            let range = day.flatMap { calendar.dateInterval(of: .day, for: $0) } ?? interval
-            let items = events.items.values.filter {
+            let inMonth = events.items.values.filter {
                 guard let start = $0.post.begins, let end = $0.post.ends else { return false }
-                return start < range.end && end > range.start
-            }.sorted { ($0.post.begins ?? .distantFuture) < ($1.post.begins ?? .distantFuture) }
-            HStack(spacing: Space.s2) {
-                HeaderButton("Previous month", systemImage: "chevron.left") { move(-1) }
-                Text(month.formatted(.dateTime.month(.wide).year()))
-                    .font(Typeface.title)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                HeaderButton("Next month", systemImage: "chevron.right") { move(1) }
-                Spacer()
-                if !items.isEmpty {
-                    if model.canPost(to: .calendar, in: group) { HeaderButton("New event", systemImage: "plus") { making = true } }
-                }
-            }
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            ScrollViewReader { strip in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.s2) {
-                        FilterPill("All", isSelected: day == nil) { day = nil }
-                        ForEach(days, id: \.self) { number in
-                            if let date = calendar.date(byAdding: .day, value: number - 1, to: interval.start) {
-                                FilterPill(date.formatted(.dateTime.weekday(.abbreviated).day()), isSelected: day == date) {
-                                    day = day == date ? nil : date
-                                }
-                                .id(number)
-                            }
-                        }
-                    }
-                }
-                .scrollClipDisabled()
-                // This month opens at today, not at days that have gone by.
-                .onChange(of: month, initial: true) {
-                    guard calendar.isDate(month, equalTo: .now, toGranularity: .month) else { return }
-                    strip.scrollTo(calendar.component(.day, from: .now), anchor: .center)
-                }
-            }
+                return start < interval.end && end > interval.start
+            }.sorted { ($0.post.begins ?? .distantFuture, $0.id.uuidString) < ($1.post.begins ?? .distantFuture, $1.id.uuidString) }
+            let items = day.flatMap { calendar.dateInterval(of: .day, for: $0) }.map { range in
+                inMonth.filter { ($0.post.begins ?? .distantFuture) < range.end && ($0.post.ends ?? .distantPast) > range.start }
+            } ?? inMonth
+            monthCard(marked: Self.days(of: inMonth, in: interval, calendar: calendar))
             if items.isEmpty {
                 EmptyCard("No events", systemImage: "calendar") {
                     if model.canPost(to: .calendar, in: group) { HeaderPill("New event", isProminent: true) { making = true } }
                 }
-            }
-            ForEach(items) { item in
-                Button { opened = item } label: {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(item.post.title ?? "").font(Typeface.headline)
-                        Text(item.when).font(Typeface.caption)
-                        if let place = item.post.place { Label(place, systemImage: "mappin") }
-                        if item.post.askAnswers == true {
-                            Text("\(item.count(.going)) going · \(item.count(.maybe)) maybe · \(item.count(.no)) no")
-                                .foregroundStyle(Theme.current.textSecondary.color)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 { RowLine() }
+                        Button { opened = item } label: {
+                            GroupDocCardRow(item.post.title ?? "", subtitle: item.line(now: .now, calendar: calendar),
+                                            systemImage: "calendar", color: Self.color(of: item.id))
                         }
+                        .buttonStyle(SoftPress())
                     }
-                    .font(Typeface.caption)
-                    .multilineTextAlignment(.leading)
-                    .itemCard()
                 }
-                .buttonStyle(SoftPress())
+                .docsCard()
             }
         }
+    }
+
+    private func monthCard(marked: Set<Date>) -> some View {
+        let grid = MonthGrid(containing: month, calendar: calendar)
+        let chosen = day ?? calendar.startOfDay(for: .now)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
+        return VStack(spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                HeaderButton("Previous month", systemImage: "chevron.left") { move(-1) }
+                Text(month.formatted(.dateTime.month(.wide).year()))
+                    .font(Typeface.headline)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity)
+                HeaderButton("Next month", systemImage: "chevron.right") { move(1) }
+                if model.canPost(to: .calendar, in: group) { HeaderButton("New event", systemImage: "plus") { making = true } }
+            }
+            LazyVGrid(columns: columns, spacing: Space.s1) {
+                ForEach(Array(MonthGrid.weekdays(calendar).enumerated()), id: \.offset) { _, name in
+                    Text(name).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                        .accessibilityHidden(true)
+                }
+                ForEach(Array(grid.days.enumerated()), id: \.offset) { _, date in
+                    if let date { dayButton(date, isChosen: date == chosen, isMarked: marked.contains(date)) }
+                    else { Color.clear.frame(height: 1) }
+                }
+            }
+        }
+        // Seven columns can't hold the largest sizes. VoiceOver reads each day in full.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .itemCard()
+    }
+
+    private func dayButton(_ date: Date, isChosen: Bool, isMarked: Bool) -> some View {
+        let theme = Theme.current
+        return Button { day = day == date ? nil : date } label: {
+            VStack(spacing: 2) {
+                Text("\(calendar.component(.day, from: date))").font(Typeface.body).monospacedDigit()
+                    .foregroundStyle(isChosen ? theme.accentOn.color : theme.textPrimary.color)
+                Circle().fill(isMarked && !isChosen ? theme.gold.color : .clear).frame(width: 5, height: 5)
+            }
+            .frame(width: Metric.headerButton, height: Metric.headerButton)
+            .background(isChosen ? theme.accent.color : .clear, in: Circle())
+            .contentShape(Circle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(date.formatted(date: .complete, time: .omitted) + (isMarked ? ", has events" : ""))
+        .accessibilityAddTraits(day == date ? .isSelected : [])
+    }
+
+    private static func color(of id: UUID) -> Color {
+        let theme = Theme.current
+        let colors = [theme.pine, theme.plum, theme.blue, theme.clay]
+        return colors[Int(id.uuid.0) % colors.count].color
+    }
+
+    /// The days of a month that any of these events touches.
+    static func days(of items: [GroupCalendar.Item], in month: DateInterval, calendar: Calendar) -> Set<Date> {
+        var days = Set<Date>()
+        for item in items {
+            guard let start = item.post.begins, let end = item.post.ends else { continue }
+            var day = calendar.startOfDay(for: max(start, month.start))
+            while day < min(end, month.end) {
+                days.insert(day)
+                guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+                day = next
+            }
+        }
+        return days
     }
 
     private func move(_ step: Int) {
@@ -139,7 +161,30 @@ struct GroupCalendarView: View {
     }
 }
 
-private extension GroupCalendar.Item {
+extension GroupCalendar.Item {
+    /// "Saturday 6:30 AM · 5 going". A day more than a week off is named by its date.
+    func line(now: Date, calendar: Calendar) -> String {
+        guard let start = post.begins, let end = post.ends else { return "" }
+        let today = calendar.startOfDay(for: now)
+        let soon = start >= today && start < (calendar.date(byAdding: .day, value: 7, to: today) ?? today)
+        let name = soon ? start.formatted(.dateTime.weekday(.wide)) : start.formatted(.dateTime.month(.abbreviated).day())
+        let time = calendar.component(.minute, from: start) == 0
+            ? start.formatted(.dateTime.hour()) : start.formatted(.dateTime.hour().minute())
+        var line = "\(name) \(time)"
+        if post.allDay == true {
+            line = calendar.isDate(start, inSameDayAs: end.addingTimeInterval(-1)) ? "\(name) · All day" : when
+        }
+        return post.askAnswers == true ? "\(line) · \(count(.going)) going" : line
+    }
+
+    /// The date line of the event's own page.
+    var heading: String {
+        guard let start = post.begins, let end = post.ends else { return "" }
+        guard post.allDay != true, Calendar.current.isDate(start, inSameDayAs: end) else { return when }
+        return start.formatted(.dateTime.weekday(.wide).month(.wide).day()) + " · "
+            + (start..<end).formatted(.interval.hour().minute())
+    }
+
     var when: String {
         guard let start = post.begins, let end = post.ends else { return "" }
         if post.allDay == true {
@@ -158,54 +203,42 @@ struct GroupEventDetail: View {
     let group: Group
     let id: UUID
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing = false
     @State private var cancelling = false
     @State private var sending = false
     @State private var problem: String?
 
     var body: some View {
+        let item = model.shownCalendar(of: group)?.items[id]
         VStack(spacing: Space.s4) {
-            ModuleHeader("Event", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
-            if let item = model.shownCalendar(of: group)?.items[id] {
+            ModuleHeader(item?.post.title ?? "Event", subtitle: group.name, backTitle: "Back", onBack: { dismiss() }) {
+                if let item, mayChange(item) {
+                    HeaderMenu("More for this event", systemImage: "ellipsis") {
+                        Button("Edit", systemImage: "pencil") { editing = true }
+                        Button("Cancel event", systemImage: "trash", role: .destructive) { cancelling = true }
+                    }
+                    .disabled(sending || !model.canPost(to: .calendar, in: group))
+                }
+            }
+            if let item {
                 PageScroll {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        Text(item.post.title ?? "").font(Typeface.title)
-                        Label(item.when, systemImage: "calendar")
-                        if let place = item.post.place { Label(place, systemImage: "mappin") }
-                        Text("@\(item.author)").foregroundStyle(Theme.current.textSecondary.color)
-                        if let minutes = item.post.remindMinutes {
-                            Label(AlertOffset.name(minutes, allDay: item.post.allDay == true), systemImage: "bell")
-                        }
-                        if let ref = item.post.reference {
-                            HeaderPill(ref.preview.title) {
-                                if model.openReference?(ref, group.room) == true { dismiss() }
-                                else { problem = "That link isn't available." }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text(item.post.title ?? "").font(Typeface.display)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(item.heading)
+                                if let place = item.post.place { Text(place) }
                             }
+                            .foregroundStyle(Theme.current.textSecondary.color)
                         }
                         if isWaiting { WaitingMark() }
-                        if item.post.askAnswers == true {
-                            HStack(spacing: Space.s2) {
-                                ForEach(RSVP.allCases, id: \.self) { answer in
-                                    FilterPill("\(answer.rawValue.capitalized) · \(item.count(answer))",
-                                               isSelected: model.myAnswer(to: item, in: group) == answer) {
-                                        respond(answer)
-                                    }
-                                }
-                            }
-                            .disabled(!model.canWrite(.calendar, in: group))
-                        }
-                        if item.author == model.ownUsername || model.ownRole(in: group)?.manages == true {
-                            HStack(spacing: Space.s2) {
-                                HeaderPill("Edit") { editing = true }
-                                HeaderPill("Cancel event", isDestructive: true) { cancelling = true }
-                            }
-                            .disabled(!model.canPost(to: .calendar, in: group))
-                        }
+                        if item.post.askAnswers == true { answers(item) }
                         if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+                        facts(item)
                     }
                     .font(Typeface.body)
-                    .itemCard()
-                    .disabled(sending)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .topScrollFade()
                 .sheet(isPresented: $editing) { GroupEventEditor(model: model, group: group, item: item) }
@@ -215,11 +248,63 @@ struct GroupEventDetail: View {
                 }
             } else {
                 EmptyCard("Event unavailable", systemImage: "calendar") { HeaderPill("Back") { dismiss() } }
+                Spacer(minLength: 0)
             }
         }
         .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+    }
+
+    private func mayChange(_ item: GroupCalendar.Item) -> Bool {
+        item.author == model.ownUsername || model.ownRole(in: group)?.manages == true
+    }
+
+    private func answers(_ item: GroupCalendar.Item) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s2))
+        return layout {
+            ForEach(RSVP.allCases, id: \.self) { answer in
+                let mine = model.myAnswer(to: item, in: group) == answer
+                HeaderPill(answer.rawValue.capitalized, isProminent: mine, expands: true) { respond(answer) }
+                    .accessibilityAddTraits(mine ? .isSelected : [])
+            }
+        }
+        .disabled(sending || !model.canWrite(.calendar, in: group))
+    }
+
+    private func facts(_ item: GroupCalendar.Item) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if item.post.askAnswers == true {
+                SettingsRow("Going", value: "\(item.count(.going))", hasChevron: false)
+                RowLine()
+                SettingsRow("Maybe", value: "\(item.count(.maybe))", hasChevron: false)
+                RowLine()
+                if item.count(.no) > 0 {
+                    SettingsRow("No", value: "\(item.count(.no))", hasChevron: false)
+                    RowLine()
+                }
+            }
+            if let ref = item.post.reference {
+                let isChannel = ref.module == .messages
+                Button {
+                    if model.openReference?(ref, group.room) == true { dismiss() }
+                    else { problem = "That link isn't available." }
+                } label: {
+                    SettingsRow(isChannel ? "Channel" : "Document",
+                                value: isChannel ? String(ref.preview.title.drop { $0 == "#" }) : ref.preview.title,
+                                hasChevron: false)
+                }
+                .buttonStyle(SoftPress())
+                RowLine()
+            }
+            if let minutes = item.post.remindMinutes {
+                SettingsRow("Reminder", value: AlertOffset.name(minutes, allDay: item.post.allDay == true), hasChevron: false)
+                RowLine()
+            }
+            SettingsRow("Added by", value: "@\(item.author)", hasChevron: false)
+        }
+        .docsCard()
     }
 
     private var isWaiting: Bool { model.isWaitingAnswer(id, in: group) }

@@ -221,6 +221,8 @@ struct InviteLinkTests {
         let invite = try #require(model.invites.first)
         #expect(model.verifiedLinkInvites[invite]?.groupName == "Studio North")
 
+        let card = GroupInviteCard(model: model, invite: invite)
+        #expect(card.title == "Studio North", "the link itself says which group it opens")
         await model.accept(invite)
         #expect(rooms.membership(in: room) == .joined)
         #expect(model.pendingChannels.contains(invite))
@@ -351,6 +353,16 @@ struct InviteLinkTests {
             sealedPreview: sealed, previewNonce: nonce, creatorSignature: try key.signature(for: InviteLinkCrypto.creatorSignedMessage(fields)),
             signedFieldsVersion: 1, expiresAt: "", expiresAtSec: expires, myRequest: status.map { InviteRequestSummary(id: "request", status: $0) }
         )
+    }
+
+    @Test(arguments: ["expired", "cancelled", "completed", "pending"])
+    func cannotResubmitAUsedInvitation(_ status: String) async throws {
+        let link = InviteLink.generate(), service = RecordingInviteService()
+        let found = try Self.looked(link, room: "!group:x", id: UUID().uuidString.lowercased(), status: status)
+        service.uses = { _ in found }
+        let model = GroupsModel(rooms: FakeRooms(), inviteService: service)
+        let checked = try await model.lookupInviteLink(from: link.urlString)
+        await #expect(throws: GroupInviteServiceError.unusableCode) { try await model.askToJoin(checked) }
     }
 
     @Test("A link that was already used opens the group, or says it's used up, and never waits for good", arguments: ["completed", "cancelled", "expired", "pending"])
@@ -601,7 +613,7 @@ struct InviteLinkTests {
 
 private struct ServiceUnavailable: Error {}
 
-private final class LinkKeys: KeyStore, @unchecked Sendable {
+final class LinkKeys: KeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
     func load(_ name: String) throws -> Data? { lock.withLock { items[name] } }

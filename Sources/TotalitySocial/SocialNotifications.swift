@@ -29,6 +29,8 @@ public final class SocialNotifications: NotificationSource {
     public let kinds = [follower, request, like, repost, comment, closeFriendsPost, friendsPost]
 
     private let model: SocialModel
+    private let owner: String?
+    private let log: ActivityLog
     private let activity: (any SocialActivityServer)?
     /// Likes already counted in an alert, so the next one counts only what's new.
     private let countedLikes: SeenAlerts
@@ -40,9 +42,12 @@ public final class SocialNotifications: NotificationSource {
     public init(
         model: SocialModel, owner: String? = nil, defaults: UserDefaults = .standard,
         wants: @escaping @MainActor (NotificationKind) -> Bool = { NotificationHub.shared.allows($0) },
-        clock: @escaping @Sendable () -> Date = Date.init
+        log: ActivityLog = .shared, clock: @escaping @Sendable () -> Date = Date.init
     ) {
         self.model = model
+        self.owner = owner
+        self.log = log
+        model.requestLog = log
         activity = model.server as? any SocialActivityServer
         countedLikes = SeenAlerts(defaults: defaults, key: "notifications.likes" + (owner.map { "." + $0 } ?? ""), most: 5_000)
         publicCursor = NotificationCursor("social.activity", owner: owner, defaults: defaults)
@@ -147,10 +152,10 @@ public final class SocialNotifications: NotificationSource {
         let profile = NotificationTarget(module: .social, kind: "profile", item: item.username)
         let post = item.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString) }
         let quoted = item.postSnippet.map { "\u{201C}\($0)\u{201D}" } ?? ""
-        let commentTarget = item.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString, comment: item.id.uuidString) }
+        let commentTarget = item.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString, comment: (item.comment ?? item.id).uuidString) }
         let (kind, title, body, target, actions): (NotificationKind, String, String, NotificationTarget, [NotificationAction]) = switch item.kind {
         case .follower: (follower, "\(who) followed you", "", profile, [])
-        case .request: (request, "\(who) asked to follow you", "", NotificationTarget(module: .social, kind: "request", item: item.username), [.approve])
+        case .request: (request, "\(who) asked to follow you", "", NotificationTarget(module: .social, kind: "request", item: item.username, event: item.id.uuidString), [.approve])
         case .like: (like, "\(who) liked your post", quoted, post ?? profile, [])
         case .repost: (repost, "\(who) reposted your post", quoted, post ?? profile, [])
         case .comment: (comment, "\(who) commented on your post", item.snippet ?? quoted, commentTarget ?? profile, [])
@@ -158,7 +163,7 @@ public final class SocialNotifications: NotificationSource {
         }
         return AppNotification(
             id: "social.\(item.kind.rawValue).\(item.id.uuidString.lowercased())", kind: kind, title: title, body: body, isPrivate: encrypted,
-            thread: item.post?.uuidString.lowercased() ?? "people", target: target, actions: actions, date: item.date
+            thread: item.post?.uuidString.lowercased() ?? "people", target: target, actions: actions, date: item.date, person: item.username
         )
     }
 
@@ -170,11 +175,11 @@ public final class SocialNotifications: NotificationSource {
             title: "\(Handle.display(post.author)) shared a \(closeOnly ? "Close-friends" : "Friends") post", body: String(text.prefix(140)),
             isPrivate: true, thread: post.id.uuidString.lowercased(),
             target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
-            fromCloseFriend: closeFriend, date: post.date
+            fromCloseFriend: closeFriend, date: post.date, person: post.groupName == nil ? post.author : nil
         )
     }
 
-    public func badgeCount() -> Int { model.followRequests.count }
+    public func badgeCount() -> Int { log.owner == owner ? log.unreadCount(module: .social) : 0 }
 
     public func prepareToOpen(_ target: NotificationTarget) {
         switch target.kind {
@@ -193,7 +198,14 @@ public final class SocialNotifications: NotificationSource {
     }
 
     public func perform(_ action: NotificationAction, on target: NotificationTarget, text: String?) async {
-        guard action == .approve, ["request", "profile"].contains(target.kind) else { return }
-        await model.answerRequest(target.item, approve: true)
+        await Self.respond(action, target: target, model: model, owner: owner)
+    }
+
+    static func respond(_ action: NotificationAction, target: NotificationTarget, model: SocialModel, owner: String?) async {
+        guard target.module == .social, target.kind == "request", target.owner == owner,
+              owner != nil, model.accountID == owner,
+              action == .approve || action == .decline,
+              let event = target.event.flatMap(UUID.init(uuidString:)) else { return }
+        await model.answerRequest(target.item, approve: action == .approve, event: event)
     }
 }

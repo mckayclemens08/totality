@@ -184,3 +184,22 @@ import TotalityCore
         }
     }
 }
+
+extension SocialOutboxTests {
+    @Test func reconnectDuringUndoDoesNotSendTheCancelledPost() async throws {
+        let (model, rooms, _, _) = try await offline()
+        let id = UUID()
+        let post = try #require(await model.submitPost(.friends, title: "", body: "Keep this here", attachments: [],
+                                                       submissionID: id, mayWait: true))
+        model.offerUndo(post, deleting: false)
+        let pending = try #require(model.postUndo)
+        online(rooms)
+        await model.drainWaiting()
+        #expect(model.isWaitingPost(id))
+        await model.finishPostUndo(pending.token, undo: true)
+        await model.drainWaiting()
+        #expect(!model.isWaitingPost(id))
+        #expect(roomBodies("Keep this here") == 0)
+        #expect(await model.returnedDraft()?.body == "Keep this here")
+    }
+}
