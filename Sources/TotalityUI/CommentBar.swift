@@ -43,6 +43,13 @@ public struct CommentBar: View {
     }
 
     public var body: some View {
+        VStack(spacing: Space.s2) {
+            if failure?.contains("in Settings") == true { SystemSettingsPill() }
+            row
+        }
+    }
+
+    private var row: some View {
         HStack(alignment: .bottom, spacing: Space.s2) {
             if let leading {
                 HeaderButton(leading.title, systemImage: leading.systemImage, action: leading.action)

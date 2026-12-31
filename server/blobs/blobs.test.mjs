@@ -438,7 +438,7 @@ test('admin account deletion removes every blob, refuses bad secrets, and requir
     checkSignIn: async () => null,
     blobs,
     limitFor: () => 1024 * 1024,
-    diskFree: async () => 100 * 1024 * 1024,
+    diskFree: async () => 40 * 1024 * 1024 * 1024,
     deletionSecret: secret,
   })
   try {
@@ -470,7 +470,7 @@ test('deleted account rejects cached two-factor upload and finish requests (GAP-
     checkSignIn,
     blobs,
     limitFor: () => 1024 * 1024,
-    diskFree: async () => 100 * 1024 * 1024,
+    diskFree: async () => 40 * 1024 * 1024 * 1024,
     deletionSecret: secret,
   })
   try {

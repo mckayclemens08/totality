@@ -76,6 +76,8 @@ public final class WeatherModel {
     }
 
     /// Whether rain starting within the hour makes a notification too.
+    /// iOS said no to notifications, so the alert switches can't stay on.
+    public private(set) var notificationsRefused = false
     public var rainAlertsOn: Bool {
         didSet { defaults.set(rainAlertsOn, forKey: Self.rainKey) }
     }
@@ -161,6 +163,19 @@ public final class WeatherModel {
                 ?? (cachedHere?.coordinate == coordinate ? cachedHere?.forecast : nil)
         }
         return forecasts[shown.key]?.forecast
+    }
+
+    /// What else is on the page and who it came from. The National Weather Service is named wherever its US
+    /// warnings show or could, and nowhere outside the United States.
+    func extraCredits(_ forecast: Forecast, for shown: Shown) -> String? {
+        let coordinate = places.first { $0.id.uuidString == shown.key }?.coordinate
+            ?? (shown.isHere ? here ?? forecasts[ForecastCache.here]?.coordinate : nil)
+        var credits: [String] = []
+        if forecast.air != nil { credits.append("Air quality: Open-Meteo") }
+        if service.alerts != nil, coordinate?.rough.isInUnitedStates == true {
+            credits.append("Alerts: National Weather Service")
+        }
+        return credits.isEmpty ? nil : credits.joined(separator: " · ")
     }
 
     /// The reverse geocoder names the city, while the saved coordinate is usually its centre.
@@ -390,6 +405,7 @@ public final class WeatherModel {
     func setRainAlerts(_ on: Bool) async {
         guard on else { rainAlertsOn = false; return }
         rainAlertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !rainAlertsOn
     }
 
     /// At most one rain notice for a place every three hours, and none in quiet hours.
@@ -536,6 +552,7 @@ public final class WeatherModel {
             return
         }
         alertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !alertsOn
     }
 
     /// Opens a place asked for from search.

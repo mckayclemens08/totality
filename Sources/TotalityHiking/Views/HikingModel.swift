@@ -65,6 +65,8 @@ public final class HikingModel {
     #if DEBUG
     /// Which approved screen `-show hiking -at` opens, over invented data.
     public var debugPage: String?
+    /// The sample's board, shown in place of the server's.
+    var debugBoard: [BoardEntry]?
     #endif
     public private(set) var recording: Recording?
     /// An unfinished hike recovered from the sealed draft written while walking (GAP-75).

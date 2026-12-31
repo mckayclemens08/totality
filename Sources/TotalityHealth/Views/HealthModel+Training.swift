@@ -15,7 +15,7 @@ extension HealthModel {
         contents.library.exercises.first { $0.id == id } ?? ExerciseCatalog.byID[id]
     }
 
-    public func exerciseName(_ id: String) -> String { exercise(id)?.name ?? "Exercise" }
+    public func exerciseName(_ id: String) -> String { exercise(id)?.shortName ?? "Exercise" }
 
     /// Starts a workout, empty or from a routine, with last time's sets ready to tick.
     @discardableResult

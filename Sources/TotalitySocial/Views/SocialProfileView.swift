@@ -222,11 +222,12 @@ struct SocialProfileView: View {
         } else if tab == .saved {
             if !model.savedLoaded && model.saved.isEmpty {
                 loading("Loading saved posts…")
-            } else if model.saved.isEmpty {
+            } else if model.saved.isEmpty, model.savedFromBluesky.isEmpty {
                 EmptyFeed(systemImage: "bookmark", title: "Nothing saved yet", detail: "Your saved list is private.")
                     .padding(.horizontal, Space.s4)
             } else {
-                timeline(model.saved, authors: true)
+                if !model.saved.isEmpty { timeline(model.saved, authors: true) }
+                SavedFromBlueskyList(links: model.savedFromBluesky).padding(.horizontal, Space.s4)
             }
         } else {
             if let problem {

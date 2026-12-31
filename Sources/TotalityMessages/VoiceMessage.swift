@@ -597,9 +597,10 @@ public struct VoiceRecordSheet: View {
                 EmptyCard(
                     "Allow the microphone",
                     systemImage: "mic.slash",
-                    detail: "Turn on Microphone for Totality in Settings to send voice messages."
+                    detail: "Turn on Microphone for Totality in Settings to send voice messages. You can still type."
                 )
                 .padding(.horizontal, Space.s4)
+                SystemSettingsPill()
             } else if let failed = recorder.failed {
                 EmptyCard("Couldn't record", systemImage: "exclamationmark.triangle", detail: failed)
                     .padding(.horizontal, Space.s4)

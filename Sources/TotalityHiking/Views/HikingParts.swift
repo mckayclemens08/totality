@@ -44,9 +44,9 @@ struct StatBox: View {
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            Text(label.uppercased())
-                .font(Typeface.micro)
-                .tracking(0.4)
+            // Sentence case: "Miles".
+            Text(label.prefix(1).uppercased() + label.dropFirst())
+                .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
         .padding(Space.s4)
@@ -174,13 +174,13 @@ struct ElevationProfile: View {
                         path.addLine(to: CGPoint(x: points.last?.x ?? 0, y: size.height))
                         path.closeSubpath()
                     }
-                    .fill(theme.highlight.color)
+                    .fill(theme.pine.color.opacity(0.2))
                     SwiftUI.Path { path in
                         guard let first = points.first else { return }
                         path.move(to: first)
                         points.dropFirst().forEach { path.addLine(to: $0) }
                     }
-                    .stroke(theme.accent.color, style: StrokeStyle(lineWidth: Space.hairline * 2, lineJoin: .round))
+                    .stroke(theme.pine.color, style: StrokeStyle(lineWidth: Space.hairline * 2, lineJoin: .round))
                 }
             }
             .frame(height: Space.s8)
@@ -260,12 +260,13 @@ struct StartHikePill: View {
     let title: String
     var systemImage: String?
     var expands = false
+    var isOnPicture = false
     let action: () -> Void
 
     var body: some View {
         #if os(iOS)
         if model.locationAccess == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
-            HeaderPill("Open Settings", systemImage: "gear", isProminent: true, expands: expands) { UIApplication.shared.open(settings) }
+            HeaderPill("Open Settings", systemImage: "gear", isProminent: true, expands: expands, isOnPicture: isOnPicture) { UIApplication.shared.open(settings) }
         } else {
             pill
         }
@@ -275,7 +276,7 @@ struct StartHikePill: View {
     }
 
     private var pill: some View {
-        HeaderPill(title, systemImage: systemImage, isProminent: true, expands: expands, action: action)
+        HeaderPill(title, systemImage: systemImage, isProminent: true, expands: expands, isOnPicture: isOnPicture, action: action)
             .disabled(model.locationAccess == .denied)
     }
 }

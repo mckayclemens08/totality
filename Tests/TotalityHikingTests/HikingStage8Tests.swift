@@ -34,6 +34,39 @@ import TotalityCore
         #expect(http.requests.count == 3)
     }
 
+    @Test("After a restart an area asked before asks nothing, offline too, empty lists included, one account at a time")
+    func areasOutliveARestart() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let http = FakeHTTP()
+        http.answer("overpass-api.de", with: #"{"elements":[]}"#)
+        let location = FakeLocation()
+        let a = location.spot
+        let b = GeoPoint(latitude: 40.60, longitude: -111.70)
+        let first = make(http, location, HikeLog(store: store, rootKey: key))
+        await first.load()
+        // Asked twice at once: one lookup.
+        async let one: Void = first.loadNearby()
+        async let two: Void = first.loadNearby()
+        _ = await (one, two)
+        location.spot = b
+        await first.loadNearby()
+        #expect(http.requests.count == 2)
+
+        http.failure = .offline
+        let restarted = make(http, location, HikeLog(store: store, rootKey: key))
+        await restarted.load()
+        location.spot = a
+        await restarted.loadNearby()
+        #expect(http.requests.count == 2 && restarted.nearbyState == .ready && restarted.nearby.isEmpty)
+
+        let other = make(http, location, HikeLog(store: store, rootKey: try .generate()))
+        await other.load()
+        #expect(other.nearbyState != .ready, "another account sees none of these areas")
+        await other.loadNearby()
+        #expect(http.requests.count > 2 && other.nearbyState == .offline)
+    }
+
     @Test("A finished or discarded walk leaves no draft to carry on with")
     func noDraftComesBack() async throws {
         let log = try newLog()

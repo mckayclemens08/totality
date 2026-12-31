@@ -37,11 +37,7 @@ struct WebResultsView: View {
             failure(error)
         case .done where search.results.isEmpty:
             WebMessage(
-                systemImage: "magnifyingglass",
-                title: search.partial ? "Search isn't answering" : "No matches",
-                detail: search.partial ? "A search engine stopped answering, so there's nothing to show." : "Nothing came back for this search.",
-                isProblem: search.partial,
-                action: search.partial ? tryAgain : nil,
+                systemImage: "magnifyingglass", title: "No matches", detail: "Nothing came back for this search.",
                 alternative: publicSearch
             )
         case .done:
@@ -49,13 +45,18 @@ struct WebResultsView: View {
         }
     }
 
-    private func failure(_ error: WebSearchError) -> some View {
-        let shown: (image: String, title: String, detail: String) = switch error {
+    /// The words for each way a search fails, the same for the whole screen and for a next page.
+    static func words(for error: WebSearchError) -> (image: String, title: String, detail: String) {
+        switch error {
         case .signedOut: ("person.crop.circle.badge.exclamationmark", "Sign in to search", "Search runs on your server, so it needs your Totality sign-in.")
         case .limitReached: ("hourglass", "That's a lot of searches", "There's a limit for each account. Try again in a little while.")
         case .offline: ("wifi.slash", "You're offline", "Check your connection and try again.")
-        case .unavailable: ("exclamationmark.magnifyingglass", "Search is down", "Your server didn't respond.")
+        case .unavailable: ("exclamationmark.magnifyingglass", "Search is down", "The search didn't get an answer.")
         }
+    }
+
+    private func failure(_ error: WebSearchError) -> some View {
+        let shown = Self.words(for: error)
         return WebMessage(
             systemImage: shown.image, title: shown.title, detail: shown.detail, isProblem: true,
             action: error == .signedOut ? nil : tryAgain,
@@ -95,7 +96,11 @@ struct WebResultsView: View {
                         }
                     }
                 }
-                if tab.search.canLoadMore {
+                if let error = tab.search.moreFailed {
+                    let shown = Self.words(for: error)
+                    StateBanner(shown.title, systemImage: shown.image, detail: shown.detail,
+                                retry: error == .signedOut ? nil : { model.loadMore() })
+                } else if tab.search.canLoadMore {
                     ProgressView()
                         .frame(maxWidth: .infinity)
                         .onAppear { model.loadMore() }

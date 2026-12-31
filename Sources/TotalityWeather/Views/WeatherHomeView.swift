@@ -102,13 +102,15 @@ public struct WeatherHomeView: View {
         }
     }
 
-    /// The canvas header: back, "Weather" centred, Places, and a More menu holding Ask, the map and
-    /// settings, so the title stays centred.
+    /// The front-page header: the big title at the left, Places and More at the right. Home is in the bar at
+    /// the foot, and swiping from the left edge still goes back.
     private var header: some View {
         let ask = model.current.map { AIAskContext(id: $0.key, module: .weather) }
             ?? AIAskContext(module: .weather)
-        return ModuleHeader("Weather", onBack: onClose) {
+        return HStack(spacing: Space.s2) {
+            ScreenTitle("Weather").lineLimit(1).minimumScaleFactor(0.7)
             if model.phase == .ready {
+                HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Divider()
@@ -116,7 +118,6 @@ public struct WeatherHomeView: View {
                     Button("Units", systemImage: "gearshape") { showsUnits = true }
                     Button("Alert me", systemImage: "bell") { showsSettings = true }
                 }
-                HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
             } else {
                 AskTotalityButton(context: ask)
             }
@@ -254,7 +255,7 @@ public struct WeatherHomeView: View {
 
         details(forecast, today: today, at: date)
 
-        footer(forecast)
+        footer(forecast, shown: shown)
     }
 
     /// A forecast over an hour old says when it's from.
@@ -295,7 +296,7 @@ public struct WeatherHomeView: View {
         }
     }
 
-    private func footer(_ forecast: Forecast) -> some View {
+    private func footer(_ forecast: Forecast, shown: WeatherModel.Shown) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
             Label(model.privacyLine, systemImage: "lock")
@@ -313,9 +314,9 @@ public struct WeatherHomeView: View {
                 }
                     .underline()
                     .buttonStyle(TextPress())
-                if forecast.air != nil || !forecast.alerts.isEmpty {
+                if let extras = model.extraCredits(forecast, for: shown) {
                     Text("·")
-                    Text(forecast.alerts.isEmpty ? "Air quality: Open-Meteo" : "Alerts: National Weather Service")
+                    Text(extras).fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(Typeface.micro)

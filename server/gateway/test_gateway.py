@@ -1,4 +1,6 @@
 import base64
+import contextlib
+import io
 import json
 import pathlib
 import re
@@ -163,6 +165,23 @@ class Searching(unittest.TestCase):
         fakes = Fakes()
         fakes.answer = OSError()
         self.assertEqual(fakes.post(query="tram")[0], 502)
+
+    def test_a_reply_nothing_can_be_made_of_is_a_502_not_an_empty_search(self):
+        fakes = Fakes()
+        for answer in ({}, {"results": None}, [], "no", ValueError(), TimeoutError()):
+            fakes.answer = answer
+            self.assertEqual(fakes.post(query="tram")[0], 502, repr(answer))
+        fakes.answer = {"results": []}
+        self.assertEqual(fakes.post(query="tram")[0], 200)
+
+    def test_the_words_searched_are_written_nowhere(self):
+        fakes = Fakes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            fakes.post(query="private words")
+            fakes.answer = OSError("private words")
+            fakes.post(query="private words")
+        self.assertEqual(out.getvalue(), "")
 
 
 class Limits(unittest.TestCase):

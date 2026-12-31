@@ -38,10 +38,6 @@ struct MusicConnectionsSheet: View {
                         }
                         .buttonStyle(SoftPress())
                     }
-                    Text("Spotify only lets five people use Totality for now. If it’s full, we’ll say so.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
                     Text("Your sign-ins stay on this iPhone.")
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
@@ -224,6 +220,12 @@ struct MusicConnectionsSheet: View {
                 row(status.provider.displayName, detail: detail, icon: icon, color: color, trailing: "Connect")
             }
             .buttonStyle(SoftPress())
+            if status.provider == .appleMusic, model.appleMusicRefused {
+                Text("Apple Music is off for Totality. Your own files still play.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                SystemSettingsPill()
+            }
         }
     }
 

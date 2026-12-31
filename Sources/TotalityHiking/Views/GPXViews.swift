@@ -370,7 +370,7 @@ struct StatisticsView: View {
     private func bests(_ bests: HikeStatistics.Bests) -> some View {
         let units = model.units
         return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("PERSONAL BESTS").font(Typeface.micro).tracking(0.4).foregroundStyle(Theme.current.textSecondary.color)
+            SectionLabel("Personal bests", sentenceCase: true)
             if let hike = bests.highest, let height = hike.highest { best("Highest point", hike, units.height(height)) }
             if let hike = bests.longestTime { best("Longest time", hike, HikeUnits.shortDuration(hike.seconds)) }
             if let month = bests.busiestMonth {

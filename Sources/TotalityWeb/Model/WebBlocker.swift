@@ -26,6 +26,8 @@ public final class WebBlocker {
     private let fewest: Int
     private let now: @Sendable () -> Date
     private var isRefreshing = false
+    /// Lists WebKit was asked to compile, as against ones it had kept from before.
+    private(set) var compileCount = 0
 
     public init(
         store: WKContentRuleListStore = .default(), directory: URL? = nil, fetch: Fetch? = nil,
@@ -81,7 +83,8 @@ public final class WebBlocker {
         let unchanged = identifier == rules?.identifier
         var new: WKContentRuleList?
         if !unchanged {
-            guard let list = await compiled(encoded: String(decoding: data, as: UTF8.self), identifier: identifier) else { return false }
+            let text = await Task.detached(operation: { String(decoding: data, as: UTF8.self) }).value
+            guard let list = await compiled(encoded: text, identifier: identifier) else { return false }
             new = list
         }
         do {
@@ -106,6 +109,7 @@ public final class WebBlocker {
             store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in done.resume(returning: list) }
         }
         if let found { return found }
+        compileCount += 1
         return await withCheckedContinuation { (done: CheckedContinuation<WKContentRuleList?, Never>) in
             store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: encoded) { list, _ in
                 done.resume(returning: list)

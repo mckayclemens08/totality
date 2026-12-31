@@ -17,7 +17,12 @@ extension SocialModel {
     public func setShowBluesky(_ on: Bool) {
         showBluesky = on
         remembered.set(on, forKey: Self.showBlueskyKey)
-        if on { Task { await loadBluesky() } } else { clearBluesky() }
+        if on {
+            savedFromBluesky = []
+            Task { await loadBluesky() }
+        } else {
+            clearBluesky()
+        }
     }
 
     /// For you with Bluesky mixed in, or Following with your Bluesky follows, when Bluesky is on.
@@ -170,6 +175,7 @@ extension SocialModel {
         clearBluesky()
         blueskyAccount = nil
         blueskyHiddenSet = []
+        savedFromBluesky = []
     }
 
     /// Marks the posts you already liked or reposted on Bluesky, when you're connected.
@@ -360,6 +366,20 @@ extension SocialModel {
             return posts.sorted { (order[$0.bluesky?.uri ?? ""] ?? 0) < (order[$1.bluesky?.uri ?? ""] ?? 0) }
         } catch {
             return []
+        }
+    }
+
+    /// The switch is off, so Bluesky is asked nothing: the list comes from your own sealed rows. A failure
+    /// keeps what was there.
+    func loadSavedBlueskyLinks() async {
+        guard !showBluesky else { return savedFromBluesky = [] }
+        guard let me, let blueskyActivity, let activity = try? await blueskyActivity(me),
+              let rows = try? await server.blueskyActivity(.saves, owner: activity.owner),
+              self.me == me, !showBluesky else { return }
+        savedFromBluesky = rows.compactMap { try? activity.open($0, in: .saves) }.compactMap { uri in
+            let parts = uri.split(separator: "/")
+            guard parts.count == 4, parts[0] == "at:", parts[2] == "app.bsky.feed.post" else { return nil }
+            return URL(string: "https://bsky.app/profile/\(parts[1])/post/\(parts[3])")
         }
     }
 

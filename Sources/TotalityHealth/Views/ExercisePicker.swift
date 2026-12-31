@@ -21,7 +21,10 @@ struct ExercisePicker: View {
 
     var body: some View {
         let theme = Theme.current
-        let found = Array(ExerciseCatalog.search(query, in: model.exercises, muscle: muscle).prefix(120))
+        let matches = ExerciseCatalog.search(query, in: model.exercises, muscle: muscle)
+        // With nothing typed, the ones people mean come first.
+        let done = Dictionary(model.contents.workouts.flatMap(\.entries).map { ($0.exerciseID, 1) }, uniquingKeysWith: +)
+        let found = Array((query.isEmpty ? ExerciseCatalog.commonFirst(matches, done: done) : matches).prefix(120))
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
@@ -50,7 +53,7 @@ struct ExercisePicker: View {
                                                 .touchTarget()
                                         }
                                         .buttonStyle(SoftPress())
-                                        .accessibilityLabel("How to do \(exercise.name)")
+                                        .accessibilityLabel("How to do \(exercise.shortName)")
                                     }
                                 }
                             }
@@ -61,7 +64,7 @@ struct ExercisePicker: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader(multiple && !picked.isEmpty ? "\(picked.count) picked" : "Add exercise", close: "Cancel", onClose: { onDone([]) }) {
+            .sheetHeader(multiple && !picked.isEmpty ? "\(picked.count) picked" : "Exercises", close: "Cancel", onClose: { onDone([]) }) {
                 HeaderButton("New exercise", systemImage: "plus") { making = true }
                 if multiple, !picked.isEmpty {
                     HeaderPill("Add", isProminent: true) { onDone(picked) }
@@ -93,7 +96,7 @@ struct ExercisePicker: View {
         let isPicked = picked.contains(exercise.id)
         return HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(exercise.name)
+                Text(exercise.shortName)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .multilineTextAlignment(.leading)

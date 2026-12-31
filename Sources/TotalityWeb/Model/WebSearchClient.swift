@@ -107,11 +107,12 @@ public struct WebSearchClient: Sendable {
         }
         let body = Body(query: query, category: category.rawValue, page: page, safety: safety.rawValue)
         let data = try await post("web/search", body: try JSONEncoder().encode(body))
-        do {
-            return try JSONDecoder().decode(WebResults.self, from: data)
-        } catch {
-            throw WebSearchError.unavailable
-        }
+        guard let answer = try? JSONDecoder().decode(WebResults.self, from: data),
+              // Nothing at all while an engine wasn't answering is a failure, never "no results". A later page
+              // that comes back empty is only the end of the list.
+              !(page == 1 && answer.partial && answer.results.isEmpty)
+        else { throw WebSearchError.unavailable }
+        return answer
     }
 
     public func image(_ thumbnail: WebThumbnail) async throws -> Data {

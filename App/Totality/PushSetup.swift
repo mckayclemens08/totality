@@ -110,13 +110,8 @@ final class PushSetup {
         start()
     }
 
-    /// The watches renew, and notifications are asked for the first time there's something to show.
+    /// The watches renew. This runs in the background, so it never asks for anything.
     func renew() async {
-        guard GmailPushSettings.shared.isOn, Self.plan() != nil else {
-            await keepWatching?()
-            return
-        }
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
         await keepWatching?()
     }
 

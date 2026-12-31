@@ -27,6 +27,8 @@ public struct PhotosHomeView: View {
     @State private var choosingSource = false
     @State private var chosenSource: AddPhotosSheet.Source?
     @State private var usingCamera = false
+    @State private var cameraRefused = false
+    @Environment(\.openURL) private var openURL
     /// Set while Select is on.
     @State private var selection: PhotoSelection?
     @State private var sharingSelection = false
@@ -147,6 +149,10 @@ public struct PhotosHomeView: View {
             AddPhotosSheet(hasCamera: hasCamera, hasGoogle: model.canImportFromGoogle || model.isSampleAdd) { chosenSource = $0 }
         }
         #if os(iOS)
+        .alert("Camera access is off", isPresented: $cameraRefused) {
+            Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+            Button("Cancel", role: .cancel) {}
+        }
         .fullScreenCover(isPresented: $usingCamera) {
             CameraPicker(kinds: .photosAndVideos, longestVideo: VideoImport.maxDuration) { result in
                 usingCamera = false
@@ -353,7 +359,7 @@ public struct PhotosHomeView: View {
         case .camera:
             #if os(iOS)
             if [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: .video)) {
-                model.notice = "Camera access is off. You can allow it in Settings, under Totality."
+                cameraRefused = true
             } else {
                 usingCamera = true
             }

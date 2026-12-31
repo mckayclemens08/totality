@@ -87,9 +87,36 @@ struct WeatherHero: View {
     let pages: Int
 
     var body: some View {
-        let ink = SkyTone.ink.color
+        let isLarge = typeSize.isAccessibilitySize
+        let scene = forecast.sky(at: now)
+        VStack(spacing: 0) {
+            words
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, minHeight: isLarge ? nil : Metric.weatherHero, alignment: .topLeading)
+            // At the largest sizes the words come first and the drawing is a band under them.
+            if isLarge {
+                WeatherSky(scene).frame(height: Space.s8 * 3)
+            }
+        }
+        .foregroundStyle(SkyTone.ink.color)
+        .background {
+            if isLarge {
+                LinearGradient(colors: scene.sky.prefix(2).map(\.color), startPoint: .top, endPoint: .bottom)
+            } else {
+                ZStack {
+                    WeatherSky(scene, discAcross: 0.8)
+                    LinearGradient(colors: [SkyTone.shade.color, SkyTone.shade.color.opacity(0)], startPoint: .top, endPoint: .center)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    private var words: some View {
         let hours = forecast.hoursForStrip(at: now)
-        VStack(alignment: .leading, spacing: 0) {
+        /// Keeps a long line clear of the sun or moon.
+        let clear: CGFloat = typeSize.isAccessibilitySize ? 0 : Space.s8 * 2
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Space.s2) {
                 if isHere { Image(systemName: "location.fill").accessibilityLabel("Current location") }
                 Text(place)
@@ -102,21 +129,24 @@ struct WeatherHero: View {
                 .font(Typeface.heroNumber)
                 .monospacedDigit()
                 .lineLimit(1)
-                .fixedSize()
+                .minimumScaleFactor(0.5)
                 .accessibilityLabel("Now \(units.temp(forecast.now.temperature))")
-            Text(NextHour.summary(of: forecast, at: now, units: units, compact: true).headline)
-                .font(Typeface.headline)
-                .fixedSize(horizontal: false, vertical: true)
-            Text("\(forecast.now.condition.name) · Feels like \(units.temp(forecast.now.feelsLike))")
-                .font(Typeface.caption)
-                .fixedSize(horizontal: false, vertical: true)
-            if let status {
-                Text(status)
-                    .font(Typeface.caption.weight(.semibold))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(NextHour.summary(of: forecast, at: now, units: units, compact: true).headline)
+                    .font(Typeface.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, Space.s1)
+                Text("\(forecast.now.condition.name) · Feels like \(units.temp(forecast.now.feelsLike))")
+                    .font(Typeface.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let status {
+                    Text(status)
+                        .font(Typeface.caption.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Space.s1)
+                }
             }
-            Spacer(minLength: Space.s7 * 2)
+            .padding(.trailing, clear)
+            Spacer(minLength: Space.s4)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s3) {
                     ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
@@ -126,16 +156,6 @@ struct WeatherHero: View {
                 }
             }
         }
-        .foregroundStyle(ink)
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, minHeight: typeSize.isAccessibilitySize ? nil : Metric.weatherHero, alignment: .topLeading)
-        .background {
-            ZStack {
-                WeatherSky(forecast.sky(at: now), snowCap: !typeSize.isAccessibilitySize)
-                LinearGradient(colors: [SkyTone.shade.color, SkyTone.shade.color.opacity(0)], startPoint: .top, endPoint: .center)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private var dots: some View {

@@ -15,7 +15,7 @@ final class MusicMemoryStore: BlobStore, @unchecked Sendable {
     func exists(_ name: String) throws -> Bool { lock.withLock { blobs[name] != nil } }
 }
 
-private final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
+final class MusicMemoryKeyStore: KeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [String: Data] = [:]
 

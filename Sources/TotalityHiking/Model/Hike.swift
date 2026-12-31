@@ -91,6 +91,11 @@ public struct TrackBuilder: Sendable, Equatable {
         self.lastFix = self.segments.reversed().lazy.compactMap(\.last).first
     }
 
+    #if DEBUG
+    /// A sample walk has just had a fix.
+    mutating func markDebugFix(at time: Date) { lastFixAt = time }
+    #endif
+
     /// Takes one fix. Returns whether it was kept.
     @discardableResult
     public mutating func add(_ point: GeoPoint, accuracy: Double, at time: Date) -> Bool {

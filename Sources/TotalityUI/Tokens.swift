@@ -352,7 +352,7 @@ public enum Metric {
     /// A wide cover across a card or a page.
     public static let cover: CGFloat = 180
     /// The sky card at the top of a place's forecast.
-    public static let weatherHero: CGFloat = 496
+    public static let weatherHero: CGFloat = 320
     /// A shared post's picture inside a chat.
     public static let sharedPreview: CGFloat = 110
     /// The filmstrip a video is trimmed on, and one of its handles.
@@ -562,6 +562,8 @@ public enum CallTone {
 /// the upper sky and on the near hill, so those stay dark enough for AA.
 public enum SkyTone {
     public static let ink = ColorToken(0xFFFFFF)
+    /// Words on a white button that lies on a drawing.
+    public static let pictureInk = ColorToken(0x111111)
     public static let day = [ColorToken(0x1F578A), ColorToken(0x3A739F), ColorToken(0xE9C9A0)]
     public static let dusk = [ColorToken(0x2E4A7D), ColorToken(0x7A5A85), ColorToken(0xF0A878)]
     public static let night = [ColorToken(0x0E1838), ColorToken(0x2B3763), ColorToken(0x545C8A)]

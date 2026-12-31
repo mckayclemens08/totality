@@ -80,14 +80,19 @@ struct WebLibraryView: View {
                     ForEach(model.folders.filter { !$0.isEmpty }, id: \.self) { folder in
                         let inside = model.bookmarks.filter { $0.folder == folder }
                         if !inside.isEmpty {
+                            // The folder and what's in it share one card.
                             folderRow(folder, count: inside.count)
+                                .glassGroupRow(GlassGroupPosition(index: 0, count: closed.contains(folder) ? 1 : inside.count + 1))
                             if !closed.contains(folder) {
-                                ForEach(inside) { bookmarkRow($0, in: inside).padding(.leading, Space.s5) }
+                                ForEach(inside) { bookmark in
+                                    let index = inside.firstIndex { $0.id == bookmark.id } ?? 0
+                                    bookmarkRow(bookmark, at: GlassGroupPosition(index: index + 1, count: inside.count + 1))
+                                }
                                     .onDelete { rows in delete(rows.map { inside[$0] }) }
                             }
                         }
                     }
-                    ForEach(loose) { bookmarkRow($0, in: loose) }
+                    ForEach(loose) { bookmarkRow($0, at: GlassGroupPosition($0, in: loose)) }
                         .onDelete { rows in delete(rows.map { loose[$0] }) }
                 }
             }
@@ -147,7 +152,7 @@ struct WebLibraryView: View {
             HStack(spacing: Space.s3) {
                 Image(systemName: "folder")
                     .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle(theme.gold.color)
                     .accessibilityHidden(true)
                 Text(folder)
                     .font(Typeface.body)
@@ -164,10 +169,11 @@ struct WebLibraryView: View {
         .accessibilityValue(closed.contains(folder) ? "Closed" : "Open")
     }
 
-    private func bookmarkRow(_ bookmark: WebBookmark, in group: [WebBookmark]) -> some View {
+    private func bookmarkRow(_ bookmark: WebBookmark, at position: GlassGroupPosition) -> some View {
         row(
             bookmark.displayTitle, detail: bookmark.url.host() ?? "",
-            image: picked.map { $0.contains(bookmark.id) ? "checkmark.circle.fill" : "circle" } ?? "globe"
+            image: picked.map { $0.contains(bookmark.id) ? "checkmark.circle.fill" : "circle" } ?? "globe",
+            color: picked == nil ? WebSiteArt.color(of: bookmark.url) : nil
         ) {
             if picked == nil {
                 open(bookmark.url)
@@ -175,7 +181,7 @@ struct WebLibraryView: View {
                 picked?.insert(bookmark.id)
             }
         }
-        .glassGroupRow(GlassGroupPosition(bookmark, in: group))
+        .glassGroupRow(position)
         .accessibilityAddTraits(picked?.contains(bookmark.id) == true ? .isSelected : [])
         .contextMenu {
             ShareMenuItems(
@@ -206,11 +212,13 @@ struct WebLibraryView: View {
         .padding(Space.s4)
     }
 
-    private func row(_ title: String, detail: String, image: String?, action: @escaping () -> Void) -> some View {
+    private func row(_ title: String, detail: String, image: String?, color: Color? = nil, action: @escaping () -> Void) -> some View {
         let theme = Theme.current
         return Button(action: action) {
             HStack(spacing: Space.s3) {
-                if let image {
+                if let image, let color {
+                    TileIconSquare(image, color: color, size: Space.s7)
+                } else if let image {
                     Image(systemName: image)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)

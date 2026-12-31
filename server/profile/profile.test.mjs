@@ -24,8 +24,7 @@ async function make({ rows = ROWS, signIn } = {}) {
     // Each sign-in reads only its own row, as the database's rules allow.
     readProfile: async (token, account) => (tokens[token] === account ? rows[account.id] ?? null : null),
     cards: new Cards(root),
-    photoBase: 'https://project.supabase.co/storage/v1/object/public/avatars',
-    photoOrigin: 'https://project.supabase.co',
+    readPhoto: async (key) => Buffer.from(`jpeg ${key}`),
   })
   return { profiles, root }
 }
@@ -42,7 +41,7 @@ test('a profile has no page until its owner shares it', async () => {
   assert.match(text(page), /McKay Clemens/)
   assert.match(text(page), /@mckay/)
   assert.match(text(page), /Building Totality in Utah\./)
-  assert.match(text(page), new RegExp(`avatars/${PHOTO}`))
+  assert.match(text(page), /src="\/@mckay\/photo"/)
   assert.match(text(page), /href="totality:\/\/profile\/mckay"/)
   assert.deepEqual(JSON.parse(text(await ask(profiles, 'GET', '/profile/mine', 'token-mckay'))), { published: true })
 })
@@ -144,8 +143,8 @@ test('pages run no scripts and load photos from one place', async () => {
   const policy = reply.headers['Content-Security-Policy']
   assert.match(policy, /default-src 'none'/)
   assert.doesNotMatch(policy, /script-src/)
-  assert.match(policy, /img-src https:\/\/project\.supabase\.co;/)
-  assert.deepEqual(reply.headers, pageHeaders('https://project.supabase.co'))
+  assert.match(policy, /img-src 'self';/)
+  assert.deepEqual(reply.headers, pageHeaders("'self'"))
 })
 
 test('odd usernames never touch the disk', async () => {
@@ -214,8 +213,6 @@ test('admin card deletion removes the published profile card and returns explici
     checkSignIn: async () => null,
     readProfile: async () => null,
     cards,
-    photoBase: 'https://db.example/avatars',
-    photoOrigin: 'https://db.example',
     deletionSecret: secret,
   })
   try {
@@ -228,4 +225,43 @@ test('admin card deletion removes the published profile card and returns explici
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('after hiding, the very next read says not found, for the page and its photo, whatever was kept', async () => {
+  const { profiles } = await make()
+  const read = (path, etag) => profiles.respond('GET', path, undefined, etag)
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  const kept = {}
+  for (const path of ['/@mckay', '/@mckay/photo']) {
+    const first = await read(path)
+    assert.equal(first.status, 200)
+    assert.equal(first.cache, 'no-cache', 'kept only if it asks again each time')
+    kept[path] = first.headers.ETag
+    const again = await read(path, `W/${kept[path]}`)
+    assert.equal(again.status, 304)
+    assert.equal(again.body.length, 0)
+  }
+  await ask(profiles, 'POST', '/profile/unpublish', 'token-mckay')
+  for (const [path, etag] of Object.entries(kept)) {
+    for (const asked of [undefined, etag]) {
+      const gone = await read(path, asked)
+      assert.equal(gone.status, 404)
+      assert.equal(gone.cache, 'no-store')
+      assert.doesNotMatch(text(gone), /McKay|jpeg/)
+    }
+  }
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  assert.equal((await read('/@mckay', kept['/@mckay'])).status, 304, 'shared again, unchanged')
+})
+
+test('a photo that is gone or cannot be fetched is never kept', async () => {
+  const { profiles } = await make()
+  await ask(profiles, 'POST', '/profile/publish', 'token-mckay')
+  profiles.readPhoto = async () => null
+  assert.equal((await profiles.respond('GET', '/@mckay/photo')).status, 404)
+  profiles.readPhoto = async () => { throw new Error('away') }
+  const busy = await profiles.respond('GET', '/@mckay/photo')
+  assert.equal(busy.status, 503)
+  assert.equal(busy.cache, 'no-store')
+  assert.equal((await profiles.respond('GET', '/@nobody_here/photo')).status, 404)
 })

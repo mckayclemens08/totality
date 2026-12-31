@@ -72,6 +72,11 @@ public struct HealthUnits: Codable, Equatable, Sendable {
         "\(massValue(kilograms).formatted(.number.precision(.fractionLength(0...1)))) \(mass.symbol)"
     }
 
+    /// A weight to the nearest whole unit, for estimates and totals.
+    public func wholeWeight(_ kilograms: Double) -> String {
+        "\(massValue(kilograms).formatted(.number.precision(.fractionLength(0)))) \(mass.symbol)"
+    }
+
     /// An energy amount in the chosen unit, whole.
     public func energyValue(_ kilocalories: Double) -> Int {
         Int((energy == .kJ ? kilocalories * Self.kilojoulesPerKilocalorie : kilocalories).rounded())

@@ -196,7 +196,7 @@ struct BlueskySettingsSection: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             Toggle(isOn: Binding(get: { model.showBluesky }, set: { model.setShowBluesky($0) })) {
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Show Bluesky posts").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                    Text("Posts from Bluesky").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                     Text("Public posts from Bluesky, mixed in while Totality is small")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
@@ -244,6 +244,31 @@ struct BlueskySettingsSection: View {
             Button("Disconnect", role: .destructive) { Task { await model.disconnectBluesky() } }
         } message: {
             Text("This signs this iPhone out of Bluesky. Things you already did on Bluesky stay there.")
+        }
+    }
+}
+
+/// What you saved from Bluesky while its posts are switched off: nothing is fetched, only your own list is
+/// read, and each row opens the post on Bluesky.
+struct SavedFromBlueskyList: View {
+    let links: [URL]
+
+    var body: some View {
+        if !links.isEmpty {
+            GlassGroup {
+                ForEach(links, id: \.self) { link in
+                    if link != links.first { Divider() }
+                    Link(destination: link) {
+                        HStack(spacing: Space.s2) {
+                            Text("Saved from Bluesky").font(Typeface.tileRow).foregroundStyle(Theme.current.textPrimary.color)
+                            Spacer(minLength: Space.s2)
+                            Image(systemName: "arrow.up.right").foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        .frame(minHeight: Metric.headerButton)
+                        .contentShape(Rectangle())
+                    }
+                }
+            }
         }
     }
 }

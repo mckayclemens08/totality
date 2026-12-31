@@ -247,8 +247,11 @@ public final class MusicModel {
     public var connections: [StreamingConnectionStatus] {
         // The sample shows the mockup's made-up services, never this phone's sign-ins.
         if isSample { return Self.sampleConnections }
-        return providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized() && !providers.appleMusicDisconnected)
+        return providers.connectionStatuses(appleAuthorized: providers.appleMusicConnected(
+            authorized: providers.isAppleMusicAuthorized(), hasSongs: songCount(from: .appleMusic) > 0))
     }
+
+    var appleMusicRefused: Bool { !isSample && providers.isAppleMusicRefused() }
 
     static let sampleConnections = [MusicSourceKind.appleMusic, .spotify, .youTubeMusic].map {
         StreamingConnectionStatus(provider: $0, isConnected: true, scopesDescription: "")

@@ -40,7 +40,7 @@ struct HealthGoalsSheet: View {
                             field("Steps", unit: "", text: $steps)
                         }
                         HeaderPill("Save goals", isProminent: true, expands: true) { Task { await save() } }
-                            .disabled(typed == nil || (model.settings.goalsSet && typed == model.goals))
+                            .disabled(typed == nil)
                     }
                 }
                 .padding(Space.s4)

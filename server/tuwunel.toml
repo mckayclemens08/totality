@@ -3,6 +3,9 @@
 # Part of every Matrix address, and it can never change.
 server_name = "usetotality.com"
 database_path = "/var/lib/tuwunel"
+database_backup_path = "/backups"
+database_backups_to_keep = 7
+admin_signal_execute = ["server backup-database"]
 address = ["0.0.0.0"]
 port = 8008
 
