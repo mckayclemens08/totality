@@ -40,23 +40,13 @@ struct AddFoodSheet: View {
                     FilterPills(Scope.allCases, selection: Binding(get: { scope }, set: { chosenScope = $0 })) { $0.name }
                     if searching {
                         LoadingCard("Food", status: "Searching")
-                    } else if let problem {
-                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem) {
-                            if canRetry {
-                                HeaderPill("Try again", isProminent: true) {
-                                    Task {
-                                        if let code = failedBarcode { await lookUp(code) } else { await search() }
-                                    }
-                                }
-                            }
-                        }
                     }
                     switch scope {
-                    case .recent: recentList
+                    case .recent: recentList(recent)
                     case .yours: list(yours)
                     case .all:
                         if query.isEmpty {
-                            recentList
+                            recentList(recent)
                             if !yours.isEmpty {
                                 SectionLabel("Your foods")
                                 list(yours)
@@ -67,6 +57,25 @@ struct AddFoodSheet: View {
                         list(results)
                     } else if searchesDatabases, !searching, problem == nil, didSearch {
                         HealthNote("Nothing found for “\(query)”. Try fewer words, or make it yourself.")
+                    }
+                    // Without an answer it says so here, where the results would be, over what's already kept.
+                    if !searching, let problem {
+                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem) {
+                            if canRetry {
+                                HeaderPill("Try again", isProminent: true) {
+                                    Task {
+                                        if let code = failedBarcode { await lookUp(code) } else { await search() }
+                                    }
+                                }
+                            }
+                        }
+                        if scope == .all, !query.isEmpty {
+                            recentList(model.recentEntries)
+                            if !model.savedFoods.isEmpty {
+                                SectionLabel("Your foods")
+                                list(model.savedFoods)
+                            }
+                        }
                     }
                     HeaderPill("Make your own food", systemImage: "plus", expands: true) { making = true }
                     Text("Open Food Facts and USDA. A search sends only your words, through Totality's server.")
@@ -146,7 +155,7 @@ struct AddFoodSheet: View {
     }
 
     @ViewBuilder
-    private var recentList: some View {
+    private func recentList(_ recent: [FoodEntry]) -> some View {
         if !recent.isEmpty {
             GlassGroup {
                 ForEach(Array(recent.enumerated()), id: \.element.id) { index, entry in

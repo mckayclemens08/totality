@@ -142,6 +142,12 @@ struct GoalCalculatorView: View {
                     if editsBody || details == nil {
                         Divider().overlay(theme.highlight.color)
                         row("Weight", unit: model.units.mass.symbol, text: $weight)
+                        if let kilograms = model.appleHealthWeight {
+                            HeaderPill("Use \(model.units.weight(kilograms)) from Apple Health", expands: true) {
+                                weight = model.units.massValue(kilograms).formatted(.number.precision(.fractionLength(0...1)).grouping(.never))
+                            }
+                            .padding(.bottom, Space.s2)
+                        }
                         if model.units.length == .inch {
                             HStack(spacing: Space.s2) {
                                 Text("Height").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)

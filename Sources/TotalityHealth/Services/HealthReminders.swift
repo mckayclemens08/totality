@@ -54,7 +54,7 @@ public enum HealthReminders {
     @MainActor public static var scheduler: @MainActor ([Planned]) async -> Void = { _ in }
 
     public static func cancelPending() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 })
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 } + [HealthRestAlert.id])
     }
 
     /// The Notifications page changed: a goal switched off doesn't ring tonight. One switched on is planned

@@ -12,6 +12,10 @@ public struct HealthHomeView: View {
     @State private var sheet: HealthSheet?
     @State private var showsWorkout = false
     @State private var viewing: Workout?
+    #if DEBUG
+    @State private var browsesExercises = false
+    @State private var teaching: Exercise?
+    #endif
 
     public init(model: HealthModel, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -60,9 +64,20 @@ public struct HealthHomeView: View {
             case "ahealth": sheet = .access
             case "hremind": sheet = .reminder
             case "addfood": sheet = .add(.breakfast, scans: false)
+            case "workout": showsWorkout = true
+            case "exercises": browsesExercises = true
+            case "howto": teaching = model.exercises.first { $0.name.hasPrefix("Barbell Bench Press") }
             default: break
             }
             model.debugRoute = nil
+        }
+        #endif
+        #if DEBUG
+        .sheet(isPresented: $browsesExercises) {
+            ExercisePicker(model: model, multiple: false) { _ in browsesExercises = false }
+        }
+        .sheet(item: $teaching) { exercise in
+            ExerciseHowToSheet(exercise: exercise) { teaching = nil }
         }
         #endif
         .safeAreaInset(edge: .bottom) { ForgetFoodBar(model: model) }
