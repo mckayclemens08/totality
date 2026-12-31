@@ -100,6 +100,11 @@ public final class PhotosModel {
     #if DEBUG
     /// The screen a sample picture opens on, from `-at`.
     var debugRoute: String?
+    /// True while Select is on, so the app can hide its bottom bar.
+    public var isSelecting = false
+    /// The sample shows what a build with Google and someone to share with would.
+    var isSampleSelect: Bool { account == nil && debugRoute == "select" }
+    var isSampleAdd: Bool { account == nil && debugRoute == "add" }
     #endif
 
     #if os(macOS)
@@ -675,6 +680,10 @@ public final class PhotosModel {
 
     /// The photo at screen size, from its original.
     public func fullImage(_ item: PhotoItem, side: Int) async throws -> CGImage {
+        #if DEBUG
+        // A sample has no originals, so its thumbnail is the whole photo.
+        if library == nil, debugRoute != nil, let sample = thumbnails[item.id] { return sample }
+        #endif
         guard let library else { throw PhotoError.closed }
         let data = try await library.original(of: item)
         let image = await Task.detached(priority: .userInitiated) { PhotoImport.image(from: data, side: side) }.value

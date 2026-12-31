@@ -11,6 +11,8 @@ struct PhotoViewer: View {
     /// Closes the viewer and starts selecting with this photo picked.
     var onSelect: ((UUID) -> Void)? = nil
     let onClose: () -> Void
+    /// Photos whose full picture didn't open.
+    @State private var unopened: Set<UUID> = []
     /// The camera and place of the photo on screen, read from its sealed original on this device.
     @State private var info: (id: UUID, value: PhotoImport.Info)?
     @State private var current: UUID?
@@ -94,7 +96,10 @@ struct PhotoViewer: View {
                 })
         } else {
             ZoomablePhoto(model: model, item: item, onClose: onClose,
-                          onSwipeUp: scope == .recentlyDeleted ? nil : { showingInfo = true })
+                          onSwipeUp: scope == .recentlyDeleted ? nil : { showingInfo = true },
+                          onFailed: { failed in
+                              if failed { unopened.insert(item.id) } else { unopened.remove(item.id) }
+                          })
         }
     }
 
@@ -116,6 +121,12 @@ struct PhotoViewer: View {
     private func foot(_ item: PhotoItem) -> some View {
         let line = info?.id == item.id ? info?.value.line : nil
         return VStack(alignment: .leading, spacing: Space.s3) {
+            if unopened.contains(item.id) {
+                Text("The full photo couldn't be opened. What you see is its thumbnail.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             VStack(alignment: .leading, spacing: Space.s1) {
                 if let caption = item.details.caption, !caption.isEmpty {
                     Text(caption).font(Typeface.body).lineLimit(3)
@@ -278,6 +289,8 @@ struct ZoomablePhoto: View {
     let item: PhotoItem
     let onClose: () -> Void
     var onSwipeUp: (() -> Void)? = nil
+    /// The viewer says so above its caption, clear of its buttons.
+    var onFailed: (Bool) -> Void = { _ in }
     @State private var full: CGImage?
     @State private var thumbnail: CGImage?
     @State private var failed = false
@@ -314,17 +327,9 @@ struct ZoomablePhoto: View {
                         .padding(.leading, Space.s4)
                         .accessibilityLabel("Live Photo. Touch and hold to play.")
                 }
-                if failed {
-                    Text("The full photo couldn't be opened. What you see is its thumbnail.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .padding(Space.s3)
-                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm))
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .padding(Space.s5)
-                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            .onChange(of: failed, initial: true) { onFailed(failed) }
             .onLongPressGesture(minimumDuration: 0.25, maximumDistance: 12) {} onPressingChanged: { pressing in
                 playingLive = pressing && item.details.isLive
             }

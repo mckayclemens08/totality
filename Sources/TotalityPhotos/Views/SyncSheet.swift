@@ -14,19 +14,31 @@ struct SyncSheet: View {
     @State private var months: [(id: String, count: Int)] = []
     @State private var pending: Int?
 
+    @State private var newest: (id: String, done: Int, total: Int)?
+    @State private var showingMonths = false
+
     var body: some View {
         let theme = Theme.current
         let record = model.syncRecord ?? SyncRecord()
-        PhotoSheetLayout("Sync", onClose: { dismiss() }) {
+        PhotoSheetLayout("Back up this iPhone", onClose: { dismiss() }, fits: true) {
             GlassGroup {
-                Toggle("Sync this iPhone", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
-                    .disabled(access == .refused && !record.isOn)
+                VStack(spacing: 0) {
+                    Toggle("Back up photos", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
+                        .disabled(access == .refused && !record.isOn)
+                        .padding(.vertical, Space.s2)
+                    if record.isOn {
+                        RowLine()
+                        Toggle("Videos too", isOn: Binding(get: { record.videos }, set: { on in Task { await model.setSyncVideos(on) } }))
+                            .padding(.vertical, Space.s2)
+                        RowLine()
+                        Toggle("On mobile data", isOn: Binding(get: { record.mobileData }, set: { on in Task { await model.setSyncMobileData(on) } }))
+                            .padding(.vertical, Space.s2)
+                    }
+                }
             }
-            Text(record.isOn
-                ? "New photos and Live Photos on this iPhone come into Totality, sealed on the iPhone before they upload. Deleting one here or there never deletes it on the other side, and edits made on the iPhone later don't sync."
-                : "Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. iOS asks first, and you can give access to only some photos.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
+            if !record.isOn {
+                note("Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. Deleting one here or there never deletes it on the other side. iOS asks first, and you can give access to only some photos.")
+            }
             if access == .refused {
                 GlassGroup {
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -46,51 +58,95 @@ struct SyncSheet: View {
             }
             if record.isOn {
                 GlassGroup {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        if let line = model.syncLine { Text(line) }
-                        if let usage = model.usageLine { Text(usage).foregroundStyle(theme.textSecondary.color) }
-                        HeaderPill(model.isSyncing ? "Syncing…" : "Sync now") { Task { await model.runSync() } }
-                            .disabled(model.isSyncing)
+                    Button { showingMonths.toggle() } label: {
+                        SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
+                            Text("Earlier photos").frame(maxWidth: .infinity, alignment: .leading)
+                            Text(LibrarySync.reachesBack(record).map { "Back to \(Self.name(of: $0))" } ?? "Choose")
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                        .padding(.vertical, Space.s2)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(showingMonths ? "Open" : "Closed")
                 }
-                GlassGroup {
-                    VStack(spacing: Space.s2) {
-                        Toggle("Videos", isOn: Binding(get: { record.videos }, set: { on in Task { await model.setSyncVideos(on) } }))
-                        Toggle("Use mobile data", isOn: Binding(get: { record.mobileData }, set: { on in Task { await model.setSyncMobileData(on) } }))
-                    }
-                }
-                Text("Videos are most of a library's size, so they're off at first. Without mobile data, sync waits for Wi-Fi, and photos kept only in iCloud always wait for Wi-Fi.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                SectionLabel("Earlier photos")
-                if !months.isEmpty {
-                    GlassGroup {
-                        LazyVStack(spacing: Space.s2) {
-                            ForEach(months, id: \.id) { month in
-                                Toggle(isOn: Binding(
-                                    get: { record.months.contains(month.id) },
-                                    set: { on in Task { await model.setSyncMonth(month.id, included: on) } }
-                                )) {
-                                    VStack(alignment: .leading, spacing: Space.s1) {
-                                        Text(Self.title(of: month.id))
-                                        Text(month.count == 1 ? "1 item" : "\(month.count.formatted()) items")
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(theme.textSecondary.color)
+                if showingMonths {
+                    if !months.isEmpty {
+                        GlassGroup {
+                            LazyVStack(spacing: Space.s2) {
+                                ForEach(months, id: \.id) { month in
+                                    Toggle(isOn: Binding(
+                                        get: { record.months.contains(month.id) },
+                                        set: { on in Task { await model.setSyncMonth(month.id, included: on) } }
+                                    )) {
+                                        VStack(alignment: .leading, spacing: Space.s1) {
+                                            Text(Self.title(of: month.id))
+                                            Text(month.count == 1 ? "1 item" : "\(month.count.formatted()) items")
+                                                .font(Typeface.caption)
+                                                .foregroundStyle(theme.textSecondary.color)
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    if let usage = model.usageLine { note(usage) }
+                    syncNow
                 }
-                Text("Your space is \(model.usage.map { $0.limit.formatted(ByteCountFormatStyle(style: .file)) } ?? "limited"). Choose the months you want backed up, newest first. When it's full, sync stops and says so, and nothing is lost on the iPhone.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                // What a run left undone, such as a full space or waiting for Wi-Fi.
+                let line = model.syncLine.flatMap { model.syncReport?.remaining == 0 && model.syncReport?.cantTake == 0 ? nil : $0 }
+                if (newest?.total ?? 0) > 0 || line != nil {
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            if let newest, newest.total > 0 {
+                                SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
+                                    Text(Self.name(of: newest.id)).frame(maxWidth: .infinity, alignment: .leading)
+                                    Text("\(newest.done.formatted()) of \(newest.total.formatted())")
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                                ProgressView(value: Double(newest.done), total: Double(newest.total))
+                                    .accessibilityLabel("\(Self.name(of: newest.id)) backed up")
+                            }
+                            if let line {
+                                note(line)
+                                if !showingMonths { syncNow }
+                            }
+                        }
+                    }
+                }
+                note("Encrypted on this iPhone before it’s sent.")
             }
         }
-        .task(id: record.isOn) {
+        .underGrabber()
+        // Again as a run moves on, so the month's count keeps up.
+        .task(id: "\(record.isOn) \(record.videos) \(record.months.count) \(record.synced.count) \(model.syncProgress?.done ?? -1)") {
             access = PhotoKitSource.access
-            if record.isOn { months = await model.syncMonths() }
+            guard record.isOn else { return }
+            months = await model.syncMonths()
+            if let month = months.first {
+                let progress = await model.syncProgress(of: month.id)
+                newest = (month.id, progress.done, progress.total)
+            }
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var syncNow: some View {
+        HeaderPill(model.isSyncing ? "Syncing…" : "Sync now") { Task { await model.runSync() } }
+            .disabled(model.isSyncing)
+    }
+
+    /// The month alone this year, with the year otherwise.
+    static func name(of month: String) -> String {
+        let year = Calendar.current.component(.year, from: Date())
+        let full = title(of: month)
+        return month.hasPrefix("\(year)-") ? full.replacingOccurrences(of: " \(year)", with: "") : full
     }
 
     private func turn(_ on: Bool) async {

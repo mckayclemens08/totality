@@ -128,6 +128,23 @@ public actor LibrarySync {
         return counts.sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
     }
 
+    /// How much of one month is in: what sync brought, out of that and what it still means to bring.
+    public func progress(of month: String, _ record: SyncRecord) async -> (done: Int, total: Int) {
+        var done = 0, waiting = 0
+        for candidate in await source.candidates() {
+            guard let created = candidate.created, Self.month(of: created, calendar) == month else { continue }
+            if record.synced.contains(candidate.id) { done += 1 } else if wants(candidate, record) { waiting += 1 }
+        }
+        return (done, done + waiting)
+    }
+
+    /// The oldest month sync reaches back to, or nil when it only brings what's new.
+    public nonisolated static func reachesBack(_ record: SyncRecord, _ calendar: Calendar = .current) -> String? {
+        guard let oldest = record.months.min() else { return nil }
+        guard let start = record.start else { return oldest }
+        return min(oldest, month(of: start, calendar))
+    }
+
     nonisolated static func month(of date: Date, _ calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.year, .month], from: date)
         return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)

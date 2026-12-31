@@ -56,6 +56,8 @@ struct SelectionBar: View {
         .disabled(isEmpty)
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
+        // Solid, so the grid doesn't show through the buttons.
+        .background(Backdrop().ignoresSafeArea())
     }
 }
 

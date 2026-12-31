@@ -175,9 +175,11 @@ struct MusicQueueSheet: View {
                     }
                 }
                 .padding(Space.s4)
+                .fitsSheet()
             }
             .sheetHeader("Up next", onClose: onClose)
         }
+        .underGrabber()
     }
 }
 

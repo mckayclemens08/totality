@@ -963,6 +963,28 @@ final class FakeSource: SyncSource, @unchecked Sendable {
         #expect(await sync.months().map(\.count).reduce(0, +) == 3)
     }
 
+    @Test func aMonthsProgressCountsOnlyWhatSyncMeansToBring() async throws {
+        let (library, _) = try newLibrary(account: mckay, key: key, store: FakeStore(), rows: FakeRows())
+        let source = FakeSource()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let month = LibrarySync.month(of: start, calendar)
+        source.add("new", created: start + 60)
+        source.add("before", created: start - 60)
+        source.add("clip", created: start + 120, kind: .video, duration: 12)
+        let sync = LibrarySync(library: library, source: source, calendar: calendar)
+        try await turnOn(library)
+        var record = try await library.syncRecord()
+        let waiting = await sync.progress(of: month, record)
+        #expect(waiting.done == 0 && waiting.total == 1)
+        record.synced = ["new"]
+        let done = await sync.progress(of: month, record)
+        #expect(done.done == 1 && done.total == 1)
+        #expect(LibrarySync.reachesBack(record, calendar) == nil)
+        record.months = ["2000-03", "2000-05"]
+        #expect(LibrarySync.reachesBack(record, calendar) == "2000-03")
+    }
+
     @Test func deletingInTotalityNeverBringsItBackAndDeletingOnTheIPhoneKeepsIt() async throws {
         let (library, _) = try newLibrary(account: mckay, key: key, store: FakeStore(), rows: FakeRows())
         let source = FakeSource()

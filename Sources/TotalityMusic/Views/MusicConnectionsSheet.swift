@@ -49,10 +49,12 @@ struct MusicConnectionsSheet: View {
                 .padding(Space.s4)
                 // The sample's rows are made up, so they do nothing to the real sign-ins.
                 .allowsHitTesting(!model.isSample)
+                .fitsSheet()
             }
             .sheetHeader("Connections", onClose: onClose)
             .navigationDestination(isPresented: $showingFiles) { files }
         }
+        .underGrabber()
         .picksFiles(isPresented: $showingImporter, types: MusicHomeView.supportedAudioTypes, multiple: true) { urls in
             Task { await model.importFiles(urls) }
         }

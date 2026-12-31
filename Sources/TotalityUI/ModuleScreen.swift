@@ -93,6 +93,17 @@ private struct HeaderTop: ViewModifier {
     }
 }
 
+private struct FitsSheet: ViewModifier {
+    @State private var height: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+            .presentationDetents(height > 0 ? [.height(height + Metric.headerButton + Space.s5 + Space.s2), .large] : [.medium, .large])
+            .presentationDragIndicator(.visible)
+    }
+}
+
 extension View {
     /// The margins of a page or sheet that starts with a `ModuleHeader`, so every header sits at the same
     /// height.
@@ -116,6 +127,13 @@ extension View {
             .presentationDetents(isHalf ? [.medium, .large] : [.large], selection: selection)
             .presentationDragIndicator(isHalf ? .visible : .automatic)
     }
+
+    /// For a sheet that `fitsSheet` sizes: the header starts clear of the grabber.
+    public func underGrabber() -> some View { environment(\.isUnderGrabber, true) }
+
+    /// Goes on what a sheet's `ScrollView` holds, padding and all. The sheet then rises only as far as that
+    /// and its header need, and can still be pulled to full height.
+    public func fitsSheet() -> some View { modifier(FitsSheet()) }
 
     /// The space above a header that isn't placed by `sheetHeader`.
     public func headerTop() -> some View { modifier(HeaderTop()) }

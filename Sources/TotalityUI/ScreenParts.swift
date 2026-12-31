@@ -200,8 +200,8 @@ public struct SharePill: View {
     }
 }
 
-/// The small capitals over a card, or at the top inside one. Every module's headings use it, so they match
-/// and start at the card's edge.
+/// The small heading over a card, or at the top inside one, written as given. Every module's headings use
+/// it, so they match and start at the card's edge.
 public struct SectionLabel: View {
     private let title: String
 
@@ -215,8 +215,8 @@ public struct SectionLabel: View {
     public var body: some View {
         Text(title)
             .font(Typeface.tileLabel)
-            .tracking(sentenceCase ? 0 : Typeface.tileLabelTracking)
-            .textCase(sentenceCase ? nil : .uppercase)
+            // Also stops a system list from capitalising it.
+            .textCase(nil)
             .foregroundStyle(Theme.current.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
             .frame(maxWidth: .infinity, alignment: .leading)
