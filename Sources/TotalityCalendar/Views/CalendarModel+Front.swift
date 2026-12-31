@@ -17,6 +17,13 @@ extension CalendarModel {
         display.component(.weekOfYear, from: selectedDay.start(in: display))
     }
 
+    /// The seven days of the chosen day's week, for the strip over the Day view.
+    var stripDays: [CalendarDay] {
+        let weekday = display.component(.weekday, from: selectedDay.start(in: display))
+        let first = selectedDay.adding(days: -((weekday - display.firstWeekday + 7) % 7), in: display)
+        return (0..<7).map { first.adding(days: $0, in: display) }
+    }
+
     /// Time left today that no timed event covers, up to the end of the last one. Nil when nothing timed
     /// is left today.
     public var freeToday: TimeInterval? {

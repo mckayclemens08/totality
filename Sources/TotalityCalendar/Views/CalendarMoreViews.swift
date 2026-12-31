@@ -3,12 +3,17 @@ import TotalityCore
 import TotalityUI
 
 /// What a new event starts with, from the Calendar's own menu. The same choices as the Notifications page.
-struct DefaultAlertsSheet: View {
+public struct DefaultAlertsSheet: View {
     let model: CalendarModel
     let onDone: () -> Void
     @State private var chosen = CalendarAlertDefaults()
 
-    var body: some View {
+    public init(model: CalendarModel, onDone: @escaping () -> Void) {
+        self.model = model
+        self.onDone = onDone
+    }
+
+    public var body: some View {
         VStack(spacing: 0) {
             ModuleHeader("Default alerts", backTitle: "Close", onBack: onDone)
                 .padding(.horizontal, Space.s4)
@@ -19,6 +24,15 @@ struct DefaultAlertsSheet: View {
                         row("Events with a time", list: \.timed, allDay: false)
                         row("All day events", list: \.allDay, allDay: true)
                         DateTimeField("All day alerts ring at", selection: ringTime, displayedComponents: .hourAndMinute)
+                        if model.canUseGoogle {
+                            Toggle("Google events too", isOn: Binding(
+                                get: { chosen.google },
+                                set: { on in
+                                    chosen.google = on
+                                    Task { await model.setGoogleDefaultAlerts(on) }
+                                }
+                            ))
+                        }
                     }
                     .font(Typeface.body)
                     .padding(.vertical, Space.s2)

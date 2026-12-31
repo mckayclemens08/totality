@@ -7,7 +7,10 @@ import TotalityUI
 struct DayColumnsView: View {
     let model: CalendarModel
     let onOpen: (CalendarEntry) -> Void
-    let onNew: (CalendarDay) -> Void
+    let onNew: (CalendarDay, Int) -> Void
+
+    /// The day starts at six; the small hours follow the evening.
+    private static let hours = Array(6..<24) + Array(0..<6)
 
     var body: some View {
         let theme = Theme.current
@@ -18,18 +21,22 @@ struct DayColumnsView: View {
             }
             .padding(.horizontal, Space.s4)
             ScrollView {
+                VStack(spacing: Space.s2) {
                 HStack(alignment: .top, spacing: Space.s2) {
                     ForEach(days, id: \.self) { day in
                         LazyVStack(spacing: Space.s2) {
                             ForEach(model.timeline(on: day)) { entry in card(entry) }
-                            Color.clear
-                                .frame(height: Space.s8 * 2)
-                                .accessibilityElement()
-                                .accessibilityLabel("New event on \(model.written(day, .dateTime.weekday(.wide).month(.wide).day()))")
-                                .tappable { onNew(day) }
                         }
                         .frame(maxWidth: .infinity)
                     }
+                }
+                LazyVStack(spacing: 0) {
+                    ForEach(Self.hours, id: \.self) { hour in
+                        HStack(spacing: Space.s2) {
+                            ForEach(days, id: \.self) { day in slot(day, hour) }
+                        }
+                    }
+                }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s4)
@@ -40,6 +47,21 @@ struct DayColumnsView: View {
         // Three to a row only fit up to here. A day's own page grows further.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .task(id: days) { await model.loadLinked(days: days) }
+    }
+
+    private func slot(_ day: CalendarDay, _ hour: Int) -> some View {
+        let theme = Theme.current
+        let start = model.display.date(bySettingHour: hour, minute: 0, second: 0, of: day.start(in: model.display)) ?? day.start(in: model.display)
+        let name = model.written(start, .dateTime.hour())
+        return Text(name)
+            .font(Typeface.micro)
+            .foregroundStyle(theme.textSecondary.color)
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .topLeading)
+            .overlay(alignment: .top) {
+                Rectangle().fill(theme.textPrimary.color.opacity(0.08)).frame(height: Space.hairline)
+            }
+            .accessibilityLabel("New event on \(model.written(day, .dateTime.weekday(.wide).month(.wide).day())) at \(name)")
+            .tappable { onNew(day, hour) }
     }
 
     private func heading(_ day: CalendarDay) -> some View {
@@ -70,7 +92,7 @@ struct DayColumnsView: View {
             .background(entry.fillColor(Theme.current), in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .accessibilityElement(children: .combine)
             .tappable {
-                if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
+                if !model.openLinked(entry) { onOpen(entry) }
             }
     }
 }

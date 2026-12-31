@@ -381,8 +381,8 @@ private struct TasksGroupDocView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    DatePicker("Date", selection: $date, displayedComponents: .date)
-                        .datePickerStyle(.graphical)
+                    DateTimeField("Date", selection: $date, displayedComponents: .date)
+                        .look(.month)
                     if task.task.when != nil {
                         HeaderPill("No date") { setDay(nil, on: task.id) }
                     }

@@ -186,6 +186,14 @@ public struct CalendarHomeView: View {
                 if model.mode == .day || (model.mode == .week && model.weekSpan == 7), model.visibleDays.contains(model.today) {
                     Button("Now", systemImage: "clock") { nowRequest += 1 }
                 }
+                Toggle("Week number", isOn: $model.showsWeekNumber)
+                if let source = model.groupSource, !source.groupLayers.isEmpty {
+                    Section("Groups") {
+                        ForEach(source.groupLayers) { layer in
+                            Toggle(layer.name, isOn: Binding(get: { layer.visible }, set: { source.setVisible($0, group: layer.id) }))
+                        }
+                    }
+                }
                 AskTotalityMenuButton(context: AIAskContext(module: .calendar))
             }
         }
@@ -208,6 +216,20 @@ public struct CalendarHomeView: View {
             }
             phaseContent
         }
+        // The month and the list show tasks and birthdays too; the day pages ask for their own.
+        .task(id: LinkedRequest(ready: model.phase == .ready, days: model.linkedDays)) {
+            let days = model.linkedDays
+            if model.phase == .ready, !days.isEmpty { await model.loadLinked(days: days) }
+        }
+    }
+
+    private struct LinkedRequest: Equatable {
+        let ready: Bool
+        let days: [CalendarDay]
+    }
+
+    private func open(_ entry: CalendarEntry) {
+        if !model.openLinked(entry) { path.append(entry) }
     }
 
     /// The day's forecast with Today beside it on the day; elsewhere Today only when it has somewhere to go.
@@ -249,6 +271,7 @@ public struct CalendarHomeView: View {
                     FailedRefreshCard(hasSaved: !model.events.isEmpty) { Task { await model.load() } }
                         .padding(.horizontal, Space.s4)
                 }
+                if model.mode == .day { WeekStrip(model: model) }
                 todayRow
                 UnreadableNote(model: model)
                 RefreshStatusLine(model.refresher)
@@ -310,11 +333,11 @@ public struct CalendarHomeView: View {
         switch model.mode {
         case .month:
             MonthView(
-                model: model, onOpen: { path.append($0) },
+                model: model, onOpen: { open($0) },
                 onNew: { creating = model.newDraft() }
             )
         case .week where model.weekSpan < 7:
-            DayColumnsView(model: model, onOpen: { path.append($0) }) { creating = model.newDraft(on: $0, hour: 9) }
+            DayColumnsView(model: model, onOpen: { path.append($0) }) { creating = model.newDraft(on: $0, hour: $1) }
         case .day, .week:
             DayTimelineView(
                 model: model, onOpen: { path.append($0) }, onNew: { creating = model.newDraft(on: $0, hour: $1) },
@@ -343,7 +366,7 @@ public struct CalendarHomeView: View {
 
     @ViewBuilder private var schedule: some View {
         let theme = Theme.current
-        let days = model.schedule
+        let days = model.listDays
         if days.isEmpty && model.unreadable == 0 {
             EmptyCard(
                 "Nothing coming up", systemImage: "calendar",
@@ -362,7 +385,7 @@ public struct CalendarHomeView: View {
                         Section {
                             ForEach(day.entries) { entry in
                                 EventTile(entry: entry, isNext: entry.id == next, detail: scheduleDetail(entry, on: day.day))
-                                    .tappable { path.append(entry) }
+                                    .tappable { open(entry) }
                             }
                         } header: {
                             Text(scheduleHeading(day.day))
@@ -391,6 +414,95 @@ public struct CalendarHomeView: View {
     private func scheduleDetail(_ entry: CalendarEntry, on day: CalendarDay) -> String {
         guard let forecast = model.forecasts[day] else { return model.detail(of: entry) }
         return "\(model.detail(of: entry)) · \(forecast.high)° and \(forecast.conditions.lowercased())"
+    }
+}
+
+/// The groups that see free time without asking each time. Stopping one takes effect at once.
+struct FreeTimeSheet: View {
+    let shares: (@MainActor @Sendable () -> [FreeTimeShare])?
+    let stop: (@MainActor @Sendable (String) -> Void)?
+    let onDone: () -> Void
+
+    var body: some View {
+        let current = shares?() ?? []
+        VStack(spacing: Space.s3) {
+            ModuleHeader("Who sees when I’m free", backTitle: "Close", onBack: onDone)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                if current.isEmpty {
+                    EmptyCard("Nobody", systemImage: "eye.slash")
+                        .padding(Space.s4)
+                } else {
+                    GlassGroup {
+                        LazyVStack(spacing: Space.s3) {
+                            ForEach(current) { share in
+                                HStack(spacing: Space.s2) {
+                                    Text(share.name).font(Typeface.body).frame(maxWidth: .infinity, alignment: .leading)
+                                    HeaderPill("Stop") { stop?(share.id) }
+                                        .accessibilityLabel("Stop showing \(share.name) when I’m free")
+                                }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                    .padding(Space.s4)
+                }
+            }
+            .topScrollFade()
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop())
+    }
+}
+
+/// The week around the chosen day, over the Day view: the chosen day filled with the accent, and a dot
+/// under each day that has something on it.
+struct WeekStrip: View {
+    let model: CalendarModel
+
+    var body: some View {
+        HStack(spacing: Space.s1 / 2) {
+            ForEach(model.stripDays, id: \.self) { day in
+                cell(day)
+            }
+        }
+        .padding(Space.s1 + Space.s1 / 2)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .padding(.horizontal, Space.s4)
+        // Seven to a row only fit up to here.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private func cell(_ day: CalendarDay) -> some View {
+        let theme = Theme.current
+        let isChosen = day == model.selectedDay
+        let hasEvents = !model.entries(on: day).isEmpty
+        return VStack(spacing: Space.s1) {
+            Text(model.written(day, .dateTime.weekday(.narrow)))
+                .font(Typeface.micro)
+                .foregroundStyle(isChosen ? theme.accentOn.color : theme.textSecondary.color)
+            Text("\(day.day)")
+                .font(Typeface.headline)
+                .monospacedDigit()
+                .foregroundStyle(isChosen ? theme.accentOn.color : theme.textPrimary.color)
+            Circle()
+                .fill(isChosen ? theme.accentOn.color : theme.accent.color)
+                .frame(width: Space.s1, height: Space.s1)
+                .opacity(hasEvents ? 1 : 0)
+        }
+        .padding(.vertical, Space.s2)
+        .frame(maxWidth: .infinity)
+        .background {
+            if isChosen {
+                RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.accent.color)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.written(day, .dateTime.weekday(.wide).month(.wide).day()))
+        .accessibilityValue(hasEvents ? "Has events" : "")
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+        .tappable { withMotion(Motion.snappy) { model.select(day) } }
     }
 }
 
@@ -440,6 +552,8 @@ struct CalendarMessage: View {
 }
 
 struct DeviceCalendarsView: View {
+    @Environment(\.calendarHandoffs) private var handoffs
+    @State private var showingFreeTime = false
     let model: CalendarModel
     let onDone: () -> Void
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -517,6 +631,7 @@ struct DeviceCalendarsView: View {
                                 .foregroundStyle(Theme.current.textSecondary.color)
                         }
                     }
+                    if let shares = handoffs.freeTimeShares?() { freeTimeRow(shares) }
                 }
                 .font(Typeface.body)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -536,6 +651,27 @@ struct DeviceCalendarsView: View {
             Button("Disconnect", role: .destructive) { Task { await model.disconnectGoogle(account) } }
         } message: { _ in
             Text(GoogleCalendarWording.disconnecting(alsoEnds: disconnectingAlsoEnds))
+        }
+    }
+
+    private func freeTimeRow(_ shares: [FreeTimeShare]) -> some View {
+        GlassGroup {
+            Button {
+                showingFreeTime = true
+            } label: {
+                SideBySide {
+                    Text("Who sees when I’m free").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(shares.isEmpty ? "Nobody" : shares.map(\.name).formatted(.list(type: .and)))
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .padding(.vertical, Space.s2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+        .sheet(isPresented: $showingFreeTime) {
+            FreeTimeSheet(shares: handoffs.freeTimeShares, stop: handoffs.stopSharingFreeTime) { showingFreeTime = false }
+                .presentationDetents([.medium, .large])
         }
     }
 

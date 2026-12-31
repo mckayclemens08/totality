@@ -27,7 +27,8 @@ enum ReminderPlanner {
 
     static func planning(
         for events: [CalendarEvent], now: Date, display: Calendar, allDayMinute: Int = allDayMinute,
-        device: [DeviceEvent] = [], deviceAlerts: [String: [Int]] = [:]
+        device: [DeviceEvent] = [], deviceAlerts: [String: [Int]] = [:],
+        googleDefaults: CalendarAlertDefaults? = nil, silenced: Set<String> = []
     ) -> ReminderPlan {
         let first = CalendarDay(now, in: display)
         let last = first.adding(days: horizonDays, in: display)
@@ -65,7 +66,9 @@ enum ReminderPlanner {
         var gmt = Calendar(identifier: .gregorian)
         gmt.timeZone = .gmt
         for event in device {
-            guard case .google = event.origin, let list = deviceAlerts[event.id], !list.isEmpty else { continue }
+            guard case .google = event.origin else { continue }
+            let list = deviceAlerts[event.id] ?? (silenced.contains(event.id) ? [] : googleDefaults?.defaults(allDay: event.isAllDay) ?? [])
+            guard !list.isEmpty else { continue }
             add(event.id, openItem: "device-\(event.id)-\(Int(event.start.timeIntervalSince1970))", title: event.title.isEmpty ? "Untitled event" : event.title, start: event.start,
                 day: event.isAllDay ? CalendarDay(event.start, in: gmt) : nil, minutes: list)
         }

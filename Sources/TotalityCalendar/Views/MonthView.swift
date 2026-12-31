@@ -36,6 +36,12 @@ struct MonthView: View {
         let days = model.month.monthGrid(in: model.display)
         let weeks = stride(from: 0, to: days.count, by: 7).map { Array(days[$0..<min($0 + 7, days.count)]) }
         return VStack(spacing: Space.s1) {
+            if model.showsWeekNumber {
+                Text("Week \(model.selectedWeek)")
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
             HStack(spacing: 0) {
                 ForEach(Array(model.weekdayLetters.enumerated()), id: \.offset) { _, name in
                     Text(name)
@@ -67,7 +73,7 @@ struct MonthView: View {
     }
 
     @ViewBuilder private var selectedDay: some View {
-        let entries = model.entries(on: model.selectedDay)
+        let entries = model.listing(on: model.selectedDay)
         if entries.isEmpty, model.unreadable == 0 {
             if !model.refreshFailed || !model.events.isEmpty {
                 EmptyCard(
@@ -93,8 +99,11 @@ struct MonthView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(entries) { entry in
-                EventTile(entry: entry, isNext: entry.id == next, detail: model.detail(of: entry))
-                    .tappable { onOpen(entry) }
+                EventTile(
+                    entry: entry, isNext: entry.id == next, detail: model.detail(of: entry),
+                    status: model.selectedDay == model.today ? model.standing(of: entry, isNext: entry.id == next) : nil
+                )
+                .tappable { onOpen(entry) }
             }
         }
     }
@@ -149,7 +158,7 @@ private struct DayCell: View {
         let theme = Theme.current
         let isToday = day == model.today
         let isSelected = day == model.selectedDay
-        let entries = model.entries(on: day)
+        let entries = model.timeline(on: day)
         VStack(spacing: Space.s1) {
             Text("\(day.day)")
                 .font(isToday ? Typeface.headline : Typeface.body)

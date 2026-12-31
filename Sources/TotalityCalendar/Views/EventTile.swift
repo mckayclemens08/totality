@@ -56,13 +56,33 @@ struct EventTile: View {
     let entry: CalendarEntry
     let isNext: Bool
     let detail: String
+    /// Given on today's list: "Done", "Now", "in 40 min" or "Next".
+    var status: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        EventRowCard(entry: entry, detail: detail)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
+            EventRowCard(entry: entry, detail: detail)
+            if let status {
+                standing(status)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, typeSize.isAccessibilitySize ? Space.s3 : 0)
+            }
+        }
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(entry.fillColor(Theme.current), in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityValue(isNext ? "Next event" : "")
+    }
+
+    @ViewBuilder private func standing(_ status: String) -> some View {
+        if status == "Done" {
+            Text(status).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+        } else {
+            GlassChip(status)
+        }
     }
 }
 
