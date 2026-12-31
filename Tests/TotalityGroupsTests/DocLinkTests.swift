@@ -214,10 +214,19 @@ struct DocLinkTests {
         let link = try #require(GroupDocLink(group: room, doc: docRoom))
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let account = UUID()
+        // Each launch reads the same sealed copy, where declines are kept.
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let rootKey = try ContentRootKey.generate()
+        var opened: [GroupsModel] = []
         func phone() async -> GroupsModel {
             rooms.me = "priya"
             let model = GroupsModel(rooms: rooms, defaults: defaults, accountID: account)
             model.docHosts = owner.docHosts
+            for earlier in opened { await earlier.savingSaved?.value }
+            opened.append(model)
+            model.snapshotStore = .encrypted(rootKey: rootKey, account: account.uuidString, baseDirectory: folder)
+            await model.restoreSaved()
             await model.load()
             return model
         }

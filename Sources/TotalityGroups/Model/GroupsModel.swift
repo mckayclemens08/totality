@@ -302,7 +302,9 @@ public final class GroupsModel {
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
     /// Restricted doc rooms this account requested access to via encrypted private message in this session.
     var localPendingDocRequests: Set<String> = []
-    var localDocDeclines: [String: GroupDocAccessDecline] = [:]
+    /// Kept in the sealed Groups copy (GroupsModel+Saved.swift).
+    var docDeclinesKept: [String: GroupDocAccessDecline] = [:]
+    var docOpenedKept: [String: Date] = [:]
     var failedAgentRequests: [String: [UUID: [String: AgentPost]]] = [:]
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]
@@ -774,6 +776,11 @@ public final class GroupsModel {
                 forgetWiki(old)
             }
             await storage?.retain(Set(joinedGroups))
+            if let storage {
+                // Access to one channel can go while the group stays.
+                let lost = await storage.indexedRooms().filter { rooms.membership(in: $0) != .joined }
+                await storage.forget(rooms: lost)
+            }
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
             if !departed.isEmpty {
                 forgetCalendars(departed)

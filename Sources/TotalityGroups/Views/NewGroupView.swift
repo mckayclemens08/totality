@@ -160,17 +160,25 @@ struct NewGroupView: View {
 struct GroupSettingsView: View {
     let model: GroupsModel
     let group: Group
-    let onDone: () -> Void
+    /// Export, handing over and deleting are sheets the group's page owns.
+    let open: (Page) -> Void
     @State private var name: String
+    @State private var summary: String
+    @Environment(\.dismiss) private var dismiss
     @State private var adminTags: Bool
     @State private var docDefault: GroupDocAccess
     @State private var confirmingDefault = false
     @State private var defaultFailed = false
+    @State private var showingRules = false
+    @State private var showingRoles = false
 
-    init(model: GroupsModel, group: Group, onDone: @escaping () -> Void) {
+    enum Page { case export, handOver, delete }
+
+    init(model: GroupsModel, group: Group, open: @escaping (Page) -> Void) {
         self.model = model
         self.group = group
-        self.onDone = onDone
+        self.open = open
+        _summary = State(initialValue: group.summary)
         _name = State(initialValue: group.name)
         _adminTags = State(initialValue: group.adminTags)
         _docDefault = State(initialValue: group.docDefault)
@@ -239,89 +247,143 @@ struct GroupSettingsView: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("", text: $name, prompt: placeholder("Group name"))
-                        .font(Typeface.headline)
-                        .raisedField()
-                    Toggle("Only admins make tags", isOn: $adminTags).font(Typeface.body).itemCard()
-                    if model.ownRole(in: group)?.manages == true {
-                        docDefaultCard
+        let manages = model.ownRole(in: live)?.manages == true
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if let notice = model.notice, !defaultFailed {
+                    StateBanner(notice, systemImage: "exclamationmark.circle")
+                }
+                VStack(spacing: 0) {
+                    if manages {
+                        NavigationLink { naming } label: { row("Name and description", live.name) }
+                        Divider()
+                    }
+                    NavigationLink {
+                        GroupMembersView(model: model, group: live)
+                    } label: { row("People and roles", "\(live.members.filter { !$0.isInvited }.count)") }
+                    if manages {
+                        Divider()
                         NavigationLink {
-                            GroupRolesView(model: model, group: live)
-                        } label: {
-                            HStack(spacing: Space.s2) {
-                                Text("Roles")
-                                    .font(Typeface.body)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                Spacer(minLength: 0)
-                                Text("\(GroupRole.allCases.count + live.roles.list.count)")
-                                    .font(Typeface.callout)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                Image(systemName: "chevron.right")
-                                    .font(Typeface.caption.weight(.semibold))
-                                    .foregroundStyle(theme.textSecondary.color)
-                            }
-                            .itemCard()
-                        }
-                        .buttonStyle(SoftPress())
-                        NavigationLink {
-                            GroupInviteLinksView(model: model, group: group)
-                        } label: {
-                            HStack(spacing: Space.s2) {
-                                Text("Invite links")
-                                    .font(Typeface.body)
-                                    .foregroundStyle(theme.textPrimary.color)
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right")
-                                    .font(Typeface.caption.weight(.semibold))
-                                    .foregroundStyle(theme.textSecondary.color)
-                            }
-                            .itemCard()
-                        }
-                        .buttonStyle(SoftPress())
-                        if model.groupPages != nil {
+                            GroupInviteLinksView(model: model, group: live)
+                        } label: { row("Invite links") }
+                        if model.groupPages != nil || model.articlePages[group.room]?.phase == .on {
+                            Divider()
                             NavigationLink {
                                 GroupArticlesView(model: model, group: live)
-                            } label: {
-                                HStack(spacing: Space.s2) {
-                                    Text("Articles")
-                                        .font(Typeface.body)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                    Spacer(minLength: 0)
-                                    if let value = model.articlesValue(for: live) {
-                                        Text(value)
-                                            .font(Typeface.callout)
-                                            .foregroundStyle(theme.textSecondary.color)
-                                    }
-                                    Chevron()
-                                }
-                                .itemCard()
-                            }
-                            .buttonStyle(SoftPress())
+                            } label: { row("Articles", model.articlesValue(for: live)) }
                         }
                     }
-                    if let notice = model.notice, !defaultFailed {
-                        StateBanner(notice, systemImage: "exclamationmark.circle")
-                    }
                 }
-                .padding(Space.s4)
-            }
-            .background(Backdrop().ignoresSafeArea())
-            .sheetHeader("Settings", close: "Cancel", onClose: onDone) {
-                HeaderPill("Save", isProminent: true) {
-                    Task {
-                        if await model.update(
-                            group, name: name, showStatus: group.showStatus,
-                            adminTags: adminTags
-                        ) { onDone() }
+                .buttonStyle(SoftPress())
+                .itemCard()
+                if model.canExport(live) || model.canHandOver(live) {
+                    VStack(spacing: 0) {
+                        if model.canExport(live) {
+                            Button { open(.export) } label: { row("Export the group") }
+                            if model.canHandOver(live) { Divider() }
+                        }
+                        if model.canHandOver(live) {
+                            Button { open(.handOver) } label: { row("Hand over the group") }
+                        }
                     }
+                    .buttonStyle(SoftPress())
+                    .itemCard()
                 }
-                .disabled(model.isWorking || GroupNames.group(name) == nil)
+                if model.ownRole(in: live) == .owner {
+                    Button(role: .destructive) { open(.delete) } label: {
+                        Text("Delete \(live.name)")
+                            .font(Typeface.body.weight(.semibold))
+                            .foregroundStyle(theme.danger.color)
+                            .frame(maxWidth: .infinity, minHeight: Space.s6)
+                            .itemCard()
+                    }
+                    .buttonStyle(SoftPress())
+                }
             }
-            .task { if model.groupPages != nil, model.articlePages[group.room] == nil { await model.loadArticles(in: live) } }
+            .padding(Space.s4)
         }
+        .background(Backdrop().ignoresSafeArea())
+        .pushedHeader("Settings") {
+            if manages {
+                HeaderMenu("More for settings", systemImage: "ellipsis") {
+                    Button("Rules", systemImage: "checklist") { showingRules = true }
+                    Button("Roles", systemImage: "person.2.badge.gearshape") { showingRoles = true }
+                }
+            }
+        }
+        .navigationDestination(isPresented: $showingRules) { rules }
+        .navigationDestination(isPresented: $showingRoles) { GroupRolesView(model: model, group: live) }
+        .task { if model.groupPages != nil, model.articlePages[group.room] == nil { await model.loadArticles(in: live) } }
+    }
+
+    private func row(_ title: String, _ value: String? = nil) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s2) {
+            Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: Space.s2)
+            if let value {
+                Text(value).font(Typeface.callout).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+            } else {
+                Chevron()
+            }
+        }
+        .padding(.vertical, Space.s3)
+        .contentShape(Rectangle())
+    }
+
+    private var naming: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if let notice = model.notice { StateBanner(notice, systemImage: "exclamationmark.circle") }
+                TextField("Group name", text: $name, prompt: placeholder("Group name"))
+                    .font(Typeface.headline)
+                    .raisedField()
+                TextField("Description", text: $summary, prompt: placeholder("Description"), axis: .vertical)
+                    .font(Typeface.body)
+                    .raisedField()
+                HeaderPill("Save", isProminent: true, expands: true) {
+                    Task {
+                        model.notice = nil
+                        _ = await model.update(live, name: name, showStatus: live.showStatus, summary: summary)
+                    }
+                }
+                .disabled(model.isWorking || GroupNames.group(name) == nil
+                          || (name == live.name && summary == live.summary))
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .pushedHeader("Name and description")
+    }
+
+    /// Who makes tags, and what members can do in docs.
+    private var rules: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Toggle("Only admins make tags", isOn: Binding(
+                    get: { adminTags },
+                    set: { on in
+                        adminTags = on
+                        Task {
+                            if await !model.update(live, name: live.name, showStatus: live.showStatus, adminTags: on) {
+                                adminTags = live.adminTags
+                            }
+                        }
+                    }
+                ))
+                .font(Typeface.body)
+                .disabled(model.isWorking)
+                .itemCard()
+                docDefaultCard
+                if let notice = model.notice, !defaultFailed {
+                    StateBanner(notice, systemImage: "exclamationmark.circle")
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .pushedHeader("Rules")
     }
 }
 

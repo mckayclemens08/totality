@@ -156,7 +156,7 @@ struct NewOwnerView: View {
                 if let member {
                     let name = firstName(member.username, faces)
                     VStack(spacing: Space.s3) {
-                        Text("They have to accept. You stay an admin. Until they do, you can cancel.")
+                        Text("\(name) has to accept. You stay as an admin. Until then you can cancel.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         HeaderPill("Ask \(name)", isProminent: true, expands: true) { confirming = true }

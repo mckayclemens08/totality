@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalityGroups
 
 @MainActor
@@ -61,5 +62,111 @@ import Testing
         #expect(removal.remover == "mckay")
         guest.dismiss(removal)
         #expect(!guest.wasRemoved(from: room))
+    }
+
+    @Test("A channel closed to someone shows them nothing of it, and losing it takes the copies on their phone")
+    func restrictedChannel() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .club, showStatus: false))
+        #expect(await owner.invite("mia", as: .guest, to: try #require(owner.group(room))))
+        rooms.me = "mia"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.addChannel("proofs", to: try #require(owner.group(room)), guests: ["mia"]))
+        #expect(await owner.addChannel("money", to: try #require(owner.group(room)), guests: []))
+        let listed = try #require(owner.group(room)).channels
+        let proofs = try #require(listed.first { $0.name == "proofs" })
+        let money = try #require(listed.first { $0.name == "money" })
+        #expect(rooms.rooms[money.room]?.joined.contains("mia") == false)
+        #expect(rooms.rooms[money.room]?.invited.contains("mia") == false)
+
+        rooms.me = "mia"
+        let account = UUID()
+        let guest = GroupsModel(rooms: rooms, accountID: account, cacheRoot: root.appending(path: "cache"))
+        guest.snapshotStore = .encrypted(rootKey: try ContentRootKey.generate(), account: account.uuidString,
+                                         baseDirectory: root.appending(path: "saved"))
+        let search = GroupSearchStore(directory: root.appending(path: "search"), storeKey: Data(repeating: 3, count: 32))
+        guest.searchStorage = { search }
+        await guest.restoreSaved()
+        await guest.load()
+        await guest.load()
+        var group = try #require(guest.group(room))
+        #expect(guest.channels(of: group).map(\.room) == [proofs.room])
+
+        // Never let in: nothing to read, preview, count, search or ask about, and no people.
+        #expect(!guest.homeRows.contains { $0.activity.contains("money") })
+        #expect(guest.shownUnread(money, in: group) == 0)
+        #expect(!guest.shownChannels(of: group).contains { $0.room == money.room })
+        await #expect(throws: (any Error).self) { try await rooms.freshMembers(of: money.room) }
+        let owners = try #require(group.members.first { $0.username == "mckay" })
+        #expect((try? await guest.guestChannels(of: owners, in: group))?.contains(money.room) != true)
+        await guest.savingSaved?.value
+        let saved = try #require(guest.snapshotStore)
+        let before = try #require(await saved.load(GroupsSnapshot.self, key: GroupsSnapshot.key)?.groups.first)
+        #expect(before.channels.map(\.channel.room) == [proofs.room])
+
+        // Let in once, searched, then taken out.
+        var index = try await search.restore(room, rooms: [proofs.room])
+        index.replace(proofs.room, with: [SearchRow(.messages, channel: proofs, event: "$1", author: "mckay",
+                                                    date: .now, text: "final print order")])
+        try await search.save(index, in: room)
+        rooms.me = "mckay"
+        await owner.load()
+        let mia = try #require(owner.group(room)?.members.first { $0.username == "mia" })
+        #expect(await owner.setGuestChannels([], for: mia, in: try #require(owner.group(room)), only: proofs.room)?.isDone == true)
+        rooms.me = "mia"
+        await guest.load()
+        await guest.savingSaved?.value
+        group = try #require(guest.group(room))
+        #expect(guest.channels(of: group).isEmpty)
+        #expect(guest.unreadCount(group) == 0)
+        await #expect(throws: (any Error).self) { try await rooms.freshMembers(of: proofs.room) }
+        let after = try #require(await saved.load(GroupsSnapshot.self, key: GroupsSnapshot.key)?.groups.first)
+        #expect(after.channels.isEmpty)
+        #expect(after.unread.isEmpty)
+        #expect(try await search.load(room).rows.isEmpty)
+        // A search that began before can't put the rows back.
+        try await search.save(index, in: room)
+        #expect(try await search.load(room).rows.isEmpty)
+    }
+
+    @Test("Declines and opened dates live in the sealed copy, move out of plain settings and go at sign-out")
+    func docNotesAreSealed() async throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "notes.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let account = UUID()
+        let model = GroupsModel(rooms: FakeRooms(), defaults: defaults, accountID: account,
+                                cacheRoot: root.appending(path: "cache"))
+        let key = "groups.docOpened.\(model.agentStore.account)"
+        defaults.set(["!doc": Date(timeIntervalSince1970: 100)], forKey: key)
+        let store = SavedSnapshotStore.encrypted(rootKey: try ContentRootKey.generate(), account: account.uuidString,
+                                                 baseDirectory: root.appending(path: "saved"))
+        model.snapshotStore = store
+        await model.restoreSaved()
+        await model.savingSaved?.value
+        #expect(defaults.object(forKey: key) == nil)
+        #expect(await store.load(GroupsSnapshot.self, key: GroupsSnapshot.key)?.opened?["!doc"] != nil)
+        model.eraseSaved()
+        #expect(model.docOpenedKept.isEmpty)
+    }
+
+    @Test func deletingNeedsTheExactName() {
+        #expect(GroupDeleteConfirm.matches("Trail Crew", "Trail Crew"))
+        #expect(!GroupDeleteConfirm.matches("trail crew", "Trail Crew"))
+        #expect(!GroupDeleteConfirm.matches("Trail Crew ", "Trail Crew"))
+        #expect(GroupDeleteConfirm.consequence(docs: 612, hasArticles: false)
+                == "Everyone loses the chats and 612 docs. This can’t be undone. Saved copies may remain.")
+    }
+
+    @Test func removalNoticeUsesTheNameWhenKnown() {
+        #expect(GroupRemovedView.words(remover: "dana", name: "Dana Whitfield")
+                == "Dana Whitfield removed you. Anything in your Reader is still yours.")
     }
 }

@@ -421,7 +421,7 @@ public struct GroupDocExport: Sendable, Equatable {
     public let fileExtension: String
     public let text: String
     /// Files inside the doc, still sealed; the exporter downloads and opens each one.
-    public let attachments: [GroupDocAttachment]
+    public var attachments: [GroupDocAttachment]
 
     public init(title: String, fileExtension: String, text: String, attachments: [GroupDocAttachment] = []) {
         self.title = title

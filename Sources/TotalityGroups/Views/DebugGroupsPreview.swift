@@ -80,14 +80,18 @@ public enum DebugGroupsPreview {
         switch page {
         case "newgroup", "invite": GroupSheet.create.detents(expanded: false)
         case "joinlink": GroupSheet.join.detents(expanded: false)
-        case "newlink": [.fraction(0.65), .large]
+        case "newlink", "gmute": [.fraction(0.65), .large]
+        case "gleave", "gdelete", "gexport": [.medium, .large]
         default: [.large]
         }
     }
 
     /// The pages over Trail Crew, for `-show groups -at <page>`. Nil for any other name.
     public static let samplePages: Set<String> = ["members", "invite", "newlink", "roles", "creating", "joining", "role", "role-pick", "viewas", "m-roles",
-                                                   "group", "m-group", "m-channel", "gmute", "gsearch", "removed", "gforum", "topic", "m-topic"]
+                                                   "group", "m-group", "m-channel", "gmute", "gsearch", "removed",
+                                                   "gsettings", "gleave", "gdelete", "gexport", "garticles", "gforum", "topic", "m-topic"]
+
+    public static let fullPages: Set<String> = ["group", "m-group", "m-channel", "gforum", "gsettings", "garticles", "removed"]
 
     @ViewBuilder public static func samplePage(_ page: String, onDone: @escaping () -> Void) -> some View {
         pageContent(page, onDone: onDone)
@@ -102,6 +106,11 @@ public enum DebugGroupsPreview {
         case "group", "m-group", "m-channel", "gforum": groupPage(forum: page == "gforum")
         case "gmute": GroupNotificationsSheet(model: talking(), group: talkingGroup, onClose: onDone)
         case "gsearch": GroupSearchView(model: talking(), group: talkingGroup, openWiki: { _ in }, openDocument: { _ in })
+        case "gsettings": NavigationStack { GroupSettingsView(model: talking(), group: talkingGroup) { _ in } }
+        case "gleave": OwnerLeaveSheet(name: talkingGroup.name, canHandOver: true, onHandOver: onDone, onClose: onDone)
+        case "gdelete": GroupDeleteConfirm(model: talking(), group: talkingGroup, onDelete: onDone, onClose: onDone)
+        case "gexport": GroupExportView(model: talking(), group: talkingGroup, onDone: onDone)
+        case "garticles": NavigationStack { GroupArticlesView(model: articles(), group: talkingGroup) }
         case "removed": GroupRemovedView(model: removedModel(), room: sampleGroup.room, onClose: onDone)
             .padding(Space.s4).frame(maxHeight: .infinity, alignment: .top).background(Backdrop().ignoresSafeArea())
         case "topic", "m-topic": topicPage()
@@ -144,6 +153,17 @@ public enum DebugGroupsPreview {
         let lines = ["!general:preview.invalid": "Dana: Trailhead at 7, bring layers",
                      "!gear:preview.invalid": "Sam: I have the spare stove", "!random:preview.invalid": "Priya: Photos are up"]
         model.channelPreview = { lines[$0] }
+        return model
+    }
+
+    private static func articles() -> GroupsModel {
+        let model = talking()
+        model.articlePages[talkingGroup.room] = GroupArticles(phase: .on, published: [
+            GroupPageArticle(id: UUID(), title: "Winter on the Wasatch front", handle: "priya",
+                             publishedAt: .now.addingTimeInterval(-19 * 86_400)),
+            GroupPageArticle(id: UUID(), title: "What we carry", handle: "dana",
+                             publishedAt: .now.addingTimeInterval(-31 * 86_400)),
+        ])
         return model
     }
 

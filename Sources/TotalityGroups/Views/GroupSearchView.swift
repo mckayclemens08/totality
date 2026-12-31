@@ -55,7 +55,7 @@ struct GroupSearchView: View {
                 .focused($typing)
                 .onSubmit { remember() }
             if failed {
-                StateBanner("Couldn't index \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
+                StateBanner("Couldn't search \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
                 HeaderPill("Try again") {
                     Task {
                         await model.load()
@@ -114,6 +114,10 @@ struct GroupSearchView: View {
         }
         .onChange(of: current) {
             if current == nil { page = .init(); recentQueries = []; dismiss() }
+        }
+        .onChange(of: current.map(allowed) ?? []) { before, now in
+            // A channel closed to this person while searching takes its results with it.
+            if !Set(before).isSubset(of: now) { page = .init(); attempt += 1 }
         }
         .onReceive(NotificationCenter.default.publisher(for: GroupSearchStore.changed).receive(on: DispatchQueue.main)) { note in
             guard let source = note.object as? GroupSearchStore, source === store,
@@ -321,7 +325,9 @@ struct GroupSearchView: View {
             recentQueries = previous.recent
             if model.channelState(in: current) != .ready || current.listingIncomplete { failures.record(group.name) }
             for channel in current.channels where channel.kind != .voice && !channels.contains(channel) {
-                guard let role = model.ownRole(in: current), role >= .member,
+                // A channel closed to this person is no failure, and isn't named as one.
+                guard model.rooms.membership(in: channel.room) == .joined,
+                      let role = model.ownRole(in: current), role >= .member,
                       channel.kind != .adminWiki || role.manages else { continue }
                 failures.record(channel.name)
             }

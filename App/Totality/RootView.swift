@@ -255,7 +255,7 @@ struct RootView: View {
     @State private var showingReportDebug = false
     @State private var showingHandoverDebug = false
     @State private var groupPageDebug: DebugGroupPage?
-    private struct DebugGroupPage: Identifiable { let id: String }
+    fileprivate struct DebugGroupPage: Identifiable { let id: String }
     #endif
     /// True when a Home refresh failed, shown as an inline recovery card above saved tiles.
     @State private var homeRefreshFailed = false
@@ -2509,14 +2509,7 @@ struct RootView: View {
             .sheet(isPresented: $showingReportDebug) {
                 UnifiedReportSheet(target: .chat(name: "Trail Crew"), onReport: { _ in true }, onClose: { showingReportDebug = false })
             }
-            .sheet(item: $groupPageDebug) { page in
-                if ["newgroup", "invite", "joinlink"].contains(page.id) {
-                    DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
-                } else {
-                    DebugGroupsPreview.samplePage(page.id) { groupPageDebug = nil }
-                        .presentationDetents(DebugGroupsPreview.detents(for: page.id))
-                }
-            }
+            .modifier(DebugGroupPages(page: $groupPageDebug))
             .sheet(item: $debugDocumentSheet) { sheet in
                 DebugGroupsPreview.documentView(model: sheet.model)
             }
@@ -2526,6 +2519,7 @@ struct RootView: View {
             }
             #endif
             .modifier(contentSheets(presenter: presenter))
+            .modifier(StrandedDraftAlert(groups: groups))
     }
 
     private func contentSheets(presenter: ModuleID?) -> some ViewModifier {
@@ -6151,3 +6145,50 @@ private struct AccountHookListeners: ViewModifier {
             }
     }
 }
+
+/// Words written for a group this person has since left: offered once to copy, then dropped.
+private struct StrandedDraftAlert: ViewModifier {
+    let groups: GroupsModel?
+
+    func body(content: Content) -> some View {
+        content.alert("Your post wasn’t sent", isPresented: Binding(
+            get: { groups?.strandedDraft != nil }, set: { _ in }
+        ), presenting: groups?.strandedDraft) { draft in
+            Button("Copy") {
+                Clipboard.copy(draft.text)
+                Task { await groups?.dropDraft(draft.id) }
+            }
+            Button("Discard", role: .destructive) { Task { await groups?.dropDraft(draft.id) } }
+        } message: { draft in
+            Text(draft.text)
+        }
+    }
+}
+
+#if DEBUG
+/// The made-up Groups pages a launch route shows. Whole pages fill the screen, as when they're opened for real.
+private struct DebugGroupPages: ViewModifier {
+    @Binding var page: RootView.DebugGroupPage?
+
+    private func shown(full: Bool) -> Binding<RootView.DebugGroupPage?> {
+        Binding(get: { page.flatMap { DebugGroupsPreview.fullPages.contains($0.id) == full ? $0 : nil } },
+                set: { page = $0 })
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .fullScreenCover(item: shown(full: true)) { item in
+                DebugGroupsPreview.samplePage(item.id) { page = nil }
+                    .background(Backdrop().ignoresSafeArea())
+            }
+            .sheet(item: shown(full: false)) { item in
+                if ["newgroup", "invite", "joinlink"].contains(item.id) {
+                    DebugGroupsPreview.samplePage(item.id) { page = nil }
+                } else {
+                    DebugGroupsPreview.samplePage(item.id) { page = nil }
+                        .presentationDetents(DebugGroupsPreview.detents(for: item.id))
+                }
+            }
+    }
+}
+#endif

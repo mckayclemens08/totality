@@ -46,6 +46,7 @@ struct ForumTopicView: View {
             }
         }
         .headerPageInsets()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         // A reply that couldn't be sent comes back to its topic.

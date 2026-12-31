@@ -172,7 +172,7 @@ private final class SampleChannel: ChatChannel, @unchecked Sendable {
         ) : nil
     }
 
-    var isGroup: Bool { ["sample-bookclub", "sample-leave", "sample-thread", "sample-ana-notes"].contains(id) }
+    var isGroup: Bool { ["sample-bookclub", "sample-leave", "sample-thread", "sample-gchat", "sample-ana-notes"].contains(id) }
     var channelAccess: ChannelAccess? { id == "sample-ana-notes" ? ChannelAccess(level: ChannelPower.follower) : nil }
     var channelMembers: Int { channelAccess == nil ? 0 : 215 }
     var otherPerson: String? { isGroup ? nil : MessagesModel.sampleID("dana_w") }

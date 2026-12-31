@@ -13,9 +13,11 @@ public struct GroupRemovedView: View {
         self.onClose = onClose
     }
 
-    static func words(remover: String) -> String {
-        (remover.isEmpty ? "You were removed." : "@\(remover) removed you.") + " Anything in your Reader is still yours."
+    static func words(remover: String, name: String? = nil) -> String {
+        (remover.isEmpty ? "You were removed." : "\(name ?? "@\(remover)") removed you.") + " Anything in your Reader is still yours."
     }
+
+    @Environment(\.peopleFaces) private var faces
 
     public var body: some View {
         if let removal = model.removals.first(where: { $0.room == room }) {
@@ -26,7 +28,7 @@ public struct GroupRemovedView: View {
                         .accessibilityHidden(true)
                     Text("You’re no longer in \(removal.name)").font(Typeface.screenTitle).multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
-                    Text(Self.words(remover: removal.remover)).font(Typeface.callout)
+                    Text(Self.words(remover: removal.remover, name: faces.map { $0.shownName(of: removal.remover) })).font(Typeface.callout)
                         .foregroundStyle(Theme.current.textSecondary.color).multilineTextAlignment(.center)
                     HeaderPill("Close", isProminent: true) { model.dismiss(removal); onClose() }
                 }

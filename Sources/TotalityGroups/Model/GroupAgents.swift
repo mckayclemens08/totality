@@ -436,16 +436,14 @@ struct AgentLocalStore {
         return (try? JSONDecoder().decode([String: GroupDocAccessDecline].self, from: data)) ?? [:]
     }
 
-    func saveDeclinedDocRequests(_ declines: [String: GroupDocAccessDecline]) {
-        defaults?.set(try? JSONEncoder().encode(declines), forKey: "groups.docDeclines.\(account)")
-    }
-
     func openedDocDates() -> [String: Date] {
         defaults?.dictionary(forKey: "groups.docOpened.\(account)") as? [String: Date] ?? [:]
     }
 
-    func saveOpenedDocDates(_ dates: [String: Date]) {
-        defaults?.set(dates, forKey: "groups.docOpened.\(account)")
+    /// What older builds left in plain settings.
+    func removeDocNotes() {
+        defaults?.removeObject(forKey: "groups.docDeclines.\(account)")
+        defaults?.removeObject(forKey: "groups.docOpened.\(account)")
     }
 
     private var availabilityKey: String { "groups.availability.\(account)" }
