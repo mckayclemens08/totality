@@ -154,11 +154,18 @@ public final class TasksModel {
         lastCompleted = nil
         alarmQuestion = nil
         waitingReminders = 0
+        quickAddDraft = ""
+        movedToShared = []
         notice = nil
         phase = .loading
     }
 
     @ObservationIgnored private var closed = false
+    /// Words typed into the new-task sheet and not added yet, so a sheet closed by accident keeps them.
+    /// Memory only.
+    var quickAddDraft = ""
+    /// Tasks moved into a shared list, so a page open on one goes back.
+    public private(set) var movedToShared: Set<UUID> = []
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
     var samplePage: String?
@@ -711,6 +718,63 @@ extension TasksModel {
                 }
             }
         }
+    }
+
+    /// The shared lists this person may add to.
+    var shareTargets: [SharedListState] {
+        guard let shared = observedLists, let own = shared.own else { return [] }
+        return shared.lists.filter {
+            $0.list != nil && $0.isComplete && $0.isEncrypted && !$0.isClosed
+                && $0.member(own)?.isInvited == false && shared.canEdit($0.room)
+        }
+    }
+
+    /// What's asked before private tasks go into a shared list: who will see them, and what stays behind.
+    func sharedMoveQuestion(_ ids: Set<UUID>, to room: String) -> String {
+        guard let shared = observedLists, let state = shared.list(room) else { return "" }
+        let names = state.members.filter { $0.username != shared.own }.map { shared.name(of: $0.username) }
+        let what = ids.count == 1 ? "it" : "them"
+        var lines = [names.isEmpty
+            ? "Anyone who joins \(state.displayName) will see \(what)."
+            : "\(names.formatted(.list(type: .and))) will see \(what)."]
+        let moving = tasks.filter { ids.contains($0.id) }
+        var lost: [String] = []
+        if moving.contains(where: { !$0.reminders.isEmpty }) { lost.append("reminders") }
+        if moving.contains(where: { $0.source != nil || !$0.links.isEmpty }) { lost.append("links") }
+        if moving.contains(where: { $0.repeatRule != nil }) { lost.append("repeat") }
+        if !lost.isEmpty { lines.append("The \(lost.formatted(.list(type: .and))) will be removed.") }
+        return lines.joined(separator: " ")
+    }
+
+    /// Moves private tasks into a shared list, after the person has said yes. Each private copy is removed
+    /// only once the shared one has been sent. False if any couldn't move.
+    @discardableResult
+    func moveToShared(_ ids: Set<UUID>, room: String) async -> Bool {
+        guard let shared = observedLists, shareTargets.contains(where: { $0.room == room }) else {
+            notice = "You can't add to that list. Ask its owner if you'd like to edit it."
+            return false
+        }
+        var all = true
+        for task in tasks.filter({ ids.contains($0.id) }).sorted(by: { $0.order < $1.order }) {
+            guard await shared.adopt(task, into: room) else {
+                all = false
+                notice = "That task couldn't be moved. It's still in your list."
+                continue
+            }
+            await delete(task.id)
+            movedToShared.insert(task.id)
+        }
+        return all
+    }
+
+    /// Adds what the new-task sheet holds, and forgets the draft once it's in.
+    @discardableResult
+    func submitQuickAdd(
+        _ text: String, in bucket: TaskBucket, list: UUID?, heading: UUID?, day: TaskDay?, ignoring: [String]
+    ) async -> [TaskItem] {
+        let made = await add(text, in: bucket, list: list, heading: heading, day: day, ignoring: ignoring)
+        if !made.isEmpty, quickAddDraft == text { quickAddDraft = "" }
+        return made
     }
 
     /// A drop from above goes below the target, so the last position is reachable.

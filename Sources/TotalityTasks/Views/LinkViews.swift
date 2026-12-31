@@ -82,6 +82,12 @@ struct SourceCard: View {
             .padding(.top, Space.s1)
             .padding(.bottom, Space.s2)
             .opacity(isGone ? 0.75 : 1)
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button("Remove link", systemImage: "link.badge.minus", role: .destructive) {
+                    Task { await model.removeSource(of: task.id) }
+                }
+            }
         }
     }
 

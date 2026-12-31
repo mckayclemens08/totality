@@ -24,6 +24,9 @@ struct TaskDetailScreen: View {
         .onChange(of: model.pendingDelete) { _, pending in
             if pending?.tasks.contains(where: { $0.id == taskID }) == true { onBack() }
         }
+        .onChange(of: model.movedToShared) { _, moved in
+            if moved.contains(taskID) { onBack() }
+        }
         .sheet(item: $scheduling) { target in
             ScheduleSheet(model: model, target: target) { scheduling = nil }
         }
@@ -134,7 +137,9 @@ struct TaskEditor: View {
             draft = new.applying(typed, since: typedSince, at: new.updatedAt)
         }
         .onDisappear { Task { await save() } }
-        .repeatChoices(model: model, taskID: task.id, isPresented: $editingRepeat)
+        .sheet(isPresented: $editingRepeat) {
+            RepeatSheet(model: model, taskID: task.id) { editingRepeat = false }
+        }
         .confirmationDialog("Priority", isPresented: $choosingPriority, titleVisibility: .visible) {
             ForEach(TaskItem.Priority.allCases, id: \.self) { priority in
                 Button(priority.name) { draft.priority = priority }
@@ -238,7 +243,10 @@ struct TaskEditor: View {
             if model.linkSearch != nil, task.links.count < TaskItem.linkLimit {
                 HeaderPill("Link", systemImage: "link") { addingLink = true }
             }
-            HeaderPill("Repeat", systemImage: "repeat") { editingRepeat = true }
+            PillMenu("Repeat", systemImage: "repeat") {
+                RepeatMenuItems(model: model, taskID: task.id) { editingRepeat = true }
+            }
+            .menuOrder(.fixed)
             if task.deadline == nil {
                 HeaderPill("Deadline", systemImage: "calendar.badge.exclamationmark") {
                     onSchedule(ScheduleTarget(id: task.id, kind: .deadline))

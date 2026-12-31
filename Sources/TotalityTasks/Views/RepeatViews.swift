@@ -434,7 +434,10 @@ struct RepeatCard: View {
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 FlowRow {
                     OptionPill(title: "Skip next", isOn: false) { Task { await model.skipNext(task.id) } }
-                    OptionPill(title: "Edit repeat", isOn: false, action: onEdit)
+                    PillMenu("Edit repeat") {
+                        RepeatMenuItems(model: model, taskID: task.id, onCustom: onEdit)
+                    }
+                    .menuOrder(.fixed)
                     OptionPill(title: "Stop repeating", isOn: false) { Task { await model.setRepeat(task.id, nil) } }
                 }
                 if let next {

@@ -75,10 +75,12 @@ struct ScheduleSheet: View {
                             } label: {
                                 SettingsRow("Block time", value: Self.blockName(task.blockMinutes), systemImage: "calendar", hasChevron: false)
                             }
-                            Button { editingRepeat = true } label: {
+                            Menu {
+                                RepeatMenuItems(model: model, taskID: task.id) { editingRepeat = true }
+                            } label: {
                                 SettingsRow("Repeat", value: task.repeatRule?.shortSummary(in: calendar) ?? "Never", systemImage: "repeat", hasChevron: false)
                             }
-                            .buttonStyle(SoftPress())
+                            .menuOrder(.fixed)
                             Button { editingDeadline = true } label: {
                                 SettingsRow("Deadline", value: task.deadline.map { TaskText.day($0, today: today, in: calendar) } ?? "None",
                                             systemImage: "flag", hasChevron: false)
@@ -94,7 +96,9 @@ struct ScheduleSheet: View {
             .sheetHeader("When", close: "Cancel", onClose: onDone)
         }
         .tint(Theme.current.accent.color)
-        .repeatChoices(model: model, taskID: target.id, isPresented: $editingRepeat)
+        .sheet(isPresented: $editingRepeat) {
+            RepeatSheet(model: model, taskID: target.id) { editingRepeat = false }
+        }
         .sheet(isPresented: $editingDeadline) {
             ScheduleSheet(model: model, target: ScheduleTarget(id: target.id, kind: .deadline, others: target.others)) {
                 editingDeadline = false
@@ -211,41 +215,29 @@ extension DestinationChoice {
     }
 }
 
-extension View {
-    /// The quick repeat choices. "Custom" opens the full picker: intervals, days and how it ends.
-    func repeatChoices(model: TasksModel, taskID: UUID, isPresented: Binding<Bool>) -> some View {
-        modifier(RepeatChoices(model: model, taskID: taskID, isPresented: isPresented))
-    }
-}
-
-private struct RepeatChoices: ViewModifier {
+/// The quick repeat choices, as a menu. "Custom" opens the full picker: intervals, days and how it ends.
+struct RepeatMenuItems: View {
     let model: TasksModel
     let taskID: UUID
-    @Binding var isPresented: Bool
-    @State private var custom = false
+    let onCustom: () -> Void
 
-    func body(content: Content) -> some View {
+    var body: some View {
         let task = model.tasks.first { $0.id == taskID }
         let rule = task?.repeatRule
-        content
-            .confirmationDialog("Repeat", isPresented: $isPresented, titleVisibility: .visible) {
-                ForEach(RepeatRule.Unit.allCases, id: \.self) { unit in
-                    Button("Every \(unit.rawValue)") {
-                        let day = task.flatMap(TaskRepeats.anchor(of:)) ?? model.today
-                        set(.choosing(unit, replacing: rule, on: day, in: model.calendar))
-                    }
-                }
-                if let rule {
-                    Button(rule.kind == .afterFinish ? "After I finish ✓" : "After I finish") { set(rule.togglingAfterFinish()) }
-                    Button("Skip the next one") { Task { await model.skipNext(taskID) } }
-                    Button("Stop repeating", role: .destructive) { set(nil) }
-                }
-                Button("Custom…") { custom = true }
-                Button("Cancel", role: .cancel) {}
+        ForEach(RepeatRule.Unit.allCases, id: \.self) { unit in
+            Button("Every \(unit.rawValue)", systemImage: "repeat") {
+                let day = task.flatMap(TaskRepeats.anchor(of:)) ?? model.today
+                set(.choosing(unit, replacing: rule, on: day, in: model.calendar))
             }
-            .sheet(isPresented: $custom) {
-                RepeatSheet(model: model, taskID: taskID) { custom = false }
+        }
+        if let rule {
+            Button("After I finish", systemImage: rule.kind == .afterFinish ? "checkmark" : "clock.arrow.circlepath") {
+                set(rule.togglingAfterFinish())
             }
+            Button("Skip the next one", systemImage: "forward.end.fill") { Task { await model.skipNext(taskID) } }
+            Button("Stop repeating", systemImage: "xmark", role: .destructive) { set(nil) }
+        }
+        Button("Custom…", systemImage: "slider.horizontal.3", action: onCustom)
     }
 
     private func set(_ rule: RepeatRule?) {

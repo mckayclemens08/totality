@@ -386,6 +386,7 @@ struct MoveSheet: View {
     /// Set by quick add, which only wants to know which list: nothing is moved.
     var onPick: ((TaskDestination) -> Void)?
     let onDone: () -> Void
+    @State private var asking: String?
 
     var body: some View {
         NavigationStack {
@@ -407,11 +408,33 @@ struct MoveSheet: View {
                         }
                         .buttonStyle(SoftPress())
                     }
+                    // Quick add only picks among your own lists.
+                    if onPick == nil {
+                        ForEach(model.shareTargets) { state in
+                            Button { asking = state.room } label: {
+                                SettingsRow(state.displayName, systemImage: "person.2", hasChevron: false)
+                            }
+                            .buttonStyle(SoftPress())
+                        }
+                    }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
             .sheetHeader(title, close: "Cancel", onClose: onDone)
+            .confirmationDialog(
+                "Move to a shared list?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+                titleVisibility: .visible, presenting: asking
+            ) { room in
+                Button("Move") {
+                    Task {
+                        if await model.moveToShared(ids, room: room) { onDone() }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { room in
+                Text(model.sharedMoveQuestion(ids, to: room))
+            }
         }
         .tint(Theme.current.accent.color)
     }

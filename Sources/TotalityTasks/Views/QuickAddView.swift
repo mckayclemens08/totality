@@ -1,8 +1,7 @@
 import SwiftUI
 import TotalityUI
 
-/// Type a task the way you'd say it. Each piece that's understood is highlighted as you type, and what
-/// it means shows underneath. All of it is read on this device.
+/// Type a task the way you'd say it. What's understood shows underneath as you type, each piece removable. All of it is read on this device.
 public struct QuickAddView: View {
     let model: TasksModel
     let bucket: TaskBucket
@@ -67,6 +66,7 @@ public struct QuickAddView: View {
                             if addShared != nil { Task { await add(keepOpen: false) } }
                         }
                         .onChange(of: text) { old, new in
+                            if addShared == nil { model.quickAddDraft = new }
                             // Return at the end adds the task and starts the next. A pasted list stays to be checked.
                             if addShared == nil, new.hasSuffix("\n"), new.count == old.count + 1 {
                                 text = String(new.dropLast())
@@ -103,7 +103,10 @@ public struct QuickAddView: View {
                 }) { pickingList = false }
             }
             .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard draft", role: .destructive, action: onDone)
+                Button("Discard draft", role: .destructive) {
+                    if addShared == nil { model.quickAddDraft = "" }
+                    onDone()
+                }
                 Button("Cancel", role: .cancel) {}
             }
         }
@@ -111,6 +114,7 @@ public struct QuickAddView: View {
         .tint(theme.accent.color)
         .onAppear {
             isFocused = true
+            if addShared == nil, text.isEmpty { text = model.quickAddDraft }
             #if DEBUG
             if model.samplePage == "quickadd" { text = "Water plants Mondays 8am #home" }
             #endif
@@ -139,7 +143,7 @@ public struct QuickAddView: View {
         }
         guard !parsed.isEmpty else { return }
         let submitted = text
-        let made = await model.add(
+        let made = await model.submitQuickAdd(
             submitted, in: inbox && pickedList == nil ? .inbox : bucket, list: listID,
             heading: listID == list ? heading : nil, day: pickedDay, ignoring: ignored
         )
@@ -152,7 +156,7 @@ public struct QuickAddView: View {
     }
 }
 
-/// What was typed, with each understood piece highlighted, and below it what each piece means.
+/// What each understood piece means, or the list of tasks when there are several lines.
 struct QuickAddPreview: View {
     let parsed: [ParsedTask]
     let text: String
