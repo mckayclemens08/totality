@@ -133,6 +133,8 @@ extension ReaderModel {
 
 struct LibraryImportOutcome: Identifiable {
     let id: Int
+    /// Kept so a failed file can be tried again.
+    let url: URL
     let name: String
     let failure: String?
 }
@@ -167,7 +169,7 @@ extension ReaderModel {
             } catch {
                 failure = "The file couldn't be read."
             }
-            completed(LibraryImportOutcome(id: index, name: name, failure: failure))
+            completed(LibraryImportOutcome(id: index, url: url, name: name, failure: failure))
         }
         await load()
         if isSearching { await search() }

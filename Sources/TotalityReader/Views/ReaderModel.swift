@@ -52,6 +52,10 @@ public final class ReaderModel {
     }
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
+    /// What was last looked for. Kept only while the app runs, so nothing typed is written down.
+    var recentSearches: [String] = []
+    /// The last thing deleted, while Undo is offered.
+    var recentlyDeleted: ReaderItem?
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
     @ObservationIgnored public var goBack: (() -> Void)?
     /// An item another module asked to open. The home screen takes it from here.
@@ -249,6 +253,8 @@ public final class ReaderModel {
         // What was loaded goes too, so a screen that outlives its account has nothing of it to show.
         library = ReaderLibrary()
         trash = []
+        recentSearches = []
+        recentlyDeleted = nil
         unreadable = 0
         hits = []
         query = ""
@@ -849,6 +855,7 @@ public final class ReaderModel {
                 forgetPrepared(id)
             }
             await load()
+            recentlyDeleted = item
         } catch {
             notice = "\(item.displayTitle) couldn't be deleted."
         }

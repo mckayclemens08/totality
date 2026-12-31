@@ -5,6 +5,8 @@ enum ReaderRoute: Hashable {
     case folder(UUID)
     case item(ReaderItem)
     case trash
+    /// Search, over the library or one folder.
+    case find(UUID?)
     /// A folder in Google Drive (issue 102).
     case drive(DriveLocation)
     /// A file in Google Drive, opened in the Reader's viewers.
@@ -19,7 +21,7 @@ enum ReaderRoute: Hashable {
         switch self {
         case .folder(let id): id
         case .item(let item): item.id
-        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
+        case .trash, .find, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
         }
     }
 
@@ -37,7 +39,6 @@ public struct ReaderHomeView: View {
     private let showsPlaybackControls: Bool
     private let onClose: (() -> Void)?
     @State private var path: [ReaderRoute] = []
-    @State private var searching = false
 
     public init(model: ReaderModel, showsPlaybackControls: Bool = true, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -94,14 +95,14 @@ public struct ReaderHomeView: View {
         // stayed behind the bar.
         VStack(spacing: 0) {
             NavigationStack(path: $path) {
-                ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: onClose)
+                ReaderFolderView(folder: nil, model: model, path: $path, onClose: onClose)
                     .edgeSwipeBack(onClose)
                     .clearsBottomBar()
                     .navigationDestination(for: ReaderRoute.self) { route in
                         Group {
                             switch route {
                             case .folder(let id):
-                                ReaderFolderView(folder: id, model: model, path: $path, searching: $searching, onClose: nil)
+                                ReaderFolderView(folder: id, model: model, path: $path, onClose: nil)
                             case .item(let item) where item.kind == .journal:
                                 JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
                             case .item(let item):
@@ -110,6 +111,8 @@ public struct ReaderHomeView: View {
                                 JournalView(model: model, showing: day)
                             case .trash:
                                 ReaderTrashView(model: model)
+                            case .find(let scope):
+                                ReaderFindView(scope: scope, model: model, path: $path)
                             case .drive(let location):
                                 if let drive = model.drive {
                                     DriveFolderView(location: location, drive: drive)
@@ -158,6 +161,7 @@ public struct ReaderHomeView: View {
         }
         .onDisappear { model.goBack = nil }
         .onChange(of: path) {
+            if !path.contains(where: { if case .find = $0 { true } else { false } }) { model.query = "" }
             if path.isEmpty, let back = model.goBack {
                 model.goBack = nil
                 back()
