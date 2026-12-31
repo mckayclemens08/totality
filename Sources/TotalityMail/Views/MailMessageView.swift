@@ -26,7 +26,7 @@ struct MailMessageView: View {
                     GlassGroup {
                         ForEach(Array(message.attachments.enumerated()), id: \.element.id) { index, attachment in
                             if index > 0 { RowLine() }
-                            MailAttachmentView(attachment: attachment, model: model)
+                            MailAttachmentView(attachment: attachment, sender: message.calendarSender, model: model)
                         }
                     }
                 }

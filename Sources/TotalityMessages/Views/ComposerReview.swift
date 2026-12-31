@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import TotalityCore
 import TotalityUI
 import UniformTypeIdentifiers
 
@@ -280,10 +281,31 @@ struct ComposerReview: View {
 struct ReceivedFile: View {
     let model: ChatModel
     let message: ChatMessage
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @State private var reading = false
+    @State private var problem: String?
 
     private var name: String { (message.body as NSString).lastPathComponent }
 
     var body: some View {
+        VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
+            file
+            if name.lowercased().hasSuffix(".ics"), let review = calendarHandoffs.reviewInvite {
+                if reading {
+                    ProgressView()
+                } else {
+                    HeaderPill("Add") { addToCalendar(review) }
+                        .accessibilityLabel("Review and add to Calendar")
+                        .disabled(message.state != .sent)
+                }
+            }
+            if let problem {
+                Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+            }
+        }
+    }
+
+    private var file: some View {
         ReceivedFileMenu(name, opensOnTap: true, read: model.outbox?.readerReceiver == nil ? nil : {
             _ = await model.outbox?.openInReader(message, named: name, from: model)
         }, contents: { await model.downloadFile(message) }) { isBusy in
@@ -296,5 +318,23 @@ struct ReceivedFile: View {
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         }
         .disabled(message.state != .sent)
+    }
+
+    /// A chat gives no email address, so the Calendar never takes an answer from one as a guest's.
+    private func addToCalendar(_ review: @escaping @MainActor (Data, CalendarFileSender) -> Bool) {
+        reading = true
+        problem = nil
+        Task {
+            defer { reading = false }
+            guard let data = await model.downloadFile(message) else {
+                problem = "This invite couldn’t be read. Try again."
+                return
+            }
+            let sender = CalendarFileSender(
+                address: nil, name: message.isOwn ? "you" : MessagesUsername.display(message.sender),
+                source: message.matrixEventID.map { .chat(AppointmentSource(chatID: model.chatID, title: model.title, messageID: $0)) }
+            )
+            if !review(data, sender) { problem = "Calendar isn’t available right now." }
+        }
     }
 }

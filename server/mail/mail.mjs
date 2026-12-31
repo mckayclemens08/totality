@@ -52,6 +52,7 @@ const DAY = 24 * 60 * 60 * 1000
 const OUTSIDE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@(?=.{1,253}$)[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})+$/
 const MESSAGE_ID = /^<[\x21-\x3b\x3d\x3f-\x7e]{1,250}>$/
 const MIME_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$/i
+const CALENDAR_METHODS = new Set(['REQUEST', 'REPLY', 'CANCEL'])
 // Linear on purpose: a file can be 25 MiB of it.
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 const MAX_ATTACHMENTS = 32
@@ -738,7 +739,10 @@ export function outsideMessage(request) {
     if (!oneLine(filename, 255) || !filename || typeof type !== 'string' || !MIME_TYPE.test(type)) return { status: 400 }
     if (typeof content !== 'string' || content.length % 4 !== 0 || !BASE64.test(content)) return { status: 400 }
     size += content.length / 4 * 3 - (content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0)
-    files.push({ filename, type, content, disposition: 'attachment' })
+    // An invitation says its method, so other mail apps show their own Yes and No.
+    const calendar = type === 'text/calendar' && CALENDAR_METHODS.has(file.calendarMethod)
+    const sentAs = calendar ? `text/calendar; method=${file.calendarMethod}; charset=UTF-8` : type
+    files.push({ filename, type: sentAs, content, disposition: 'attachment' })
   }
   if (size > 25 * 1024 * 1024) return { status: 413 }
   return { to, cc, bcc, subject, text, headers, attachments: files }

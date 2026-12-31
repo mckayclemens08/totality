@@ -17,7 +17,6 @@ struct DayForecastChip: View {
                     .foregroundStyle(Theme.current.textSecondary.color)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s4)
     }
 

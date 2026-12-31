@@ -809,6 +809,7 @@ struct GroupDocsView: View {
             .environment(\.docUsername, model.ownUsername)
             .environment(\.docCommentLevel, opened.accessLevel)
             .environment(\.changeDocComment, { payload in try await comment(payload, in: opened) })
+            .environment(\.freshDocLevel, { await model.freshDocLevel(opened.doc, group: model.group(group.room) ?? group) })
             .task(id: model.docChanges[opened.doc.room]) { await refreshOpened(opened.doc.room) }
             .navigationDestination(isPresented: $showingAccess) {
                 DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc, isFolder: isFolder(opened),

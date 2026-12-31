@@ -15,6 +15,7 @@ struct PublicFormSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.freshDocLevel) private var freshLevel
     @State private var status: PublicFormStatus?
     @State private var loaded = false
     @State private var isBusy = false
@@ -210,11 +211,20 @@ struct PublicFormSheet: View {
         loaded = true
     }
 
+    /// Asked from the room just before a form opens to the public, as for a page.
+    private func mayOpen() async -> Bool {
+        guard let refusal = await RightsCheck.ask(freshLevel, atLeast: 75).refusal else { return true }
+        problem = refusal
+        return false
+    }
+
     private func turnOn() async {
+        guard await mayOpen() else { return }
         await run { try await Publishing.openForm(service, form: form.id, group: group, title: title, questions: questions) }
     }
 
     private func setAccepting(_ accepting: Bool) async {
+        if accepting { guard await mayOpen() else { return } }
         await run { try await service.updateForm(form.id, title: title, groupName: group, questions: questions, accepting: accepting) }
     }
 

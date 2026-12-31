@@ -106,6 +106,9 @@ public struct EventDraft: Equatable, Sendable {
     public var end: Date
     public var isAllDay = false
     public var frequency: RepeatRule.Frequency?
+    /// "Something else": every so many, and which weekdays.
+    public var spacing = RepeatSpacing()
+    var cameFrom: CalendarFileSource?
     public var until: Date?
     /// Minutes before the start for each alert, earliest ring first. All-day ones count back from the
     /// all-day hour on the Notifications page.
@@ -119,6 +122,8 @@ public struct EventDraft: Equatable, Sendable {
     var organizer: String?
     var inviteSequence: Int?
     var skipped: Set<Date> = []
+    /// People to invite once the event is saved. Keeping them sends nothing.
+    var guests: [EventGuest] = []
 
     /// The first alert alone, for callers that only know one.
     public var reminderMinutes: Int? {
@@ -145,6 +150,8 @@ public struct EventDraft: Equatable, Sendable {
             end = occurrence.end
         }
         frequency = event.repeatRule?.frequency
+        spacing = event.repeatRule?.spacing ?? RepeatSpacing()
+        cameFrom = event.cameFrom
         until = event.repeatRule?.until?.start(in: display)
         alerts = event.alerts
         attachments = event.attachments
@@ -237,11 +244,11 @@ public final class CalendarModel {
     public internal(set) var deletedEventIDs: Set<UUID> = [] {
         didSet { if deletedEventIDs != oldValue { alertRevision += 1 } }
     }
-    public private(set) var deviceAccess = DeviceCalendarAccess.notAsked {
+    public internal(set) var deviceAccess = DeviceCalendarAccess.notAsked {
         didSet { if deviceAccess != oldValue { alertRevision += 1 } }
     }
-    public private(set) var deviceCalendars: [DeviceCalendar] = []
-    public private(set) var hiddenCalendars: Set<String>
+    public internal(set) var deviceCalendars: [DeviceCalendar] = []
+    public internal(set) var hiddenCalendars: Set<String>
     /// The week number on the month, which More can turn off.
     public var showsWeekNumber: Bool {
         didSet { defaults.set(!showsWeekNumber, forKey: Self.hidesWeekNumberKey) }
@@ -277,7 +284,7 @@ public final class CalendarModel {
     let vault: CalendarVault
     let devices: any DeviceCalendarSource
     private let reminders: any ReminderScheduler
-    private let registry: ModuleRegistry?
+    let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
     var taskMaker: (any TaskMaker)? { registry?.taskMaker }
     /// Mail, for invitations and answers. Set by the app.
@@ -290,8 +297,12 @@ public final class CalendarModel {
     private let clock: @Sendable () -> Date
     #if DEBUG
     private var homeSampleDate: Date?
+    /// The sample event a photographed event page opens, even when the state shown has no events.
+    var debugEntry: CalendarEntry?
     /// Which mockup page a photograph asked for.
     @ObservationIgnored var debugRoute: String?
+    /// A new event closed without being saved, in memory only, so the next New event has it.
+    @ObservationIgnored var keptNewEvent: KeptNewEvent?
 
     func setHomeSampleDate(_ date: Date) {
         homeSampleDate = date
@@ -311,7 +322,7 @@ public final class CalendarModel {
     }
     private let google: GoogleCalendars?
     /// Connected Google accounts and their calendars, as last kept on this device.
-    public private(set) var googleAccounts: [GoogleCalendarAccount] = [] {
+    public internal(set) var googleAccounts: [GoogleCalendarAccount] = [] {
         didSet { if googleAccounts != oldValue { alertRevision += 1 } }
     }
     /// Google accounts connected for Mail or Photos that haven't allowed Calendar yet.
@@ -336,7 +347,7 @@ public final class CalendarModel {
     /// Other modules' timed items, like tasks, by day. Held in memory only, never stored or sent.
     private var linkedByDay: [CalendarDay: [CalendarEntry]] = [:]
     /// What's planned for the selected day with no time yet, which can be dragged onto one (step 4).
-    public private(set) var unplanned: [AgendaItem] = []
+    public internal(set) var unplanned: [AgendaItem] = []
     /// The selected day's weather from Weather's last forecast, through the registry (issue 203). In
     /// memory only; asking never fetches.
     public private(set) var dayForecast: DayForecast?
@@ -655,6 +666,9 @@ public final class CalendarModel {
 
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
+    /// The photographed sample's stand-ins for a connected Google account and unplanned tasks.
+    @ObservationIgnored var debugShowsGoogle = false
+    @ObservationIgnored var debugUnplanned: [AgendaItem]?
     #endif
 
     public func load() async {
@@ -1146,10 +1160,12 @@ public final class CalendarModel {
         event.inviteUID = draft.inviteUID
         event.inviteRecurrenceID = draft.inviteRecurrenceID
         event.appointmentSource = draft.appointmentSource
+        event.cameFrom = draft.cameFrom
         event.callRoomID = draft.callRoomID
         event.organizer = draft.organizer
         event.inviteSequence = draft.inviteSequence
         event.skipped = draft.skipped
+        event.guests = draft.guests.isEmpty ? nil : Array(draft.guests.prefix(EventGuest.maxPerEvent))
         return await commit(saving: [event], needsReminders: !draft.alerts.isEmpty)
     }
 
@@ -1178,6 +1194,7 @@ public final class CalendarModel {
             single.inviteRecurrenceID = draft.inviteRecurrenceID
             single.occurrenceOrigin = occurrence.origin
             single.appointmentSource = draft.appointmentSource
+            single.cameFrom = draft.cameFrom
             single.callRoomID = draft.callRoomID
             single.organizer = draft.organizer
             single.inviteSequence = draft.inviteSequence
@@ -1233,6 +1250,10 @@ public final class CalendarModel {
         series.isAllDay = draft.isAllDay
         series.timeZoneID = times.zone
         series.repeatRule = rule(from: draft)
+        // Weekdays that were left alone move with the date.
+        if let spacing = series.repeatRule?.spacing, spacing == original.repeatRule?.spacing {
+            series.repeatRule?.spacing = spacing.rotated(by: shift.days)
+        }
         // An end that was left alone moves with a new part, so moving a date past it can't lose the event.
         if splitting, shift.days > 0, let until = series.repeatRule?.until, until == original.repeatRule?.until {
             let own = series.ownCalendar
@@ -1241,6 +1262,7 @@ public final class CalendarModel {
         series.alerts = draft.alerts
         series.attachments = draft.attachments
         series.appointmentSource = draft.appointmentSource
+        series.cameFrom = draft.cameFrom
         series.callRoomID = draft.callRoomID
         series.organizer = draft.organizer
         series.inviteSequence = draft.inviteSequence
@@ -1353,7 +1375,7 @@ public final class CalendarModel {
     }
 
     private func rule(from draft: EventDraft) -> RepeatRule? {
-        draft.frequency.map { RepeatRule(frequency: $0, until: draft.until.map { CalendarDay($0, in: display) }) }
+        draft.frequency.map { RepeatRule(frequency: $0, until: draft.until.map { CalendarDay($0, in: display) }, spacing: draft.spacing) }
     }
 
     private static func cleaned(_ text: String) -> String {
@@ -1448,7 +1470,12 @@ public final class CalendarModel {
     // MARK: Google Calendar
 
     /// Whether this build can connect Google Calendar.
-    public var canUseGoogle: Bool { google?.isAvailable == true }
+    public var canUseGoogle: Bool {
+        #if DEBUG
+        if debugShowsGoogle { return true }
+        #endif
+        return google?.isAvailable == true
+    }
 
     /// Reads Google Calendar again. Only changes come back after the first time. Runs when the Calendar
     /// opens, when it's pulled down, and every few minutes while it's open.
@@ -1892,7 +1919,11 @@ extension CalendarModel {
         linkedByDay = byDay
         var waiting: [AgendaItem] = []
         for planner in registry.planners { waiting += await planner.unplanned(on: selectedDay.start(in: display)) }
+        #if DEBUG
+        unplanned = debugUnplanned ?? waiting
+        #else
         unplanned = waiting
+        #endif
     }
 
     /// A Calendar day is a wall date, so pass its display calendar rather than the phone's time zone.
@@ -1939,6 +1970,14 @@ extension CalendarModel {
             guard forecastRead == read, selectedDay == day, forecastLocations == locations, !Task.isCancelled else { return }
             dayForecast = forecast
         }
+    }
+
+    var hasPlaceForecasts: Bool { registry?.placeForecaster != nil && !connectionsClosed }
+
+    /// The weather where and when an event is, from what Weather already has.
+    func hourForecast(place: String, at date: Date) async -> HourForecast? {
+        guard !connectionsClosed else { return nil }
+        return await registry?.placeForecaster?.cachedHour(for: .events([place]), at: date)
     }
 
     func checkEventWeather() async {

@@ -12,6 +12,7 @@ struct CalendarInvite: Sendable {
     let isAllDay: Bool
     let zone: TimeZone
     let frequency: RepeatRule.Frequency?
+    let spacing: RepeatSpacing
     let lastDay: CalendarDay?
     let recurrenceID: Date?
     let method: Method
@@ -20,8 +21,11 @@ struct CalendarInvite: Sendable {
     let sequence: Int
     let isCancelled: Bool
     /// Starts of the repeats the invitation leaves out.
-    let skipped: Set<Date>
+    private(set) var skipped: Set<Date>
+    /// Its repeat is one Calendar can't copy, so only the first date is kept.
+    let oddRepeat: Bool
 
+    static let maxEvents = 50
     static let maxBytes = 256 * 1_024
     static let maxAttendees = 100
     static let maxSkipped = 200
@@ -38,7 +42,56 @@ struct CalendarInvite: Sendable {
         case invalid, unsupportedRepeat
     }
 
-    init(_ data: Data, in display: Calendar) throws {
+    /// Every event in the file, for the person to pick from, and how many couldn't be read.
+    static func all(_ data: Data, in display: Calendar) throws -> (invites: [CalendarInvite], unreadable: Int) {
+        guard data.count <= maxBytes, let text = String(data: data, encoding: .utf8) else { throw Problem.invalid }
+        var around: [String] = []
+        var blocks: [[String]] = []
+        var inside = false
+        for line in text.components(separatedBy: .newlines) where !line.isEmpty {
+            switch line.uppercased() {
+            case "BEGIN:VEVENT" where !inside:
+                inside = true
+                blocks.append([line])
+            case "END:VEVENT" where inside:
+                inside = false
+                blocks[blocks.count - 1].append(line)
+            case "END:VCALENDAR" where !inside:
+                break
+            default:
+                if inside { blocks[blocks.count - 1].append(line) } else { around.append(line) }
+            }
+        }
+        guard blocks.count > 1, !inside else { return ([try reading(data, in: display)], 0) }
+        guard blocks.count <= maxEvents else { throw Problem.invalid }
+        var invites: [CalendarInvite] = []
+        var unreadable = 0
+        var failure: Error = Problem.invalid
+        for block in blocks {
+            try Task.checkCancellation()
+            let one = (around + block + ["END:VCALENDAR"]).joined(separator: "\r\n")
+            do { invites.append(try reading(Data(one.utf8), in: display)) } catch {
+                unreadable += 1
+                failure = error
+            }
+        }
+        guard !invites.isEmpty else { throw failure }
+        // A date changed on its own replaces that date of its series.
+        for index in invites.indices where invites[index].frequency != nil {
+            let uid = invites[index].uid
+            invites[index].skipped.formUnion(invites.filter { $0.uid == uid }.compactMap(\.recurrenceID))
+        }
+        let series = Set(invites.filter { $0.frequency != nil }.map(\.uid))
+        invites.removeAll { $0.method != .cancel && $0.isCancelled && $0.recurrenceID != nil && series.contains($0.uid) }
+        return (invites, unreadable)
+    }
+
+    private static func reading(_ data: Data, in display: Calendar) throws -> CalendarInvite {
+        do { return try CalendarInvite(data, in: display) }
+        catch Problem.unsupportedRepeat { return try CalendarInvite(data, in: display, firstDateOnly: true) }
+    }
+
+    init(_ data: Data, in display: Calendar, firstDateOnly: Bool = false) throws {
         try Task.checkCancellation()
         guard data.count <= Self.maxBytes, var text = String(data: data, encoding: .utf8) else { throw Problem.invalid }
         if text.first == "\u{FEFF}" { text.removeFirst() }
@@ -89,7 +142,8 @@ struct CalendarInvite: Sendable {
         guard hasCalendar, stack.isEmpty, eventCount == 1, let uid = fields["UID"]?.value, !uid.isEmpty,
               let first = fields["DTSTART"], let start = first.date(floating: display.timeZone) else { throw Problem.invalid }
         let original = fields["RECURRENCE-ID"]
-        guard ["RDATE", "EXRULE"].allSatisfy({ fields[$0] == nil }),
+        let extraDates = ["RDATE", "EXRULE"].contains { fields[$0] != nil }
+        guard firstDateOnly || !extraDates,
               original?.parameters["RANGE"] == nil, original == nil || fields["RRULE"] == nil else {
             throw Problem.unsupportedRepeat
         }
@@ -107,9 +161,14 @@ struct CalendarInvite: Sendable {
         } else {
             end = start
         }
-        let repeatRule = try fields["RRULE"].map { try $0.recurrence(in: wall, from: start) }
+        var odd = firstDateOnly && extraDates
+        var repeatRule: RepeatRule?
+        do { repeatRule = try fields["RRULE"].map { try $0.recurrence(in: wall, from: start) } }
+        catch Problem.unsupportedRepeat where firstDateOnly { odd = true }
+        if odd { repeatRule = nil }
+        oddRepeat = odd
         var skipped: Set<Date> = []
-        for property in excluded {
+        for property in odd ? [] : excluded {
             for value in property.value.split(separator: ",") {
                 var one = property
                 one.value = String(value)
@@ -137,8 +196,9 @@ struct CalendarInvite: Sendable {
         self.end = end
         isAllDay = first.isAllDay
         self.zone = zone
-        frequency = repeatRule?.0
-        lastDay = repeatRule?.1
+        frequency = repeatRule?.frequency
+        spacing = repeatRule?.spacing ?? RepeatSpacing()
+        lastDay = repeatRule?.until
     }
 
     func draft(in display: Calendar, alerts: [Int]) -> EventDraft {
@@ -152,6 +212,7 @@ struct CalendarInvite: Sendable {
         draft.notes = notes
         draft.isAllDay = isAllDay
         draft.frequency = frequency
+        draft.spacing = spacing
         draft.until = lastDay?.start(in: display)
         draft.alerts = alerts
         draft.inviteUID = uid
@@ -300,18 +361,30 @@ struct CalendarInvite: Sendable {
             return calendar.date(byAdding: DateComponents(day: totalDays, hour: hours, minute: minutes, second: seconds), to: start)
         }
 
-        func recurrence(in calendar: Calendar, from start: Date) throws -> (RepeatRule.Frequency, CalendarDay?) {
+        func recurrence(in calendar: Calendar, from start: Date) throws -> RepeatRule {
             var parts: [String: String] = [:]
             for item in value.uppercased().split(separator: ";") {
                 let pair = item.split(separator: "=", maxSplits: 1).map(String.init)
                 guard pair.count == 2, parts.updateValue(pair[1], forKey: pair[0]) == nil else { throw Problem.unsupportedRepeat }
             }
-            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL"]),
-                  parts["INTERVAL"] == nil || parts["INTERVAL"] == "1",
-                  let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }) else {
+            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL", "BYDAY", "WKST"]),
+                  let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }),
+                  let interval = parts["INTERVAL"].map({ Int($0) }) ?? 1, (1...RepeatSpacing.maxInterval).contains(interval) else {
                 throw Problem.unsupportedRepeat
             }
-            guard let until = parts["UNTIL"] else { return (frequency, nil) }
+            func weekday(_ code: Substring) throws -> Int {
+                guard let index = RepeatSpacing.codes.firstIndex(of: String(code)) else { throw Problem.unsupportedRepeat }
+                return index + 1
+            }
+            var spacing = RepeatSpacing(interval: interval)
+            if let days = parts["BYDAY"] {
+                // Only plain weekdays of a weekly repeat, and the first date has to be one of them.
+                guard frequency == .weekly else { throw Problem.unsupportedRepeat }
+                spacing.weekdays = try days.split(separator: ",").map(weekday)
+                guard spacing.weekdays.contains(calendar.component(.weekday, from: start)) else { throw Problem.unsupportedRepeat }
+            }
+            if let first = parts["WKST"] { spacing.weekStart = try weekday(Substring(first)) }
+            guard let until = parts["UNTIL"] else { return RepeatRule(frequency: frequency, spacing: spacing) }
             guard let property = Property("UNTIL:\(until)"),
                   let parsed = property.date(floating: calendar.timeZone) else { throw Problem.invalid }
             var dateCalendar = calendar
@@ -325,9 +398,9 @@ struct CalendarInvite: Sendable {
                 of: day.start(in: calendar)), wallTime > parsed {
                 let previous = day.adding(days: -1, in: calendar)
                 guard previous >= first else { throw Problem.invalid }
-                return (frequency, previous)
+                return RepeatRule(frequency: frequency, until: previous, spacing: spacing)
             }
-            return (frequency, day)
+            return RepeatRule(frequency: frequency, until: day, spacing: spacing)
         }
     }
 }

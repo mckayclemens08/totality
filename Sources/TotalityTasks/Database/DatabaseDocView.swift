@@ -92,6 +92,7 @@ struct DatabaseDocView: View {
     @State var converted: DBConversion?
     @State var convertedUntil = Date()
     @Environment(\.docGroupName) var groupName
+    @Environment(\.freshDocLevel) private var freshLevel
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
          postComment: @escaping GroupDocCommentPoster, publishing: PublishingContext? = nil) {
@@ -267,6 +268,7 @@ struct DatabaseDocView: View {
                                  groupName: Publishing.cleanGroup(publishing.groupName(room)),
                                  canPublish: canEdit && accessLevel >= 75, service: publishing.service,
                                  warning: DatabaseState.publishWarning,
+                                 refusal: { await RightsCheck.ask(freshLevel, atLeast: 75).refusal },
                                  preview: { Text($0).font(Typeface.callout).fixedSize(horizontal: false, vertical: true) }) {
                     state.isComplete ? state.publicText() : nil
                 }

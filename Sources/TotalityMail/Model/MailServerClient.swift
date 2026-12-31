@@ -54,6 +54,8 @@ public struct MailOutsideMessage: Encodable, Equatable, Sendable {
         public let filename: String
         public let type: String
         public let content: String
+        /// REQUEST, REPLY or CANCEL for an invitation. A server without it sends the file as it did.
+        public var calendarMethod: String? = nil
     }
 
     public let id: String
@@ -81,8 +83,8 @@ public struct MailOutsideMessage: Encodable, Equatable, Sendable {
         self.attachments = attachments
     }
 
-    public static func file(named filename: String, type: String, data: Data) -> File {
-        File(filename: filename, type: type, content: data.base64EncodedString())
+    public static func file(named filename: String, type: String, data: Data, calendarMethod: String? = nil) -> File {
+        File(filename: filename, type: type, content: data.base64EncodedString(), calendarMethod: calendarMethod)
     }
 }
 

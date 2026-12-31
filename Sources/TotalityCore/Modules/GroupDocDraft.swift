@@ -49,4 +49,6 @@ extension EnvironmentValues {
     @Entry public var docGroupName = ""
     @Entry public var docUsername: String? = nil
     @Entry public var changeDocComment: GroupDocCommentPoster? = nil
+    /// This person's level in the open doc, read from its room now; nil when they can't read it. Asked before publishing.
+    @Entry public var freshDocLevel: (@MainActor @Sendable () async -> Int?)? = nil
 }

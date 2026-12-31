@@ -12,6 +12,7 @@ extension ReaderModel {
         debugBookState = bookState
         applyDebugSample()
         if showsFrontPage { applyDebugFrontPage() }
+        if ["shared", "doc-share", "shared-comments"].contains(route) { shared = .debugSample() }
         if let route { applyDebugRoute(route) }
     }
 

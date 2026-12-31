@@ -55,6 +55,8 @@ struct DayTimelineView: View {
                     .padding(.trailing, Space.s4)
                     .padding(.bottom, Space.s4)
                 }
+                // Room above the opening hour, so the fade under the header doesn't cut its name.
+                .contentMargins(.top, Space.s4, for: .scrollContent)
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
                 .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
                 .onChange(of: nowRequest) {
@@ -106,6 +108,7 @@ struct DayTimelineView: View {
                             GlassChip(entry.title).tappable {
                                 if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
                             }
+                            .eventHoldMenu(entry, model: model)
                         }
                     }
                     .padding(.horizontal, Space.s1)
@@ -228,6 +231,7 @@ private struct DayColumn: View {
                     .onTapGesture { open(block.entry) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { open(block.entry) }
+                    .eventHoldMenu(block.entry, model: model)
                     .offset(x: width * CGFloat(block.column), y: position(block.startMinute))
                 }
                 if day == model.today {

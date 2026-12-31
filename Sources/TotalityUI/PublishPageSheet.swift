@@ -1,6 +1,5 @@
 import SwiftUI
 import TotalityCore
-import TotalityUI
 
 /// Publishing a group doc to the web (docs/publishing-spec.md; databases mockup screens 22–24). The page is a public,
 /// unencrypted copy made on this phone; the doc itself stays end to end encrypted.
@@ -15,6 +14,10 @@ public struct PublishPageSheet<Preview: View>: View {
     let previewText: (String) -> Preview
     /// The doc's text as it would go public, synced blocks included; nil while unsaved typing is still sending.
     let makeBody: () async -> String?
+    /// Read just before anything goes public, so a role taken away since the sheet opened can't publish.
+    let refusal: @MainActor () async -> String?
+    /// Inside the Publish sheet, under its Article | Web page pills, this is only the page's part.
+    public var isEmbedded: Bool
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -27,46 +30,56 @@ public struct PublishPageSheet<Preview: View>: View {
     @State private var copied = false
 
     public init(docID: UUID, title: String, groupName: String, canPublish: Bool, service: any PublishingService,
-                warning: String, @ViewBuilder preview: @escaping (String) -> Preview, makeBody: @escaping () async -> String?) {
+                warning: String, refusal: @escaping @MainActor () async -> String? = { nil }, isEmbedded: Bool = false,
+                @ViewBuilder preview: @escaping (String) -> Preview, makeBody: @escaping () async -> String?) {
         self.docID = docID
         self.title = title
         self.groupName = groupName
         self.canPublish = canPublish
         self.service = service
         self.warning = warning
+        self.refusal = refusal
+        self.isEmbedded = isEmbedded
         previewText = preview
         self.makeBody = makeBody
     }
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if let problem {
-                        ProblemCard("Couldn’t publish", systemImage: "exclamationmark.triangle", detail: problem)
-                    }
-                    if !loaded {
-                        ProgressView().frame(maxWidth: .infinity).padding(Space.s6)
-                    } else if let status {
-                        published(status)
-                    } else if canPublish {
-                        unpublished
-                    } else {
-                        Text("Only admins can publish this doc.")
-                            .font(Typeface.callout)
-                            .itemCard()
-                    }
-                }
-                .padding(Space.s4)
-                .disabled(isBusy)
+        if isEmbedded {
+            content
+        } else {
+            NavigationStack {
+                ScrollView { content.padding(Space.s4).fitsSheet() }
+                    .background(Backdrop())
+                    .sheetHeader("Publish", onClose: { dismiss() })
             }
-            .background(Backdrop())
-            .sheetHeader(status == nil ? "Publish to the web" : "Public page", close: "Done", onClose: { dismiss() })
-            .confirmationDialog("Unpublish this page?", isPresented: $confirmingUnpublish, titleVisibility: .visible) {
-                Button("Unpublish", role: .destructive) { Task { await unpublish() } }
-            } message: {
-                Text("The link will stop working. It can’t remove copies that readers have saved.")
+            .underGrabber()
+            .presentationDragIndicator(.visible)
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            if let problem {
+                ProblemCard("Couldn’t publish", systemImage: "exclamationmark.triangle", detail: problem)
             }
+            if !loaded {
+                ProgressView().frame(maxWidth: .infinity).padding(Space.s6)
+            } else if let status {
+                published(status)
+            } else if canPublish {
+                unpublished
+            } else {
+                Text("Only admins can publish this doc.")
+                    .font(Typeface.callout)
+                    .itemCard()
+            }
+        }
+        .disabled(isBusy)
+        .confirmationDialog("Take down this page?", isPresented: $confirmingUnpublish, titleVisibility: .visible) {
+            Button("Take down", role: .destructive) { Task { await unpublish() } }
+        } message: {
+            Text("The link will stop working. It can’t remove copies that readers have saved.")
         }
         .task { await load() }
     }
@@ -108,15 +121,15 @@ public struct PublishPageSheet<Preview: View>: View {
         }
         if status.mine {
             consequence("The public page changes only when you update it.")
-            HeaderPill(isBusy ? "Updating…" : "Update public page", systemImage: "arrow.clockwise", expands: true) {
+            HeaderPill(isBusy ? "Updating…" : "Update", systemImage: "arrow.clockwise", expands: true) {
                 Task { await update() }
             }
-            HeaderPill("Unpublish", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
+            HeaderPill("Take down", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
         } else if canPublish {
-            consequence("Someone else published this page. You can unpublish it, then publish it again yourself.")
-            HeaderPill("Unpublish", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
+            consequence("Someone else published this page. You can take it down, then publish it again yourself.")
+            HeaderPill("Take down", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
         } else {
-            consequence("Another member published this page. Admins can unpublish it.")
+            consequence("Another member published this page. Admins can take it down.")
         }
     }
 
@@ -146,6 +159,7 @@ public struct PublishPageSheet<Preview: View>: View {
         guard let body = await makeBody(), !body.isEmpty else { return problem = Self.unsaved }
         isBusy = true
         defer { isBusy = false }
+        if let refused = await refusal() { return problem = refused }
         do {
             try await Publishing.publish(service, doc: docID, group: groupName, title: title, body: body)
             status = try await service.page(doc: docID)
@@ -159,6 +173,7 @@ public struct PublishPageSheet<Preview: View>: View {
         guard let body = await makeBody(), !body.isEmpty else { return problem = Self.unsaved }
         isBusy = true
         defer { isBusy = false }
+        if let refused = await refusal() { return problem = refused }
         do {
             try await service.updatePage(doc: docID, title: title, groupName: groupName, body: body)
             status = try await service.page(doc: docID)

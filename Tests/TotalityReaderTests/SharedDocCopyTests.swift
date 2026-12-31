@@ -257,8 +257,8 @@ struct SharedDocCopyTwoUserTests {
         await friend.refresh()
         await friend.accept(friend.invites[0])
         await owner.reload(room)
-        #expect(owner.detail(of: try #require(owner.doc(room))) == "With carter · You're the owner")
-        #expect(friend.detail(of: try #require(friend.doc(room))) == "With mckay · You can edit")
+        #expect(owner.detail(of: try #require(owner.doc(room))) == "You and carter")
+        #expect(friend.detail(of: try #require(friend.doc(room))) == "You and mckay")
     }
 
     @Test func anUnreadableSoloRoomDoesNotSayOwnerAndCanStopSharing() async throws {

@@ -69,10 +69,89 @@ public struct RepeatRule: Codable, Sendable, Hashable {
     public var frequency: Frequency
     /// The last day it can happen on, in the event's own zone.
     public var until: CalendarDay?
+    /// Every how many days, weeks, months or years. These three are optional, so older versions still open
+    /// the event; they show it at every one of `frequency`.
+    public var interval: Int?
+    /// For weeks: the days it happens on, 1 for Sunday through 7 for Saturday, in the event's own zone.
+    public var weekdays: [Int]?
+    /// The day a week starts on for counting every N weeks. Monday when nil, as in invitation files.
+    public var weekStart: Int?
 
-    public init(frequency: Frequency, until: CalendarDay? = nil) {
+    public init(frequency: Frequency, until: CalendarDay? = nil, spacing: RepeatSpacing = RepeatSpacing()) {
         self.frequency = frequency
         self.until = until
+        self.spacing = spacing
+    }
+
+    public var spacing: RepeatSpacing {
+        get { RepeatSpacing(interval: interval ?? 1, weekdays: frequency == .weekly ? weekdays ?? [] : [], weekStart: weekStart ?? RepeatSpacing.monday) }
+        set {
+            interval = newValue.interval > 1 ? min(newValue.interval, RepeatSpacing.maxInterval) : nil
+            let days = frequency == .weekly ? Array(Set(newValue.weekdays.filter { (1...7).contains($0) })).sorted() : []
+            weekdays = days.isEmpty ? nil : days
+            weekStart = days.isEmpty || newValue.weekStart == RepeatSpacing.monday ? nil : newValue.weekStart
+        }
+    }
+
+    /// The part of an RFC 5545 `RRULE` before its end.
+    var rrule: String {
+        let spacing = spacing
+        var line = "FREQ=\(frequency.rawValue.uppercased())"
+        if spacing.interval > 1 { line += ";INTERVAL=\(spacing.interval)" }
+        if !spacing.weekdays.isEmpty {
+            line += ";BYDAY=" + spacing.weekdays.map { RepeatSpacing.codes[$0 - 1] }.joined(separator: ",")
+            if spacing.weekStart != RepeatSpacing.monday { line += ";WKST=" + RepeatSpacing.codes[spacing.weekStart - 1] }
+        }
+        return line
+    }
+
+    /// In words, such as "Every 6 months" or "Every 2 weeks on Tue, Thu".
+    public var words: String {
+        let spacing = spacing
+        let unit = frequency.unit
+        var text = spacing.interval > 1 ? "Every \(spacing.interval) \(unit)s" : "Every \(unit)"
+        if !spacing.weekdays.isEmpty {
+            let names = Calendar(identifier: .gregorian).shortWeekdaySymbols
+            text += " on " + spacing.weekdays.map { names[$0 - 1] }.joined(separator: ", ")
+        }
+        return text
+    }
+}
+
+extension RepeatRule.Frequency {
+    public var unit: String {
+        switch self {
+        case .daily: "day"
+        case .weekly: "week"
+        case .monthly: "month"
+        case .yearly: "year"
+        }
+    }
+}
+
+/// How far apart repeats are, beyond every one.
+public struct RepeatSpacing: Codable, Sendable, Hashable {
+    public static let monday = 2
+    public static let maxInterval = 999
+    static let codes = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+
+    public var interval: Int
+    public var weekdays: [Int]
+    public var weekStart: Int
+
+    public init(interval: Int = 1, weekdays: [Int] = [], weekStart: Int = RepeatSpacing.monday) {
+        self.interval = max(1, interval)
+        self.weekdays = weekdays
+        self.weekStart = weekStart
+    }
+
+    public var isPlain: Bool { interval == 1 && weekdays.isEmpty }
+
+    /// The same rhythm moved along by some days. The week's start moves too, so which weeks are on stays.
+    public func rotated(by days: Int) -> RepeatSpacing {
+        guard !weekdays.isEmpty else { return self }
+        func turn(_ day: Int) -> Int { ((day - 1 + days) % 7 + 7) % 7 + 1 }
+        return RepeatSpacing(interval: interval, weekdays: weekdays.map(turn).sorted(), weekStart: turn(weekStart))
     }
 }
 
@@ -105,6 +184,8 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     var detachedOccurrences: [Date: UUID]?
     var deletedOccurrences: Set<Date>?
     var appointmentSource: AppointmentSource?
+    /// The mail or chat message the event was made from. Optional, so older versions ignore it.
+    var cameFrom: CalendarFileSource?
     var callRoomID: String?
     /// People invited by email. All three are optional, so events saved by older versions still read,
     /// and older versions read these.
@@ -188,14 +269,16 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
             return [occurrence(at: start)].compactMap { $0 }
         }
 
+        let spacing = rule.spacing
+        let perWeek = max(spacing.weekdays.count, 1)
         let approximate: Double = switch rule.frequency {
         case .daily: 86_400
-        case .weekly: 604_800
+        case .weekly: 604_800 / Double(perWeek)
         case .monthly: 2_678_400
         case .yearly: 31_622_400
         }
-        let elapsed = lower.addingTimeInterval(-span).timeIntervalSince(start) / approximate
-        var index = elapsed.isFinite ? Int(max(0, min(elapsed - 1, Double(Int32.max)))) : 0
+        let elapsed = lower.addingTimeInterval(-span).timeIntervalSince(start) / (approximate * Double(spacing.interval))
+        var index = elapsed.isFinite ? Int(max(0, min(elapsed - Double(perWeek + 1), Double(Int32.max)))) : 0
         var found: [EventOccurrence] = []
         var misses = 0
         while misses < 500 {
@@ -214,16 +297,23 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     /// Nil when that repeat doesn't exist, like the 31st of a short month. Those are skipped, not
     /// moved, which is what Apple and Google calendars do.
     private func start(ofRepeat index: Int, rule: RepeatRule, in own: Calendar) -> Date? {
+        let spacing = rule.spacing
         switch rule.frequency {
-        case .daily: return own.date(byAdding: .day, value: index, to: start)
-        case .weekly: return own.date(byAdding: .day, value: index * 7, to: start)
+        case .daily: return own.date(byAdding: .day, value: index * spacing.interval, to: start)
+        case .weekly:
+            guard !spacing.weekdays.isEmpty else { return own.date(byAdding: .day, value: index * 7 * spacing.interval, to: start) }
+            // Each week that's on gives its days in order. Those before the first date don't exist.
+            func place(_ weekday: Int) -> Int { (weekday - spacing.weekStart + 7) % 7 }
+            let places = spacing.weekdays.map(place).sorted()
+            let days = index / places.count * 7 * spacing.interval + places[index % places.count] - place(own.component(.weekday, from: start))
+            return days < 0 ? nil : own.date(byAdding: .day, value: days, to: start)
         case .monthly, .yearly:
             var parts = own.dateComponents([.year, .month, .day, .hour, .minute, .second], from: start)
             let wanted = parts.day
             if rule.frequency == .monthly {
-                parts.month = (parts.month ?? 1) + index
+                parts.month = (parts.month ?? 1) + index * spacing.interval
             } else {
-                parts.year = (parts.year ?? 0) + index
+                parts.year = (parts.year ?? 0) + index * spacing.interval
             }
             guard let date = own.date(from: parts), own.component(.day, from: date) == wanted else { return nil }
             return date

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import TotalityReader
 import TotalityCore
 @testable import TotalityGroups
 
@@ -83,6 +84,41 @@ struct GroupFolderTests {
         model.addFolder(folder, to: try #require(model.group(room)))
         for _ in 0..<2_000 where model.folderUploads[room]?.isRunning == true { try await Task.sleep(for: .milliseconds(5)) }
         #expect(model.folderUploads[room]?.isRunning != true)
+    }
+
+    /// GRP-32: one file's contents are replaced where it stands, and the old one can be put back.
+    @Test func replacingAFileKeepsItsPlaceAndTheOldOneCanComeBack() async throws {
+        let rooms = FakeRooms(me: "mckay"), library = shelf()
+        let (owner, room) = try await start(rooms)
+        owner.docHosts = [.reader: ReaderGroupDocHost()]
+        try await add(try await GroupFolder.reading(trip, from: library), owner, room)
+        let listed = try await rows(owner, room)
+        let row = try #require(listed.first { $0.title == "Permit.pdf" })
+        let place = try #require(row.file), group = try #require(owner.group(room))
+        let old = try #require(await owner.currentFile(place, in: row.doc, group: group)).attachment
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("Permit-\(UUID().uuidString).pdf")
+        try Data("newer words".utf8).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        guard case .replaced(let new) = await owner.replaceFile(place, in: row.doc, with: source, expected: old.id, group: group)
+        else { Issue.record("not replaced"); return }
+        #expect(new.keyData != old.keyData && new.location != old.location)
+        #expect(new.filename == old.filename && new.folder == old.folder && new.lineage == old.id)
+        let after = try await rows(owner, room)
+        #expect(after.map(\.id) == listed.map(\.id))
+
+        // A second change made from what was seen before it is stopped, and nothing moves.
+        let stale = await owner.replaceFile(place, in: row.doc, with: source, expected: old.id, group: group)
+        #expect(stale == .newer(by: "mckay"))
+        #expect(await owner.currentFile(place, in: row.doc, group: group)?.attachment.id == new.id)
+
+        let versions = await owner.fileVersions(place, in: row.doc, group: group)
+        #expect(versions.map(\.attachment.id) == [old.id, new.id])
+        _ = await owner.restore(try #require(versions.first), at: place, in: row.doc, expected: new.id, group: group)
+        #expect(await owner.currentFile(place, in: row.doc, group: group)?.attachment.keyData == old.keyData)
+        #expect(await owner.fileVersions(place, in: row.doc, group: group).count == 3)
+        // The group's room never hears of the file.
+        for case .post(_, _, _, let body) in rooms.rooms[room]?.timeline ?? [] { #expect(!body.contains("Permit")) }
     }
 
     @Test func aWholeFolderIsAddedAndKeepsItsFolders() async throws {

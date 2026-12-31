@@ -7,6 +7,7 @@ import TotalityUI
 /// out in readable form to show it.
 struct MailAttachmentView: View {
     let attachment: MailAttachment
+    let sender: CalendarFileSender
     let model: MailModel
 
     @Environment(\.calendarHandoffs) private var calendarHandoffs
@@ -83,7 +84,7 @@ struct MailAttachmentView: View {
         .accessibilityLabel("What to do with \(attachment.name)")
     }
 
-    private func reviewInvite(_ review: @escaping @MainActor (Data) -> Bool) {
+    private func reviewInvite(_ review: @escaping @MainActor (Data, CalendarFileSender) -> Bool) {
         guard !checkingInvite else { return }
         checkingInvite = true
         inviteProblem = nil
@@ -92,7 +93,7 @@ struct MailAttachmentView: View {
             let bytes = await model.calendarInviteData(attachment)
             guard !Task.isCancelled else { return }
             if let bytes {
-                if !review(bytes) { inviteProblem = "Calendar isn’t available right now." }
+                if !review(bytes, sender) { inviteProblem = "Calendar isn’t available right now." }
             } else {
                 inviteProblem = "This invite couldn’t be read. Try again."
             }

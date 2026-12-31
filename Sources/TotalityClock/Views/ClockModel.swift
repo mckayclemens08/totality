@@ -143,7 +143,7 @@ public final class ClockModel {
         return exists ? request : nil
     }
 
-    private(set) var focus: FocusLog
+    var focus: FocusLog
     private(set) var focusNotificationIssue: String?
     /// When the focus session running now ends. Breaks and paused sessions don't count.
     public var focusingUntil: Date? {
@@ -157,6 +157,23 @@ public final class ClockModel {
     @ObservationIgnored private let defaults: UserDefaults
     /// The account left, so nothing more is set or saved from here.
     @ObservationIgnored private var hasLeft = false
+    /// The sample screens: nothing is read, written or set with iOS.
+    @ObservationIgnored var isSample = false
+    /// The screen a debug launch asks for.
+    var debugRoute: String?
+    /// The steady clock and this start-up's name, which keep timers right through a change of clocks.
+    @ObservationIgnored var uptime: @Sendable () -> TimeInterval = { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9 }
+    @ObservationIgnored var bootID: String?
+    /// The alarm just deleted, while it can still be brought back.
+    private(set) var deletedAlarm: ClockAlarm?
+
+    private nonisolated static func currentBoot() -> String? {
+        var size = 0
+        guard sysctlbyname("kern.bootsessionuuid", nil, &size, nil, 0) == 0, size > 1 else { return nil }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
+        return String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+    }
 
     @ObservationIgnored private let book: ClockBook?
     @ObservationIgnored let scheduler: any AlarmScheduling
@@ -167,13 +184,14 @@ public final class ClockModel {
     public init(
         book: ClockBook?, scheduler: any AlarmScheduling = SystemAlarms.make(), sounds: ClockSounds = ClockSounds(),
         calendar: Calendar = .autoupdatingCurrent, owner: String? = nil, defaults: UserDefaults = .standard,
-        now: @escaping @Sendable () -> Date = Date.init
+        now: (@Sendable () -> Date)? = nil
     ) {
         self.book = book
         self.scheduler = scheduler
         self.sounds = sounds
         self.calendar = calendar
-        clock = now
+        clock = now ?? { Date() }
+        bootID = now == nil ? ClockModel.currentBoot() : nil
         self.defaults = defaults
         placeFocusAlerts = { session, now in
             try await NotificationAlarms(owner: owner).replaceFocusNotifications(for: session, now: now)
@@ -203,6 +221,7 @@ public final class ClockModel {
     }
 
     public func loadStoredForHome() async {
+        guard !isSample else { return }
         guard let book else {
             phase = .failed
             return
@@ -227,7 +246,8 @@ public final class ClockModel {
     }
 
     public func resumeStoredAlarms() async {
-        guard phase == .ready, !hasLeft else { return }
+        guard phase == .ready, !hasLeft, !isSample else { return }
+        await holdToClockChanges()
         access = await scheduler.access()
         await dropFinishedTimers()
         guard !hasLeft else { return }
@@ -253,6 +273,7 @@ public final class ClockModel {
         device = ClockDevice()
         focus = FocusLog()
         failed = []
+        deletedAlarm = nil
         notice = nil
         requestedRow = nil
         requestedTab = nil
@@ -263,7 +284,7 @@ public final class ClockModel {
     /// Reconciles the OS scheduler so deleted or rescheduled alarms never ring at old times, while
     /// preserving each phone's own on/off switches.
     public func reload() async {
-        guard let book, phase == .ready, !hasLeft else { return }
+        guard let book, phase == .ready, !hasLeft, !isSample else { return }
         if let stored = try? await book.loadItems() {
             let merged = ClockItems.merged(stored, items)
             if merged != items { items = merged }
@@ -299,6 +320,40 @@ public final class ClockModel {
     }
 
     /// Asks iOS how things stand, for coming back from Settings.
+    /// A running timer or stopwatch keeps counting what really passed when the date or time is changed.
+    public func holdToClockChanges() async {
+        guard phase == .ready, !hasLeft, !isSample, let bootID else { return }
+        let wall = now
+        let ticks = uptime()
+        var deviceChanged = false
+        for index in device.timers.indices {
+            guard let start = device.timers[index].startedAt else { continue }
+            if let fixed = device.timers[index].anchor?.corrected(boot: bootID, ticks: ticks, wall: wall, start: start) {
+                device.timers[index].startedAt = fixed
+                device.timers[index].anchor?.start = fixed
+                deviceChanged = true
+            } else if device.timers[index].anchor?.boot != bootID || device.timers[index].anchor?.start != start {
+                device.timers[index].anchor = ClockAnchor(boot: bootID, ticks: ticks - wall.timeIntervalSince(start), start: start)
+                deviceChanged = true
+            }
+        }
+        var itemsChanged = false
+        if let start = items.stopwatch.startedAt {
+            if let fixed = device.stopwatchAnchor?.corrected(boot: bootID, ticks: ticks, wall: wall, start: start) {
+                items.stopwatch.startedAt = fixed
+                items.stopwatch.updatedAt = wall
+                device.stopwatchAnchor?.start = fixed
+                deviceChanged = true
+                itemsChanged = true
+            } else if device.stopwatchAnchor?.boot != bootID || device.stopwatchAnchor?.start != start {
+                device.stopwatchAnchor = ClockAnchor(boot: bootID, ticks: ticks - wall.timeIntervalSince(start), start: start)
+                deviceChanged = true
+            }
+        }
+        if deviceChanged { await keepDevice() }
+        if itemsChanged { await keepItems() }
+    }
+
     public func refreshAccess() async {
         let was = access
         access = await scheduler.access()
@@ -322,6 +377,7 @@ public final class ClockModel {
     }
 
     private func setFocusAlerts(for session: FocusSession) {
+        guard !isSample else { return }
         guard !hasLeft else { return }
         focusNotificationIssue = nil
         let previous = focusNotificationTask
@@ -342,6 +398,10 @@ public final class ClockModel {
     }
 
     private func keepFocus(_ updated: FocusLog) {
+        if isSample {
+            focus = updated
+            return
+        }
         guard !hasLeft, updated != focus else { return }
         guard let data = try? PropertyListEncoder().encode(updated) else {
             notice = "Your focus progress couldn't be saved on this device."
@@ -439,12 +499,23 @@ public final class ClockModel {
     }
 
     public func deleteAlarm(_ id: UUID) async {
+        deletedAlarm = device.alarms.first { $0.id == id }
         device.alarms.removeAll { $0.id == id }
         failed.remove(id)
         await scheduler.cancelAlarm(id)
         await keepDevice()
         await pushSyncedAlarms(removedID: id)
     }
+
+    /// Puts the deleted alarm back as it was, on or off, and sets it with iOS again.
+    public func undoDelete() async {
+        guard let alarm = deletedAlarm else { return }
+        deletedAlarm = nil
+        await save(alarm)
+    }
+
+    /// Its five seconds are over.
+    func forgetDeleted() { deletedAlarm = nil }
 
     /// An alarm another module asked for. Nothing calls this without the person pressing Set.
     public func make(_ draft: AlarmDraft) async throws -> AlarmMade {
@@ -458,7 +529,7 @@ public final class ClockModel {
     }
 
     private func place(_ alarm: ClockAlarm) async {
-        guard !hasLeft else { return }
+        guard !hasLeft, !isSample else { return }
         guard alarmsAllowed() else {
             await scheduler.cancelAlarm(alarm.id)
             failed.remove(alarm.id)
@@ -476,7 +547,7 @@ public final class ClockModel {
 
     /// Totality asks once, the first time something is set (section 7).
     private func askOnce() async {
-        if access == .notAsked { access = await scheduler.requestAccess() }
+        if access == .notAsked, !isSample { access = await scheduler.requestAccess() }
     }
 
     // MARK: Bedtime
@@ -493,7 +564,7 @@ public final class ClockModel {
     }
 
     private func pushSyncedAlarms(upserted: ClockAlarm? = nil, removedID: UUID? = nil) async {
-        guard let book, !hasLeft else { return }
+        guard let book, !hasLeft, !isSample else { return }
         var record = (try? await book.loadAlarmsRecord()) ?? ClockAlarmsRecord(alarms: device.alarms, sleep: device.sleep, sleepUpdatedAt: device.sleep.updatedAt ?? .distantPast)
         if let upserted {
             record.removedAlarms[upserted.id] = nil
@@ -517,7 +588,7 @@ public final class ClockModel {
     }
 
     private func pushSyncedSleep(_ sleep: SleepSchedule) async {
-        guard let book, !hasLeft else { return }
+        guard let book, !hasLeft, !isSample else { return }
         var record = (try? await book.loadAlarmsRecord()) ?? ClockAlarmsRecord(alarms: device.alarms)
         record.sleep = sleep
         record.sleepUpdatedAt = sleep.updatedAt ?? now
@@ -525,7 +596,7 @@ public final class ClockModel {
     }
 
     private func placeSleep() async {
-        guard !hasLeft else { return }
+        guard !hasLeft, !isSample else { return }
         let wake = device.sleep.wakeAlarm
         if device.sleep.isOn {
             await place(wake)
@@ -558,18 +629,19 @@ public final class ClockModel {
         return stamp.timeIntervalSince(end) < finishedTimerRetention
     }
 
-    public func startTimer(seconds: Int, label: String) async {
+    public func startTimer(seconds: Int, label: String, sound: ClockSound = .standard) async {
         guard seconds > 0 else { return }
         pruneFinishedTimers(at: now)
-        let timer = RunningTimer(label: String(label.prefix(40)), seconds: seconds, startedAt: now)
+        let timer = RunningTimer(label: String(label.prefix(40)), seconds: seconds, startedAt: now, sound: sound)
         device.timers.append(timer)
         await keepDevice()
+        await holdToClockChanges()
         await askOnce()
         await run(timer)
     }
 
     public func start(_ preset: TimerPreset) async {
-        await startTimer(seconds: preset.seconds, label: preset.name)
+        await startTimer(seconds: preset.seconds, label: preset.name, sound: preset.sound ?? .standard)
     }
 
     public func pause(_ id: UUID) async {
@@ -585,6 +657,7 @@ public final class ClockModel {
         guard let index = device.timers.firstIndex(where: { $0.id == id }) else { return }
         device.timers[index].resume(at: now)
         await keepDevice()
+        await holdToClockChanges()
         await run(device.timers[index])
     }
 
@@ -596,7 +669,7 @@ public final class ClockModel {
     }
 
     private func run(_ timer: RunningTimer) async {
-        guard !hasLeft else { return }
+        guard !hasLeft, !isSample else { return }
         guard timersAllowed() else {
             await scheduler.cancelTimer(timer.id)
             failed.remove(timer.id)
@@ -622,11 +695,22 @@ public final class ClockModel {
         device.timers.removeAll { $0.isFinished(at: stamp) && !Self.keepsFinishedTimer($0, at: stamp) }
     }
 
-    public func addPreset(name: String, seconds: Int) async {
+    /// Changes a preset without starting anything. Timers already running from it are left as they are.
+    public func updatePreset(_ id: UUID, name: String, seconds: Int, sound: ClockSound) async {
+        guard seconds > 0, let index = items.presets.firstIndex(where: { $0.id == id }) else { return }
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        items.presets[index].name = cleaned.isEmpty ? ClockMath.length(seconds) : String(cleaned.prefix(24))
+        items.presets[index].seconds = seconds
+        items.presets[index].sound = sound == .standard ? nil : sound
+        items.presets[index].updatedAt = max(now, items.presets[index].updatedAt.addingTimeInterval(0.001))
+        await keepItems()
+    }
+
+    public func addPreset(name: String, seconds: Int, sound: ClockSound = .standard) async {
         guard seconds > 0 else { return }
         let order = (items.shownPresets.map(\.order).max() ?? 0) + 1
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        items.presets.append(TimerPreset(name: cleaned.isEmpty ? ClockMath.length(seconds) : String(cleaned.prefix(24)), seconds: seconds, order: order, updatedAt: now))
+        items.presets.append(TimerPreset(name: cleaned.isEmpty ? ClockMath.length(seconds) : String(cleaned.prefix(24)), seconds: seconds, order: order, updatedAt: now, sound: sound == .standard ? nil : sound))
         await keepItems()
     }
 
@@ -642,6 +726,7 @@ public final class ClockModel {
     public func startStopwatch() async {
         items.stopwatch.start(at: now)
         await keepItems()
+        await holdToClockChanges()
     }
 
     public func stopStopwatch() async {
@@ -697,12 +782,12 @@ public final class ClockModel {
     // MARK: Keeping
 
     private func keepItems() async {
-        guard let book, !hasLeft else { return }
+        guard let book, !hasLeft, !isSample else { return }
         do { items = try await book.save(items) } catch { notice = "This change couldn't be saved on this iPhone." }
     }
 
     private func keepDevice() async {
-        guard let book, !hasLeft else { return }
+        guard let book, !hasLeft, !isSample else { return }
         device.updatedAt = now
         do { try await book.save(device) } catch { notice = "This change couldn't be saved on this iPhone." }
     }

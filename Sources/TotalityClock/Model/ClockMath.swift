@@ -42,6 +42,19 @@ public enum ClockMath {
         return "\(amount) \(seconds > 0 ? "ahead" : "behind")"
     }
 
+    /// "7 hours ahead", as the front page words a city's offset.
+    public static func offsetWords(of zone: TimeZone, from local: TimeZone, at now: Date) -> String {
+        let seconds = zone.secondsFromGMT(for: now) - local.secondsFromGMT(for: now)
+        guard seconds != 0 else { return "Same time" }
+        let minutes = abs(seconds) / 60
+        let hours = minutes / 60
+        let rest = minutes % 60
+        var parts: [String] = []
+        if hours > 0 { parts.append(hours == 1 ? "1 hour" : "\(hours) hours") }
+        if rest > 0 { parts.append("\(rest) min") }
+        return "\(parts.joined(separator: " ")) \(seconds > 0 ? "ahead" : "behind")"
+    }
+
     /// "Tomorrow" or "Yesterday" when the city's date isn't this one's, else nil.
     public static func dayWord(in zone: TimeZone, local: TimeZone, at now: Date) -> String? {
         var there = Calendar(identifier: .gregorian)

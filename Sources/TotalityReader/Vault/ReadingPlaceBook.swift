@@ -21,6 +21,8 @@ public actor ReadingPlaceBook {
     private let held: SealedRecordStore<ReadingPlaces>
     private let now: @Sendable () -> Date
     private let marking: ReaderMarkStore
+    /// Read by the group updates extension.
+    let origins: GroupOriginStore
     private var heldSince: Date?
     private var pending: SealedRecordStore<ReadingPlaces>.Pending?
 
@@ -30,6 +32,7 @@ public actor ReadingPlaceBook {
         synced = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places", suffix: Self.syncedSuffix, purpose: .readerPlaces)
         held = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places-held", suffix: Self.heldSuffix, purpose: .readerPlaces)
         marking = ReaderMarkStore(store: store, rootKey: rootKey)
+        origins = GroupOriginStore(store: store, rootKey: rootKey)
         self.now = now
     }
 
@@ -157,15 +160,19 @@ public actor ReadingPlaceBook {
 extension ReadingPlaceBook: SyncArea {
     public nonisolated var kinds: Set<ContentKind> { [.readerPlaces] }
 
-    public func sealedObjectIDs() throws -> [UUID] { try synced.ids() + marking.ids() }
+    public func sealedObjectIDs() throws -> [UUID] { try synced.ids() + marking.ids() + origins.ids() }
 
     public func sealedHash(of id: UUID) throws -> String? { try sealedObject(id)?.hash }
 
     public func sealedObject(_ id: UUID) throws -> SealedObject? {
-        try marking.object(id) ?? synced.object(id)
+        try marking.object(id) ?? origins.object(id) ?? synced.object(id)
     }
 
     public func verifiedObject(_ id: UUID) throws -> SealedObject? {
+        if let origin = try origins.object(id) {
+            _ = try origins.open(origin.meta, id: id)
+            return origin
+        }
         guard let object = try marking.object(id) else { return try synced.verified(id) }
         _ = try marking.open(object.meta, id: id)
         return object
@@ -176,6 +183,9 @@ extension ReadingPlaceBook: SyncArea {
         if try marking.has(object.id) || (try? marking.open(object.meta, id: object.id)) != nil {
             guard object.kind == .readerPlaces else { throw CryptoError.authenticationFailed }
             try marking.take(object, ifLocalHash: expected)
+        } else if try origins.has(object.id) || (try? origins.open(object.meta, id: object.id)) != nil {
+            guard object.kind == .readerPlaces else { throw CryptoError.authenticationFailed }
+            try origins.take(object, ifLocalHash: expected)
         } else {
             try synced.take(object, ifLocalHash: expected, pending: &pending)
         }
@@ -191,7 +201,7 @@ extension ReadingPlaceBook: SyncArea {
     /// The newest place for each item from either side.
     public func resolveConflict(local: SealedObject, remote: SealedObject) throws -> ConflictResolution {
         // A marks record is merged as it's taken, so nothing has to be remembered here.
-        if try marking.has(local.id) { return .keepRemote }
+        if try marking.has(local.id) || origins.has(local.id) { return .keepRemote }
         pending = try synced.conflict(local: local, remote: remote)
         return .keepRemote
     }

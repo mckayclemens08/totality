@@ -74,7 +74,7 @@ struct RootView: View {
 
     private struct CalendarPresentation: Identifiable {
         enum Content {
-            case invite(Data)
+            case invite(Data, CalendarFileSender)
             case appointment(String, AppointmentSource)
             case email(EventEmailDraft, MailModel)
             case weatherPlaces(WeatherModel)
@@ -236,7 +236,8 @@ struct RootView: View {
             && request.state != .sample
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
-        guard (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
+        guard calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -542,9 +543,10 @@ struct RootView: View {
     private var calendarHandoffs: CalendarHandoffs {
         guard let session = contentSession else { return CalendarHandoffs() }
         return CalendarHandoffs(
-            reviewInvite: { data in
-                guard contentSession == session, open == .mail, calendar != nil, calendarPresentation == nil else { return false }
-                calendarPresentation = CalendarPresentation(content: .invite(data))
+            reviewInvite: { data, sender in
+                guard contentSession == session, open == .mail || open == .messages, calendar != nil,
+                      calendarPresentation == nil else { return false }
+                calendarPresentation = CalendarPresentation(content: .invite(data, sender))
                 return true
             },
             draftAppointment: { text, source in
@@ -557,6 +559,17 @@ struct RootView: View {
                 guard contentSession == session, open == .calendar, messages.requestAppointmentSource(source) else { return false }
                 bringUp(.messages)
                 return true
+            },
+            openMail: { ref in
+                guard contentSession == session, open == .calendar else { return "Mail isn’t available right now." }
+                let target = NotificationTarget(module: .mail, kind: "message", item: ref.id.uuidString, event: ref.id.uuidString)
+                switch await mail.current.open(target, request: UUID()) {
+                case .opened:
+                    bringUp(.mail)
+                    return nil
+                case .gone: return "This mail is gone"
+                default: return "Mail isn’t available right now."
+                }
             },
             composeEventEmail: { draft in
                 guard contentSession == session, open == .calendar, calendarPresentation == nil else { return false }
@@ -580,9 +593,9 @@ struct RootView: View {
 
     @ViewBuilder private func calendarSheet(_ request: CalendarPresentation) -> some View {
         switch request.content {
-        case .invite(let data):
+        case .invite(let data, let sender):
             if let calendar {
-                CalendarInviteSheet(data: data, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
+                CalendarInviteSheet(data: data, sender: sender, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
                     guard self.calendar === calendar, calendarPresentation?.id == request.id else { return }
                     calendarPresentation = nil
                     calendar.request(.entry(entry))
@@ -2443,7 +2456,7 @@ struct RootView: View {
             #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
             .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls, isTop: isTop))
             #endif
-            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter))
+            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver, groupPresenter: groupFilePresenter, groupDocs: groupDocPresenter))
             // On whatever is on top, so a date tapped in a full-screen chat still asks.
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
                 dateMentionActions
@@ -3918,7 +3931,7 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
-            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition) }
+            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample") }
             if launch.module == .tasks {
                 if taskSample == nil {
                     taskSample = TasksSample(page: launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample")
@@ -3945,7 +3958,7 @@ struct RootView: View {
             health?.applyDebugSample()
             music?.applyDebugSample()
             news?.applyDebugSample()
-            clock?.applyDebugSample()
+            clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)
             groups?.applyDebugSample()
             // Light up the clay unread dot on the bell in sample mode (matches approved mockup).
             DebugSampleAssets.activityUnreadOverride = 2
@@ -3956,6 +3969,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true; calendar?.applyEmptyReadyState()
             case .mail: mail.current.applyDebugMailboxState(.ready)
             case .messages: messages.skipsAutomaticLoad = true; messages.applyEmptyReadyState()
+            case .clock: clock?.applyDebugState("empty")
             default: break
             }
         case .failed:
@@ -3980,6 +3994,7 @@ struct RootView: View {
                 messages.skipsAutomaticLoad = true
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
+            case .clock: clock?.applyDebugState("failed")
             default: break
             }
         case .loading:
@@ -3989,6 +4004,7 @@ struct RootView: View {
             case .calendar: calendar?.skipsAutomaticLoad = true
             case .mail: mail.current.applyDebugMailboxState(.loading(nil))
             case .messages: messages.skipsAutomaticLoad = true
+            case .clock: clock?.applyDebugState("loading")
             default: break
             }
         }
@@ -4654,6 +4670,11 @@ struct RootView: View {
             show(ref)
         }
         model.contactMaker = registry?.contactMaker
+        model.onUpdateArticle = { [weak model] post in
+            guard let model, social === model, let reader else { return }
+            if let ref = reader.editArticle(publication: post.id) { show(ref) }
+            else { model.notice = "The draft of this article isn’t on this iPhone." }
+        }
         model.backgroundStore = account?.backgroundStore
         model.onListenToArticle = { [weak model] post in
             guard let model, social === model, contentSession != nil, let reader,
@@ -5936,6 +5957,18 @@ struct RootView: View {
               groups.groups.contains(where: { groups.canCreateDocs(in: $0) }) else { return nil }
         return { item in
             AnyView(AddToGroupSheet(model: groups, item: item, source: source) { group in
+                guard contentSession == session else { return }
+                open = nil
+                homeGroup = group.room
+            })
+        }
+    }
+
+    private var groupDocPresenter: GroupDocPresenter? {
+        // Offered before the groups have loaded: the sheet loads them, and says when you run none.
+        guard let session = contentSession, let groups else { return nil }
+        return { title, text in
+            AnyView(AddDocToGroupSheet(model: groups, title: title, text: text) { group in
                 guard contentSession == session else { return }
                 open = nil
                 homeGroup = group.room

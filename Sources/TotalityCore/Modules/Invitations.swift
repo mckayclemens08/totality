@@ -17,6 +17,13 @@ public struct InvitationMail: Equatable, Sendable {
         self.body = body
         self.calendar = calendar
     }
+
+    /// REQUEST, REPLY or CANCEL, as the file says. Mail says it too, so other apps show their buttons.
+    public var method: String? {
+        calendar.split(whereSeparator: \.isNewline).first { $0.hasPrefix("METHOD:") }
+            .map { String($0.dropFirst(7)) }
+            .flatMap { ["REQUEST", "REPLY", "CANCEL"].contains($0) ? $0 : nil }
+    }
 }
 
 /// Mail, as the Calendar sees it: the app hands it over, so no module imports another.

@@ -124,6 +124,7 @@ public actor ReaderVault {
         ReadingPlaceBook.localSuffix: .readerPlaces,
         ReadingPlaceBook.syncedSuffix: .readerPlaces, ReadingPlaceBook.heldSuffix: .readerPlaces,
         ReaderMarkStore.suffix: .readerMarks,
+        GroupOriginStore.suffix: .groupOrigins,
     ]
     /// How long anything deleted, here or on another device, stays recoverable.
     public static let trashLifetime: TimeInterval = 30 * 24 * 60 * 60

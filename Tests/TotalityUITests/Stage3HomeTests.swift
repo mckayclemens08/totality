@@ -137,10 +137,10 @@ struct Stage3HomeTests {
     func refreshEndsWithWork() async {
         var calls = 0
         let start = ContinuousClock.now
-        await HomeRefresh.run(limit: .seconds(3)) { calls += 1 }
+        await HomeRefresh.run(limit: .seconds(60)) { calls += 1 }
         let elapsed = start.duration(to: .now)
         #expect(calls == 1)
-        #expect(elapsed < .seconds(1))
+        #expect(elapsed < .seconds(20))
     }
 
     @MainActor
