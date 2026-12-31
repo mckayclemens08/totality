@@ -15,7 +15,9 @@ public final class AIModel {
     public private(set) var phase = Phase.idle {
         didSet { if (phase == .ready) != (oldValue == .ready) { alertRevision += 1 } }
     }
-    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants
+    public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants {
+        didSet { if Self.reaches(oldValue, grants) { forgetReady() } }
+    }
     private(set) var activityRevision = 0
     public private(set) var messages: [AIMessage] = [] {
         didSet {
@@ -120,6 +122,7 @@ public final class AIModel {
     public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
 
     public func revokeGroupSharing(_ id: String) {
+        forgetReady()
         bridge?.revokeGroupSharing(id)
     }
 
@@ -190,6 +193,18 @@ public final class AIModel {
         await modelStore.tidyReplacedModel()
         if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
+    }
+
+    /// A change in what Ask may reach; when something was last read doesn't count.
+    static func reaches(_ old: [ModuleID: AIAccessGrant], _ new: [ModuleID: AIAccessGrant]) -> Bool {
+        func bare(_ grants: [ModuleID: AIAccessGrant]) -> [ModuleID: AIAccessGrant] {
+            grants.mapValues { var grant = $0; grant.lastUsed = nil; return grant }
+        }
+        return bare(old) != bare(new)
+    }
+
+    private func forgetReady() {
+        (engine as? LocalOpenModelEngine)?.forget()
     }
 
     private func restoreGrants(_ saved: [AIAccessGrant]) {

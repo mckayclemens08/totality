@@ -238,6 +238,11 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         await runner.unload()
     }
 
+    /// Drops whatever was kept ready between questions.
+    nonisolated func forget() {
+        runner.forget()
+    }
+
     /// Ask just opened: the installed model is loaded before the first question, unless Apple's model answers.
     func prepare() async {
         guard !(AIEngineChoice.chosen() == .apple && AppleModel.isReady) else { return }

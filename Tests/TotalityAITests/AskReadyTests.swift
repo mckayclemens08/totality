@@ -45,3 +45,72 @@ struct AskReadyTests {
         #expect(AskPhone(freeBytes: 2_000_000_000).mayLoadEarly(modelBytes: 1_000_000_000))
     }
 }
+
+/// Stands in for a context's memory.
+private struct FakeMemory {
+    var tokens: [Int] = []
+    var standing: [Int] = []
+
+    /// One question, then the cut back.
+    mutating func ask(_ instructions: [Int], _ words: [Int]) -> (seen: [Int], reused: Int?) {
+        let prompt = instructions + words
+        let now = AskPromptFeed.standing(prompt: prompt, envelope: instructions + [99])
+        var memory = tokens
+        let reused = AskPromptFeed.feed(prompt: prompt, standing: now, kept: standing,
+                                        cut: { memory.removeLast(memory.count - $0); return true },
+                                        decode: { memory += $0 })
+        let seen = memory
+        tokens = Array(memory.prefix(now.count))
+        standing = now
+        return (seen, reused)
+    }
+}
+
+extension AskReadyTests {
+    @Test func theNextQuestionKnowsNothingOfTheLast() {
+        var memory = FakeMemory()
+        #expect(memory.ask([1, 2, 3], [41, 42]).seen == [1, 2, 3, 41, 42])
+        #expect(memory.tokens == [1, 2, 3])
+        let second = memory.ask([1, 2, 3], [51])
+        #expect(second.seen == [1, 2, 3, 51])
+        #expect(second.reused == 3)
+        // Other instructions, such as a new minute in them: only the shared start stays.
+        let third = memory.ask([1, 7, 3], [61])
+        #expect(third.seen == [1, 7, 3, 61])
+        #expect(third.reused == 1)
+        #expect(memory.tokens == [1, 7, 3])
+        // One token is always left to decode.
+        #expect(AskPromptFeed.standing(prompt: [1, 2], envelope: [1, 2, 3]) == [1])
+    }
+
+    @Test func forgettingCoversTheContextInUse() {
+        let kept = KeptContexts<String>()
+        let epoch = kept.epoch
+        kept.put("plan", plan: true, since: epoch, limit: 2)
+        kept.put("answer", plan: false, since: epoch, limit: 2)
+        #expect(kept.take(plan: true) == "plan")
+        #expect(kept.take(plan: true) == nil)
+        kept.invalidate()
+        kept.removeAll()
+        kept.put("plan", plan: true, since: epoch, limit: 2)
+        #expect(kept.take(plan: true) == nil)
+        #expect(kept.take(plan: false) == nil)
+        kept.put("plan", plan: true, since: kept.epoch, limit: 1)
+        kept.put("answer", plan: false, since: kept.epoch, limit: 1)
+        #expect(kept.take(plan: true) == nil)
+        #expect(kept.take(plan: false) == "answer")
+        kept.put("answer", plan: false, since: kept.epoch, limit: 0)
+        #expect(kept.take(plan: false) == nil)
+        #expect(AskPhone(lowPower: true).contextsToKeep == 0)
+        #expect(AskPhone(freeBytes: 700_000_000).contextsToKeep == 1)
+    }
+
+    @MainActor @Test func onlyAChangeOfReachForgets() {
+        var changed = AIAccessGrant.emptyGrants
+        let old = changed
+        changed[.tasks]?.lastUsed = Date()
+        #expect(!AIModel.reaches(old, changed))
+        changed[.tasks]?.setMode(.read)
+        #expect(AIModel.reaches(old, changed))
+    }
+}
