@@ -584,6 +584,9 @@ import TotalityCore
         let busy = try #require(await module.busyTimes(from: Dates.date(2026, 11, 18), to: Dates.date(2026, 11, 19)))
         #expect(busy.map(\.start).sorted() == [Dates.date(2026, 11, 18, 9), Dates.date(2026, 11, 18, 14)])
         #expect(busy.allSatisfy { $0.duration < 86_400 })
+        // Only the part inside what was asked about is told.
+        let part = await module.busyTimes(from: Dates.date(2026, 11, 18, 15), to: Dates.date(2026, 11, 18, 17))
+        #expect(part == [DateInterval(start: Dates.date(2026, 11, 18, 15), end: Dates.date(2026, 11, 18, 16))])
         devices.state = .denied
         #expect(await CalendarModule(devices: devices, display: Dates.calendar())
             .busyTimes(from: Dates.date(2026, 11, 18), to: Dates.date(2026, 11, 19)) == nil)

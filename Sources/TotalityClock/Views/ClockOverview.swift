@@ -43,7 +43,9 @@ struct ClockOverview: View {
         let alarm = next?.alarm ?? model.alarms.first
         let time = alarm.map { timeParts(hour: $0.hour, minute: $0.minute, calendar: model.calendar) }
         let detail: String
-        if let next {
+        if model.alarmsBlocked, alarm?.isOn == true {
+            detail = "Won\u{2019}t ring"
+        } else if let next {
             detail = "\(ClockMath.repeatText(next.alarm.weekdays, calendar: model.calendar)) · \(ClockMath.until(next.date, from: now))"
         } else if let alarm {
             detail = model.failed.contains(alarm.id) ? "Couldn't set this alarm" : alarm.isOn ? "No upcoming alarm" : "Alarm is off"
@@ -68,7 +70,7 @@ struct ClockOverview: View {
             .addingTimeInterval(-TimeInterval(sleep.remindMinutes * 60))
         let detail = sleep.isOn
             ? "Wind down at \(reminder.formatted(date: .omitted, time: .shortened))"
-            : "Set a bedtime reminder"
+            : sleep.fromOtherDevice == true ? "From another device \u{00B7} off here" : "Set a bedtime reminder"
         return scheduleCard("Bedtime", time: time, detail: detail, open: { editingBedtime = true }) {
             Toggle("Bedtime reminder", isOn: Binding(
                 get: { sleep.isOn },

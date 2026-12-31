@@ -32,6 +32,9 @@ extension ReaderModel {
 
     /// Backlinks to `id` served from the incremental index (including duplicate-title disambiguation).
     public func indexedBacklinks(to id: UUID) async throws -> [WikiLinks.Backlink] {
+        #if DEBUG
+        if writingSample(id) != nil { return Self.writingSampleBacklinks() }
+        #endif
         _ = try await syncNoteIndex()
         return await noteIndex.backlinks(to: id, in: items)
     }

@@ -97,7 +97,7 @@ struct DatabaseAutomationsSheet: View {
                 let owns = automations.runsOnThisDevice(rule)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
-                        Text(owns ? "Runs on this device" : "Runs on \(rule.executionDevice ?? "another device")")
+                        Text(owns ? "Runs on this device" : "Runs on \(DatabaseAutomations.shared.otherDeviceName(rule))")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         Spacer(minLength: 0)
@@ -108,7 +108,7 @@ struct DatabaseAutomationsSheet: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(owns ? "Runs on this device" : "Runs on \(rule.executionDevice ?? "another device")")
+                        Text(owns ? "Runs on this device" : "Runs on \(DatabaseAutomations.shared.otherDeviceName(rule))")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                         if !owns {
@@ -337,8 +337,8 @@ struct DatabaseRuleEditor: View {
                         }
                     }
                     Text(rule.trigger == .button ? "Rule definitions sync sealed across your devices. This button's changes go to everyone in this database."
-                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : (rule.executionDevice ?? "another device")) when you open the database. You approve each post before it goes out."
-                         : "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : (rule.executionDevice ?? "another device")) when it sees the change. You approve each post before it goes out.")
+                         : rule.trigger == .schedule ? "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : DatabaseAutomations.shared.otherDeviceName(rule)) when you open the database. You approve each post before it goes out."
+                         : "Rule definitions sync sealed across your devices. Runs on \(DatabaseAutomations.shared.runsOnThisDevice(rule) ? "this device" : DatabaseAutomations.shared.otherDeviceName(rule)) when it sees the change. You approve each post before it goes out.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

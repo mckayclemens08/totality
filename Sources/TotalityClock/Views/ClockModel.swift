@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import TotalityCore
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// The Clock's state and actions. Everything runs on the device: the sealed records are read from here,
 /// and alarms are set with iOS.
@@ -34,6 +37,14 @@ public final class ClockModel {
     /// won't ring; turning it back on schedules everything again (`alertSwitchesChanged`).
     @ObservationIgnored public var alarmsAllowed: @MainActor () -> Bool = { NotificationHub.shared.allows(NotificationHub.clockAlarms) }
     @ObservationIgnored public var timersAllowed: @MainActor () -> Bool = { NotificationHub.shared.allows(NotificationHub.clockTimers) }
+    /// Which iPhone this is. Unlike anything saved, a backup doesn't carry it to another one.
+    @ObservationIgnored public var hardwareID: @MainActor () -> String? = {
+        #if os(iOS)
+        UIDevice.current.identifierForVendor?.uuidString
+        #else
+        nil
+        #endif
+    }
     /// Alarms iOS wouldn't take. They show a warning and aren't counted as set.
     public private(set) var failed: Set<UUID> = []
     public var notice: String?
@@ -204,6 +215,10 @@ public final class ClockModel {
             guard !hasLeft else { return }
             items = stored ?? ClockItems()
             device = saved ?? ClockDevice()
+            if let hardware = hardwareID(), device.hardwareID != hardware {
+                device = device.moved(to: hardware)
+                if saved != nil { await keepDevice() }
+            }
             phase = .ready
         } catch {
             if !hasLeft { phase = .failed }
@@ -386,8 +401,17 @@ public final class ClockModel {
         device.alarms.sorted { ($0.hour, $0.minute, $0.id.uuidString) < ($1.hour, $1.minute, $1.id.uuidString) }
     }
 
+    /// Nothing will ring here: iOS has alarms off for Totality, or the Alarms switch in Notifications is.
+    public var alarmsBlocked: Bool { access == .denied || !alarmsAllowed() }
+
+    /// Said wherever an alarm that's on would otherwise look set.
+    var blockedNote: String? {
+        alarmsBlocked && (device.alarms.contains(where: \.isOn) || device.sleep.isOn) ? "Alarms can\u{2019}t ring" : nil
+    }
+
     /// The soonest alarm that's set, bedtime's wake-up included.
     public var nextAlarm: (alarm: ClockAlarm, date: Date)? {
+        guard !alarmsBlocked else { return nil }
         let set = device.alarms.filter { !failed.contains($0.id) } + (device.sleep.isOn ? [device.sleep.wakeAlarm] : [])
         return ClockMath.nextAlarm(in: set, after: now, in: calendar)
     }
@@ -459,6 +483,7 @@ public final class ClockModel {
 
     public func save(_ sleep: SleepSchedule) async {
         var sleep = sleep
+        if sleep.isOn { sleep.fromOtherDevice = nil }
         sleep.updatedAt = now
         device.sleep = sleep
         await keepDevice()
@@ -473,7 +498,13 @@ public final class ClockModel {
         if let upserted {
             record.removedAlarms[upserted.id] = nil
             if let idx = record.alarms.firstIndex(where: { $0.id == upserted.id }) {
-                record.alarms[idx] = upserted
+                var shared = upserted
+                // This phone shows the usual sound in place of another's own one. Keeping it that way
+                // mustn't take theirs away.
+                if shared.sound == .standard, case .own(let id) = record.alarms[idx].sound, !device.sounds.contains(where: { $0.id == id }) {
+                    shared.sound = record.alarms[idx].sound
+                }
+                record.alarms[idx] = shared
             } else {
                 record.alarms.append(upserted)
             }

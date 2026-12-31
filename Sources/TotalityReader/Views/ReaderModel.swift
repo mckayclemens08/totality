@@ -69,6 +69,7 @@ public final class ReaderModel {
     /// The invented PDF the marking routes open. It's only ever in memory.
     var debugPDF: DebugPDF?
     var debugPDFRoute: String?
+    var sampleWriting = false
     #endif
     #endif
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
@@ -527,6 +528,10 @@ public final class ReaderModel {
         debugRoute = route
         if Self.journalRoutes.contains(route) { return }
         debugPDFRoute = route
+        if Self.writingRoutes.contains(route) {
+            sampleWriting = true
+            addWritingSample()
+        }
         debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock", drawing: route == "draw") : nil
         let now = Date()
         func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
@@ -750,6 +755,9 @@ public final class ReaderModel {
     }
 
     func loadWritingNote(_ id: UUID) async throws -> (item: ReaderItem, text: String, photos: [NotePhoto]) {
+        #if DEBUG
+        if let sample = writingSample(id) { return sample }
+        #endif
         let opened = try await vault.writingNote(id)
         if opened.item.keptOriginalID != nil, !items.contains(where: { $0.id == opened.item.keptOriginalID }) { await load() }
         return opened
@@ -838,7 +846,10 @@ public final class ReaderModel {
     // MARK: Versions
 
     public func versions(of id: UUID) async throws -> [DocVersion] {
-        try await vault.versions(of: id)
+        #if DEBUG
+        if writingSample(id) != nil { return Self.writingSampleVersions() }
+        #endif
+        return try await vault.versions(of: id)
     }
 
     /// Failing here costs only a version, so it doesn't interrupt the person.
