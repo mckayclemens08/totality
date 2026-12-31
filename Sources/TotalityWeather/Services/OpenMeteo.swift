@@ -23,7 +23,7 @@ public struct OpenMeteoSource: ForecastSource {
             .init(name: "current", value: "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,wind_direction_10m,uv_index,is_day,precipitation"),
             .init(name: "minutely_15", value: "precipitation"),
             .init(name: "hourly", value: "temperature_2m,weather_code,precipitation_probability,precipitation,snowfall,is_day"),
-            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"),
+            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max,wind_speed_10m_max,relative_humidity_2m_mean"),
             .init(name: "forecast_days", value: "10"),
             .init(name: "forecast_minutely_15", value: "8"),
             .init(name: "timezone", value: "auto"),
@@ -73,6 +73,8 @@ public struct OpenMeteoSource: ForecastSource {
             let sunrise: [Double?]?
             let sunset: [Double?]?
             let uv_index_max: [Double?]?
+            let wind_speed_10m_max: [Double?]?
+            let relative_humidity_2m_mean: [Double?]?
         }
         let timezone: String
         let current: Current
@@ -128,7 +130,9 @@ public struct OpenMeteoSource: ForecastSource {
                 chance: at(daily.precipitation_probability_max, index) ?? 0,
                 sunrise: at(daily.sunrise, index).map(Date.init(timeIntervalSince1970:)),
                 sunset: at(daily.sunset, index).map(Date.init(timeIntervalSince1970:)),
-                uvMax: at(daily.uv_index_max, index)
+                uvMax: at(daily.uv_index_max, index),
+                windMax: at(daily.wind_speed_10m_max, index),
+                humidity: at(daily.relative_humidity_2m_mean, index)
             )
         }
         guard !hours.isEmpty, !days.isEmpty else { throw WeatherError.badAnswer }

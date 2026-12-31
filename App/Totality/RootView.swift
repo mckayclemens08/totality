@@ -3907,7 +3907,7 @@ struct RootView: View {
                 callsListOverride = CallsListState.fixture(requestedDebugLaunch?.state.rawValue)
                 if callsListOverride == nil { contacts?.applyDebugCalls() }
             }
-            weather?.applyDebugSample()
+            weather?.applyDebugSample(at: launch.module == .weather ? launch.scrollPosition : nil)
             hiking?.applyDebugSample()
             health?.applyDebugSample()
             music?.applyDebugSample()

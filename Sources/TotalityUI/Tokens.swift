@@ -351,6 +351,8 @@ public enum Metric {
     public static let choiceCell: CGFloat = 120
     /// A wide cover across a card or a page.
     public static let cover: CGFloat = 180
+    /// The sky card at the top of a place's forecast.
+    public static let weatherHero: CGFloat = 496
     /// A shared post's picture inside a chat.
     public static let sharedPreview: CGFloat = 110
     /// The filmstrip a video is trimmed on, and one of its handles.
@@ -554,4 +556,30 @@ public enum CallTone {
     public static let controlOnInk = ColorToken(0x111111)
     public static let answer = ColorToken(0x34A853)
     public static let end = ColorToken(0xD9483B)
+}
+
+/// The weather sky's own colours, the same in light and dark: it's a picture of outside. White text sits on
+/// the upper sky and on the near hill, so those stay dark enough for AA.
+public enum SkyTone {
+    public static let ink = ColorToken(0xFFFFFF)
+    public static let day = [ColorToken(0x1F578A), ColorToken(0x3A739F), ColorToken(0xE9C9A0)]
+    public static let dusk = [ColorToken(0x2E4A7D), ColorToken(0x7A5A85), ColorToken(0xF0A878)]
+    public static let night = [ColorToken(0x0E1838), ColorToken(0x2B3763), ColorToken(0x545C8A)]
+    public static let grey = [ColorToken(0x41576A), ColorToken(0x56707F), ColorToken(0x9FB0B8)]
+    public static let storm = [ColorToken(0x273444), ColorToken(0x3D4C5E), ColorToken(0x75838F)]
+    public static let greyNight = [ColorToken(0x151C2B), ColorToken(0x2A3345), ColorToken(0x4A5367)]
+    public static let dayHills = [ColorToken(0x54718F), ColorToken(0x38526F), ColorToken(0x152A44)]
+    public static let greyHills = [ColorToken(0x50697A), ColorToken(0x3A5062), ColorToken(0x1F2F3D)]
+    public static let nightHills = [ColorToken(0x303D66), ColorToken(0x1D2748), ColorToken(0x0B1128)]
+    public static let sun = ColorToken(0xFFE3AE)
+    public static let moon = ColorToken(0xF3EED6)
+    public static let cloud = ColorToken(0xC9D8E6)
+    public static let greyCloud = ColorToken(0x2F4050)
+    public static let darkCloud = ColorToken(0x1B2433)
+    public static let lightning = ColorToken(0xDCE6FF)
+    /// Laid over the upper sky, under the words.
+    public static let shade = ColorToken(0x000000, opacity: 0.22)
+    /// A day's range bar, from its low to its high.
+    public static let cool = ColorToken(0x6AA9D8)
+    public static let warm = ColorToken(0xEC9D50)
 }

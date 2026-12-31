@@ -22,6 +22,10 @@ extension WeatherModel: AlertOpening {
         guard shown.contains(where: { $0.key == placeKey }) else {
             return .gone("This place is no longer saved.")
         }
+        if alertMark == AnnouncedAlerts.mark(AnnouncedAlerts.rainID) {
+            selected = placeKey
+            return .opened
+        }
         if cached.forecast.activeAlerts(at: now()).contains(where: { AnnouncedAlerts.mark($0.id) == alertMark }) {
             requestedAlert = target.item
             selected = placeKey

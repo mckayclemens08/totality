@@ -1,4 +1,5 @@
 import Foundation
+import TotalityUI
 
 /// A point on the map. Every forecast request rounds it to two decimal places, about 1 km, before it leaves
 /// the iPhone (issue 203, section 4).
@@ -81,6 +82,9 @@ public struct Forecast: Codable, Equatable, Sendable {
         public var sunrise: Date?
         public var sunset: Date?
         public var uvMax: Double?
+        /// The day's strongest wind in km/h and its humidity, where the source says.
+        public var windMax: Double? = nil
+        public var humidity: Double? = nil
 
         public var id: Date { date }
     }
@@ -163,6 +167,36 @@ public struct Forecast: Codable, Equatable, Sendable {
     }
 
     /// Alerts not over yet.
+    /// The next two hours of rain or snow as 24 five-minute bars, in mm an hour or so: from the quarter hours
+    /// where the source has them, otherwise from the hours. Empty when neither covers the time.
+    public func rainBars(at date: Date) -> [Double] {
+        let bars = (0..<24).map { index -> Double? in
+            let time = date.addingTimeInterval(Double(index) * 300)
+            if let quarter = minutes.last(where: { $0.start <= time && time < $0.start.addingTimeInterval(900) }) {
+                return quarter.precipitation * 4
+            }
+            return hours.last { $0.time <= time && time < $0.time.addingTimeInterval(3600) }?.precipitation
+        }
+        return bars.allSatisfy { $0 == nil } ? [] : bars.map { $0 ?? 0 }
+    }
+
+    /// Whether rain or snow that isn't falling yet starts within the hour.
+    public func rainStartsSoon(at date: Date) -> Bool {
+        let bars = rainBars(at: date)
+        guard bars.count == 24, !now.condition.isWet else { return false }
+        return bars[0] < NextHour.wetEnough && bars[1..<12].contains { $0 >= NextHour.wetEnough }
+    }
+
+    /// The sky outside now, for the drawing behind the page.
+    public func sky(at date: Date) -> SkyScene {
+        let day = today(at: date)
+        let dusk = [day?.sunrise, day?.sunset].contains { $0.map { abs($0.timeIntervalSince(date)) < 3600 } ?? false }
+        var scene = SkyScene(systemImage: now.condition.systemImage(isDaylight: now.isDaylight))
+        scene.isNight = !now.isDaylight
+        scene.isDusk = dusk
+        return scene
+    }
+
     public func activeAlerts(at date: Date) -> [WeatherAlert] {
         alerts.filter { ($0.ends ?? .distantFuture) > date }
     }

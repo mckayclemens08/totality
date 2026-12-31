@@ -3,52 +3,69 @@ import Foundation
 import TotalityUI
 
 extension WeatherModel {
-    /// Seeds the approved mockup's sample Weather (`41°`, `Snow at 4 PM`, `Salt Lake City`, 6 hourly slots) in memory only.
-    public func applyDebugSample() {
-        let zone = "America/Denver"
+    /// Invented weather for the mockup's three places, in memory only: a clear cold morning in Salt Lake City
+    /// with snow coming, a clear night in London and rain in Seattle.
+    public func applyDebugSample(at page: String? = nil) {
+        debugPage = page
         let morning = Date(timeIntervalSince1970: 1_766_678_400) // 9 AM in Salt Lake City
         self.now = { morning }
-        let now = morning
-        let temperatures = [5.0, 5.8, 6.7, 6.2, 5.6, 4.4, 3.3, 1.5, 0.6, -0.4, -1.7]
-        let hours = temperatures.enumerated().map { offset, temperature in
-            Forecast.Hour(time: now.addingTimeInterval(Double(offset) * 3600),
-                          temperature: temperature,
-                          condition: offset >= 7 ? .snow : (offset >= 4 ? .partlyCloudy : .clear),
-                          isDaylight: offset < 9, chance: offset >= 7 ? 80 : 10,
-                          precipitation: offset >= 7 ? 1.5 : 0, snowfall: offset >= 7 ? 2 : 0)
+        let salt = Self.sample(
+            at: morning, zone: "America/Denver", temps: [5.0, 5.8, 6.7, 6.2, 5.6, 4.4, 3.3, 1.5, 0.6, -0.4, -1.7],
+            condition: { $0 >= 7 ? .snow : ($0 >= 4 ? .partlyCloudy : .clear) }, daylight: true,
+            alerts: [WeatherAlert(id: "sample-storm", event: "Winter storm warning", headline: "4 PM today to 9 AM Saturday, 8 to 12 inches",
+                                  severity: .severe, ends: morning.addingTimeInterval(86_400),
+                                  details: "Heavy snow above 6,000 feet, 8 to 12 inches. Travel in the canyons could be very difficult.",
+                                  issuer: "National Weather Service")]
+        )
+        let london = Self.sample(at: morning, zone: "Europe/London", temps: [-2.2, -2.8, -3.3, -2.8, -2.2, -2.8],
+                                 condition: { $0 >= 3 ? .cloudy : .clear }, daylight: false, alerts: [])
+        let seattle = Self.sample(at: morning, zone: "America/Los_Angeles", temps: [11.1, 11, 10.6, 10, 9.4, 9],
+                                  condition: { _ in .rain }, daylight: true, alerts: [])
+        let samples: [(Int, String, String, Coordinate, Forecast)] = [
+            (701, "Salt Lake City", "Utah, United States", Coordinate(latitude: 40.76, longitude: -111.89), salt),
+            (702, "London", "England, United Kingdom", Coordinate(latitude: 51.51, longitude: -0.13), london),
+            (703, "Seattle", "Washington, United States", Coordinate(latitude: 47.61, longitude: -122.33), seattle),
+        ]
+        places = samples.map { number, name, region, coordinate, forecast in
+            WeatherPlace(id: UUID(uuidString: "00000000-0000-0000-0000-000000000\(number)")!,
+                         name: name, region: region, coordinate: coordinate, timeZone: forecast.timeZone)
         }
-        let forecast = Forecast(
-            fetchedAt: now,
-            timeZone: zone,
-            now: Forecast.Now(
-                temperature: 5.0, // ~41°F
-                feelsLike: 3.5,
-                condition: .clear,
-                isDaylight: true,
-                windSpeed: 10,
-                windDirection: 210,
-                humidity: 48,
-                uvIndex: 3,
-                precipitation: 0
-            ),
-            minutes: [],
-            hours: hours,
-            days: [
-                Forecast.Day(date: now, high: 7.0, low: -2.0, condition: .snow, chance: 70, sunrise: nil, sunset: nil, uvMax: 3),
-            ],
-            source: "Open-Meteo"
-        )
-        let place = WeatherPlace(
-            id: UUID(uuidString: "00000000-0000-0000-0000-000000000701")!,
-            name: "Salt Lake City",
-            region: "Utah, United States",
-            coordinate: Coordinate(latitude: 40.76, longitude: -111.89),
-            timeZone: zone
-        )
-        places = [place]
-        selected = place.id.uuidString
-        forecasts = [place.id.uuidString: CachedForecast(name: place.name, forecast: forecast, coordinate: place.coordinate)]
+        forecasts = Dictionary(uniqueKeysWithValues: zip(places, samples).map { place, sample in
+            (place.id.uuidString, CachedForecast(name: place.name, forecast: sample.4, coordinate: place.coordinate))
+        })
+        selected = places.first?.id.uuidString
+        if page == "wx-2" { selected = places[1].id.uuidString }
+        if page == "wx-3" { selected = places[2].id.uuidString }
         phase = .ready
+    }
+
+    private static func sample(
+        at now: Date, zone: String, temps: [Double], condition: (Int) -> WeatherCondition, daylight: Bool, alerts: [WeatherAlert]
+    ) -> Forecast {
+        let hours = (0..<24).map { offset in
+            let sky = condition(min(offset, 10))
+            return Forecast.Hour(time: now.addingTimeInterval(Double(offset) * 3600), temperature: temps[min(offset, temps.count - 1)],
+                                 condition: sky, isDaylight: daylight && offset < 9, chance: sky.isWet ? 80 : 0,
+                                 precipitation: sky.isWet ? 1.5 : 0, snowfall: sky.isSnow ? 2 : 0)
+        }
+        let days: [(Double, Double, WeatherCondition)] = [(7, -3, .snow), (-1, -8, .snow), (2, -10, .clear), (5, -6, .clear), (6, -4, .partlyCloudy), (3, -4, .cloudy)]
+        return Forecast(
+            fetchedAt: now, timeZone: zone,
+            now: Forecast.Now(temperature: temps[0], feelsLike: temps[0] - 1.5, condition: condition(0), isDaylight: daylight,
+                              windSpeed: 14.5, windDirection: 315, humidity: 42, uvIndex: 2, precipitation: condition(0).isWet ? 1.5 : 0),
+            hours: hours,
+            days: days.enumerated().map { offset, day in
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = TimeZone(identifier: zone) ?? .current
+                let date = calendar.startOfDay(for: now).addingTimeInterval(Double(offset) * 86_400)
+                return Forecast.Day(date: date, high: day.0, low: day.1, condition: day.2, chance: day.2.isWet ? 70 : 0,
+                                    sunrise: date.addingTimeInterval(7.8 * 3600), sunset: date.addingTimeInterval(17.07 * 3600), uvMax: 2,
+                                    windMax: 18, humidity: 45)
+            },
+            alerts: alerts,
+            air: AirQuality(usIndex: 38, pm25: 7, pollen: [AirQuality.Pollen(name: "Grass", grains: 0)]),
+            source: "Apple Weather"
+        )
     }
 }
 #endif

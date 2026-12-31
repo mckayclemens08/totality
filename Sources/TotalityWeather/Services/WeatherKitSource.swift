@@ -73,7 +73,8 @@ public struct WeatherKitSource: ForecastSource {
                 condition: Self.condition(day.condition.rawValue),
                 chance: day.precipitationChance * 100,
                 sunrise: day.sun.sunrise, sunset: day.sun.sunset,
-                uvMax: Double(day.uvIndex.value)
+                uvMax: Double(day.uvIndex.value),
+                windMax: day.wind.speed.converted(to: .kilometersPerHour).value
             )
         }
         let alerts = (weather.weatherAlerts ?? []).map { alert in
