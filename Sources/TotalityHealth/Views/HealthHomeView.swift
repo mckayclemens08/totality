@@ -9,10 +9,8 @@ import TotalityUI
 public struct HealthHomeView: View {
     @Bindable private var model: HealthModel
     private let onClose: (() -> Void)?
-    @State private var showsAccess = false
-    @State private var showsSettings = false
+    @State private var sheet: HealthSheet?
     @State private var showsWorkout = false
-    @State private var addingMeal: Meal?
     @State private var viewing: Workout?
 
     public init(model: HealthModel, onClose: (() -> Void)? = nil) {
@@ -30,14 +28,10 @@ public struct HealthHomeView: View {
         .onHomeShortcut(.addFood, ready: model.phase == .ready) {
             model.tab = .food
             model.foodDate = Date()
-            addingMeal = Meal.around(model.foodDate)
-        }
-        .sheet(item: $addingMeal) { meal in
-            AddFoodSheet(model: model, meal: meal, date: model.foodDate) { addingMeal = nil }
+            sheet = .add(Meal.around(model.foodDate), scans: false)
         }
         .onHomeShortcut(.workout, ready: model.phase == .ready) {
-            model.tab = .training
-            Task { if await model.startWorkout() != nil { showsWorkout = true } }
+            start()
         }
         .task {
             if model.phase == .loading { await model.load() } else { await model.refresh() }
@@ -48,12 +42,30 @@ public struct HealthHomeView: View {
             openRequestedWorkout()
             consumeRequestedGoal()
         }
-        .sheet(isPresented: $showsAccess) {
-            HealthAccessSheet(model: model) { showsAccess = false }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .goals: HealthGoalsSheet(model: model) { self.sheet = nil }
+            case .units: HealthUnitsSheet(model: model) { self.sheet = nil }
+            case .access: HealthAccessSheet(model: model) { self.sheet = nil }
+            case .reminder: HealthReminderSheet(model: model) { self.sheet = nil }
+            case .export: HealthExportSheet(model: model) { self.sheet = nil }
+            case .add(let meal, let scans):
+                AddFoodSheet(model: model, meal: meal, date: model.foodDate, scans: scans) { self.sheet = nil }
+            }
         }
-        .sheet(isPresented: $showsSettings) {
-            HealthSettingsSheet(model: model) { showsSettings = false }
+        #if DEBUG
+        .onAppear {
+            switch model.debugRoute {
+            case "goals": sheet = .goals
+            case "ahealth": sheet = .access
+            case "hremind": sheet = .reminder
+            case "addfood": sheet = .add(.breakfast, scans: false)
+            default: break
+            }
+            model.debugRoute = nil
         }
+        #endif
+        .safeAreaInset(edge: .bottom) { ForgetFoodBar(model: model) }
         .sheet(item: $viewing) { workout in
             WorkoutSummaryView(model: model, workout: workout, isNew: false) { viewing = nil }
         }
@@ -82,16 +94,44 @@ public struct HealthHomeView: View {
         _ = model.takeRequestedGoal()
     }
 
+    private func start() {
+        model.tab = .training
+        Task { if await model.startWorkout() != nil { showsWorkout = true } }
+    }
+
+    private func add(scans: Bool) {
+        model.tab = .food
+        model.foodDate = Date()
+        sheet = .add(Meal.around(model.foodDate), scans: scans)
+    }
+
     private var header: some View {
-        ModuleHeader(model.tab == .today ? "Health" : model.tab.name, onBack: onClose) {
-            AskTotalityButton(context: AIAskContext(module: .health))
+        ModuleHeader("Health", onBack: onClose) {
             if model.phase == .ready {
-                HeaderMenu("More", systemImage: "ellipsis") {
-                    if model.isAvailable {
-                        Button("Apple Health access", systemImage: "heart.text.square") { showsAccess = true }
+                HeaderMenu("Add", systemImage: "plus") {
+                    Button("Food", systemImage: "plus") { add(scans: false) }
+                    #if os(iOS)
+                    if BarcodeScanner.isAvailable {
+                        Button("Scan a barcode", systemImage: "barcode.viewfinder") { add(scans: true) }
                     }
-                    Button("Health settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                    #endif
+                    Button("Start a workout", systemImage: "dumbbell") { start() }
+                    Button("Weight", systemImage: "chart.bar") { model.tab = .progress }
                 }
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    Button("Goals", systemImage: "flag") { sheet = .goals }
+                    Button("Units", systemImage: "gearshape") { sheet = .units }
+                    if model.isAvailable {
+                        Button("Apple Health", systemImage: "heart") { sheet = .access }
+                    }
+                    Button("Evening reminder", systemImage: "bell") { sheet = .reminder }
+                    if model.keepsItems {
+                        Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
+                    }
+                    AskTotalityMenuButton(context: AIAskContext(module: .health))
+                }
+            } else {
+                AskTotalityButton(context: AIAskContext(module: .health))
             }
         }
         .padding(.horizontal, Space.s4)
@@ -103,7 +143,9 @@ public struct HealthHomeView: View {
         switch model.phase {
         case .loading:
             ScrollView {
-                LoadingCard("Health", status: "Reading Apple Health")
+                // What's saved opens in a moment: its shape, not a spinner.
+                EatenCard(model: model)
+                    .redacted(reason: .placeholder)
                     .padding(Space.s4)
             }
             .topScrollFade()
@@ -117,6 +159,11 @@ public struct HealthHomeView: View {
             }
         case .ready:
             VStack(spacing: 0) {
+                if model.reading == .failed {
+                    FailedRefreshCard { Task { await model.refresh() } }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                }
                 FilterPills(HealthModel.Tab.allCases, selection: $model.tab) { $0.name }
                     .padding(.horizontal, Space.s4)
                     .padding(.top, Space.s2)
@@ -124,7 +171,7 @@ public struct HealthHomeView: View {
                     Group {
                         switch model.tab {
                         case .today: today
-                        case .food: FoodDiaryView(model: model)
+                        case .food: FoodDiaryView(model: model) { sheet = .add($0, scans: false) }
                         case .training: TrainingView(model: model, showsWorkout: $showsWorkout)
                         case .progress: HealthProgressView(model: model)
                         }
@@ -146,9 +193,15 @@ public struct HealthHomeView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s4) {
             if !model.connected { connectCard }
-            EatenCard(model: model)
-            if !model.settings.goalsSet {
-                HeaderPill("Set your own goals", systemImage: "target", expands: true) { showsSettings = true }
+            if !model.settings.goalsSet, model.intake.kilocalories <= 0 {
+                EmptyCard("Start with a goal", systemImage: "heart") {
+                    HeaderPill("Set a goal", isProminent: true) { sheet = .goals }
+                }
+            } else {
+                EatenCard(model: model)
+                if !model.settings.goalsSet {
+                    HeaderPill("Set a goal", systemImage: "target", expands: true) { sheet = .goals }
+                }
             }
             if let workout = model.activeWorkout {
                 Button { showsWorkout = true } label: {
@@ -156,20 +209,52 @@ public struct HealthHomeView: View {
                 }
                 .buttonStyle(SoftPress())
             }
-            if model.connected {
-                readings
-                if model.reading == .failed {
-                    Text("Apple Health didn't answer. Pull down to try again.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+            if model.connected, !readings.isEmpty {
+                VStack(spacing: Space.s3) {
+                    ForEach(Array(stride(from: 0, to: readings.count, by: 2)), id: \.self) { index in
+                        SideBySide {
+                            ReadingTile(reading: readings[index])
+                            if index + 1 < readings.count { ReadingTile(reading: readings[index + 1]) }
+                        }
+                    }
                 }
-                Text("From Apple Health: \(model.chosen.sorted { $0.rawValue < $1.rawValue }.filter { $0 != .bodyWeight }.map { $0.name.lowercased() }.joined(separator: ", ")). Read on this iPhone, never uploaded.")
+                .redacted(reason: model.reading == .loading && model.day == nil ? .placeholder : [])
+                Text("From Apple Health. It stays on this iPhone.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
             }
             lastWorkout
         }
+    }
+
+    /// One tile for each kind the person reads. A kind iOS was told not to share reads as a dash.
+    private var readings: [HealthTileReading] {
+        let theme = Theme.current
+        let day = model.day
+        let units = model.units
+        let all: [(HealthReadKind, HealthTileReading)] = [
+            (.steps, HealthTileReading(
+                label: "steps", value: day?.steps.map { $0.formatted() }, detail: "goal \(model.goals.steps.formatted())", tone: theme.teal
+            )),
+            (.sleep, HealthTileReading(
+                label: "asleep", value: day?.sleep.map { HealthClock.hoursMinutes($0.asleep) },
+                detail: day?.sleep.map { "\(HealthClock.time($0.start)) – \(HealthClock.time($0.end))" }, tone: theme.plum
+            )),
+            (.restingHeartRate, HealthTileReading(
+                label: "resting heart", value: day?.restingHeartRate.map { "\($0)" },
+                detail: day?.restingAverage.map { "4-day average \($0)" }, tone: theme.clay
+            )),
+            (.bodyWeight, HealthTileReading(
+                label: "weight", value: day?.kilograms.map { units.weight($0) }, detail: nil, tone: theme.blue
+            )),
+            (.activeEnergy, HealthTileReading(
+                label: "active", value: day?.activeKilocalories.map { units.energyText($0) },
+                detail: day?.activeAsOf.map { "by \(HealthClock.time($0))" }, tone: theme.gold
+            )),
+        ]
+        return all.filter { model.chosen.contains($0.0) }.map(\.1)
     }
 
     @ViewBuilder
@@ -215,42 +300,67 @@ public struct HealthHomeView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
             if model.isAvailable {
-                HeaderPill("Choose what to read", isProminent: true) { showsAccess = true }
+                HeaderPill("Choose what to read", isProminent: true) { sheet = .access }
             }
         }
         .itemCard()
     }
+}
 
-    private var readings: some View {
-        let day = model.day
-        let units = model.units
-        return VStack(spacing: Space.s3) {
-            SideBySide {
-                StatTile(
-                    "Steps", value: day?.steps.map { $0.formatted() } ?? "–",
-                    detail: "goal \(model.goals.steps.formatted())"
-                )
-                StatTile(
-                    "Active", value: day?.activeKilocalories.map { units.energyValue($0).formatted() } ?? "–",
-                    detail: day?.activeAsOf.map { "\(units.energy.symbol) by \(HealthClock.time($0))" } ?? units.energy.symbol
-                )
-            }
-            SideBySide {
-                StatTile(
-                    "Sleep", value: day?.sleep.map { HealthClock.duration($0.asleep) } ?? "–",
-                    detail: day?.sleep.map { "\(HealthClock.time($0.start)) – \(HealthClock.time($0.end))" } ?? "No sleep recorded"
-                )
-                StatTile(
-                    "Resting", value: day?.restingHeartRate.map { "\($0)" } ?? "–",
-                    detail: day?.restingAverage.map { "bpm · 4-day average \($0)" } ?? "bpm"
-                )
-            }
+/// What the header's menus and the pages open.
+enum HealthSheet: Identifiable {
+    case goals, units, access, reminder, export
+    case add(Meal, scans: Bool)
+
+    var id: String {
+        switch self {
+        case .add(let meal, _): "add.\(meal.id)"
+        default: "\(self)"
         }
-        .redacted(reason: model.reading == .loading && day == nil ? .placeholder : [])
     }
 }
 
-/// Eaten today against the goal, with protein, carbs and fat (mockup screen 2's first card).
+struct HealthTileReading {
+    let label: String
+    let value: String?
+    let detail: String?
+    let tone: ColorToken
+}
+
+/// A small Apple Health tile: the number, then a colored dot and what it is.
+struct ReadingTile: View {
+    let reading: HealthTileReading
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(reading.value ?? "–")
+                .font(Typeface.statNumber)
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            HStack(spacing: Space.s2) {
+                Circle().fill(reading.tone.color).frame(width: Space.s2, height: Space.s2).accessibilityHidden(true)
+                Text(reading.label)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            if let detail = reading.detail {
+                Text(detail)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .itemCard()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Today against the goal: energy around the outside, steps inside, and the macros under them.
 struct EatenCard: View {
     let model: HealthModel
 
@@ -259,30 +369,24 @@ struct EatenCard: View {
         let units = model.units
         let goals = model.goals
         let left = model.kilocaloriesLeft
-        VStack(alignment: .leading, spacing: Space.s4) {
-            HStack(alignment: .top, spacing: Space.s2) {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("EATEN TODAY")
-                        .font(Typeface.tileLabel)
-                        .tracking(Typeface.tileLabelTracking)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Text(units.energyValue(model.intake.kilocalories).formatted())
-                        .font(Typeface.number)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text("of \(units.energyText(goals.kilocalories))")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                Spacer(minLength: Space.s2)
-                GlassChip(left >= 0 ? "\(units.energyValue(left).formatted()) left" : "\(units.energyValue(-left).formatted()) over")
-            }
-            HStack(alignment: .top, spacing: Space.s4) {
-                MacroColumn(name: "Protein", eaten: model.intake.protein, goal: goals.protein)
-                MacroColumn(name: "Carbs", eaten: model.intake.carbs, goal: goals.carbs)
-                MacroColumn(name: "Fat", eaten: model.intake.fat, goal: goals.fat)
+        VStack(spacing: Space.s4) {
+            DualProgressRing(
+                outerProgress: goals.kilocalories > 0 ? model.intake.kilocalories / goals.kilocalories : 0,
+                innerProgress: model.day?.steps.map { Double($0) / Double(max(goals.steps, 1)) } ?? 0,
+                centerValue: units.energyValue(abs(left)).formatted(), centerLabel: left >= 0 ? "left" : "over",
+                size: Metric.chart, stroke: Metric.ringStroke * 2 - Space.s1 / 2
+            )
+            Text("\(units.energyValue(model.intake.kilocalories).formatted()) of \(units.energyText(goals.kilocalories))")
+                .font(Typeface.caption)
+                .monospacedDigit()
+                .foregroundStyle(theme.textSecondary.color)
+            SideBySide {
+                MacroColumn(name: "protein", eaten: model.intake.protein, goal: goals.protein)
+                MacroColumn(name: "carbs", eaten: model.intake.carbs, goal: goals.carbs)
+                MacroColumn(name: "fat", eaten: model.intake.fat, goal: goals.fat)
             }
         }
+        .frame(maxWidth: .infinity)
         .itemCard()
         .accessibilityElement(children: .combine)
     }
@@ -295,30 +399,19 @@ struct MacroColumn: View {
 
     var body: some View {
         let theme = Theme.current
-        let fraction = goal > 0 ? min(max(eaten / goal, 0), 1) : 0
-        VStack(alignment: .leading, spacing: Space.s1) {
+        VStack(spacing: Space.s1 / 2) {
+            Text("\(Int(eaten.rounded())) g")
+                .font(Typeface.statNumber)
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary.color)
             Text(name)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            HStack(alignment: .firstTextBaseline, spacing: Space.s1 / 2) {
-                Text("\(Int(eaten.rounded()))")
-                    .font(Typeface.headline)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("/ \(Int(goal.rounded())) g")
-                    .font(Typeface.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(theme.highlight.color)
-                    Capsule().fill(theme.accent.color).frame(width: proxy.size.width * fraction)
-                }
-            }
-            .frame(height: Space.s1)
-            .accessibilityHidden(true)
+            Text("of \(Int(goal.rounded())) g")
+                .font(Typeface.caption)
+                .monospacedDigit()
+                .foregroundStyle(theme.textSecondary.color)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 }

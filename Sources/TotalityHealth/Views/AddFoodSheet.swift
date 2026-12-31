@@ -8,7 +8,16 @@ struct AddFoodSheet: View {
     @Bindable var model: HealthModel
     let meal: Meal
     let date: Date
+    var scans = false
     let onDone: () -> Void
+
+    enum Scope: String, CaseIterable, Identifiable {
+        case recent, yours, all
+        var id: String { rawValue }
+        var name: String { rawValue.capitalized }
+    }
+
+    @State private var chosenScope: Scope?
 
     @State private var query = ""
     @State private var results: [FoodItem] = []
@@ -26,15 +35,9 @@ struct AddFoodSheet: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    HStack(spacing: Space.s2) {
-                        SearchBox("Search foods", text: $query)
-                            .onSubmit { Task { await search() } }
-                        #if os(iOS)
-                        if BarcodeScanner.isAvailable {
-                            HeaderButton("Scan a barcode", systemImage: "barcode.viewfinder") { scanning = true }
-                        }
-                        #endif
-                    }
+                    SearchBox("Search foods", text: $query)
+                        .onSubmit { chosenScope = .all; Task { await search() } }
+                    FilterPills(Scope.allCases, selection: Binding(get: { scope }, set: { chosenScope = $0 })) { $0.name }
                     if searching {
                         LoadingCard("Food", status: "Searching")
                     } else if let problem {
@@ -48,35 +51,56 @@ struct AddFoodSheet: View {
                             }
                         }
                     }
-                    if !results.isEmpty {
-                        SectionLabel("Results")
+                    switch scope {
+                    case .recent: recentList
+                    case .yours: list(yours)
+                    case .all:
+                        if query.isEmpty {
+                            recentList
+                            if !yours.isEmpty {
+                                SectionLabel("Your foods")
+                                list(yours)
+                            }
+                        }
+                    }
+                    if !results.isEmpty, searchesDatabases {
                         list(results)
-                    } else if !query.isEmpty, !searching, problem == nil, didSearch {
+                    } else if searchesDatabases, !searching, problem == nil, didSearch {
                         HealthNote("Nothing found for “\(query)”. Try fewer words, or make it yourself.")
                     }
-                    if query.isEmpty || results.isEmpty {
-                        if !model.recentFoods.isEmpty {
-                            SectionLabel("Recent")
-                            list(model.recentFoods)
-                        }
-                        if !model.savedFoods.isEmpty {
-                            SectionLabel("Your foods")
-                            list(model.savedFoods)
-                        }
-                    }
-                    HeaderPill("Make your own food", systemImage: "plus") { making = true }
-                    HealthNote("Search sends only the words you type, through Totality's server. Foods come from USDA FoodData Central (public domain) and Open Food Facts (open data).")
+                    HeaderPill("Make your own food", systemImage: "plus", expands: true) { making = true }
+                    Text("Open Food Facts and USDA. A search sends only your words, through Totality's server.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .sheetHeader("Add to \(meal.name)", close: "Cancel", onClose: onDone)
-            .navigationDestination(for: FoodItem.self) { food in
-                ServingPicker(model: model, food: food, meal: meal, existing: nil, date: date, onDone: onDone)
+            .safeAreaInset(edge: .bottom) { ForgetFoodBar(model: model) }
+            .sheetHeader("Add to \(meal.name)", close: "Back", onClose: onDone) {
+                #if os(iOS)
+                if BarcodeScanner.isAvailable {
+                    HeaderButton("Scan a barcode", systemImage: "barcode.viewfinder") { scanning = true }
+                }
+                #endif
             }
-            .task(id: query) {
-                // Searches once typing pauses.
-                guard query.trimmingCharacters(in: .whitespaces).count >= 2 else {
+            .onAppear {
+                #if os(iOS)
+                if scans, BarcodeScanner.isAvailable, path.isEmpty, !didScan { didScan = true; scanning = true }
+                #endif
+            }
+            .navigationDestination(for: FoodItem.self) { food in
+                ServingPicker(
+                    model: model, food: food, meal: meal, existing: nil, date: date,
+                    last: model.recentEntries.first { $0.food.id == food.id }, onDone: onDone
+                )
+            }
+            .task(id: "\(searchesDatabases) \(query)") {
+                // Searches once typing pauses, only for words the person's own foods don't answer or
+                // when they ask for all.
+                guard searchesDatabases else {
                     results = []
                     problem = nil
                     return
@@ -103,6 +127,62 @@ struct AddFoodSheet: View {
     }
 
     @State private var didSearch = false
+    @State private var didScan = false
+
+    private var scope: Scope {
+        chosenScope ?? (!model.recentEntries.isEmpty ? .recent : model.savedFoods.isEmpty ? .all : .yours)
+    }
+
+    private func matches(_ food: FoodItem) -> Bool {
+        query.isEmpty || food.name.localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespaces))
+    }
+
+    private var recent: [FoodEntry] { model.recentEntries.filter { matches($0.food) } }
+    private var yours: [FoodItem] { model.savedFoods.filter(matches) }
+
+    private var searchesDatabases: Bool {
+        guard query.trimmingCharacters(in: .whitespaces).count >= 2 else { return false }
+        return scope == .all || (recent.isEmpty && yours.isEmpty)
+    }
+
+    @ViewBuilder
+    private var recentList: some View {
+        if !recent.isEmpty {
+            GlassGroup {
+                ForEach(Array(recent.enumerated()), id: \.element.id) { index, entry in
+                    if index > 0 { Divider().overlay(Theme.current.highlight.color) }
+                    HStack(spacing: Space.s2) {
+                        NavigationLink(value: entry.food) { FoodRow(food: entry.food, units: model.units, last: entry) }
+                            .buttonStyle(SoftPress())
+                        // Eaten before: one tap logs the same amount again.
+                        Button {
+                            Task {
+                                await model.addAgain(entry, meal: meal, on: date)
+                                onDone()
+                            }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(Typeface.body.weight(.medium))
+                                .foregroundStyle(Theme.current.textPrimary.color)
+                                .touchTarget()
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel("Add \(entry.food.name), \(entry.amountText)")
+                    }
+                    .contextMenu { forget(entry.food) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func forget(_ food: FoodItem) -> some View {
+        if food.source == .custom {
+            Button("Delete food", systemImage: "trash", role: .destructive) {
+                Task { await model.requestForget(food) }
+            }
+        }
+    }
 
     private func list(_ foods: [FoodItem]) -> some View {
         GlassGroup {
@@ -110,6 +190,7 @@ struct AddFoodSheet: View {
                 if index > 0 { Divider().overlay(Theme.current.highlight.color) }
                 NavigationLink(value: food) { FoodRow(food: food, units: model.units) }
                     .buttonStyle(SoftPress())
+                    .contextMenu { forget(food) }
             }
         }
     }
@@ -170,13 +251,16 @@ struct AddFoodSheet: View {
 struct FoodRow: View {
     let food: FoodItem
     let units: HealthUnits
+    /// When it was eaten before, the row shows that amount.
+    var last: FoodEntry?
 
     var body: some View {
         let theme = Theme.current
         let serving = food.servings.first
         let grams = serving?.grams ?? 100
-        let n = food.nutrients(grams: grams)
-        var detail = serving.map { "\($0.name)" } ?? "100 g"
+        let n = last?.nutrients ?? food.nutrients(grams: grams)
+        var detail = last?.amountText ?? serving.map { "\($0.name)" } ?? "100 g"
+        if food.source == .custom { detail += " · yours" }
         if n.protein >= 1 { detail += " · \(Int(n.protein.rounded())) g protein" }
         if let brand = food.brand, !brand.isEmpty { detail = brand + " · " + detail }
         return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
@@ -217,17 +301,18 @@ struct ServingPicker: View {
     @State private var amount = ""
     @State private var confirmsRemoval = false
 
-    init(model: HealthModel, food: FoodItem, meal: Meal, existing: FoodEntry?, date: Date, onDone: @escaping () -> Void) {
+    init(model: HealthModel, food: FoodItem, meal: Meal, existing: FoodEntry?, date: Date, last: FoodEntry? = nil, onDone: @escaping () -> Void) {
         self.model = model
         self.food = food
         _meal = State(initialValue: meal)
         self.existing = existing
         self.date = date
         self.onDone = onDone
-        if let existing, let serving = existing.serving, let index = food.servings.firstIndex(of: serving) {
+        let before = existing ?? last
+        if let existing = before, let serving = existing.serving, let index = food.servings.firstIndex(of: serving) {
             _unit = State(initialValue: .serving(index))
             _amount = State(initialValue: FoodText.number(existing.servingCount))
-        } else if let existing {
+        } else if let existing = before {
             _amount = State(initialValue: FoodText.number(existing.grams))
         } else if !food.servings.isEmpty {
             _unit = State(initialValue: .serving(0))

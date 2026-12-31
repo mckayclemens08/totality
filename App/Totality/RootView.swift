@@ -3960,7 +3960,7 @@ struct RootView: View {
             }
             weather?.applyDebugSample(at: launch.module == .weather ? launch.scrollPosition : nil)
             hiking?.applyDebugSample(at: launch.module == .hiking ? launch.scrollPosition : nil)
-            health?.applyDebugSample()
+            health?.applyDebugSample(at: launch.module == .health ? launch.scrollPosition : nil)
             music?.applyDebugSample()
             news?.applyDebugSample()
             clock?.applyDebugSample(at: launch.module == .clock ? launch.scrollPosition : nil)

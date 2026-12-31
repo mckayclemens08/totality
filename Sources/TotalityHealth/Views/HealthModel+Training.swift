@@ -79,7 +79,7 @@ extension HealthModel {
             return nil
         }
         workout.endedAt = now()
-        if savesToHealth, connected, let source {
+        if saving.contains(.workouts), connected, let source {
             let record = HealthWorkoutRecord(
                 syncID: "totality.workout.\(workout.id.uuidString.lowercased())", kind: .strength,
                 start: workout.startedAt, end: workout.endedAt ?? workout.startedAt
@@ -222,7 +222,7 @@ extension HealthModel {
 
     /// Saves hikes Hiking recorded to Apple Health as hiking workouts, once each.
     func saveHikesToHealth() async {
-        guard savesToHealth, connected, let source, vault != nil, !savingHikesToHealth else { return }
+        guard saving.contains(.hikes), connected, let source, vault != nil, !savingHikesToHealth else { return }
         let waiting = activities.filter { $0.kind == .hike && !contents.library.savedHikes.contains($0.id) }
         guard !waiting.isEmpty else { return }
         savingHikesToHealth = true

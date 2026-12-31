@@ -154,13 +154,17 @@ public struct DualProgressRing: View {
     let centerLabel: String
     let size: CGFloat
 
+    var stroke: CGFloat = Metric.ringStroke
+
     public init(
         outerProgress: Double,
         innerProgress: Double,
         centerValue: String,
         centerLabel: String,
-        size: CGFloat = 90
+        size: CGFloat = 90,
+        stroke: CGFloat = Metric.ringStroke
     ) {
+        self.stroke = stroke
         self.outerProgress = outerProgress
         self.innerProgress = innerProgress
         self.centerValue = centerValue
@@ -170,7 +174,6 @@ public struct DualProgressRing: View {
 
     public var body: some View {
         let theme = Theme.current
-        let stroke = Metric.ringStroke
         let innerInset = stroke + 2.5
         ZStack {
             Circle()

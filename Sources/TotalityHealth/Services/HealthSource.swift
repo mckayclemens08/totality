@@ -196,6 +196,11 @@ public final class HealthKitSource: HealthReading, @unchecked Sendable {
                 metadata: [HKMetadataKeySyncIdentifier: Self.foodSyncID(id, type), HKMetadataKeySyncVersion: version]
             )
         }
+        // A number edited down to nothing takes its earlier sample with it.
+        for (type, _, path) in Self.foodTypes where nutrients[keyPath: path] <= 0 {
+            let old = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: [Self.foodSyncID(id, type)])
+            _ = try? await store.deleteObjects(of: HKQuantityType(type), predicate: old)
+        }
         guard !samples.isEmpty else { return }
         do {
             try await store.save(samples)
@@ -208,7 +213,13 @@ public final class HealthKitSource: HealthReading, @unchecked Sendable {
         guard isAvailable else { throw HealthError.unavailable }
         for (type, _, _) in Self.foodTypes {
             let predicate = HKQuery.predicateForObjects(withMetadataKey: HKMetadataKeySyncIdentifier, allowedValues: [Self.foodSyncID(id, type)])
-            _ = try? await store.deleteObjects(of: HKQuantityType(type), predicate: predicate)
+            do {
+                _ = try await store.deleteObjects(of: HKQuantityType(type), predicate: predicate)
+            } catch let error as HKError where error.code == .errorNoData {
+                continue
+            } catch {
+                throw HealthError.failed
+            }
         }
     }
 
