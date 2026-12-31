@@ -27,7 +27,7 @@ public final class MailInvitationMailer: InvitationMailer {
         let from = mail.from.lowercased()
         let account = outside.first { $0.address.lowercased() == from }
         guard account != nil || address.lowercased() == from, !mail.to.isEmpty else { return nil }
-        let file = MailDraftAttachment(name: "invite.ics", mimeType: "text/calendar", data: Data(mail.calendar.utf8))
+        let file = MailDraftAttachment(name: "invite.ics", mimeType: mail.method.map(MailWriter.calendarType) ?? "text/calendar", data: Data(mail.calendar.utf8))
         return MailDraft(
             to: mail.to.map { MailAddress(address: $0) }, subject: mail.subject, body: mail.body,
             attachments: [file], from: account?.id

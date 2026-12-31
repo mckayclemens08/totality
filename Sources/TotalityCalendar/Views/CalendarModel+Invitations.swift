@@ -11,14 +11,16 @@ enum InvitationState: Equatable {
     case cancelled(CalendarEntry?)
     /// A guest's answer to the person's own invitation, not yet noted.
     case reply(EventGuest)
+    /// An answer that didn't come from that guest's address, so there's nothing to save.
+    case replyFromOther(EventGuest)
     case replyNoted
 }
 
 extension CalendarModel {
-    func invitationState(_ invite: CalendarInvite) async throws -> InvitationState {
+    func invitationState(_ invite: CalendarInvite, from sender: CalendarFileSender) async throws -> InvitationState {
         if invite.method == .reply {
             guard let (_, guest) = try await answered(by: invite) else { return .replyNoted }
-            return .reply(guest)
+            return sender.isFrom(guest.address) ? .reply(guest) : .replyFromOther(guest)
         }
         let match = try await inviteDuplicate(invite)
         // Only an event saved from this organizer's invitation can be changed by them.
@@ -33,6 +35,11 @@ extension CalendarModel {
         guard let theirs else { return .saved(match) }
         if invite.sequence < theirs.inviteSequence ?? 0 { return .older(match) }
         return invite.sequence > theirs.inviteSequence ?? 0 ? .changed(match) : .saved(match)
+    }
+
+    /// Changes and cancellations match by the event, whoever sent the file. The sheet says who did.
+    private func matchState(_ invite: CalendarInvite) async throws -> InvitationState {
+        try await invitationState(invite, from: CalendarFileSender(address: nil))
     }
 
     /// The person's own event and the guest whose answer this carries, when there's something new to note.
@@ -50,8 +57,8 @@ extension CalendarModel {
     }
 
     /// Notes a guest's answer. Only the person's tap calls this.
-    func noteReply(_ reply: CalendarInvite) async -> Bool {
-        guard let (original, guest) = try? await answered(by: reply) else { return false }
+    func noteReply(_ reply: CalendarInvite, from sender: CalendarFileSender) async -> Bool {
+        guard let (original, guest) = try? await answered(by: reply), sender.isFrom(guest.address) else { return false }
         var event = original
         event.guests = event.guests?.map { $0.address == guest.address ? guest : $0 }
         event.updatedAt = currentDate
@@ -99,7 +106,7 @@ extension CalendarModel {
 
     /// Replaces a saved event with its organizer's changed one, keeping the person's alerts and attachments.
     func applyChange(_ invite: CalendarInvite, to entry: CalendarEntry) async -> Bool {
-        guard case .changed(let match) = try? await invitationState(invite), match.id == entry.id,
+        guard case .changed(let match) = try? await matchState(invite), match.id == entry.id,
               case .own(let occurrence) = match.source else { return false }
         var draft = invite.draft(in: display, alerts: occurrence.event.alerts)
         draft.attachments = occurrence.event.attachments
@@ -109,7 +116,7 @@ extension CalendarModel {
     }
 
     func removeCancelled(_ invite: CalendarInvite) async -> Bool {
-        guard case .cancelled(let match?) = try? await invitationState(invite),
+        guard case .cancelled(let match?) = try? await matchState(invite),
               case .own(let occurrence) = match.source else { return false }
         await delete(occurrence, scope: invite.recurrenceID == nil ? .allOccurrences : .thisOccurrence)
         return true

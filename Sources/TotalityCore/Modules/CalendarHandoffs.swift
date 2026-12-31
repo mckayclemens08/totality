@@ -25,18 +25,43 @@ public struct EventEmailDraft: Hashable, Sendable {
     }
 }
 
+/// Who a calendar file came from, as Mail or Messages knows it. Nothing the file says is used for this.
+public struct CalendarFileSender: Sendable, Equatable {
+    /// Nil from a chat, which gives no email address.
+    public let address: String?
+    public let name: String
+    /// False when Mail's sender checks failed.
+    public let proved: Bool
+
+    public init(address: String?, name: String = "", proved: Bool = false) {
+        self.address = address
+        self.name = name
+        self.proved = proved
+    }
+
+    /// Whether it's known to have come from this address.
+    public func isFrom(_ other: String) -> Bool {
+        proved && address?.lowercased() == other.lowercased()
+    }
+
+    public var line: String {
+        guard let address else { return "Sent by \(name) in a chat" }
+        return proved ? "Sent by \(address)" : "Sent by \(address), which couldn’t be proved"
+    }
+}
+
 public struct CalendarHandoffs: Sendable {
     /// The groups this phone always shows its free time to, and how to stop one. Set by the app.
     public var freeTimeShares: (@MainActor @Sendable () -> [FreeTimeShare])?
     public var stopSharingFreeTime: (@MainActor @Sendable (String) -> Void)?
-    public var reviewInvite: (@MainActor @Sendable (Data) -> Bool)?
+    public var reviewInvite: (@MainActor @Sendable (Data, CalendarFileSender) -> Bool)?
     public var draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)?
     public var openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)?
     public var chooseWeatherPlace: (@MainActor @Sendable () -> Void)?
     public var composeEventEmail: (@MainActor @Sendable (EventEmailDraft) -> Bool)?
 
     public init(
-        reviewInvite: (@MainActor @Sendable (Data) -> Bool)? = nil,
+        reviewInvite: (@MainActor @Sendable (Data, CalendarFileSender) -> Bool)? = nil,
         draftAppointment: (@MainActor @Sendable (String, AppointmentSource) -> Bool)? = nil,
         openAppointmentSource: (@MainActor @Sendable (AppointmentSource) -> Bool)? = nil,
         composeEventEmail: (@MainActor @Sendable (EventEmailDraft) -> Bool)? = nil,

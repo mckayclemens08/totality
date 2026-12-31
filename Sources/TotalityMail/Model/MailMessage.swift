@@ -151,6 +151,13 @@ public struct MailAttachment: Identifiable, Hashable, Sendable {
     }
 }
 
+extension MailMessage {
+    /// Who a calendar file on this message came from, for the Calendar to compare with what the file says.
+    var calendarSender: CalendarFileSender {
+        CalendarFileSender(address: from.address, name: from.name, proved: proof == .proved)
+    }
+}
+
 public struct MailMessage: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let conversationID: UUID

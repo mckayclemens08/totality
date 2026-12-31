@@ -132,7 +132,10 @@ public enum MailParser {
 
         var attachments: [MailAttachment] = []
         var data: [UUID: Data] = [:]
+        // An invitation comes both as a part of the message and as a file. The file stands for both.
+        let calendarFiles = Set(kept.filter { $0.filename?.lowercased().hasSuffix(".ics") == true }.map(\.data))
         for (index, leaf) in kept.enumerated() {
+            if leaf.type == "text/calendar", leaf.filename == nil, calendarFiles.contains(leaf.data) { continue }
             let attachmentID = uuid("totality/mail/attachment", "\(id.uuidString)/\(index)")
             let name = attachmentName(leaf, number: index + 1)
             attachments.append(MailAttachment(id: attachmentID, name: name, mimeType: mimeType(leaf, name: name), size: Int64(leaf.data.count)))

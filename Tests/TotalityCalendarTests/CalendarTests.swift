@@ -803,6 +803,41 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect((try? CalendarInvite(Data(invite.utf8), in: display))?.isCancelled == true)
     }
 
+    private let boss = CalendarFileSender(address: "boss@example.com", proved: true)
+    private let sam = CalendarFileSender(address: "Sam@example.com", proved: true)
+
+    @Test func onlyAProvedOrganizerAddressCountsAsTheSender() {
+        #expect(boss.isFrom("Boss@example.com") && boss.line == "Sent by boss@example.com")
+        #expect(!boss.isFrom("sam@example.com"))
+        #expect(!CalendarFileSender(address: "boss@example.com").isFrom("boss@example.com"))
+        #expect(CalendarFileSender(address: "boss@example.com").line.contains("couldn’t be proved"))
+        #expect(CalendarFileSender(address: nil, name: "River", proved: true).line == "Sent by River in a chat")
+    }
+
+    @Test func aRepeatingInvitationCarriesItsZoneAcrossTheChangeOfClocks() throws {
+        func file(_ zone: String, start: Date) -> String {
+            InvitationFile.text(.init(
+                method: "REQUEST", uid: "run@example.com", sequence: 0, title: "Run", start: start,
+                end: start.addingTimeInterval(3_600), isAllDay: false, zone: TimeZone(identifier: zone)!, frequency: .weekly,
+                organizer: "me@example.com", attendees: [("sam@example.com", nil)]
+            ), stamp: start)
+        }
+        // 9 a.m. in Denver on 25 October 2026, a week before the clocks go back.
+        let start = Date(timeIntervalSince1970: 1_792_940_400)
+        let denver = file("America/Denver", start: start)
+        for line in [
+            "TZID:America/Denver", "DTSTART;TZID=America/Denver:20261025T090000",
+            "BEGIN:DAYLIGHT\r\nDTSTART:20250309T020000\r\nTZOFFSETFROM:-0700\r\nTZOFFSETTO:-0600\r\nRRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU",
+            "BEGIN:STANDARD\r\nDTSTART:20251102T020000\r\nTZOFFSETFROM:-0600\r\nTZOFFSETTO:-0700\r\nRRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU",
+        ] { #expect(denver.contains(line), "\(line)") }
+        let read = try CalendarInvite(Data(denver.utf8), in: Dates.calendar())
+        #expect(read.start == start && read.zone.identifier == "America/Denver")
+        let london = file("Europe/London", start: start)
+        #expect(london.contains("BYMONTH=3;BYDAY=-1SU") && london.contains("BYMONTH=10;BYDAY=-1SU"))
+        let tokyo = file("Asia/Tokyo", start: start)
+        #expect(tokyo.contains("TZOFFSETFROM:+0900\r\nTZOFFSETTO:+0900") && !tokyo.contains("BEGIN:DAYLIGHT"))
+    }
+
     private final class Mailer: InvitationMailer {
         var ownAddresses = ["me@example.com"]
         var sent: [InvitationMail] = []
@@ -835,7 +870,7 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         let mailer = Mailer()
         model.invitationMailer = mailer
         let invite = try CalendarInvite(received(0), in: model.display)
-        #expect(try await model.invitationState(invite) == .new)
+        #expect(try await model.invitationState(invite, from: boss) == .new)
         #expect(mailer.sent.isEmpty)
         async let first = model.answer(invite, .yes)
         async let second = model.answer(invite, .yes)
@@ -855,18 +890,18 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         let original = try CalendarInvite(received(1), in: model.display)
         #expect(await model.create(original.draft(in: model.display, alerts: [30])))
         let older = try CalendarInvite(received(0, hour: 11), in: model.display)
-        guard case .older = try await model.invitationState(older) else { Issue.record("older"); return }
+        guard case .older = try await model.invitationState(older, from: boss) else { Issue.record("older"); return }
         let stranger = try CalendarInvite(received(5, method: "CANCEL", organizer: "stranger@example.com"), in: model.display)
-        #expect(try await model.invitationState(stranger) == .cancelled(nil))
+        #expect(try await model.invitationState(stranger, from: boss) == .cancelled(nil))
         #expect(await !model.removeCancelled(stranger))
         let moved = try CalendarInvite(received(2, hour: 12), in: model.display)
-        guard case .changed(let entry) = try await model.invitationState(moved) else { Issue.record("changed"); return }
+        guard case .changed(let entry) = try await model.invitationState(moved, from: boss) else { Issue.record("changed"); return }
         #expect(model.events.first?.start == original.start)
         #expect(await model.applyChange(moved, to: entry))
         #expect(model.events.first?.start == moved.start && model.events.first?.alerts == [30])
         #expect(model.events.first?.inviteSequence == 2 && model.events.count == 1)
         let cancel = try CalendarInvite(received(3, method: "CANCEL", hour: 12), in: model.display)
-        guard case .cancelled(.some) = try await model.invitationState(cancel) else { Issue.record("cancel"); return }
+        guard case .cancelled(.some) = try await model.invitationState(cancel, from: boss) else { Issue.record("cancel"); return }
         #expect(model.events.count == 1)
         #expect(await model.removeCancelled(cancel))
         #expect(model.events.isEmpty)
@@ -893,9 +928,19 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         let reply = file.replacingOccurrences(of: "METHOD:REQUEST", with: "METHOD:REPLY")
             .replacingOccurrences(of: "PARTSTAT=NEEDS-ACTION", with: "PARTSTAT=ACCEPTED")
         let answered = try CalendarInvite(Data(reply.replacingOccurrences(of: "\r\n ", with: "").utf8), in: model.display)
-        guard case .reply = try await model.invitationState(answered) else { Issue.record("reply"); return }
+        guard case .reply = try await model.invitationState(answered, from: sam) else { Issue.record("reply"); return }
         #expect(await model.storedEvent(id)?.guests?.first?.answer == nil)
-        #expect(await model.noteReply(answered))
+        // Someone else, a failed sender check and a chat can't answer for Sam, whatever the file says.
+        for forged in [
+            CalendarFileSender(address: "mallory@example.com", proved: true),
+            CalendarFileSender(address: "sam@example.com", proved: false),
+            CalendarFileSender(address: nil, name: "sam@example.com"),
+        ] {
+            guard case .replyFromOther = try await model.invitationState(answered, from: forged) else { Issue.record("forged"); return }
+            #expect(await !model.noteReply(answered, from: forged))
+        }
+        #expect(await model.storedEvent(id)?.guests?.first?.answer == nil)
+        #expect(await model.noteReply(answered, from: sam))
         #expect(await model.storedEvent(id)?.guests?.first?.answer == .yes)
     }
 

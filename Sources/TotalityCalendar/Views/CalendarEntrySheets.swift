@@ -6,6 +6,7 @@ import TotalityUI
 /// The attachment is parsed and compared locally. The Add button is the only path to a write.
 public struct CalendarInviteSheet: View {
     private let data: Data
+    private let sender: CalendarFileSender
     private let model: CalendarModel
     private let onClose: () -> Void
     private let onOpen: (CalendarEntry) -> Void
@@ -17,8 +18,9 @@ public struct CalendarInviteSheet: View {
     @State private var saving = false
     @State private var problem: String?
 
-    public init(data: Data, model: CalendarModel, onClose: @escaping () -> Void, onOpen: @escaping (CalendarEntry) -> Void) {
+    public init(data: Data, sender: CalendarFileSender, model: CalendarModel, onClose: @escaping () -> Void, onOpen: @escaping (CalendarEntry) -> Void) {
         self.data = data
+        self.sender = sender
         self.model = model
         self.onClose = onClose
         self.onOpen = onOpen
@@ -69,8 +71,15 @@ public struct CalendarInviteSheet: View {
                 caption("Invite sent as \(line)\(city.map { " (\($0))" } ?? "")")
             }
             if let organizer = invite.organizer, invite.method != .reply {
-                caption("From \(organizer.name.isEmpty ? organizer.address : organizer.name), by email")
+                if sender.isFrom(organizer.address) {
+                    caption("From \(organizer.name.isEmpty ? organizer.address : organizer.name), by email")
+                } else {
+                    caption("Organizer: \(organizer.address)")
+                }
             }
+        }
+        if invite.organizer.map({ !sender.isFrom($0.address) }) ?? true, invite.method != .reply {
+            Label(sender.line, systemImage: "exclamationmark.triangle").font(Typeface.tileRow)
         }
         stateCard(invite)
         GlassGroup {
@@ -84,7 +93,8 @@ public struct CalendarInviteSheet: View {
             }
             if let frequency = draft.frequency { row("Repeat", frequency.name) }
         }
-        if model.answeringAddress(invite) != nil {
+        if model.answeringAddress(invite) != nil, let organizer = invite.organizer?.address {
+            caption("Your answer goes to \(organizer)")
             HStack(spacing: Space.s2) {
                 ForEach([EventGuest.Answer.yes, .maybe, .no], id: \.self) { choice in
                     HeaderPill(choice.rawValue.capitalized, isProminent: (answer ?? .yes) == choice, expands: true) {
@@ -123,8 +133,13 @@ public struct CalendarInviteSheet: View {
         case .reply(let guest):
             card { Text("\(guest.address) said \(guest.answer?.rawValue ?? "")").font(Typeface.headline) }
             HeaderPill("Save answer", isProminent: true, expands: true) {
-                Task { await apply { await model.noteReply(invite) } }
+                Task { await apply { await model.noteReply(invite, from: sender) } }
             }.disabled(saving)
+        case .replyFromOther(let guest):
+            card {
+                Text("\(guest.address) said \(guest.answer?.rawValue ?? "")").font(Typeface.headline)
+                Label(sender.line, systemImage: "exclamationmark.triangle").font(Typeface.tileRow)
+            }
         case .replyNoted:
             card { Text("Nothing to change").font(Typeface.headline) }
         }
@@ -208,7 +223,7 @@ public struct CalendarInviteSheet: View {
                 parser.cancel()
             }
             try Task.checkCancellation()
-            state = try await model.invitationState(parsed)
+            state = try await model.invitationState(parsed, from: sender)
             answer = model.answerSent(parsed)
             if state == .new, !parsed.isAllDay {
                 let day = CalendarDay(parsed.start, in: display)
@@ -248,7 +263,7 @@ public struct CalendarInviteSheet: View {
         defer { saving = false }
         do {
             if !copyAnyway {
-                let current = try await model.invitationState(invite)
+                let current = try await model.invitationState(invite, from: sender)
                 if current != .new {
                     state = current
                     return

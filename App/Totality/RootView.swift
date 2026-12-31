@@ -74,7 +74,7 @@ struct RootView: View {
 
     private struct CalendarPresentation: Identifiable {
         enum Content {
-            case invite(Data)
+            case invite(Data, CalendarFileSender)
             case appointment(String, AppointmentSource)
             case email(EventEmailDraft, MailModel)
             case weatherPlaces(WeatherModel)
@@ -541,9 +541,10 @@ struct RootView: View {
     private var calendarHandoffs: CalendarHandoffs {
         guard let session = contentSession else { return CalendarHandoffs() }
         return CalendarHandoffs(
-            reviewInvite: { data in
-                guard contentSession == session, open == .mail, calendar != nil, calendarPresentation == nil else { return false }
-                calendarPresentation = CalendarPresentation(content: .invite(data))
+            reviewInvite: { data, sender in
+                guard contentSession == session, open == .mail || open == .messages, calendar != nil,
+                      calendarPresentation == nil else { return false }
+                calendarPresentation = CalendarPresentation(content: .invite(data, sender))
                 return true
             },
             draftAppointment: { text, source in
@@ -579,9 +580,9 @@ struct RootView: View {
 
     @ViewBuilder private func calendarSheet(_ request: CalendarPresentation) -> some View {
         switch request.content {
-        case .invite(let data):
+        case .invite(let data, let sender):
             if let calendar {
-                CalendarInviteSheet(data: data, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
+                CalendarInviteSheet(data: data, sender: sender, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
                     guard self.calendar === calendar, calendarPresentation?.id == request.id else { return }
                     calendarPresentation = nil
                     calendar.request(.entry(entry))

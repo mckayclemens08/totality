@@ -77,6 +77,12 @@ enum InvitationFile {
         let end = content.isAllDay ? content.end.addingTimeInterval(86_400) : content.end
         var lines = [
             "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Totality//Calendar//EN", "METHOD:\(content.method)",
+        ]
+        // A time with a TZID needs that zone's rules in the file, or Outlook reads the wrong hour.
+        if !content.isAllDay, local, content.frequency != nil || content.recurrenceID != nil {
+            lines += zoneLines(content.zone, from: content.start)
+        }
+        lines += [
             "BEGIN:VEVENT", "UID:\(oneLine(content.uid))", "SEQUENCE:\(content.sequence)",
             "DTSTAMP:\(formatted(stamp, "yyyyMMdd'T'HHmmss'Z'", .gmt))",
             time("DTSTART", content.start), time("DTEND", end), "SUMMARY:\(escaped(content.title))",
@@ -100,6 +106,75 @@ enum InvitationFile {
         }
         lines += ["END:VEVENT", "END:VCALENDAR"]
         return lines.map(folded).joined(separator: "\r\n") + "\r\n"
+    }
+
+    /// One offset change, as the wall clock read just before it.
+    private struct Change {
+        let wall: Date
+        let from: Int
+        let to: Int
+        let daylight: Bool
+        let month: Int
+        /// The weekday and which one of the month: `2SU`, or `-1SU` for the last.
+        let day: String
+        var rule: String { "\(month) \(day) \(Int(wall.timeIntervalSince1970) % 86_400) \(from) \(to)" }
+    }
+
+    /// The zone's VTIMEZONE from the year before the event. Daylight time repeats by a yearly rule where
+    /// the zone's next ten years keep to one, and otherwise each change is listed.
+    static func zoneLines(_ zone: TimeZone, from start: Date) -> [String] {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let year = utc.component(.year, from: start) - 1
+        let names = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+        func changes(in year: Int) -> [Change] {
+            guard var cursor = utc.date(from: DateComponents(year: year, month: 1, day: 1)),
+                  let end = utc.date(from: DateComponents(year: year + 1, month: 1, day: 1)) else { return [] }
+            var found: [Change] = []
+            while let next = zone.nextDaylightSavingTimeTransition(after: cursor), next < end, next > cursor, found.count < 6 {
+                let from = zone.secondsFromGMT(for: next.addingTimeInterval(-1))
+                let after = next.addingTimeInterval(1)
+                let wall = next.addingTimeInterval(TimeInterval(from))
+                let parts = utc.dateComponents([.month, .day, .weekday], from: wall)
+                let day = parts.day ?? 1
+                let length = utc.range(of: .day, in: .month, for: wall)?.count ?? 31
+                let week = day + 7 > length ? -1 : (day - 1) / 7 + 1
+                found.append(Change(
+                    wall: wall, from: from, to: zone.secondsFromGMT(for: after), daylight: zone.isDaylightSavingTime(for: after),
+                    month: parts.month ?? 1, day: "\(week)\(names[(parts.weekday ?? 1) - 1])"
+                ))
+                cursor = next
+            }
+            return found
+        }
+        func offset(_ seconds: Int) -> String {
+            String(format: "%@%02d%02d", seconds < 0 ? "-" : "+", abs(seconds) / 3_600, abs(seconds) / 60 % 60)
+        }
+        func part(_ kind: String, _ first: String, _ from: Int, _ to: Int, _ rule: String?) -> [String] {
+            ["BEGIN:\(kind)", "DTSTART:\(first)", "TZOFFSETFROM:\(offset(from))", "TZOFFSETTO:\(offset(to))"]
+                + (rule.map { [$0] } ?? []) + ["END:\(kind)"]
+        }
+        let wallTime = DateFormatter()
+        wallTime.locale = Locale(identifier: "en_US_POSIX")
+        wallTime.calendar = utc
+        wallTime.timeZone = .gmt
+        wallTime.dateFormat = "yyyyMMdd'T'HHmmss"
+        let years = (year...(year + 11)).map(changes(in:))
+        let first = years[0]
+        let yearly = !first.isEmpty && years.allSatisfy { $0.map(\.rule) == first.map(\.rule) }
+        var lines = ["BEGIN:VTIMEZONE", "TZID:\(zone.identifier)"]
+        if years.allSatisfy(\.isEmpty) {
+            let seconds = zone.secondsFromGMT(for: start)
+            lines += part("STANDARD", "19700101T000000", seconds, seconds, nil)
+        } else {
+            for change in yearly ? first : years.flatMap({ $0 }) {
+                lines += part(
+                    change.daylight ? "DAYLIGHT" : "STANDARD", wallTime.string(from: change.wall), change.from, change.to,
+                    yearly ? "RRULE:FREQ=YEARLY;BYMONTH=\(change.month);BYDAY=\(change.day)" : nil
+                )
+            }
+        }
+        return lines + ["END:VTIMEZONE"]
     }
 
     private static func oneLine(_ text: String) -> String {
