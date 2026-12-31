@@ -510,3 +510,29 @@ private final class MockVoiceOutput: VoiceOutput {
         #expect(store.naturalFailureNotice == nil)
     }
 }
+
+extension SpeechifyControlsTests {
+    @Test func retryRestartsTheFailedSentenceAtUnchangedSpeed() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ListenVoiceStore(defaults: defaults)
+        let voice = ToggleableVoice(), output = MockVoiceOutput(), system = FakeSpeechEngine()
+        let voices = ListenVoices(system: system, natural: NaturalSpeechEngine(synthesizer: voice, output: output), store: store)
+        let listen = ListenController(engine: voices)
+        let track = try #require(ListenTrack(id: UUID(), title: "Winter", text: "Wind came first."))
+        listen.play(track)
+        for _ in 0..<100 where system.spoken.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(store.naturalFailureNotice != nil)
+        #expect(system.spoken == ["Wind came first."])
+        await voice.setShouldFail(false)
+        store.retryNaturalVoice()
+        listen.voiceChanged()
+        for _ in 0..<100 where output.playedCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(output.playedCount == 1)
+        #expect(listen.current == track)
+        #expect(listen.sentence == 0)
+        #expect(store.naturalFailureNotice == nil)
+        listen.stop()
+    }
+}

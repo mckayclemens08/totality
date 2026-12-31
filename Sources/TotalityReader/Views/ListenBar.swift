@@ -21,6 +21,13 @@ public struct ListenBar: View {
 
     /// The player's own page: the sentence being read, large controls, and speed, voice and sleep.
     var isFull = false
+    private var sampleTimes: (Int, Int)? {
+        #if DEBUG
+        listen.previewTimes
+        #else
+        nil
+        #endif
+    }
 
     @AppStorage(ReaderItemView.readAlongKey) private var readAlong = false
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
@@ -36,7 +43,7 @@ public struct ListenBar: View {
         // The canvas's player (2026-12-03): a thin progress line, then speed, back, a solid play button,
         // forward, and where it's up to. Everything else waits in More.
         VStack(alignment: .leading, spacing: Space.s2) {
-            if listen.isPreparing || voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil) || listen.current == nil,
+            if sampleTimes == nil, listen.isPreparing || voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil) || listen.current == nil,
                let status = Self.status(listen) {
                 HStack(spacing: Space.s2) {
                     if listen.current == nil { ProgressView().controlSize(.mini) }
@@ -48,7 +55,7 @@ public struct ListenBar: View {
                         Button {
                             voiceStore.retryNaturalVoice()
                             if listen.current != nil {
-                                listen.setSpeed(listen.speed)
+                                listen.voiceChanged()
                             }
                         } label: {
                             Text("Try again")
@@ -79,11 +86,10 @@ public struct ListenBar: View {
                 .foregroundStyle(theme.textPrimary.color)
             }
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+        .modifier(TransportSurface(full: isFull))
+        .modifier(ListenQueueGesture(listen: isFull ? nil : listen))
         .onAppear {
-            if !didRestoreSpeed {
+            if !didRestoreSpeed, sampleTimes == nil {
                 didRestoreSpeed = true
                 ListenPreferences.applySavedSpeed(to: listen)
             }
@@ -95,7 +101,7 @@ public struct ListenBar: View {
             sleepTimer.observePlayback(listen: listen)
         }
         .sheet(isPresented: $showsVoices) {
-            VoicePickerSheet(listen: listen, store: voiceStore)
+            VoicePickerSheet(listen: listen, store: voiceStore, onReadHeadings: onReadHeadings)
         }
         .sheet(isPresented: $showsSpeed) {
             speedSheet
@@ -104,7 +110,9 @@ public struct ListenBar: View {
 
     @ViewBuilder private var sentenceText: some View {
         if let track = listen.current, track.script.sentences.indices.contains(listen.sentence) {
-            Text(Self.lit(track.script.sentences[listen.sentence].text, at: listen.spoken))
+            let previous = listen.sentence > 0 ? track.script.sentences[listen.sentence - 1].text : ""
+            let prefix = previous.isEmpty || previous.count > 65 ? "" : previous + " "
+            Text(Self.context(prefix, sentence: track.script.sentences[listen.sentence].text, spoken: listen.spoken))
                 .font(Typeface.reading(scale: 1))
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .multilineTextAlignment(.center)
@@ -114,7 +122,7 @@ public struct ListenBar: View {
     }
 
     /// The sentence with the word being spoken lit. `spoken` counts UTF-16 units into it.
-    static func word(in sentence: String, at spoken: Int) -> Range<String.Index>? {
+    nonisolated static func word(in sentence: String, at spoken: Int) -> Range<String.Index>? {
         let units = sentence.utf16
         guard spoken >= 0, spoken < units.count,
               let at = units.index(units.startIndex, offsetBy: spoken).samePosition(in: sentence),
@@ -125,18 +133,37 @@ public struct ListenBar: View {
         return start..<end
     }
 
+    private static func context(_ prefix: String, sentence: String, spoken: Int) -> AttributedString {
+        var text = AttributedString(prefix)
+        text.foregroundColor = Theme.current.textSecondary.color
+        text.append(lit(sentence, at: spoken))
+        return text
+    }
+
     static func lit(_ sentence: String, at spoken: Int) -> AttributedString {
         var text = AttributedString(sentence)
         if let word = word(in: sentence, at: spoken), let range = Range(word, in: text) {
-            text[range].backgroundColor = Theme.current.highlightStrong.color
+            text[range].backgroundColor = Theme.current.highlightYellow.color
         }
         return text
+    }
+
+    nonisolated static func clock(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 
     private var fullControls: some View {
         VStack(spacing: Space.s4) {
             if let track = listen.current {
-                Text(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))
+                let total = track.estimatedSeconds(speed: listen.speed)
+                let elapsed = Int(Double(total) * listen.progress)
+                let times = sampleTimes ?? (elapsed, max(0, total - elapsed))
+                HStack {
+                    Text(Self.clock(times.0))
+                    Spacer()
+                    Text("\(Self.clock(times.1)) left")
+                }
+                    .accessibilityHint("Estimated listening time")
                     .font(Typeface.tileDetail)
                     .monospacedDigit()
                     .foregroundStyle(Theme.current.textSecondary.color)
@@ -162,7 +189,7 @@ public struct ListenBar: View {
             }
             .menuStyle(.button)
             .buttonStyle(SoftPress())
-            moreMenu
+            if sampleTimes == nil { moreMenu }
         }
         .frame(maxWidth: .infinity)
         .foregroundStyle(Theme.current.textPrimary.color)
@@ -192,11 +219,12 @@ public struct ListenBar: View {
 
     private var transportButtons: some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            compactControl("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
+        let size = isFull ? Space.s7 + Space.s5 : Space.s7
+        return HStack(spacing: isFull ? Space.s5 : Space.s2) {
+            compactControl(isFull ? "backward.end.fill" : "gobackward", label: "Previous sentence") { listen.skip(by: -1) }
             if listen.isPreparing {
                 ProgressView()
-                    .frame(width: Space.s7, height: Space.s7)
+                    .frame(width: size, height: size)
                     .accessibilityLabel("Preparing playback")
             } else {
                 Button {
@@ -206,14 +234,14 @@ public struct ListenBar: View {
                         .font(Typeface.headline)
                         .foregroundStyle(theme.accentOn.color)
                         .fixedIcon()
-                        .frame(width: Space.s7, height: Space.s7)
+                        .frame(width: size, height: size)
                         .background(theme.accent.color, in: Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
             }
-            compactControl("goforward", label: "Next sentence") { listen.skip(by: 1) }
+            compactControl(isFull ? "forward.end.fill" : "goforward", label: "Next sentence") { listen.skip(by: 1) }
         }
     }
 
@@ -241,7 +269,8 @@ public struct ListenBar: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(Typeface.callout)
-                .frame(minWidth: Space.s6 + Space.s1, minHeight: Space.s7)
+                .frame(minWidth: isFull ? Metric.headerButton : Space.s6 + Space.s1, minHeight: isFull ? Metric.headerButton : Space.s7)
+                .background { if isFull { Circle().fill(Theme.current.highlight.color) } }
                 .touchTarget(gap: Space.s2)
         }
         .buttonStyle(.plain)
@@ -380,5 +409,24 @@ struct ListenProgress: View {
             .accessibilityElement()
             .accessibilityLabel("Listening progress")
             .accessibilityValue(value.formatted(.percent.precision(.fractionLength(0))))
+    }
+}
+
+private struct TransportSurface: ViewModifier {
+    let full: Bool
+    func body(content: Content) -> some View {
+        if full { content }
+        else {
+            content.padding(.horizontal, Space.s4).padding(.vertical, Space.s3)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+        }
+    }
+}
+
+extension ListenTrack {
+    /// Until a voice synthesizes a sentence its exact duration is unknown.
+    /// Approximate 150 words per minute, six UTF-16 units per word.
+    func estimatedSeconds(speed: Double) -> Int {
+        max(1, Int((Double(script.length) / (15 * max(0.5, speed))).rounded()))
     }
 }

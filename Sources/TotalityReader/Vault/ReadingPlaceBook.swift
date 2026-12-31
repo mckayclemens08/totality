@@ -10,6 +10,8 @@ extension ReadingPlaces: MergedRecord {}
 /// the app is in use, which it already sees from background refresh, and never when any one file was
 /// opened. The held places are sealed too, and this device reads them straight away.
 public actor ReadingPlaceBook {
+    static let localSuffix = ".places.local"
+    private let local: SealedRecordStore<ReadingPlaces>
     static let syncedSuffix = ".places"
     static let heldSuffix = ".places.held"
     /// How long a new place waits before it goes into the synced record.
@@ -24,6 +26,7 @@ public actor ReadingPlaceBook {
 
     public init(store: any BlobStore, rootKey: ContentRootKey, now: @escaping @Sendable () -> Date = Date.init) {
         // The labels give the records' IDs with the key. Never change them.
+        local = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places-local", suffix: Self.localSuffix, purpose: .readerPlaces)
         synced = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places", suffix: Self.syncedSuffix, purpose: .readerPlaces)
         held = SealedRecordStore(store: store, rootKey: rootKey, kind: .readerPlaces, label: "reader-places-held", suffix: Self.heldSuffix, purpose: .readerPlaces)
         marking = ReaderMarkStore(store: store, rootKey: rootKey)
@@ -44,11 +47,37 @@ public actor ReadingPlaceBook {
         return marks
     }
 
-    /// Both records together: everything this device knows.
-    func all() -> ReadingPlaces {
-        let one = (try? synced.load()) ?? ReadingPlaces()
-        let other = (try? held.load()) ?? ReadingPlaces()
-        return ReadingPlaces.merged(one, other)
+    /// Read each sealed record once, including the copy that stays on this phone.
+    private func records() -> (device: ReadingPlaces, merged: ReadingPlaces) {
+        let shared = (try? synced.load()) ?? ReadingPlaces()
+        let waiting = (try? held.load()) ?? ReadingPlaces()
+        let device = ReadingPlaces.merged((try? local.load()) ?? ReadingPlaces(), waiting)
+        return (device, ReadingPlaces.merged(shared, device))
+    }
+
+    func all() -> ReadingPlaces { records().merged }
+
+    func positions(_ id: UUID) -> (here: ReadingPlace?, offer: ReadingPlace?) {
+        let (device, merged) = records()
+        let saved = device.places[id].flatMap { place in
+            (merged.removed[id] ?? .distantPast) < place.at ? place : nil
+        }
+        guard let far = merged.places[id] else { return (saved, nil) }
+        if let saved, far.ahead(of: saved) != true { return (saved, nil) }
+        return (saved, far)
+    }
+
+    func here(_ id: UUID) -> ReadingPlace? { positions(id).here }
+    func offered(_ id: UUID) -> ReadingPlace? { positions(id).offer }
+
+    /// PDFKit suppresses page notifications while restoring. Save Go explicitly
+    /// so closing immediately or rounding to a nearby reflowed page cannot undo it.
+    func accept(_ offer: ReadingPlace, for id: UUID) throws {
+        guard offered(id) == offer else { return }
+        var device = try local.load() ?? ReadingPlaces()
+        device.places[id] = offer
+        device.removed[id] = nil
+        try local.write(device)
     }
 
     func place(of id: UUID) -> ReadingPlace? {
@@ -59,10 +88,20 @@ public actor ReadingPlaceBook {
         try remember(spot, listen: listen, anchor: nil, for: id)
     }
 
-    func remember(_ spot: ReadingPlace.Spot, listen: Int?, anchor: ReadingAnchor?, for id: UUID) throws {
+    func remember(_ spot: ReadingPlace.Spot, listen: Int?, anchor: ReadingAnchor?, spineIndex: Int? = nil, for id: UUID) throws {
         var places = (try? held.load()) ?? ReadingPlaces()
         if let kept = places.places[id], kept.spot == spot, kept.listen == listen, kept.anchor == anchor { return }
-        places.set(ReadingPlace(spot: spot, listen: listen, at: now(), anchor: anchor), for: id)
+        var next = ReadingPlace(spot: spot, listen: listen, at: now(), anchor: anchor)
+        next.spineIndex = spineIndex
+        switch spot {
+        case .book, .pdf:
+            var device = try local.load() ?? ReadingPlaces()
+            if let previous = device.places[id], previous.ahead(of: next) == true { return }
+            device.set(next, for: id)
+            try local.write(device)
+        case .doc: break
+        }
+        places.set(next, for: id)
         try held.write(places)
         if heldSince == nil { heldSince = now() }
         try publish(force: false)
@@ -104,6 +143,9 @@ public actor ReadingPlaceBook {
             if !marks.versions.isEmpty || marks.password != nil { try changeMarks(of: id) { $0.wipe() } }
         }
         var waiting = (try? held.load()) ?? ReadingPlaces()
+        var device = try local.load() ?? ReadingPlaces()
+        for id in ids { device.places[id] = nil }
+        try local.write(device)
         let date = now()
         for id in ids { waiting.removed[id] = max(waiting.removed[id] ?? date, date) }
         try held.write(waiting.normalized())

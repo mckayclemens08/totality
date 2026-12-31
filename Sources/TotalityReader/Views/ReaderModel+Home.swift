@@ -86,7 +86,9 @@ extension ReaderModel {
             homeReadingFraction = nil
             return
         }
-        let place = await places.place(of: item.id)
+        let place: ReadingPlace?
+        if item.mime == "application/pdf" || BookPage.opens(item.mime) { place = await places.here(item.id) }
+        else { place = await places.place(of: item.id) }
         guard !Task.isCancelled, frontOfShelf?.coverItem == item else { return }
         if place == nil, showingSavedCopy, homePlaceID == item.id { return }
         // Publish the page and progress together, after any local PDF read finishes.

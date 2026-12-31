@@ -59,6 +59,9 @@ public final class ReaderModel {
     /// Everything one Delete took, so one Undo brings it all back.
     private(set) var recentlyDeletedBatch: [ReaderItem] = []
     #if DEBUG
+    var debugBookRoute: String?
+    var debugBookState = "sample"
+    public static let bookRoutes: Set<String> = ["book", "m-book", "toc", "text", "listen", "m-speed", "m-sleep", "voices", "lqueue"]
     var debugRoute: String?
     #if DEBUG
     /// The invented PDF the marking routes open. It's only ever in memory.
@@ -345,6 +348,7 @@ public final class ReaderModel {
         coverCopy = nil
         coverImage = nil
         listen.stop()
+        listeningChapters = nil
         forgetPrepared()
         await vault.close()
         await drive?.close()
@@ -484,6 +488,8 @@ public final class ReaderModel {
 
     /// Invented content for the screens `-at` opens, in memory only.
     func applyDebugRoute(_ route: String) {
+        debugBookRoute = Self.bookRoutes.contains(route) ? route : nil
+        if debugBookRoute != nil { return }
         debugRoute = route
         debugPDFRoute = route
         debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock") : nil
@@ -1031,6 +1037,14 @@ public final class ReaderModel {
     }
 
     var showsListenPlayer = false
+    var listeningChapters: (id: UUID, starts: [(Int, String)])?
+
+    func listeningChapter(for track: ListenTrack) -> String? {
+        guard let chapters = listeningChapters, chapters.id == track.id,
+              track.script.sentences.indices.contains(listen.sentence) else { return nil }
+        let offset = track.script.sentences[listen.sentence].offset
+        return chapters.starts.last { $0.0 <= offset }?.1
+    }
     var activeReadingID: UUID?
     private var activeReadingToken: UUID?
     var requestedJournalDay: String?
@@ -1120,8 +1134,14 @@ public final class ReaderModel {
     private func track(for id: UUID, from offset: Int? = nil) async -> ListenTrack? {
         do {
             let item = try await vault.item(id)
+            var start = offset ?? item.listenPosition
+            if offset == nil, BookPage.opens(item.mime), let places {
+                let (local, offer) = await places.positions(id)
+                // A remote Listen offset must not undo the choice to stay here.
+                start = offer == nil ? max(start, local?.listen ?? 0) : (local?.listen ?? 0)
+            }
             guard let script = try await script(for: id).get(),
-                  let track = ListenTrack(id: id, title: item.displayTitle, script: script, startOffset: offset ?? item.listenPosition)
+                  let track = ListenTrack(id: id, title: item.displayTitle, script: script, startOffset: start)
             else {
                 notice = "There's nothing to read aloud here yet."
                 return nil
@@ -1196,6 +1216,12 @@ extension ReaderModel {
         let readAlong = UserDefaults.standard.bool(forKey: ReaderItemView.readAlongKey)
         let listen = item.listenPosition > 0 ? item.listenPosition : nil
         guard let places else { return readAlong ? listen.map(ReadingPlaces.Opening.listen) : nil }
+        if BookPage.opens(item.mime) || item.mime == "application/pdf" {
+            let (local, offer) = await places.positions(item.id)
+            if offer != nil { return local.map { .spot($0.spot) } }
+            let device = ReadingPlaces(places: local.map { [item.id: $0] } ?? [:])
+            return device.opening(item.id, listenOffset: listen, readAlong: readAlong, readingOffset: nil)
+        }
         return await places.all().opening(item.id, listenOffset: listen, readAlong: readAlong, readingOffset: nil)
     }
 

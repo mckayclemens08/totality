@@ -141,7 +141,13 @@ enum BookPage {
             style.id = "totality-line";
             (document.head || document.documentElement).appendChild(style);
         }
-        style.textContent = "body, body * { line-height: " + Number(line) + " !important; }";
+        style.textContent = (options.fontRule || "") + "body, body * { line-height: " + Number(line) + " !important; " + (options.face ? "font-family: " + options.face + " !important;" : "") + " }";
+        if (options.fontRule) {
+            try { await document.fonts.load("1em " + options.face); } catch {}
+        }
+        // setup turns relative to the current page. Reflow from the origin
+        // so applying the saved fraction twice cannot advance the chapter.
+        document.scrollingElement?.scrollTo({left: 0, top: 0, behavior: "instant"});
         return totalityBook.setup(options);
         """
 
