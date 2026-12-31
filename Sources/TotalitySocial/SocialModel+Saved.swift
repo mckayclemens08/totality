@@ -197,6 +197,7 @@ extension SocialModel {
 
     /// Signing out: what hasn't been sent goes too. The warning came first.
     public func signedOut() {
+        clearPostActions()
         let store = snapshotStore
         let unsent = waiting
         let writing = writingWaiting
@@ -213,6 +214,7 @@ extension SocialModel {
 
     /// The content is closing. Nothing more is read or written; the file stays for next time.
     public func closeSaved() {
+        clearPostActions()
         savedTurn += 1
         snapshotStore = nil
         restoringSaved = nil

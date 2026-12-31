@@ -9,6 +9,7 @@ struct ViewablePostPhoto: View {
     let item: PostMedia
     var likesOnDoubleTap = false
     var fit = false
+    @Environment(\.dismiss) private var dismiss
     @State private var opensViewer = false
     @Environment(\.photoCopySaver) private var saver
     @Environment(\.scenePhase) private var scenePhase
@@ -23,18 +24,10 @@ struct ViewablePostPhoto: View {
 
     var body: some View {
         let check = CopyCheck(post: post.id, media: item.path, revision: model.sharedAudienceRevision,
-                              active: scenePhase == .active && saver != nil)
+                              active: scenePhase == .active && saver != nil && !model.usesHomeSample)
         return PostPhoto(model: model, item: item, fit: fit, onOpen: { opensViewer = true }, onLike: likeAction)
-            .contextMenu {
-                let state = model.photoCopyStates[post.id]?[item.path]
-                if let saver, checked == check, check.active, model.photoCopySourceIsCurrent(post),
-                   state != .unavailable, post.allowsPhotoCopy(item, publicAccount: true) {
-                    Button(state == .saved ? "Saved to Totality Photos" : "Save to Totality Photos", systemImage: "arrow.down.to.line") {
-                        Task { await model.savePhotoCopy(item, from: post, using: saver, report: true) }
-                    }
-                    .disabled(state == .saving || state == .saved)
-                }
-            }
+            .modifier(PostHold(model: model, post: post, onGone: { dismiss() }, specificPhoto: item,
+                               checkedPhoto: checked == check && check.active))
             .task(id: check) {
                 checked = nil
                 guard check.active, await model.photoCopyAvailable(item, from: post), !Task.isCancelled else { return }

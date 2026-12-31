@@ -24,9 +24,13 @@ public enum VideoPreload {
         return monitor
     }()
 
+    static func mobileDataEnabled(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: mobileDataKey) as? Bool ?? true
+    }
+
     static var allowedNow: Bool {
         let path = monitor.currentPath
-        let onMobileData = UserDefaults.standard.object(forKey: mobileDataKey) as? Bool ?? true
+        let onMobileData = mobileDataEnabled(in: .standard)
         return path.status == .satisfied
             && allowed(expensive: path.isExpensive, constrained: path.isConstrained, onMobileData: onMobileData)
     }

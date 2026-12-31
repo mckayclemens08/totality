@@ -4500,6 +4500,7 @@ struct RootView: View {
             return BlueskyActivity(owner: owner, rootKey: key)
         })
         model.taskMaker = registry?.taskMaker
+        model.readerAttachments = registry?.readerAttachments
         model.receiver = registry?.receiver(for: .social)
         model.sharedRoomLookup = { [weak model] room in
             guard let model else { return false }
@@ -4522,6 +4523,12 @@ struct RootView: View {
                   let track = ListenTrack(id: post.id, title: post.headline, text: post.body, source: SocialModel.ref(for: post))
             else { return }
             reader.listen.play(track)
+        }
+        model.onStoryReaction = { [weak model] name in
+            startLinkedChat(name, storyHeart: true) { [weak model] message in
+                guard let model, social === model else { return }
+                model.notice = message
+            }
         }
         model.onWriteArticle = {
             Task {
@@ -5263,6 +5270,7 @@ struct RootView: View {
         reader?.taskMaker = maker
         web?.taskMaker = maker
         social?.taskMaker = maker
+        social?.readerAttachments = registry.readerAttachments
         social?.receiver = registry.receiver(for: .social)
         tasks?.replyWatchers = [MailReplyWatcher(model: mail)]
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
@@ -5818,7 +5826,7 @@ struct RootView: View {
         }))
     }
 
-    private func startLinkedChat(_ name: String, feedback: @escaping @MainActor (String?) -> Void) {
+    private func startLinkedChat(_ name: String, storyHeart: Bool = false, feedback: @escaping @MainActor (String?) -> Void) {
         let presenter = open
         let session = contentSession
         guard let session else {
@@ -5833,6 +5841,10 @@ struct RootView: View {
             guard contentSession == session, open == presenter else { return }
             switch result {
             case .success(let chat):
+                if storyHeart, !messages.stageContactDraft("❤️", in: chat, owner: session.owner) {
+                    feedback("Couldn't open a reply to that story.")
+                    return
+                }
                 messages.requestedChat = chat
                 bringUp(.messages)
             case .failure(let error):

@@ -26,8 +26,8 @@ struct EditPostView: View {
                     .raisedField()
                 TextField(post.media.isEmpty ? "Post" : "Caption", text: $text, prompt: .prompt(post.media.isEmpty ? "Post" : "Caption"), axis: .vertical)
                     .lineLimit(5...14)
-                    .raisedField()
-                HeaderPill(saving ? "Saving…" : "Save", isProminent: true) {
+                    .raisedField(.block)
+                HeaderPill(saving ? "Saving…" : "Save", isProminent: true, expands: true) {
                     Task {
                         saving = true
                         if await model.edit(post, title: title, body: text) { onClose() }
@@ -40,6 +40,7 @@ struct EditPostView: View {
             .disabled(saving)
             .padding(Space.s4)
         }
+        .background(Backdrop().ignoresSafeArea())
         .sheetHeader("Edit post", close: "Cancel", isCloseDisabled: saving, onClose: onClose)
         .noticeBanner($model.notice)
         .interactiveDismissDisabled(saving || title != (post.title ?? "") || text != post.body)
@@ -79,6 +80,7 @@ struct PostVersionsView: View {
             }
             .padding(Space.s4)
         }
+        .background(Backdrop().ignoresSafeArea())
         .sheetHeader("Earlier versions", onClose: onClose)
         .halfSheet()
         .task {

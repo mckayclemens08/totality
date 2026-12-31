@@ -18,7 +18,13 @@ extension SocialModel {
             post.saved = true
             return post
         }
-        let sunrise = post(1, "ana_reyes", "Ana Reyes", "Sunrise at the pass", "dawn4", minutes: 12, likes: 128)
+        var sunrise = post(1, "ana_reyes", "Ana Reyes", "Sunrise at the pass", "dawn4", minutes: 12, likes: 128)
+        if page == "post" || page == "m-post" {
+            sunrise.tags = []
+            sunrise.saved = false
+            sunrise.comments = 14
+            sunrise.edited = true
+        }
         var tracks = post(2, "sam_okafor", "Sam Okafor", "First tracks of the year.", "lake", minutes: 60, likes: 61)
         tracks.media.append(PostMedia(kind: .video, path: "sample/video", size: 1, width: 4, height: 3, duration: 24))
         let packed = post(3, "dana_w", "Dana Whitfield", "Packed. Too much, as always.", "forest", minutes: 20)
@@ -33,7 +39,7 @@ extension SocialModel {
                           iFollow: false, followsMe: false)
         }
         me = "maya_c"
-        stories = [("ana_reyes", "Ana Reyes", "dusk"), ("dana_w", "Dana Whitfield", "forest"), ("sam_okafor", "Sam Okafor", "lake"),
+        stories = [("ana_reyes", "Ana Reyes", "dusk4"), ("dana_w", "Dana Whitfield", "forest"), ("sam_okafor", "Sam Okafor", "lake"),
                    ("priya_nair", "Priya Nair", "dawn4")]
             .enumerated().map { n, s in
                 let id = UUID(uuidString: String(format: "00000000-0000-0000-0000-0000000005%02d", n))!
@@ -43,6 +49,13 @@ extension SocialModel {
                                    media: [PostMedia(kind: .photo, path: "sample/story\(n)", size: 1, width: 3, height: 4)],
                                    date: Date().addingTimeInterval(-600 - Double(n) * 60))
             }
+        if page == "story", let current = stories.first {
+            for offset in [-1, 1] {
+                stories.append(SocialStory(id: UUID(), author: current.author, authorName: current.authorName,
+                                           audience: .everyone, kind: .photo, media: current.media,
+                                           date: current.date.addingTimeInterval(Double(offset)), viewed: offset < 0))
+            }
+        }
         debugPage = page
         suggestionReasons = ["leo_marsh": Self.inPeopleLine, "priya_nair": "Trail Crew"]
         tags = ["wasatch", "dawnpatrol", "skitouring"]

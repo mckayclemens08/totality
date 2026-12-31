@@ -35,6 +35,7 @@ struct PostDetailView: View {
     @State private var showingComments = false
     @State private var captionOpen = false
     @State private var showingVersions = false
+    @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
         let revision = shared == nil ? [] : sharedRevision()
@@ -44,7 +45,7 @@ struct PostDetailView: View {
         let localPost = loadedOnly ? model.searchablePost(id) : model.postForDetail(id)
         let post = shared == nil ? localPost : (sharedIsReady ? sharedPost : nil)
         Group {
-            if let post, Self.fillsScreen(post) {
+            if let post, Self.opensFullScreen(post) {
                 fullScreen(post)
             } else {
                 page(post, sharedIsReady: sharedIsReady)
@@ -53,12 +54,15 @@ struct PostDetailView: View {
                             PageBarTitle(post?.isArticle == true ? "Article" : "Post")
                         } trailing: {
                             if let post {
-                                AskTotalityButton(context: AIAskContext(id: post.id.uuidString, module: .social))
-                                PostMoreMenu(model: model, post: post) { dismiss() }
+                                PostMoreMenu(model: model, post: post, onGone: { dismiss() })
                             }
                         }
                     }
             }
+        }
+        .onChange(of: model.deletedPostIDs.contains(id)) { _, gone in if gone { dismiss() } }
+        .onChange(of: model.isWaitingPost(id)) { wasWaiting, waiting in
+            if wasWaiting && !waiting && model.post(id) == nil { dismiss() }
         }
         .task(id: load) {
             guard let shared else { return }
@@ -114,22 +118,17 @@ struct PostDetailView: View {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if post.isArticle {
                             article(post)
+                            actions(post)
+                            commentList(post)
                         } else {
-                            authorLink(post, forArticle: false)
-                            if !post.media.isEmpty { PostMediaView(model: model, post: post) }
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
-                                if !post.body.isEmpty {
-                                    Text(linked(post.body, in: post)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                                        .tint(theme.accent.color).textSelection(.enabled)
-                                }
-                                postNotes(post)
+                            openedCard(post)
+                                .modifier(PostHold(model: model, post: post, onGone: { dismiss() }))
+                            if sending || !comments.isEmpty || !model.waitingComments(on: post.id).isEmpty || commentsProblem != nil {
+                                VStack(alignment: .leading, spacing: Space.s3) { commentList(post) }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .itemCard()
                             }
-                            .itemCard()
-                            .likesOnDoubleTap { Task { await model.like(post) } }
                         }
-                        actions(post)
-                        commentList(post)
                     }
                     .frame(maxWidth: post.isArticle ? 660 : .infinity)
                     .padding(post.isArticle ? Space.s5 : Space.s4)
@@ -153,7 +152,7 @@ struct PostDetailView: View {
             }
             .task(id: post.comments) { await loadComments(post) }
             .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
-            .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
+            .task { if !model.usesHomeSample, post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
             .confirmationDialog("Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { comment in
                 Button("Delete for everyone", role: .destructive) {
@@ -181,6 +180,60 @@ struct PostDetailView: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+    }
+
+    /// One post as one card (mockup "Post"): who and More, the words, the pictures in the page, then the actions.
+    private func openedCard(_ post: SocialPost) -> some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                authorLink(post, forArticle: false)
+                Spacer(minLength: 0)
+                PostMoreMenu(model: model, post: post, bare: true, onGone: { dismiss() })
+            }
+            .padding(.leading, Space.s4)
+            .padding(.trailing, Space.s2)
+            .padding(.top, Space.s4)
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
+                HStack(alignment: .lastTextBaseline, spacing: Space.s1) {
+                    if !post.body.isEmpty {
+                        Text(linked(post.body, in: post)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                            .tint(theme.accent.color).textSelection(.enabled)
+                    }
+                    if post.edited { editedMark(theme.textSecondary.color) }
+                }
+                postNotes(post, showsEdited: false)
+            }
+            .padding(.horizontal, Space.s4)
+            .likesOnDoubleTap { Task { await model.like(post) } }
+            if !post.photos.isEmpty {
+                Color.clear
+                    .aspectRatio(PostTile.shape(of: post.photos.first), contentMode: .fit)
+                    .overlay { TileMedia(model: model, post: post, allowsPhotoActions: Self.fillsScreen(post), fitPhotos: post.bluesky != nil) }
+                    .clipShape(Rectangle())
+            } else if let audio = post.audio {
+                AudioCard(model: model, item: audio).padding(.horizontal, Space.s4)
+            }
+            PostActions(model: model, post: post, onCard: true, hideLikes: hideEverywhere || post.likesHidden,
+                        countsReposts: true, onComments: { commenting = true })
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s2)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            // What has to be said about where it's kept and who sees it.
+            if post.bluesky != nil || (post.audience.isEncrypted && post.room != nil) {
+                Label(post.bluesky != nil ? "From Bluesky: public on Bluesky, not posted on Totality" : post.audience.label,
+                      systemImage: post.bluesky != nil ? "cloud" : post.audience.systemImage)
+                    .font(Typeface.caption)
+                    .foregroundStyle(post.bluesky != nil ? theme.textSecondary.color : theme.success.color)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s3)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clipShape(shape)
+        .neumorphic(.raised, in: shape)
     }
 
     private func article(_ post: SocialPost) -> some View {
@@ -220,25 +273,21 @@ struct PostDetailView: View {
     }
 
     @ViewBuilder
-    private func postNotes(_ post: SocialPost) -> some View {
+    private func postNotes(_ post: SocialPost, showsEdited: Bool = true) -> some View {
         let theme = Theme.current
         let extra = PostTags.notInText(post.tags, text: (post.title ?? "") + " " + post.body)
         if !extra.isEmpty {
             Text(PostTags.linked(extra.map { "#" + $0 }.joined(separator: " "))).font(Typeface.callout)
                 .tint(theme.accent.color)
         }
-        if post.edited { editedMark(theme.textSecondary.color) }
+        if showsEdited, post.edited { editedMark(theme.textSecondary.color) }
         if let reason = post.reason {
             Text("Why am I seeing this? \(reason)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
         }
     }
 
     private func editedMark(_ ink: Color) -> some View {
-        Button("Edited") { showingVersions = true }
-            .font(Typeface.caption)
-            .foregroundStyle(ink)
-            .buttonStyle(TextPress())
-            .accessibilityHint("Shows earlier versions")
+        PostHistoryButton(inline: true, ink: ink) { showingVersions = true }
     }
 
     private func authorLink(_ post: SocialPost, forArticle: Bool) -> some View {
@@ -259,7 +308,7 @@ struct PostDetailView: View {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else {
-                        Text(Handle.display(post.bluesky?.handle ?? post.author))
+                        Text(PostTile.detail(post))
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -310,29 +359,43 @@ struct PostDetailView: View {
             }
             .padding(.leading, item.parent == nil ? 0 : Space.s6)
         }
+        if sending {
+            HStack(spacing: Space.s3) {
+                ProgressView()
+                Text(draft).font(Typeface.body).foregroundStyle(theme.textSecondary.color)
+            }
+            .padding(.leading, replyingTo == nil ? 0 : Space.s6)
+        }
         ForEach(comments) { comment in
+            if comment.id != comments.first?.id { Divider() }
             let isRequested = model.requestedComment == comment.id
             HStack(alignment: .top, spacing: Space.s3) {
                 PersonFace(photo: model.photos[comment.author], name: comment.authorName ?? comment.author, diameter: Space.s5 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    (Text(comment.author).bold() + Text(linked("  " + comment.body, in: post, tags: false)))
+                    Text(comment.authorName ?? comment.author).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    Text(linked(comment.body, in: post, tags: false))
                         .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                    HStack(spacing: Space.s3) {
-                        Text(comment.date.ago(.numeric))
-                        if comment.parent == nil {
-                            Button("Reply") { replyingTo = comment }.foregroundStyle(theme.accent.color)
-                        }
-                        if comment.author != model.me {
-                            Button("Report") { reporting = comment }
-                        }
-                        if model.canDelete(comment, on: post) {
-                            Button("Delete") { deleting = comment }
-                        }
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
+                Spacer(minLength: 0)
+                Menu {
+                    Text(comment.date.ago(.numeric))
+                    if comment.parent == nil {
+                        Button("Reply", systemImage: "arrowshape.turn.up.left") { replyingTo = comment; commenting = true }
+                    }
+                    if comment.author != model.me {
+                        Button("Report", systemImage: "flag") { reporting = comment }
+                    }
+                    if model.canDelete(comment, on: post) {
+                        Button("Delete", systemImage: "trash", role: .destructive) { deleting = comment }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Metric.headerButton, height: Metric.headerButton)
+                }
+                .menuIndicator(.hidden)
+                .accessibilityLabel("Comment actions")
+                .accessibilityValue(comment.date.ago(.numeric))
             }
             .padding(.leading, comment.parent == nil ? 0 : Space.s6)
             .padding(.vertical, isRequested ? Space.s1 : 0)
@@ -364,11 +427,12 @@ struct PostDetailView: View {
                         .lineLimit(1...4)
                         .raisedField()
                         .focused($commenting)
+                        .disabled(sending)
                     Button {
                         let parent = replyingTo
                         let text = draft
+                        sending = true
                         Task {
-                            sending = true
                             let posted: Bool
                             if post.bluesky != nil {
                                 posted = await model.replyOnBluesky(text, to: post, parent: parent)
@@ -397,12 +461,16 @@ struct PostDetailView: View {
         .background(Backdrop())
     }
 
-    /// Photos and videos open full screen; words, audio and articles open as a page.
+    /// Photos and videos have full-screen viewers. Only video starts there.
     static func fillsScreen(_ post: SocialPost) -> Bool {
         !post.isArticle && (post.video != nil || !post.photos.isEmpty)
     }
 
-    /// A photo or video filling the screen, with the caption, who posted it and the actions over its foot,
+    static func opensFullScreen(_ post: SocialPost) -> Bool {
+        fillsScreen(post) && post.video != nil
+    }
+
+    /// A video filling the screen, with the caption, who posted it and the actions over its foot,
     /// and the comments in a sheet (approved redesign, 2026-12-05).
     private func fullScreen(_ post: SocialPost) -> some View {
         GeometryReader { geo in
@@ -448,7 +516,7 @@ struct PostDetailView: View {
                 HStack(spacing: Space.s2) {
                     OnPhotoButton(title: "Back", systemImage: "chevron.left") { dismiss() }
                     Spacer()
-                    PostMoreMenu(model: model, post: post, onPhoto: true) { dismiss() }
+                    PostMoreMenu(model: model, post: post, onPhoto: true, onGone: { dismiss() })
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
@@ -457,15 +525,13 @@ struct PostDetailView: View {
         .hidesNavigationBar()
         .task(id: post.comments) { await loadComments(post) }
         .task(id: model.returnedComments[post.id]) { if draft.isEmpty, let kept = await model.takeReturnedComment(post.id) { draft = kept } }
-        .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
+        .task { if !model.usesHomeSample, post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
         .sheet(isPresented: $showingComments) { commentsSheet(post) }
         .onChange(of: comments, initial: true) { _, loaded in
             guard let target = model.requestedComment, loaded.contains(where: { $0.id == target }) else { return }
             if Self.fillsScreen(post) { showingComments = true }
         }
-        .sheet(item: $reporting) { comment in
-            ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
-        }
+
     }
 
     /// The caption over the photo: three lines, then "more" opens the rest, which scrolls in the lower part
@@ -514,7 +580,7 @@ struct PostDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        if comments.isEmpty && commentsProblem == nil {
+                        if comments.isEmpty && !sending && model.waitingComments(on: post.id).isEmpty && commentsProblem == nil {
                             Text("No comments yet.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                         }
                         commentList(post)
@@ -538,9 +604,29 @@ struct PostDetailView: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .halfSheet()
+        .confirmationDialog("Delete this comment?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { comment in
+            Button("Delete for everyone", role: .destructive) {
+                Task { if let left = await model.deleteComment(comment, on: post, from: comments) { comments = left } }
+            }
+        } message: { _ in
+            Text("People who already saw it may remember it.")
+        }
+        .sheet(item: $reporting) { comment in
+            ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
+        }
     }
 
     private func loadComments(_ post: SocialPost) async {
+        #if DEBUG
+        if model.sampleScreen == "post" {
+            comments = [("dana_w", "Dana", "Worth the 4 AM alarm"), ("sam_okafor", "Sam", "Take me next time"),
+                        ("ana_reyes", "Ana", "Saturday. Be ready.")].map { name, label, words in
+                SocialComment(id: UUID(), parent: nil, author: name, authorName: label, body: words, date: post.date)
+            }
+            return
+        }
+        #endif
         do {
             let loaded = try await model.comments(on: post)
             comments = loaded
