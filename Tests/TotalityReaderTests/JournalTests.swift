@@ -506,3 +506,207 @@ private final class JournalKeys: KeyStore, @unchecked Sendable {
         #expect(JournalSearch.snippet(of: "Short day.", around: "long") == nil)
     }
 }
+
+@Suite struct PrivateJournalFlowTests {
+    @Test("Reopening offline across each clock change preserves one page and locks it at four",
+          arguments: ["2026-03-08", "2026-11-01"])
+    func reopen(_ morning: String) async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let vault = ReaderVault(store: store, rootKey: key)
+        let before = at(morning + " 03:59", in: denver)
+        let after = at(morning + " 04:00", in: denver)
+        let entry = try await vault.journalToday(now: before, zone: denver)
+        _ = try await vault.saveJournal(entry, body: "A change of light.", basedOn: entry.updatedAt, now: before)
+        let reopened = ReaderVault(store: store, rootKey: key)
+        let same = try await reopened.journalToday(now: before, zone: denver)
+        #expect(same.id == entry.id)
+        #expect(try await reopened.journalText(of: same.id) == "A change of light.")
+        let next = try await reopened.journalToday(now: after, zone: denver)
+        #expect(next.id != same.id)
+        #expect(next.journal?.day == morning)
+        await #expect(throws: ReaderError.journalClosed) {
+            try await reopened.saveJournal(same, body: "Replaced.", basedOn: same.updatedAt, now: after)
+        }
+        let day = try #require(same.journal?.day)
+        let note = try await reopened.journalNote(under: day, now: after, zone: denver)
+        _ = try await reopened.saveJournal(note, body: "Sunrise.", basedOn: note.updatedAt, now: after)
+        let listing = try await reopened.journal(now: after)
+        #expect(listing.entries.map(\.id) == [same.id])
+        #expect(listing.notes[day]?.first?.journal?.day == morning)
+        #expect(try await reopened.journalText(of: same.id) == "A change of light.")
+        for id in [same.id, note.id] {
+            await #expect(throws: ReaderError.journalIsPrivate) { try await reopened.delete(id) }
+        }
+    }
+
+    @Test("Month and year navigation keeps leap days, empty dates and Today reachable")
+    func calendar() {
+        var month = JournalMonth(day: "2023-12-31", zone: denver)
+        month.step(2)
+        #expect(month.dayCount == 29)
+        #expect(month.key(29) == "2024-02-29")
+        #expect(month.weekdays.count == 7)
+        #expect((0..<7).contains(month.leadingBlanks))
+        var place = JournalPlace()
+        place.open(month.key(5), today: "2024-03-01")
+        #expect(place.day == "2024-02-05")
+        place.goToToday()
+        #expect(place.isToday)
+        month.step(12)
+        #expect(month.dayCount == 28)
+        month.step(-12)
+        month.step(-2)
+        #expect(month.key(31) == "2023-12-31")
+    }
+
+    @MainActor @Test("An unconfirmed warning or rejected Face ID cannot even read the export")
+    func denied() async {
+        var reads = 0
+        var challenges = 0
+        for confirmed in [false, true] {
+            let text = await JournalExport.manuscript(confirmed: confirmed, authenticate: {
+                challenges += 1
+                return false
+            }, read: {
+                reads += 1
+                return "Private"
+            })
+            #expect(text == nil)
+        }
+        #expect(challenges == 1)
+        #expect(reads == 0)
+    }
+
+    @MainActor @Test("Both endpoints and their dated notes export, including a one-day range")
+    func range() async throws {
+        let vault = try newVault()
+        for number in 1...4 {
+            let date = at("2025-12-0\(number) 12:00", in: denver)
+            let page = try await vault.journalToday(now: date, zone: denver)
+            _ = try await vault.saveJournal(page, body: "Chapter \(number)", basedOn: page.updatedAt, now: date)
+        }
+        let note = try await vault.journalNote(under: "2025-12-03")
+        _ = try await vault.saveJournal(note, body: "Later addition", basedOn: note.updatedAt)
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        await model.loadJournal()
+        let output = await JournalExport.manuscript(confirmed: true, authenticate: { true }) {
+            await model.journalManuscript(from: "2025-12-02", to: "2025-12-03")
+        }
+        let text = try #require(output)
+        #expect(text.contains("Chapter 2") && text.contains("Chapter 3"))
+        #expect(!text.contains("Chapter 1") && !text.contains("Chapter 4"))
+        #expect(text.contains("Later addition"))
+        let one = await model.journalManuscript(from: "2025-12-03", to: "2025-12-03")
+        #expect(one.contains("Chapter 3") && !one.contains("Chapter 2"))
+        let all = await model.journalManuscript()
+        #expect(all.contains("Chapter 1") && all.contains("Chapter 4"))
+    }
+
+    @MainActor @Test("Home opt-in is local to this account, survives reopening, and opt-out evicts results")
+    func searchPrivacy() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let vault = ReaderVault(store: store, rootKey: key)
+        let page = try await vault.journalToday()
+        _ = try await vault.saveJournal(page, body: "Snowshoe tracks.", basedOn: page.updatedAt)
+        // Sealed where it's kept, which is also what sync sends.
+        for name in try store.names() {
+            let kept = try #require(try store.read(name))
+            #expect(kept.range(of: Data("Snowshoe".utf8)) == nil)
+        }
+        let module = ReaderModule(vault: vault)
+        #expect(try await module.search("snowshoe").isEmpty)
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        var cleared = false
+        model.clearJournalSearchResults = { cleared = true }
+        await model.setJournalInHome(true)
+        #expect(try await module.search("snowshoe").map(\.itemID) == [page.id.uuidString])
+        let reopened = ReaderVault(store: store, rootKey: key)
+        #expect(await reopened.journalInHome)
+        let other = try newVault(store: store)
+        #expect(await other.journalInHome == false)
+        #expect(try await ReaderModule(vault: other).search("snowshoe").isEmpty)
+        await #expect(throws: CryptoError.self) { try await other.journalText(of: page.id) }
+        await model.setJournalInHome(false)
+        #expect(cleared)
+        #expect(try await module.search("snowshoe").isEmpty)
+        #expect(try await reopened.homeSearch("snowshoe").isEmpty)
+        #expect(try await vault.journalText(of: page.id) == "Snowshoe tracks.")
+    }
+
+    @MainActor @Test("A failed write retains the exact draft and base until retry succeeds")
+    func retry() async throws {
+        let store = JournalWriteFailure()
+        let vault = try newVault(store: store)
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        let page = try await model.journalToday()
+        let failed = await model.saveJournal(page, text: "Still here.", basedOn: page.updatedAt, baseText: "")
+        #expect(failed == nil)
+        let retry = try #require(model.journalDrafts[page.id])
+        #expect(retry.text == "Still here." && retry.base == "")
+        let result = await model.saveJournal(retry.item, text: retry.text, basedOn: retry.item.updatedAt, baseText: retry.base)
+        #expect(result != nil)
+        #expect(model.journalDrafts.isEmpty)
+        #expect(model.journalTodayWords == 2)
+        #expect(model.journalStreak == 1)
+        #expect(try await vault.journalText(of: page.id) == "Still here.")
+        model.listenToJournal(page, text: "Still here.")
+        #expect(model.showsListenPlayer && model.listen.current?.id == page.id)
+        #expect(JournalAction.allCases.map(\.rawValue) == ["Search", "Listen", "Export"])
+    }
+
+    #if DEBUG
+    @MainActor @Test("Every approved route keeps samples, edits, notes and opt-in out of account storage")
+    func routes() async throws {
+        let store = MemoryBlobStore()
+        let model = ReaderModel(vault: try newVault(store: store), listen: ListenController(engine: FakeSpeechEngine()))
+        #expect(ReaderModel.journalRoutes == ["journal", "m-jrn", "jmonth", "jday", "jsearch"])
+        for route in ReaderModel.journalRoutes {
+            model.applyDebugSample(at: route, showsFrontPage: true)
+            #expect(model.debugRoute == route)
+            await model.loadJournal()
+            let sample = try #require(model.journalSample)
+            let hits = JournalSearch.hits("snow", entries: model.journal.entries, notes: model.journal.notes, texts: sample.texts)
+            #expect(hits.map(\.day) == ["2026-12-25", "2026-12-09"])
+            #expect(JournalSearch.hits("ocean", entries: model.journal.entries, notes: model.journal.notes, texts: sample.texts).isEmpty)
+            #expect(model.journalStreak == 12)
+            let page = try await model.journalToday()
+            _ = await model.saveJournal(page, text: "Sample only.", basedOn: page.updatedAt)
+            let note = try await model.journalNote(under: "2026-12-22")
+            _ = await model.saveJournal(note, text: "Another sample.", basedOn: note.updatedAt)
+            await model.setJournalInHome(true)
+            #expect(try await model.journalText(of: page.id) == "Sample only.")
+            #expect(try store.names().isEmpty)
+        }
+        model.applyDebugSample(at: "journal", bookState: "empty")
+        await model.loadJournal()
+        #expect(model.journal == .empty)
+    }
+    #else
+    @MainActor @Test("Release uses the account vault with no sample route")
+    func releaseJournal() async throws {
+        let model = ReaderModel(vault: try newVault(), listen: ListenController(engine: FakeSpeechEngine()))
+        #expect(!model.isJournalSample)
+        await model.loadJournal()
+        #expect(model.journal == .empty)
+        #expect(!Mirror(reflecting: model).children.contains { $0.label?.contains("journalSample") == true })
+    }
+    #endif
+}
+
+private final class JournalWriteFailure: BlobStore, @unchecked Sendable {
+    private let store = MemoryBlobStore()
+    private let lock = NSLock()
+    private var first = true
+
+    func write(_ data: Data, as name: String) throws {
+        try lock.withLock {
+            if first { first = false; throw CocoaError(.fileWriteUnknown) }
+            try store.write(data, as: name)
+        }
+    }
+    func read(_ name: String) throws -> Data? { try store.read(name) }
+    func names() throws -> [String] { try store.names() }
+    func delete(_ name: String) throws { try store.delete(name) }
+}

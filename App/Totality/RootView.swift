@@ -231,7 +231,7 @@ struct RootView: View {
         let mailFixture = request.module == .mail && [.empty, .loading, .failed, .offline].contains(request.state)
         let peopleFixture = request.module == .contacts && [.empty, .loading, .failed, .offline].contains(request.state)
         let docsFixture = request.module == .groups && (request.scrollPosition == "gdocs" || request.scrollPosition == "access") && request.state != .normal
-        let readerFixture = request.module == .reader && ReaderModel.bookRoutes.contains(request.scrollPosition ?? "")
+        let readerFixture = request.module == .reader && (ReaderModel.bookRoutes.contains(request.scrollPosition ?? "") || ReaderModel.journalRoutes.contains(request.scrollPosition ?? ""))
             && request.state != .sample
         guard readerFixture || docsFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
@@ -3988,6 +3988,7 @@ struct RootView: View {
                 }
             }
             reader = content.reader
+            content.reader.clearJournalSearchResults = { searchModel?.reset() }
             content.reader.publishArticle = { submission in
                 if social == nil { social = makeSocial() }
                 guard let social else { throw SocialError.signedOut }

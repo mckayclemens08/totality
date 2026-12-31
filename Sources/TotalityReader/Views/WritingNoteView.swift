@@ -697,6 +697,7 @@ struct ConversionNotice: View {
 /// pages. It brings what its buttons open, so none of them can be left doing nothing.
 struct WritingBar: View {
     let controller: WritingEditorController
+    var journal = false
     var compact = false
     var beginGroupEdit: (() -> Void)? = nil
 
@@ -721,7 +722,9 @@ struct WritingBar: View {
                     controller.dismissSlash()
                 }
             }
-            if let beginGroupEdit {
+            if journal {
+                groupTools({})
+            } else if let beginGroupEdit {
                 groupTools(beginGroupEdit)
             } else {
                 WritingFormatBar(controller: controller, compact: compact) { showsCommands = true }
@@ -760,6 +763,11 @@ struct WritingBar: View {
                 }
                 Button("Numbered list") { begin(); controller.run("numbered") }
                 Button("Footnote") { begin(); controller.run("footnote") }
+                if journal {
+                    Button("Callout") { controller.run("callout") }
+                    Button("Code block") { controller.run("codeBlock") }
+                    Button("Divider") { controller.run("divider") }
+                }
                 Button("Undo") { begin(); controller.run("undo") }
                 Button("Redo") { begin(); controller.run("redo") }
                 #if os(iOS)

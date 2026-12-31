@@ -73,8 +73,13 @@ struct ExportSheet: View {
     @State private var saving = false
     @Environment(\.dismiss) private var dismiss
 
+    private var isJournal: Bool { item.kind == .journal || item.journal != nil }
+    @State private var confirmsCopy = false
+    @State private var journalFormat = ExportFormat.pdf
+    private var selectedFormat: ExportFormat { isJournal ? journalFormat : format }
+
     private var siblings: [ReaderItem] {
-        guard let folder = item.folderID else { return [] }
+        guard !isJournal, let folder = item.folderID else { return [] }
         return model.items
             .filter { $0.kind == .note && $0.folderID == folder }
             .sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
@@ -88,7 +93,10 @@ struct ExportSheet: View {
                     if case .working = phase {
                         ProgressView().accessibilityLabel("Making the file")
                     } else {
-                        HeaderPill("Export", isProminent: true) { Task { await export() } }
+                        HeaderPill("Export", isProminent: true) {
+                            if isJournal { confirmsCopy = true }
+                            else { Task { await export() } }
+                        }
                     }
                 }
                 .padding(.horizontal, Space.s4)
@@ -98,10 +106,10 @@ struct ExportSheet: View {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
-                                    PickerRow("Format", selection: $format) {
+                                    PickerRow("Format", selection: isJournal ? $journalFormat : $format) {
                                         ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
                                     }
-                                    if format != .markdown {
+                                    if !isJournal, format != .markdown {
                                         PickerRow("Layout", selection: $template) {
                                             ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
                                         }
@@ -112,15 +120,20 @@ struct ExportSheet: View {
                                 }
                                 .padding(.vertical, Space.s2)
                             }
-                            Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
+                            if !isJournal {
+                                Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
                                 .font(Typeface.caption)
                                 .foregroundStyle(Theme.current.textSecondary.color)
+                            }
                         }
                         if let first = journalDays.first.flatMap(Self.date), let last = journalDays.last.flatMap(Self.date) {
                             VStack(alignment: .leading, spacing: Space.s2) {
                                 GlassGroup {
                                     VStack(alignment: .leading, spacing: Space.s3) {
-                                        Toggle("Only some days", isOn: $someDays)
+                                        PickerRow("Days", selection: $someDays) {
+                                            Text("All days").tag(false)
+                                            Text("Date range").tag(true)
+                                        }
                                         if someDays {
                                             DateTimeField("From", selection: $firstDay, in: first...max(first, last), displayedComponents: .date)
                                             DateTimeField("To", selection: $lastDay, in: first...max(first, last), displayedComponents: .date)
@@ -156,7 +169,11 @@ struct ExportSheet: View {
                         case .choosing:
                             EmptyView()
                         }
-                        ExportWarning("\(format == .word ? "Word" : format == .pdf ? "PDF" : "Markdown") file", extra: format == .markdown ? nil : "Images on the internet are left as their captions.")
+                        if isJournal {
+                            ExportWarning("copy of your journal", extra: "Anyone with the file can read it.")
+                        } else {
+                            ExportWarning("\(format == .word ? "Word" : format == .pdf ? "PDF" : "Markdown") file", extra: format == .markdown ? nil : "Images on the internet are left as their captions.")
+                        }
                     }
                     .font(Typeface.body)
                     .foregroundStyle(Theme.current.textPrimary.color)
@@ -170,23 +187,47 @@ struct ExportSheet: View {
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
+            .alert("Make a readable copy?", isPresented: $confirmsCopy) {
+                Button("Continue") { Task { await export(confirmed: true) } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The exported journal is unencrypted. Anyone with the file can read it.")
+            }
             .savesFile(
                 isPresented: $saving, file,
-                named: "\(Self.filename(journalDays.isEmpty ? item.displayTitle : "Journal")).\(format.fileExtension)",
-                type: format.contentType, onSaved: { dismiss() }
+                named: "\(Self.filename(isJournal ? "Journal" : item.displayTitle)).\(selectedFormat.fileExtension)",
+                type: selectedFormat.contentType, onSaved: { dismiss() }
             )
         }
     }
 
-    private func export() async {
+    private func export(confirmed: Bool = false) async {
+        guard phase != .working else { return }
         phase = .working
+        file = nil
+        let format = selectedFormat
+        let template = isJournal ? ExportTemplate.doc : self.template
         let chapterDocs = chapters ? siblings : []
-        let text = if !journalDays.isEmpty, someDays {
-            await journalText(Self.day(min(firstDay, lastDay)), Self.day(max(firstDay, lastDay)))
+        let text: String
+        if isJournal {
+            guard let allowed = await JournalExport.manuscript(confirmed: confirmed, authenticate: JournalExport.authenticate, read: {
+                if someDays {
+                    return await journalText(Self.day(min(firstDay, lastDay)), Self.day(max(firstDay, lastDay)))
+                }
+                return await currentText()
+            }) else {
+                phase = .failed("The export wasn’t confirmed. No file was made.")
+                return
+            }
+            guard !allowed.isEmpty else {
+                phase = .failed("There’s no writing in those days.")
+                return
+            }
+            text = allowed
         } else if chapters {
-            await chapterText(chapterDocs)
+            text = await chapterText(chapterDocs)
         } else {
-            await currentText()
+            text = await currentText()
         }
         let data: Data?
         if format == .markdown {
@@ -197,7 +238,7 @@ struct ExportSheet: View {
                 return
             }
             let noteIDs = chapters ? chapterDocs.map(\.id) : [item.id]
-            let images = await model.exportImages(for: document, near: item.folderID, noteIDs: noteIDs)
+            let images = isJournal ? [:] : await model.exportImages(for: document, near: item.folderID, noteIDs: noteIDs)
             data = switch format {
             case .word: WordExporter.docx(document, template: template, paper: paper, images: images)
             case .pdf: PDFExporter.pdf(document, template: template, paper: paper, images: images, serif: serif)

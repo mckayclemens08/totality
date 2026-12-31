@@ -514,6 +514,12 @@ struct ReaderFolderView: View {
         NavigationLink(value: ReaderRoute.journal(nil)) {
             JournalRow(model: model)
         }
+        .contextMenu {
+            JournalActions { action in
+                model.journalAction = action
+                path.append(.journal(nil))
+            }
+        }
     }
 
     /// Search, the covers and the pills, which scroll away with the list under them.
@@ -956,6 +962,8 @@ extension ReaderFolderView {
         guard folder == nil, let route = model.debugRoute else { return }
         model.debugRoute = nil
         switch route {
+        case let name where ReaderModel.journalRoutes.contains(name):
+            path = [.journal(nil)]
         case "add-read": adding = true
         case "importing":
             let file = URL(fileURLWithPath: "/sample")

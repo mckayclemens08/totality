@@ -83,6 +83,12 @@ public enum JournalClock {
         return noon.formatted(style)
     }
 
+    static func label(_ day: String, weekday: Bool = false) -> String {
+        guard let date = noon(of: day, zone: .current) else { return day }
+        let style = Date.FormatStyle().month(.wide).day()
+        return date.formatted(weekday ? style.weekday(.wide) : style)
+    }
+
     /// "Nov 20".
     public static func short(_ day: String) -> String {
         guard let noon = noon(of: day, zone: TimeZone(identifier: "UTC")!) else { return day }
@@ -116,5 +122,38 @@ public enum JournalClock {
             current = before
         }
         return count
+    }
+}
+
+/// Calendar navigation uses a month boundary so moving from a 31st never skips February.
+struct JournalMonth {
+    private let calendar: Calendar
+    private(set) var first: Date
+
+    init(day: String?, zone: TimeZone = .current) {
+        let cal = JournalClock.calendar(zone)
+        calendar = cal
+        let date = day.flatMap { JournalClock.noon(of: $0, zone: zone) } ?? Date()
+        first = cal.dateInterval(of: .month, for: date)?.start ?? date
+    }
+
+    var dayCount: Int { calendar.range(of: .day, in: .month, for: first)?.count ?? 30 }
+    var leadingBlanks: Int { (calendar.component(.weekday, from: first) - calendar.firstWeekday + 7) % 7 }
+    var weekdays: [String] {
+        let names = calendar.veryShortWeekdaySymbols
+        let start = calendar.firstWeekday - 1
+        return Array(names[start...] + names[..<start])
+    }
+
+    func key(_ number: Int) -> String {
+        var parts = calendar.dateComponents([.year, .month], from: first)
+        parts.day = number
+        return JournalClock.key(parts)
+    }
+
+    mutating func step(_ months: Int) {
+        guard let next = calendar.date(byAdding: .month, value: months, to: first),
+              calendar.component(.era, from: next) == 1, calendar.component(.year, from: next) <= 9999 else { return }
+        first = next
     }
 }

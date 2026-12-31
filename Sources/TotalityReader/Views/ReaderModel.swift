@@ -59,6 +59,8 @@ public final class ReaderModel {
     /// Everything one Delete took, so one Undo brings it all back.
     private(set) var recentlyDeletedBatch: [ReaderItem] = []
     #if DEBUG
+    var journalSample: JournalSample?
+    public static let journalRoutes: Set<String> = ["journal", "m-jrn", "jmonth", "jday", "jsearch"]
     var debugBookRoute: String?
     var debugBookState = "sample"
     public static let bookRoutes: Set<String> = ["book", "m-book", "toc", "text", "listen", "m-speed", "m-sleep", "voices", "lqueue"]
@@ -122,6 +124,10 @@ public final class ReaderModel {
     public internal(set) var journalLoaded: Bool?
     /// Words in today's entry, for the journal's row.
     public internal(set) var journalTodayWords = 0
+    @ObservationIgnored public var clearJournalSearchResults: (() -> Void)?
+    var journalInHome = false
+    var journalDrafts: [UUID: JournalDraft] = [:]
+    var journalAction: JournalAction?
     /// How much room is left in the account's storage on the Totality server, or nil when it can't be
     /// told right now. The app sets it, so a file that won't fit is refused before it's sealed.
     public var storageLeft: (@Sendable () async -> Int?)?
@@ -395,6 +401,9 @@ public final class ReaderModel {
         requestedJournalDay = nil
         linkedHeading = nil
         taskDraft = nil
+        journalDrafts.removeAll()
+        journalInHome = false
+        journalAction = nil
         journal = .empty
         journalLoaded = nil
         journalTodayWords = 0
@@ -405,7 +414,7 @@ public final class ReaderModel {
         phase = .loading
     }
 
-    @ObservationIgnored private var closed = false
+    @ObservationIgnored private(set) var closed = false
     #if DEBUG
     @ObservationIgnored public var skipsAutomaticLoad = false
     #endif
@@ -516,6 +525,7 @@ public final class ReaderModel {
         debugBookRoute = Self.bookRoutes.contains(route) ? route : nil
         if debugBookRoute != nil { return }
         debugRoute = route
+        if Self.journalRoutes.contains(route) { return }
         debugPDFRoute = route
         debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock", drawing: route == "draw") : nil
         let now = Date()
