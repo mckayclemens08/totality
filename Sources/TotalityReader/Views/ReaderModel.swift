@@ -237,6 +237,11 @@ public final class ReaderModel {
     var homeReadingFraction: Double?
     #if DEBUG
     var isHomeSample = false
+    #if DEBUG
+    /// The words under a sample row, where the mockup shows more than the sample really holds.
+    var sampleDetails: [UUID: String] = [:]
+    var sampleDriveIDs: Set<UUID> = []
+    #endif
     #endif
     /// The journal's code, in its own file, reaches the vault too.
     let vault: ReaderVault
@@ -491,6 +496,8 @@ public final class ReaderModel {
         var copy = item(Self.debugCopyID, .file, "scan-uintas.pdf (conflict copy)")
         copy.conflict = ReaderConflict(original: original.id, copyIsOfflineEdit: true, offlineDevice: ReaderConflict.thisDevice,
                                        copyEditedAt: now, originalEditedAt: now.addingTimeInterval(-1_680))
+        // The front page's sample already has the folder these screens open.
+        if route == "folder", library.folders.contains(where: { $0.id == Self.debugFolderID }) { return }
         library = ReaderLibrary(
             items: library.items + [original, copy, item(UUID(), .note, "Trail notes", folder: Self.debugFolderID),
                                     item(UUID(), .file, "Permit map", folder: Self.debugFolderID)],

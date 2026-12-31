@@ -3,53 +3,6 @@ import TotalityCore
 import TotalityUI
 
 /// The Shared row at the top of the Reader (issue 228).
-struct SharedDocsRow: View {
-    let shared: SharedDocsModel
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Image(systemName: "person.2")
-                .foregroundStyle(theme.accent.color)
-                .font(Typeface.body).fixedIcon()
-                .frame(width: Space.s5)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text("Shared")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(detail)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            Spacer(minLength: 0)
-            if !shared.invites.isEmpty {
-                Text("\(shared.invites.count)")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.accentOn.color)
-                    .padding(.horizontal, Space.s2)
-                    .padding(.vertical, Space.s1 / 2)
-                    .background(theme.accent.color, in: Capsule())
-                    .accessibilityLabel("\(shared.invites.count) waiting")
-            }
-        }
-        .padding(.vertical, Space.s1)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .task { await shared.refresh() }
-    }
-
-    private var detail: String {
-        if case .unavailable = shared.phase { return "Needs Messages to connect" }
-        let docs = shared.docs.count == 1 ? "1 doc" : "\(shared.docs.count) docs"
-        switch shared.invites.count {
-        case 0: return shared.docs.isEmpty ? "Nothing yet" : docs
-        case 1: return "\(docs) · 1 invitation"
-        default: return "\(docs) · \(shared.invites.count) invitations"
-        }
-    }
-}
-
 struct SharedFace: View {
     let shared: SharedDocsModel
     let username: String
@@ -60,25 +13,28 @@ struct SharedFace: View {
     }
 }
 
-/// The Shared page, opened from the library's Shared tile.
+/// The Shared page, opened from a link to it.
 struct SharedDocsView: View {
     let shared: SharedDocsModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        SharedDocsList(shared: shared)
+        SharedDocsList(shared: shared) { EmptyView() }
             .background(Backdrop())
             .pageHeader(onBack: { dismiss() }) { ModuleHeader("Shared", backTitle: "Library", onBack: { dismiss() }) }
     }
 }
 
 /// Every shared doc and invitation, on that page and under the library's Shared pill.
-struct SharedDocsList: View {
+struct SharedDocsList<Header: View>: View {
     let shared: SharedDocsModel
+    /// Rows above the list, such as the front page's search and pills.
+    @ViewBuilder var header: () -> Header
 
     var body: some View {
         let theme = Theme.current
         List {
+            header()
             switch shared.phase {
             case .idle, .loading:
                 ProgressView("Opening shared docs")

@@ -6,9 +6,59 @@ import TotalityUI
 
 extension ReaderModel {
     /// Seeds the approved mockup's sample book (`The Living Mountain`) in memory only.
-    public func applyDebugSample(at route: String?) {
+    public func applyDebugSample(at route: String?, showsFrontPage: Bool = false) {
         applyDebugSample()
+        if showsFrontPage { applyDebugFrontPage() }
         if let route { applyDebugRoute(route) }
+    }
+
+    /// What the Reader's front page and folder mockups list.
+    func applyDebugFrontPage() {
+        let now = Date()
+        var opened: [UUID: Date] = [:]
+        var items: [ReaderItem] = []
+        var folders: [ReaderItem] = []
+        func id(_ number: Int) -> UUID { UUID(uuidString: String(format: "00000000-0000-0000-0000-%012d", number))! }
+        @discardableResult func add(
+            _ number: Int, _ title: String, _ mime: String?, daysAgo: Int, kind: ReaderItem.Kind = .file,
+            in folder: UUID? = nil, scene: String? = nil, detail: String? = nil
+        ) -> UUID {
+            let date = now.addingTimeInterval(-86_400 * Double(daysAgo))
+            let item = ReaderItem(id: id(number), kind: kind, title: title, mime: mime, byteCount: 1_000,
+                                  createdAt: date, updatedAt: date, listenPosition: 0, folderID: folder)
+            if kind == .folder { folders.append(item) } else { items.append(item) }
+            if kind != .folder { opened[item.id] = date }
+            if let scene { DebugSampleAssets.sceneOverrides[item.id.uuidString] = scene }
+            sampleDetails[item.id] = detail
+            return item.id
+        }
+        let trip = Self.debugFolderID
+        folders.append(ReaderItem(id: trip, kind: .folder, title: "Uintas trip", mime: nil, byteCount: 0,
+                                  createdAt: now.addingTimeInterval(-86_400 * 3), updatedAt: now.addingTimeInterval(-86_400 * 3),
+                                  listenPosition: 0))
+        sampleDetails[trip] = "596 files"
+        add(110, "Packing notes", nil, daysAgo: 1, kind: .note)
+        add(105, "Backcountry permit", "application/pdf", daysAgo: 2, detail: "PDF · 4 marks")
+        opened[id(105)] = nil
+        sampleDriveIDs = [add(111, "Budget 2027", ReadableText.wordMime, daysAgo: 4,
+                              detail: "Google Drive · Not end-to-end encrypted")]
+        add(112, "Avalanche Essentials", ReadableText.epubMime, daysAgo: 5, scene: "storm1")
+        opened[id(112)] = nil
+        add(101, "The Living Mountain", ReadableText.epubMime, daysAgo: 6, scene: "dawn1")
+        add(113, "Desert Solitaire", ReadableText.epubMime, daysAgo: 7, scene: "pine1")
+        add(114, "Arctic Dreams", ReadableText.epubMime, daysAgo: 8, scene: "night1")
+        add(115, "The Snow Leopard", ReadableText.epubMime, daysAgo: 9, scene: "lake4")
+        add(120, "Maps", nil, daysAgo: 1, kind: .folder, in: trip, detail: "41 files")
+        add(121, "Backcountry permit", "application/pdf", daysAgo: 2, in: trip)
+        add(122, "Packing notes", nil, daysAgo: 3, kind: .note, in: trip)
+        add(123, "naomi-ridge.jpg", "image/jpeg", daysAgo: 4, in: trip)
+        add(124, "costs.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", daysAgo: 5, in: trip)
+        // Files in the trip folder aren't books to put on the shelf.
+        for number in 121...124 { opened[id(number)] = nil }
+        library = ReaderLibrary(items: items, folders: folders, opened: opened)
+        sampleDetails[Self.sampleJournalID] = "Today, 214 words"
+        journalLoaded = true
+        isSynced = true
     }
 
     public func applyDebugSample() {

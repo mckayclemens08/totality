@@ -107,7 +107,7 @@ struct ReaderFindView: View {
                                 remember()
                                 model.requestedDriveHit = DriveSearcher.itemID(found)
                             } label: {
-                                ReaderRow(item: file.rowItem, snippet: model.driveDetail(of: file), model: model)
+                                ReaderRow(item: file.rowItem, snippet: model.driveDetail(of: file), model: model, isDrive: true)
                             }
                             .buttonStyle(.plain)
                             .glassGroupRow(GlassGroupPosition(index: own.count + index, count: own.count + drive.count))

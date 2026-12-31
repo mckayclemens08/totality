@@ -108,14 +108,14 @@ public struct ReaderHomeView: View {
         // stayed behind the bar.
         VStack(spacing: 0) {
             NavigationStack(path: $path) {
-                ReaderFolderView(folder: nil, model: model, path: $path, onClose: onClose)
+                ReaderFolderView(folder: nil, model: model, path: $path)
                     .edgeSwipeBack(onClose)
                     .clearsBottomBar()
                     .navigationDestination(for: ReaderRoute.self) { route in
                         Group {
                             switch route {
                             case .folder(let id):
-                                ReaderFolderView(folder: id, model: model, path: $path, onClose: nil)
+                                ReaderFolderView(folder: id, model: model, path: $path)
                             case .item(let item) where item.kind == .journal:
                                 JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
                             case .item(let item):
@@ -294,18 +294,28 @@ struct ReaderRow: View {
     let snippet: String?
     var location: String? = nil
     var model: ReaderModel? = nil
+    /// Adds how many marks a PDF has to its line.
+    var countsMarks = false
+    var isDrive = false
+
+    @State private var marks = 0
+
+    private var line: String {
+        let base = snippet ?? item.detail
+        guard countsMarks, marks > 0, base.hasPrefix("PDF"), model?.sampleDetail(of: item.id) == nil else { return base }
+        return "\(base) · \(marks == 1 ? "1 mark" : "\(marks) marks")"
+    }
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            ReaderCover(systemImage: item.systemImage, isAccent: item.kind == .folder || item.isBook,
-                        toneID: item.kind == .folder ? nil : item.id, item: item, model: model)
+            ReaderRowIcon(item: item, model: model, isDrive: isDrive)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(item.displayTitle)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
-                Text(snippet ?? item.detail)
+                Text(line)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(2)
@@ -319,6 +329,10 @@ struct ReaderRow: View {
             Spacer(minLength: 0)
         }
         .accessibilityElement(children: .combine)
+        .task(id: item.id) {
+            guard countsMarks, item.mime == "application/pdf", let model else { return }
+            marks = await model.markCount(of: item.id)
+        }
     }
 }
 
