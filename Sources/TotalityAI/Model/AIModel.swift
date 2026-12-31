@@ -111,7 +111,9 @@ public final class AIModel {
     }
 
     /// Module grants or any group that gets free/busy without asking, for Turn everything off.
-    public var hasAnyAccess: Bool { hasAnyGrant || !groupSharing.isEmpty }
+    public var hasAnyAccess: Bool {
+        hasAnyGrant || !groupSharing.isEmpty || !schedules.reviews.isEmpty || !schedules.followUps.isEmpty
+    }
 
     /// Groups that get free/busy from this phone without asking each time.
     public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
@@ -316,7 +318,41 @@ public final class AIModel {
         stopThinking()
         for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
         for key in grants.keys { grants[key]?.setMode(.off) }
+        await endEverythingWaiting()
         await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
+    }
+
+    /// Scheduled reviews, watches, their reminders and every card still waiting for a yes end with access, so
+    /// nothing comes back when a part of the app is allowed again.
+    private func endEverythingWaiting() async {
+        requestedReminder = nil
+        var ended: [UUID] = []
+        var next = messages
+        for index in next.indices {
+            if let proposal = next[index].proposal, proposal.status == .pending {
+                next[index].proposal?.status = .declined
+                ended.append(proposal.id)
+            }
+            if let plan = next[index].plan, plan.status == .pending {
+                next[index].plan?.status = .declined
+                ended += plan.steps.map(\.id)
+            }
+            next[index].plan?.followUps = []
+            next[index].choices = nil
+            next[index].choicePrompt = nil
+            next[index].pendingSteps = nil
+            if next[index].webSearch?.status == .pending { next[index].webSearch?.status = .cancelled }
+        }
+        messages = next
+        await persistMessages()
+        schedules = AISchedules()
+        do {
+            try await saveSchedules()
+        } catch {
+            await reminders?.replace(with: [])
+            notice = "Couldn’t save that everything scheduled is off."
+        }
+        for id in ended { await updateActivity(id: id, result: "Turned off", outcome: .declined) }
     }
 
     // MARK: Local model setup
@@ -791,9 +827,14 @@ public final class AIModel {
     /// Removes a scheduled review or follow-up, from Undo or from the Upcoming list.
     public func cancelSchedule(_ id: UUID?) async throws {
         guard let id else { throw AISourceBridgeError.notSupported }
+        let before = schedules
         schedules.reviews.removeAll { $0.id == id }
         schedules.followUps.removeAll { $0.id == id }
-        try await saveSchedules()
+        // One that couldn't be saved as cancelled stays listed, rather than coming back at the next start.
+        do { try await saveSchedules() } catch {
+            schedules = before
+            throw error
+        }
     }
 
     private func saveSchedules() async throws {

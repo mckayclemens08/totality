@@ -109,7 +109,9 @@ final class AppAIToolBridge: AISourceBridge {
                 return allowsMail(message, accounts: accounts) && !message.isUnreadable
             }
             return scopedMailbox(accounts).searchableConversations().contains { $0.id == id }
-        case .calendar: return calendar.entryForAsk(hit.itemID)?.isAvailableToAsk == true
+        case .calendar:
+            guard let entry = calendar.entryForAsk(hit.itemID) else { return false }
+            return entry.isAvailableToAsk && allowsOnCalendar(entry)
         case .reader: return reader.items.contains { $0.id == id && $0.journal == nil && $0.kind != .journal }
         case .photos: return photos().items(in: .library).contains { $0.id == id }
         case .weather: return weather.shown.contains { $0.place?.id == id }
@@ -124,7 +126,7 @@ final class AppAIToolBridge: AISourceBridge {
         let uuid = UUID(uuidString: id)
         switch module {
         case .calendar:
-            guard let entry = calendar.entryForAsk(id), entry.isAvailableToAsk else { return nil }
+            guard let entry = calendar.entryForAsk(id), entry.isAvailableToAsk, allowsOnCalendar(entry) else { return nil }
             let start = entry.start.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let end = entry.end.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let details = [entry.isAllDay ? "All day" : "", "\(start) – \(end)", entry.location, entry.notes]
@@ -256,6 +258,13 @@ final class AppAIToolBridge: AISourceBridge {
     private func allowsMail(_ message: MailMessage, accounts: Set<UUID>) -> Bool {
         guard let account = message.outsideAccount else { return true }
         return accounts.contains(account.id)
+    }
+
+    /// A task shown on the calendar keeps its own rules: one copied from mail stays behind Mail's switches.
+    private func allowsOnCalendar(_ entry: CalendarEntry) -> Bool {
+        guard case .linked(let item) = entry.source, item.module == .tasks else { return true }
+        guard let task = tasks.tasks.first(where: { $0.id.uuidString == item.id }) else { return false }
+        return task.isAvailableToAsk && task.mailOrigins.isEmpty
     }
 
     private func taskSources(_ task: TaskItem) -> [String: String] {
@@ -598,7 +607,8 @@ final class AppAIToolBridge: AISourceBridge {
             for item in access.ranked(items, limit: limit, text: { $0.displayTitle }) {
                 try Task.checkCancellation()
                 let id = item.id.uuidString
-                if item.kind == .journal {
+                // A note written inside the journal is journal too, whatever kind it is.
+                if item.kind == .journal || item.journal != nil {
                     guard access.allows(.journal),
                           let body = try? await reader.journalText(of: item.id), !body.isEmpty else { continue }
                     result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: body, date: item.updatedAt, metadata: ["journal": "1"]))
