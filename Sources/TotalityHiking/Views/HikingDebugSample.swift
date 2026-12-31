@@ -10,8 +10,11 @@ extension HikingModel {
         debugPage = page
         let now = Date()
         func climb(_ latitude: Double, _ degrees: Double) -> [GeoPoint] {
-            (0...20).map { step in
-                GeoPoint(latitude: latitude + degrees * Double(step) / 20, longitude: -111.7240, elevation: 2_010 + Double(step) * 41)
+            // A switchbacking path that climbs, eases off and climbs again, ending 820 m higher.
+            let heights: [Double] = [0, 45, 105, 150, 170, 215, 300, 370, 400, 405, 430, 500, 580, 610, 605, 640, 700, 760, 790, 805, 820]
+            return heights.enumerated().map { step, height in
+                GeoPoint(latitude: latitude + degrees * Double(step) / 20,
+                         longitude: -111.7240 + 0.004 * sin(Double(step) * 0.9), elevation: 2_010 + height)
             }
         }
         func trail(_ id: Int, _ name: String, _ degrees: Double, group: UUID? = nil) -> Trail {
@@ -27,6 +30,7 @@ extension HikingModel {
         if page == "recording" {
             walk = Recording(startedAt: now.addingTimeInterval(-3_960), trail: blanche)
             walk?.track = TrackBuilder(segments: [climb(40.6320, 0.031)], movingSeconds: 3_960, isPaused: false)
+            walk?.track.markDebugFix(at: now)
         }
         setDebug(nearby: [blanche, trail(804, "Bells Canyon", 0.067), trail(805, "Donut Falls", 0.045)], recording: walk, at: now)
         if page == "hike-back" {
@@ -44,8 +48,17 @@ extension HikingModel {
                 seconds: 10_800,
                 segments: [out + out.reversed()]
             ),
+            Hike(id: UUID(uuidString: "00000000-0000-0000-0000-000000000802")!, title: "Mount Olympus",
+                 startedAt: now.addingTimeInterval(-13 * 86_400), endedAt: now.addingTimeInterval(-13 * 86_400 + 15_300),
+                 seconds: 15_000, segments: [climb(40.6520, 0.0535) + climb(40.6520, 0.0535).reversed()]),
+            Hike(id: UUID(uuidString: "00000000-0000-0000-0000-000000000803")!, title: "Living Room",
+                 startedAt: now.addingTimeInterval(-21 * 86_400), endedAt: now.addingTimeInterval(-21 * 86_400 + 5_400),
+                 seconds: 5_200, segments: [climb(40.7620, 0.0165) + climb(40.7620, 0.0165).reversed()]),
         ]
         phase = .ready
+        debugBoard = [("Dana", 2_892), ("Sam", 3_040), ("Priya", 3_063), ("You", 3_207)].enumerated().map { place, entry in
+            BoardEntry(rank: place + 1, timeID: UUID(), handle: entry.0.lowercased(), displayName: entry.0, seconds: entry.1, mine: entry.0 == "You")
+        }
         groupHiking = nil
         hikingGroups = [HikingGroup(room: "!crew:sample", name: "Trail Crew", people: ["you", "dana"], me: "you",
                                     records: ["dana": HikingRecord(onBoard: true, season: Season.current(now), miles: 146, feet: 52_300)],

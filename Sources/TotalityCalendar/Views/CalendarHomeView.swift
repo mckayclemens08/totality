@@ -628,9 +628,13 @@ struct DeviceCalendarsView: View {
                         }
                     case .denied:
                         GlassGroup {
-                            Text("Totality can't see this device's calendars. You can allow it in Settings, under Privacy & Security, then Calendars.")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textSecondary.color)
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Text("Totality can't see this device's calendars. You can allow it in Settings. Totality's own events and Google calendars still work.")
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                SystemSettingsPill()
+                            }
+                            .padding(.vertical, Space.s2)
                         }
                     case .allowed:
                         VStack(alignment: .leading, spacing: Space.s2) {

@@ -134,7 +134,7 @@ struct JournalView: View {
             if today != nil, place.isToday, !showsMonth {
                 VStack(spacing: Space.s2) {
                     Text(footer).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                    WritingBar(controller: editor, journal: true)
+                    WritingBar(controller: editor)
                 }
             }
         }
@@ -751,7 +751,7 @@ struct JournalEditor: View {
                             ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
-                if showsBar { WritingBar(controller: editor, journal: true) }
+                if showsBar { WritingBar(controller: editor) }
             }
         }
         .task(id: draft.id) { await open() }

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+@testable import TotalityReader
 @testable import TotalityGroups
 
 @MainActor
@@ -253,7 +254,42 @@ import TotalityCore
 
 /// Batch 13: the owner restricts a doc from the Access screen and a second account loses, then regains, it.
 @MainActor
-@Suite struct DocAccessTwoUserTests {
+@Suite struct OwnWritingTwoUserTests {
+    /// A member opens your writing and sees its photo; someone outside can't open it at all.
+    @Test func aMemberSeesThePhotoAndAnOutsiderSeesNothing() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: ReaderGroupDocHost()]
+        let room = try #require(await owner.create(name: "Trail Crew", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let photo = GroupDocPhoto(id: UUID(), data: Data("a picture of the camp".utf8), isPNG: true)
+        let writing = GroupDocText(title: "Trip plan", text: "![Photo](totality-photo:\(photo.id.uuidString.lowercased()))", photos: [photo])
+        let docRoom = try #require(await owner.createDoc(writing, in: try g(owner, room)))
+
+        rooms.me = "priya"
+        try await rooms.accept(docRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        let doc = try #require(member.group(room)?.docs.first { $0.room == docRoom })
+        let state = try await member.openDocState(doc, in: try g(member, room)).state
+        let shared = SharedDocState.build(room: doc.room, history: state.replay.sanitizedHistory)
+        let record = try #require(shared.photos[photo.id])
+        let opened = try await record.opened { try #require(rooms.uploadedBlobs[$0]) }
+        #expect(opened.data == photo.data)
+
+        rooms.me = "zed"
+        let outsider = GroupsModel(rooms: rooms)
+        await #expect(throws: (any Error).self) { try await outsider.openDocState(doc, in: try g(member, room)) }
+    }
+}
+
+@MainActor @Suite struct DocAccessTwoUserTests {
     @Test func offlinePermissionsAreForTheManagerOnlyAndDisappearOnRemoval() async throws {
         let rooms = FakeRooms()
         let account = UUID(), directory = URL.temporaryDirectory.appending(path: UUID().uuidString)

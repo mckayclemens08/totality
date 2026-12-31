@@ -24,12 +24,13 @@ struct WebTabsView: View {
     var body: some View {
         VStack(spacing: Space.s3) {
             ModuleHeader("Tabs", backTitle: "Back", onBack: onClose) {
+                // Plus makes the kind of tab that's on screen. A private one is also a tap away from the others.
                 if kind == .secret {
-                    HeaderButton("New tab", systemImage: "globe") { add(isPrivate: false) }
+                    HeaderButton("New private tab", systemImage: "plus") { add(isPrivate: true) }
                 } else {
                     HeaderButton("New private tab", systemImage: "eye.slash") { add(isPrivate: true) }
+                    HeaderButton("New tab", systemImage: "plus") { add(isPrivate: false) }
                 }
-                HeaderButton(kind == .secret ? "New private tab" : "New tab", systemImage: "plus") { add(isPrivate: kind == .secret) }
             }
             .keyboardShortcut(.cancelAction)
             .padding(.horizontal, Space.s4)

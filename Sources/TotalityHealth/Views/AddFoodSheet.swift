@@ -37,6 +37,11 @@ struct AddFoodSheet: View {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     SearchBox("Search foods", text: $query)
                         .onSubmit { chosenScope = .all; Task { await search() } }
+                    // Who gets the words, under the field where they're typed.
+                    Text(Self.searchDisclosure)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     FilterPills(Scope.allCases, selection: Binding(get: { scope }, set: { chosenScope = $0 })) { $0.name }
                     if searching {
                         LoadingCard("Food", status: "Searching")
@@ -78,11 +83,6 @@ struct AddFoodSheet: View {
                         }
                     }
                     HeaderPill("Make your own food", systemImage: "plus", expands: true) { making = true }
-                    Text("Open Food Facts and USDA. A search sends only your words, through Totality's server.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
                 }
                 .padding(Space.s4)
             }
@@ -136,6 +136,7 @@ struct AddFoodSheet: View {
     }
 
     @State private var didSearch = false
+    static let searchDisclosure = "Open Food Facts and USDA. A search sends only your words, through Totality's server."
     @State private var didScan = false
 
     private var scope: Scope {

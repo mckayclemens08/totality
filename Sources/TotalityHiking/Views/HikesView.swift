@@ -38,7 +38,7 @@ struct HikesView: View {
                         }
                     } else {
                         list
-                        HeaderPill("Statistics", expands: true) { showsStatistics = true }
+                        HeaderPill("Statistics", expands: true, primaryText: true) { showsStatistics = true }
                         monthly
                     }
                 }

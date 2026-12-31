@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { MISSES, MOST_A_DAY, QUIET, SERVICES, Watch, senders, teller } from './alerts.mjs'
+import { DISK_CLEAR, DISK_FULL, MISSES, MOST_A_DAY, QUIET, SERVICES, Watch, diskUsed, senders, teller } from './alerts.mjs'
 
 const MINUTE = 60_000
 
@@ -10,6 +10,8 @@ function setUp({ services = { Mail: 'mail' }, signs = [] } = {}) {
     services,
     signs,
     clock: () => world.now,
+    backup: async () => world.backup,
+    disk: async () => world.disk,
     check: async (url) => {
       if (world.broken.has(url)) throw new Error('down')
       return world.health
@@ -118,4 +120,85 @@ test('it sends an email from the reserved address and a push, and one working is
   assert.equal(calls[1].url, 'http://push:8080/push/alert')
   assert.equal(await teller([])({ title: 'x', body: 'y' }), false)
   assert.equal(Object.keys(SERVICES).length, 8)
+})
+
+test('a missing backup matters only after the first run, and recovery is reported once', async () => {
+  const world = setUp()
+  await world.minutes(3)
+  world.backup = { ok: true, at: new Date(world.now).toISOString() }
+  await world.minutes(2)
+  assert.deepEqual(world.told, [])
+  world.backup = undefined
+  await world.minutes(3)
+  world.backup = { ok: true, at: new Date(world.now).toISOString() }
+  await world.minutes(3)
+  assert.deepEqual(world.told.map((note) => note.title), ['Check backups', 'Backups are back'])
+})
+
+test('a failed backup retries delivery and never forwards details', async () => {
+  const world = setUp()
+  world.backup = { ok: false, why: 'private detail' }
+  world.works = false
+  await world.minutes(2)
+  world.works = true
+  await world.minutes(3)
+  assert.equal(world.told.length, 1)
+  assert.doesNotMatch(world.told[0].body, /private/)
+})
+
+test('a good backup becomes overdue after 26 hours', async () => {
+  const world = setUp()
+  world.backup = { ok: true, at: new Date(world.now - 26 * 60 * MINUTE).toISOString() }
+  await world.minutes(1)
+  assert.deepEqual(world.told, [])
+  await world.minutes(3)
+  assert.equal(world.told.length, 1)
+})
+
+test('a full disk is told once, once more when there is room, and again only after that', async () => {
+  const world = setUp()
+  world.disk = DISK_FULL - 1
+  await world.minutes(3)
+  assert.deepEqual(world.told, [])
+  world.disk = DISK_FULL
+  await world.minutes(1)
+  assert.deepEqual(world.told, [{ title: 'The disk is filling up', body: "80% of the server's disk is used." }])
+  // Higher, unmeasured, or just under the line: nothing more.
+  for (const used of [95, undefined, NaN, DISK_FULL - 1, DISK_FULL, DISK_CLEAR]) {
+    world.disk = used
+    await world.minutes(90)
+  }
+  assert.equal(world.told.length, 1)
+  world.disk = DISK_CLEAR - 1
+  await world.minutes(3)
+  assert.deepEqual(world.told.map((alert) => alert.title), ['The disk is filling up', 'The disk has room again'])
+  world.disk = 90
+  await world.minutes(3)
+  assert.equal(world.told.length, 3)
+})
+
+test('a disk note that could not be sent is tried again', async () => {
+  const world = setUp()
+  world.disk = 85
+  world.works = false
+  await world.minutes(2)
+  world.works = true
+  await world.minutes(2)
+  assert.equal(world.told.length, 1)
+})
+
+test('a count that stays high is one incident, however long it lasts', async () => {
+  const sign = { service: 'Mail', count: (health) => health.forged, most: 5, title: 'Forged' }
+  const world = setUp({ signs: [sign] })
+  let forged = 0
+  for (let minute = 0; minute < 3 * QUIET / MINUTE; minute += 1) {
+    world.health = { forged: forged += 2 }
+    await world.minutes(1)
+  }
+  assert.equal(world.told.length, 1)
+})
+
+test('disk use is a percentage, or nothing when it cannot be measured', async () => {
+  assert.equal(await diskUsed('/x', async () => ({ blocks: 1000, bfree: 250, bavail: 200 })), 79)
+  assert.equal(await diskUsed('/x', async () => { throw new Error('no such folder') }), undefined)
 })

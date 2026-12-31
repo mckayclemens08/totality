@@ -120,8 +120,10 @@ public struct HealthHomeView: View {
         sheet = .add(Meal.around(model.foodDate), scans: scans)
     }
 
+    /// The front-page header. Home is in the bar at the foot, and swiping from the left edge still goes back.
     private var header: some View {
-        ModuleHeader("Health", onBack: onClose) {
+        HStack(spacing: Space.s2) {
+            ScreenTitle("Health").lineLimit(1).minimumScaleFactor(0.7)
             if model.phase == .ready {
                 HeaderMenu("Add", systemImage: "plus") {
                     Button("Food", systemImage: "plus") { add(scans: false) }
@@ -378,19 +380,31 @@ struct ReadingTile: View {
 /// Today against the goal: energy around the outside, steps inside, and the macros under them.
 struct EatenCard: View {
     let model: HealthModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
         let units = model.units
         let goals = model.goals
         let left = model.kilocaloriesLeft
-        VStack(spacing: Space.s4) {
+        /// At the largest sizes the number stands under the ring, which is too small to hold it.
+        let under = typeSize.isAccessibilitySize
+        let number = units.energyValue(abs(left)).formatted()
+        let word = left >= 0 ? "left" : "over"
+        return VStack(spacing: Space.s4) {
             DualProgressRing(
                 outerProgress: goals.kilocalories > 0 ? model.intake.kilocalories / goals.kilocalories : 0,
                 innerProgress: model.day?.steps.map { Double($0) / Double(max(goals.steps, 1)) } ?? 0,
-                centerValue: units.energyValue(abs(left)).formatted(), centerLabel: left >= 0 ? "left" : "over",
+                centerValue: under ? "" : number, centerLabel: under ? "" : word,
                 size: Metric.chart, stroke: Metric.ringStroke * 2 - Space.s1 / 2
             )
+            if under {
+                Text("\(number) \(word)")
+                    .font(Typeface.statNumber)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .multilineTextAlignment(.center)
+            }
             Text("\(units.energyValue(model.intake.kilocalories).formatted()) of \(units.energyText(goals.kilocalories))")
                 .font(Typeface.caption)
                 .monospacedDigit()

@@ -73,9 +73,7 @@ private struct WebDownloadRow: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s3) {
-                Image(systemName: "doc")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
+                TileIconSquare("doc.fill", color: theme.clay.color, size: Metric.headerButton)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(download.filename)
@@ -92,9 +90,6 @@ private struct WebDownloadRow: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if download.state == .finished {
-                    HeaderPill(readLabel) { Task { await model.openInReader(download) } }
-                }
             }
             switch download.state {
             case .running:
@@ -108,8 +103,12 @@ private struct WebDownloadRow: View {
             case .finished:
                 EmptyView()
             }
-            HStack(spacing: Space.s3) {
-                if download.state == .finished { SharePill(item: download.file) }
+            // Everything a file can do, on one line; it stacks at the largest text.
+            SideBySide(alignment: .center, spacing: Space.s2) {
+                if download.state == .finished {
+                    HeaderPill(readLabel) { Task { await model.openInReader(download) } }
+                    SharePill(item: download.file)
+                }
                 Spacer(minLength: 0)
                 Button(download.state == .running ? "Cancel" : "Delete") { model.remove(download) }
                     .font(Typeface.callout)

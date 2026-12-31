@@ -443,6 +443,7 @@ struct ComposeView: View {
                 .disabled(recording)
             if case .failed(let message) = capture.state {
                 Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color).multilineTextAlignment(.center)
+                if message.contains("in Settings") { SystemSettingsPill() }
             }
         }
         .padding(Space.s4)

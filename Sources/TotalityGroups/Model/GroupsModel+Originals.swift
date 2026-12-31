@@ -30,6 +30,15 @@ public struct GroupRefresh: Equatable, Sendable {
     public var new: [New] = []
     public var gone: [Gone] = []
 
+    /// The same, about one file.
+    func only(_ place: UUID?) -> GroupRefresh {
+        var plan = self
+        plan.changed = changed.filter { $0.place == place }
+        plan.gone = gone.filter { $0.place == place }
+        plan.new = []
+        return plan
+    }
+
     public var isUpToDate: Bool { changed.isEmpty && new.isEmpty && gone.isEmpty }
     public var from: String { isDrive ? "Google Drive" : "your Reader" }
     public var counts: String {

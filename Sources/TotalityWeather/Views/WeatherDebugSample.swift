@@ -11,7 +11,7 @@ extension WeatherModel {
         self.now = { morning }
         let salt = Self.sample(
             at: morning, zone: "America/Denver", temps: [5.0, 5.8, 6.7, 6.2, 5.6, 4.4, 3.3, 1.5, 0.6, -0.4, -1.7],
-            condition: { $0 >= 7 ? .snow : ($0 >= 4 ? .partlyCloudy : .clear) }, daylight: true,
+            condition: { $0 >= 7 ? .snow : ($0 >= 4 ? .partlyCloudy : .clear) }, daylight: true, turns: true,
             alerts: [WeatherAlert(id: "sample-storm", event: "Winter storm warning", headline: "4 PM today to 9 AM Saturday, 8 to 12 inches",
                                   severity: .severe, ends: morning.addingTimeInterval(86_400),
                                   details: "Heavy snow above 6,000 feet, 8 to 12 inches. Travel in the canyons could be very difficult.",
@@ -52,12 +52,19 @@ extension WeatherModel {
     }
 
     private static func sample(
-        at now: Date, zone: String, temps: [Double], condition: (Int) -> WeatherCondition, daylight: Bool, alerts: [WeatherAlert]
+        at now: Date, zone: String, temps: [Double], condition: (Int) -> WeatherCondition, daylight: Bool, turns: Bool = false,
+        alerts: [WeatherAlert]
     ) -> Forecast {
-        let hours = (0..<24).map { offset in
-            let sky = condition(min(offset, 10))
-            return Forecast.Hour(time: now.addingTimeInterval(Double(offset) * 3600), temperature: temps[min(offset, temps.count - 1)],
-                                 condition: sky, isDaylight: daylight && offset < 9, chance: sky.isWet ? 80 : 0,
+        let hours = (0..<48).map { offset in
+            // Past the first evening a turning day changes with its hours: snow, then clearing into a night.
+            let turning = turns && offset > 10
+            let clock = (9 + offset) % 24
+            let sky = turning ? (clock < 15 ? .snow : clock < 18 ? .cloudy : clock < 21 ? .partlyCloudy : .clear)
+                : condition(min(offset, 10))
+            let temperature = turning ? -5 + 4 * sin(Double(clock - 8) * .pi / 12) : temps[min(offset, temps.count - 1)]
+            return Forecast.Hour(time: now.addingTimeInterval(Double(offset) * 3600), temperature: temperature,
+                                 condition: sky, isDaylight: turning ? (8..<17).contains(clock) : daylight && offset < 9,
+                                 chance: sky.isWet ? (turning ? Double(40 + clock * 3) : 80) : 0,
                                  precipitation: sky.isWet ? 1.5 : 0, snowfall: sky.isSnow ? 2 : 0)
         }
         let days: [(Double, Double, WeatherCondition)] = [(7, -3, .snow), (-1, -8, .snow), (2, -10, .clear), (5, -6, .clear), (6, -4, .partlyCloudy), (3, -4, .cloudy)]

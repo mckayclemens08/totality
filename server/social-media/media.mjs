@@ -38,6 +38,8 @@ export const STORY_CAP = 512 * MiB
 export const STORY_DAILY = 100
 // How long a story's file is kept: its 24 hours and an hour's grace.
 export const STORY_LIFETIME = 25 * 60 * 60 * 1000
+// But nobody is given one past its 24 hours, its author included, whether or not the sweep has run.
+export const STORY_READABLE = 24 * 60 * 60 * 1000
 // Shared with the blob store's floor, so mail and Matrix always have room.
 export const DISK_FLOOR = 8 * GiB
 // Uploads written at once, across every account.
@@ -124,7 +126,7 @@ export class MediaStore {
     for (const ending of Object.keys(SERVED)) {
       const path = join(this.folder(account), `${id}.${ending}`)
       const info = await lstatIfThere(path)
-      if (info?.isFile()) return { path, ending, size: info.size, expired: this.expired(info) }
+      if (info?.isFile()) return { path, ending, size: info.size, expired: this.expired(info), written: info.mtimeMs }
     }
     return null
   }
@@ -391,6 +393,8 @@ export class MediaGate {
   async read(store, owner, id, shelf, reader, token) {
     const found = await store.find(owner, id)
     if (!found || found.expired) return empty(404)
+    const left = store.lifetime === null ? null : Math.ceil((found.written + Math.min(store.lifetime, STORY_READABLE) - store.clock()) / 1000)
+    if (left !== null && left <= 0) return empty(404)
     // Only the stored octet-stream suffix identifies Matrix ciphertext. Never trust a read header.
     if (reader !== owner && found.ending !== 'sealed') {
       const key = `${reader}/${shelf}/${owner}/${id}`
@@ -411,7 +415,7 @@ export class MediaGate {
         'Content-Length': String(size),
         // A finished file never changes. Kept only by the device that asked, never by a shared cache, and a
         // story's file only for its day. Losing access stops new downloads, not a copy the device already has.
-        'Cache-Control': store.lifetime === null ? 'private, max-age=31536000, immutable' : 'private, max-age=86400',
+        'Cache-Control': store.lifetime === null ? 'private, max-age=31536000, immutable' : `private, max-age=${Math.min(left, STORY_READABLE / 1000)}`,
       },
       body: size === 0 ? (await file.close(), Buffer.alloc(0)) : file.createReadStream({ autoClose: true }),
     }

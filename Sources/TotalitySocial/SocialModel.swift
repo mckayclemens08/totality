@@ -137,6 +137,8 @@ public final class SocialModel {
     var publishingCount = 0
     /// Whether `saved` has been fetched at least once, so an empty Saved tab isn't shown while it's still coming.
     public internal(set) var savedLoaded = false
+    /// Saved Bluesky posts while their switch is off: only their addresses on bsky.app.
+    public internal(set) var savedFromBluesky: [URL] = []
     /// Each profile's first page as last fetched, kept in memory only so a profile opens at once and refreshes
     /// behind it. Friends and Close-friends posts are in it, so it is never written to disk.
     private var profileCache: [String: [SocialPost]] = [:]
@@ -1454,7 +1456,8 @@ public final class SocialModel {
             try Task.checkCancellation()
             let text = "\(post.headline) \(post.body) \(post.author)"
             guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }
-            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline, detail: Handle.display(post.author), date: post.feedDate)
+            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline,
+                             detail: Handle.display(post.author) + (post.bluesky == nil ? "" : " · Bluesky"), date: post.feedDate)
         }
     }
 
@@ -2051,6 +2054,7 @@ public final class SocialModel {
                 let bluesky = await savedBluesky(turn: turn)
                 if isCurrentBluesky(turn) { onServer += bluesky }
             }
+            await loadSavedBlueskyLinks()
             let mine = (following + privateFeed).filter { $0.audience != .everyone && savedPrivate.contains($0.id) }
             var seen = Set<UUID>()
             savedOnly.subtract(onServer.map(\.id))

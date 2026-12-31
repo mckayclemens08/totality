@@ -784,7 +784,8 @@ private struct ReaderGroupDocView: View {
                     if !previewing { privateCopyCard.padding(.horizontal, Space.s4) }
                 }
                 .safeAreaInset(edge: .bottom) {
-                    WritingBar(controller: editor, beginGroupEdit: beginEditing)
+                    WritingBar(controller: editor, place: .group, beginGroupEdit: beginEditing,
+                               onSynced: blocks == nil ? nil : { Task { await openPicker() } })
                 }
             } else {
                 ScrollView {

@@ -7,9 +7,11 @@ private actor Network: NewsFetching {
     private(set) var asked: [String] = []
     private var stories = ["one"]
     private var failing = false
+    private var publishersFail = false
 
     func answer(_ titles: [String]) { stories = titles }
     func fail() { failing = true }
+    func failPublishers() { publishersFail = true }
 
     private func articles(_ source: String, feed: URL? = nil) throws -> [NewsArticle] {
         if failing { throw NewsError.badResponse }
@@ -31,6 +33,7 @@ private actor Network: NewsFetching {
 
     func publishers(matching query: String) async throws -> [NewsSource] {
         asked.append("publishers:" + query)
+        if publishersFail { throw NewsError.badResponse }
         return []
     }
 }
@@ -73,22 +76,29 @@ struct NewsStage8Tests {
         #expect(news.record.latest.map(\.title) == ["one"])
     }
 
-    @Test func noSearchWordsLeaveUntilThePersonHasBeenToldOnce() async throws {
+    @Test func theFirstSearchGoesOutWithNoQuestionFirst() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
-        let key = try ContentRootKey.generate()
         let network = Network()
-        let news = try model(network, key)
+        let news = try model(network, try .generate())
         await news.load()
-        await news.suggestPublishers("avalanche")
-        #expect(await !news.searchOutside("avalanche"))
-        #expect(await network.asked.isEmpty)
-        await news.acknowledgeSearch()
-        #expect(await news.searchOutside("avalanche"))
+        await news.searchOutside("avalanche")
         #expect(await network.asked.sorted() == ["publishers:avalanche", "stories:avalanche"])
+    }
 
-        let later = try model(network, key)
-        await later.load()
-        #expect(later.toldSearch)
+    @Test func oneSearchServiceFailingSaysSoAndKeepsWhatTheOtherFound() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        #expect(NewsHomeView.searchDisclosure.contains("Wikidata") && NewsHomeView.searchDisclosure.contains("GDELT"))
+        let network = Network()
+        let news = try model(network, try .generate())
+        await news.load()
+        await network.failPublishers()
+        await news.searchOutside("avalanche")
+        #expect(news.publisherNotice != nil)
+        #expect(news.discovered.map(\.title) == ["one"])
+        await network.fail()
+        await news.searchOutside("avalanche")
+        #expect(news.discoveryNotice != nil)
+        #expect(news.discovered.map(\.title) == ["one"])
     }
 
     @Test func aHiddenStoryStaysAwayUntilUndone() async throws {

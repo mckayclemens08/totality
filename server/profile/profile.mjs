@@ -95,7 +95,7 @@ export const homePage = () => page('Totality', `<h1>Totality</h1>
 
 /** What Totality keeps and where. Every line has to be literally true of the code. */
 export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy policy</h1>
-<p class="lead">Last updated 23 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
+<p class="lead">Last updated 26 December 2026. This covers the Totality app, the website at app.usetotality.com, and Totality's servers at usetotality.com.</p>
 
 <h2>The short version</h2>
 <ul>
@@ -127,8 +127,10 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>You can report a person, a post, or a comment. A report holds who sent it, who it's about, the public post or comment it's about if there is one, the reason you picked, and when. Reports are stored readable on the server and go to Totality's moderator, who for now is the person who runs Totality. The person you report can't see your report. Friends and Close-friends posts are end-to-end encrypted, so a report about one gives the moderator only the person and the reason, never the post. Nothing deletes reports on a timer: each one is kept until the moderator deletes it.</p>
 
 <h2>Keeping and deleting Social posts</h2>
-<p>Your posts, comments, likes, and follows are kept until you delete them. Deleting a public post removes it from Totality's database right away, along with its likes and comments. You can delete your own comments, and any comment on your own posts. A report about a post you delete still says who it was about and why, but no longer points to the post. Totality doesn't keep separate backups of its database, so a deleted post is gone from it at once.</p>
+<p>Your posts, comments, likes, and follows are kept until you delete them. Deleting a public post removes it from Totality's database right away, along with its likes and comments. You can delete your own comments, and any comment on your own posts. A report about a post you delete still says who it was about and why, but no longer points to the post. Backups can still hold a deleted post for about a week, as below.</p>
 <p>Deleting a Friends or Close-friends post tells everyone in that room to remove it, and their apps stop showing it. The encrypted copy stays on the Matrix server, which can't read it, and anyone who already saw the post may have kept a copy.</p>
+<h2>Backups</h2>
+<p>Every night the server makes a backup, so an accident can't wipe out what people keep in Totality. It holds the account database, messages, files, and mailboxes. The account database, with usernames, profiles, public posts, and hashed passwords, is sealed with a key that isn't kept on any of Totality's servers. Your private content stays sealed to your own key there too, so nobody can read it from a backup. The last seven nights are kept, so something you delete is gone from Totality right away and from the backups about a week later.</p>
 <h2>Deleting your account, and contact</h2>
 <p>The app can't delete a whole account yet. Until it can, email mckay_clemens@usetotality.com, from Totality Mail or from anywhere else, to have your account and its data deleted, or with any question about privacy.</p>
 
@@ -169,10 +171,10 @@ export const privacyPage = () => page('Totality privacy policy', `<h1>Privacy po
 <p>If this policy changes, the date at the top changes with it.</p>`, { kind: 'doc', indexed: true })
 
 /** The page for one card. Every piece of it that a person typed is escaped. */
-export function profilePage(username, card, photoBase) {
+export function profilePage(username, card) {
   const shown = card.name ?? `@${username}`
   const photo = card.photo
-    ? `<img class="photo" src="${escapeHTML(`${photoBase}/${card.photo}`)}" alt="">`
+    ? `<img class="photo" src="/@${escapeHTML(username)}/photo" alt="">`
     : `<div class="photo blank" aria-hidden="true">&#9679;</div>`
   return page(`${shown} on Totality`,
     photo +
@@ -217,8 +219,8 @@ export class Cards {
 /** No sockets in here, so every rule can be tested. `checkSignIn(token)` returns an account or null and
  *  throws if it can't tell. `readProfile(token, account)` returns the row the owner's sign-in can read. */
 export class Profiles {
-  constructor({ checkSignIn, readProfile, cards, photoBase, photoOrigin, deletionSecret = null }) {
-    Object.assign(this, { checkSignIn, readProfile, cards, photoBase, photoOrigin, deletionSecret })
+  constructor({ checkSignIn, readProfile, readPhoto, cards, deletionSecret = null }) {
+    Object.assign(this, { checkSignIn, readProfile, readPhoto, cards, deletionSecret })
   }
 
   deletionAuthorized(authorization) {
@@ -229,7 +231,19 @@ export class Profiles {
     return left.length === right.length && timingSafeEqual(left, right)
   }
 
-  async respond(method, url, authorization) {
+  /** The photo of a page that is up. A new photo has a new key, so an unchanged key needs no fetch. */
+  async photo(key, ifNoneMatch) {
+    const reply = { status: 200, body: Buffer.alloc(0), type: 'image/jpeg' }
+    const missing = json(404, { error: 'not found' })
+    if (!key) return missing
+    const known = revalidated(reply, key, ifNoneMatch)
+    if (known.status === 304) return known
+    let body
+    try { body = await this.readPhoto(key) } catch { return json(503, { error: 'busy' }) }
+    return body ? { ...known, body } : missing
+  }
+
+  async respond(method, url, authorization, ifNoneMatch) {
     const path = new URL(url ?? '/', 'http://local').pathname
     if (path === '/profile/health') return json(200, { ok: true })
     const adminCard = /^\/profile\/admin\/cards\/([^/]+)$/.exec(path)?.[1]
@@ -252,13 +266,18 @@ export class Profiles {
       return { status: 200, body: Buffer.from(fixed()), type: 'text/html; charset=utf-8', headers: pageHeaders("'none'"), cache: 'public, max-age=300' }
     }
 
-    const shown = /^\/@([A-Za-z0-9_]{3,24})$/.exec(path)
+    const shown = /^\/@([A-Za-z0-9_]{3,24})(\/photo)?$/.exec(path)
     if (shown) {
       if (method !== 'GET' && method !== 'HEAD') return json(405, { error: 'method' })
       const username = shown[1].toLowerCase()
       const card = USERNAME.test(username) ? await this.cards.read(username) : null
-      const body = Buffer.from(card ? profilePage(username, card, this.photoBase) : missingPage())
-      return { status: card ? 200 : 404, body, type: 'text/html; charset=utf-8', headers: pageHeaders(this.photoOrigin), cache: card ? 'public, max-age=60' : 'no-store' }
+      // The photo comes through here, so it goes when the page goes.
+      if (shown[2]) return this.photo(card?.photo, ifNoneMatch)
+      const html = card ? profilePage(username, card) : missingPage()
+      const page = { status: 200, body: Buffer.from(html), type: 'text/html; charset=utf-8', headers: pageHeaders("'self'") }
+      // Nothing about a profile that can be taken down is served without asking here first.
+      if (!card) return { ...page, status: 404, cache: 'no-store' }
+      return revalidated(page, html, ifNoneMatch)
     }
 
     const action = /^\/profile\/(publish|unpublish|mine)$/.exec(path)?.[1]
@@ -283,6 +302,14 @@ export class Profiles {
     await this.cards.write(account.name, card)
     return json(200, { published: true })
   }
+}
+
+/** `reply` marked to be checked again every time, or an empty 304 when the asker's copy is still right. */
+function revalidated(reply, of, ifNoneMatch) {
+  const etag = `"${createHash('sha256').update(of).digest('base64url')}"`
+  const answer = { ...reply, cache: 'no-cache', headers: { ...reply.headers, ETag: etag } }
+  const same = (ifNoneMatch ?? '').split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)
+  return same ? { ...answer, status: 304, body: Buffer.alloc(0) } : answer
 }
 
 function json(status, value) {
@@ -313,8 +340,12 @@ function liveProfiles() {
   return new Profiles({
     checkSignIn, readProfile,
     cards: new Cards(process.env.PROFILE_ROOT ?? '/var/lib/totality-profiles'),
-    photoBase: `${supabase}/storage/v1/object/public/avatars`,
-    photoOrigin: new URL(supabase).origin,
+    readPhoto: async (key) => {
+      const reply = await fetch(`${supabase}/storage/v1/object/public/avatars/${key}`, { signal: AbortSignal.timeout(6_000) })
+      if (reply.status >= 400 && reply.status < 500) return null
+      if (!reply.ok) throw new Error('photo unavailable')
+      return Buffer.from(await reply.arrayBuffer())
+    },
     deletionSecret: process.env.ACCOUNT_DELETION_SECRET && process.env.ACCOUNT_DELETION_SECRET.length >= 32
       ? process.env.ACCOUNT_DELETION_SECRET
       : null,
@@ -325,7 +356,7 @@ export function serve(profiles, port) {
   const server = createServer(async (request, response) => {
     // Nothing is read from a request body, so nothing is accepted in one.
     request.resume()
-    const { status, body, type, headers = {}, cache } = await profiles.respond(request.method, request.url, request.headers.authorization)
+    const { status, body, type, headers = {}, cache } = await profiles.respond(request.method, request.url, request.headers.authorization, request.headers['if-none-match'])
     response.writeHead(status, {
       'Content-Length': body.length, 'Content-Type': type, 'Cache-Control': cache,
       'X-Content-Type-Options': 'nosniff', ...headers,

@@ -255,7 +255,7 @@ public struct MusicProviderManager: Sendable {
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tracks = json["tracks"] as? [String: Any],
               let items = tracks["items"] as? [[String: Any]] else {
-            throw MusicProviderError.apiError("Spotify search is unavailable right now.")
+            throw MusicProviderError.apiError(Self.spotifyCapacityMessage(data) ?? "Spotify search is unavailable right now.")
         }
         return items.compactMap(spotifyTrack)
     }
@@ -314,7 +314,8 @@ public struct MusicProviderManager: Sendable {
     nonisolated static func spotifyCapacityMessage(_ data: Data) -> String? {
         let body = String(decoding: data, as: UTF8.self).lowercased()
         guard body.contains("not registered") || body.contains("not be registered") else { return nil }
-        return "Spotify is full: Totality can connect five Spotify accounts, and all five are taken."
+        return "Spotify refused this account: it lets only five people use Totality, and those places are taken. "
+            + "Apple Music and your own files still work. This isn’t something you can fix."
     }
 
     private func validSpotifyPlaylistID(_ id: String) -> Bool {
@@ -591,17 +592,24 @@ public struct MusicProviderManager: Sendable {
 
     // MARK: Apple Music (MusicKit)
 
-    /// iOS keeps the permission, so Disconnect is remembered here, for this account on this iPhone.
-    var appleMusicDisconnected: Bool {
-        (try? spotifyStore?.load("apple.disconnected")) != nil
+    /// iOS keeps one permission for the whole iPhone, so connecting and disconnecting are remembered here,
+    /// for this account. Songs already brought in count as connected, from before this was written down.
+    func appleMusicConnected(authorized: Bool, hasSongs: Bool) -> Bool {
+        guard authorized, (try? spotifyStore?.load("apple.disconnected")) == nil else { return false }
+        return hasSongs || (try? spotifyStore?.load("apple.connected")) != nil
     }
 
     func setAppleMusicDisconnected(_ on: Bool) {
-        if on {
-            try? spotifyStore?.save(Data([1]), as: "apple.disconnected")
-        } else {
-            try? spotifyStore?.delete("apple.disconnected")
-        }
+        try? spotifyStore?.save(Data([1]), as: on ? "apple.disconnected" : "apple.connected")
+        try? spotifyStore?.delete(on ? "apple.connected" : "apple.disconnected")
+    }
+
+    public func isAppleMusicRefused() -> Bool {
+        #if canImport(MusicKit)
+        return [.denied, .restricted].contains(MusicAuthorization.currentStatus)
+        #else
+        return false
+        #endif
     }
 
     var isAppleMusicPlaying: Bool {
@@ -867,7 +875,7 @@ extension MusicProviderManager {
         switch code {
         case 200..<300: return (data, code)
         case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
-        case 403: throw MusicProviderError.apiError(Self.spotifyConnectForbidden(data))
+        case 403: throw MusicProviderError.apiError(Self.spotifyCapacityMessage(data) ?? Self.spotifyConnectForbidden(data))
         case 404: throw MusicProviderError.apiError("Your Spotify app isn't available. Open Spotify, then try again.")
         case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
         default: throw MusicProviderError.apiError("Spotify couldn't do that right now.")

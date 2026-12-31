@@ -23,7 +23,7 @@ struct TrailWeatherCard: View {
                 caption("\(value.day.place) forecast was updated \(age). Check weather to refresh.")
                 checkButton
             case .missing(let place):
-                caption("No cached forecast for \(place).")
+                caption("No forecast saved yet for \(place).")
                 checkButton
             case .outsideForecast(let place):
                 caption("No forecast for \(place) today.")

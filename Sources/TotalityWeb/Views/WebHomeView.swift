@@ -336,6 +336,8 @@ public struct WebHomeView: View {
     private func status(of page: WebPage) -> String {
         if !model.isBlockingOn { return "Blocking is off" }
         if !model.isBlocking(page.url) { return "Blocking off for this site" }
+        // Not said of a page that's still waiting for the list.
+        if page.rules == nil, page.isLoading { return "Loading" }
         if !page.blockingIsOn { return "Trackers aren't blocked" }
         if model.isFromLink { return "From a link · closes on Done" }
         if page.isLoading { return "Loading" }
@@ -469,11 +471,12 @@ public struct WebHomeView: View {
 
     @ViewBuilder private var progress: some View {
         let theme = Theme.current
-        if let page, page.isLoading {
+        if let page, page.isLoading || page.isWaiting {
             GeometryReader { proxy in
                 Rectangle()
                     .fill(theme.accent.color)
-                    .frame(width: proxy.size.width * page.progress)
+                    // A short start while the page waits for the blocking list.
+                    .frame(width: proxy.size.width * max(page.progress, 0.1))
             }
             .frame(height: Space.hairline * 2)
             .accessibilityHidden(true)
@@ -496,6 +499,9 @@ public struct WebHomeView: View {
                     )
                 } else {
                     WebPageHost(page: page).id(page.webView.hashValue)
+                        .overlay(alignment: .top) {
+                            if page.isWaiting { LoadingCard("Web", status: "Loading").padding(Space.s4) }
+                        }
                 }
             }
         }

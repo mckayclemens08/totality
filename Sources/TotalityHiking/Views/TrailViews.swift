@@ -31,18 +31,21 @@ struct HikeFacts: View {
     }
 
     let facts: [Fact]
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: Space.s3) {
-                ForEach(facts, id: \.self) { fact in
-                    figure(fact).frame(maxWidth: .infinity)
-                }
-            }
+        // One row, its figures shrinking to fit; one above the other only at the largest sizes.
+        if typeSize.isAccessibilitySize {
             VStack(spacing: Space.s3) {
                 ForEach(facts, id: \.self) { figure($0) }
             }
             .frame(maxWidth: .infinity)
+        } else {
+            HStack(alignment: .top, spacing: Space.s2) {
+                ForEach(facts, id: \.self) { fact in
+                    figure(fact).frame(maxWidth: .infinity)
+                }
+            }
         }
     }
 
@@ -56,7 +59,8 @@ struct HikeFacts: View {
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
         .accessibilityElement(children: .combine)
     }
 }
@@ -160,6 +164,7 @@ struct TrailDetailView: View {
             .disabled(model.recording != nil || model.recoverableRecording != nil)
         }
         .padding(Space.s4)
+        .background(Backdrop())
     }
 
     @ViewBuilder

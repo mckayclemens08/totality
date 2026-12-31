@@ -239,7 +239,8 @@ struct RootView: View {
         let socialFixture = request.state != .normal && (request.module == .social || request.screen == "activity"
             || (request.screen == "notifications" && ["lock", "m-ntf2"].contains(request.scrollPosition ?? "")))
         let calendarFixture = request.module == .calendar && request.scrollPosition != nil && [.empty, .loading, .failed, .offline].contains(request.state)
-        guard calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
+        let keptFixture = DebugSavedState(module: request.module?.rawValue ?? "", state: request.state.rawValue) != nil
+        guard keptFixture || calendarFixture || (request.module == .tasks && request.state != .normal) || readerFixture || docsFixture || socialFixture || documentPage != nil || savedMessages || callsFixture || mailFixture || peopleFixture else { return request }
         return DebugScreenLaunch(screen: request.screen, state: .sample,
                                  scrollPosition: request.scrollPosition, facesPath: request.facesPath)
     }
@@ -768,6 +769,12 @@ struct RootView: View {
         }
         .onAppear { AppRefresh.shared.removed = [] }
         .modifier(WidgetFollower(tasks: tasks, messages: messages, groups: groups, hiking: hiking))
+        // The browser's blocking list is made ready once the app has been open and quiet for a while.
+        .task(id: web.map { ObjectIdentifier($0) }) {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            web?.prepareBlockingAhead()
+        }
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
             if let groups { ShareSetup.writeDirectory(groups) }
@@ -1398,7 +1405,12 @@ struct RootView: View {
             withMiniPlayer(
                 ZStack {
                     if let open {
-                        module(open).environment(\.homeLaunch, homeLaunch).transition(.opacity)
+                        module(open)
+                            #if DEBUG
+                            .modifier(DebugSavedNotice(DebugSavedState.notice(
+                                module: open.rawValue, state: requestedDebugLaunch?.state.rawValue ?? "")))
+                            #endif
+                            .environment(\.homeLaunch, homeLaunch).transition(.opacity)
                     } else {
                         home.transition(.opacity)
                     }
@@ -2071,9 +2083,14 @@ struct RootView: View {
             #endif
         }
         #if os(iOS)
-        // The first chat is when alerts start to matter. iOS asks only once.
-        .onChange(of: messages.chats.isEmpty, initial: true) { _, none in
-            guard !none, isSignedIn else { return }
+        // The first chat is when alerts start to matter, once the person has opened Messages; never at launch or
+        // in setup. Mail asks the same way for Gmail's instant alerts. iOS asks only once.
+        .onChange(of: open == .messages && !messages.chats.isEmpty) { _, matters in
+            guard matters, isSignedIn else { return }
+            Task { await NotificationHub.shared.askPermission() }
+        }
+        .onChange(of: open == .mail) { _, inMail in
+            guard inMail, isSignedIn, GmailPushSettings.shared.isOn, PushSetup.plan() != nil else { return }
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif
@@ -3944,11 +3961,7 @@ struct RootView: View {
         switch launch.state {
         case .normal, .offline:
             // `.offline` flows through `effectiveIsOffline` -> `@Environment(\.isOffline)`
-            if launch.state == .offline && launch.module == .weather { weather?.applyDebugState("offline") }
-            if launch.state == .offline && launch.module == .news {
-                news?.applyDebugSample()
-                news?.applyDebugState("offline")
-            }
+            break
         case .sample:
             DebugSampleAssets.isSample = true
             DebugSampleAssets.page = launch.scrollPosition
@@ -3958,7 +3971,10 @@ struct RootView: View {
             messages.applyDebugSample(page: launch.module == .messages ? launch.scrollPosition : nil)
             if launch.module == .messages && requestedDebugLaunch?.state == .failed { messages.markRefreshFailed() }
             calendar?.applyDebugSample()
-            if launch.module == .calendar { calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample") }
+            if launch.module == .calendar {
+                calendar?.applyDebugRoute(launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample")
+                if requestedDebugLaunch?.state == .failed { calendar?.markRefreshFailed() }
+            }
             if launch.module == .tasks {
                 if taskSample == nil {
                     taskSample = TasksSample(page: launch.scrollPosition, state: requestedDebugLaunch?.state.rawValue ?? "sample")
@@ -4014,18 +4030,12 @@ struct RootView: View {
                 tasks?.skipsAutomaticLoad = true
                 tasks?.applySavedSnapshot(tasks: tasksSnapshot?.tasks ?? [], lists: tasksSnapshot?.lists ?? [])
                 tasks?.markRefreshFailed()
-            case .calendar:
-                calendar?.skipsAutomaticLoad = true
-                calendar?.applySavedEvents(calendarSnapshot?.events ?? [])
-                calendar?.markRefreshFailed()
             case .mail: mail.current.applyDebugMailboxState(.failed)
             case .messages:
                 messages.skipsAutomaticLoad = true
                 messages.applySavedChats(messagesSnapshot?.chats ?? [], archived: ChatPlacement.archived(accountDefaults))
                 messages.markRefreshFailed()
             case .clock: clock?.applyDebugState("failed")
-            case .weather: weather?.applyDebugState("failed")
-            case .news: news?.applyDebugState("failed")
             default: break
             }
         case .loading:

@@ -44,6 +44,50 @@ import WebKit
         }
     }
 
+    @Test("A second launch compiles nothing, and saving power or heat puts the first compile off")
+    func compilesOnce() async throws {
+        try await withStore { store, _ in
+            let first = WebBlocker(store: store)
+            let model = WebModel(client: nil, blocker: first)
+            #expect(model.prepareBlockingAhead(isLowPower: true, heat: .nominal) == nil)
+            #expect(model.prepareBlockingAhead(isLowPower: false, heat: .serious) == nil)
+            #expect(first.compileCount == 0 && first.rules == nil)
+            await model.prepareBlockingAhead(isLowPower: false, heat: .nominal)?.value
+            #expect(first.rules != nil && first.compileCount == 1)
+
+            let second = WebBlocker(store: store)
+            await second.prepare()
+            #expect(second.rules != nil && second.compileCount == 0)
+        }
+    }
+
+    @Test("On a first run with no server, the first page waits for the list in the app")
+    func firstPageIsBlocked() async throws {
+        try await withStore { store, _ in
+            let site = try LocalSite(pages: ["/": ("text/html", "", "<html><head><title>Trams</title></head><body></body></html>")])
+            let blocker = WebBlocker(store: store, fetch: { throw URLError(.notConnectedToInternet) })
+            let model = WebModel(client: nil, blocker: blocker)
+            // Opened at once, before anything has had time to compile.
+            model.open(try await site.url("/"))
+            let page = try #require(model.current.page)
+            for _ in 0..<6_000 where !site.requested.contains("/") { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(site.requested.contains("/"))
+            #expect(blocker.listDate == WebBlocker.bundledDate)
+            #expect(page.blockingIsOn)
+
+            // An address that's on the shipped list, and that goes nowhere even if it weren't.
+            let listed = TotalityWeb.WebPage(configuration: TotalityWeb.WebPage.configuration(isPrivate: true, store: .nonPersistent()), isPrivate: true)
+            listed.rules = try #require(blocker.rules)
+            let delegate = RefusalRecorder()
+            let view = WKWebView(frame: .zero, configuration: listed.webView.configuration)
+            view.navigationDelegate = delegate
+            view.load(URLRequest(url: try #require(URL(string: "http://0.0.0.1/"))))
+            for _ in 0..<1_000 where delegate.error == nil { try await Task.sleep(for: .milliseconds(20)) }
+            let error = try #require(delegate.error as NSError?)
+            #expect(error.domain == "WebKitErrorDomain" && error.code == 104, "\(error.domain) \(error.code)")
+        }
+    }
+
     @Test("A broken list leaves pages working, and keeps the list that was compiled before")
     func brokenList() async throws {
         try await withStore { store, _ in
@@ -774,5 +818,14 @@ private actor FakeReader: ContentReceiver {
         try await until { !page.isLoading && page.title == "Popup" }
         #expect(model.tabs.count == 1)
         #expect(!page.isSecure)
+    }
+}
+
+/// Keeps why a page was refused.
+private final class RefusalRecorder: NSObject, WKNavigationDelegate {
+    var error: (any Error)?
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        self.error = error
     }
 }

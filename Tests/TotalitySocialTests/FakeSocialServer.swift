@@ -15,6 +15,7 @@ final class FakeSocialWorld: @unchecked Sendable {
     var groupPages: [UUID: (name: String, publishers: Set<String>)] = [:]
     var articleGroups: [UUID: UUID] = [:]
     var offline = false
+    var blueskyRows: [UUID: [BlueskyActivity.Row]] = [:]
     var batches = false
     var batchRequests = 0
     /// The next writes arrive, but the answer is lost on the way back.
@@ -81,6 +82,11 @@ struct FakeSocial: SocialServer {
     let world: FakeSocialWorld
     let signedIn: SignedIn
     var me: String { signedIn.name }
+
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] {
+        if world.offline { throw SocialError.offline }
+        return list == .saves ? world.lock.withLock { world.blueskyRows[owner] ?? [] } : []
+    }
 
     private func view(_ row: FakeSocialWorld.Row) -> SocialPost {
         var p = row.post

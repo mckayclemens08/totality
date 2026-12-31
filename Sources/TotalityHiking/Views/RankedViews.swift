@@ -345,7 +345,6 @@ struct TrailBoardView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    ScreenTitle(trail.name, subtitle: "Fastest up · Board results are not encrypted")
                     FilterPills(["This season", "All-time"], selection: Binding(get: { allTime ? "All-time" : "This season" }, set: { allTime = $0 == "All-time" })) { $0 }
                     FilterPills(picks, selection: $pick) { label($0) }
                     switch state {
@@ -387,7 +386,7 @@ struct TrailBoardView: View {
                     Text("\(trail.name) climb · season ends \(Season.ends(model.now()))")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                    Text("Times appear one day later. Hike dates are hidden.")
+                    Text("Board results are not encrypted. Times appear one day later. Hike dates are hidden.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     Button("Rules") { showsRules = true }

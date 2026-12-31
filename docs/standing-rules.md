@@ -186,6 +186,10 @@ Sealed photos and Reader files go through `server/blobs/` to `~/totality/blobs-d
 Social's photos and voice clips go through `server/social-media/` to `~/totality/social-media-data`, apart from the blob store so posts never count against anyone's storage. Friends and Close-friends files arrive sealed, with the key only in the Matrix post. Every read needs a sign-in, and it logs nothing.
 Push in `server/push/` keeps each account's phone push tokens in `~/totality/push-data` and wakes them with an empty silent push. For new messages, a phone whose build has the notification extension (it registers as `visible`) instead gets an alert saying only "New message" with the Matrix room and event IDs; the extension decrypts that one message on the phone and writes the words (2026-12-15, because iOS holds silent pushes back and delivers them in bunches). For instant Gmail sync it keeps a keyed hash of each linked address (never the address) and checks Google's signature on every Pub/Sub note (`docs/gmail-push-security-review.md`). For a voice call it sends a VoIP push to a separate list of call tokens, with only the room ID, a random call ID, the phone's random registration ID and the time, and only when `matrix-guard` asks with `CALL_PUSH_SECRET` (`docs/ringing-calls-design.md`). Its Apple key file is in `~/totality/secrets/push/` (ignored by git), and it logs nothing.
 Matrix client traffic reaches Tuwunel through `server/matrix-guard/`, which checks every invite against the invitee's "Who can message me" by asking the `message-gate` edge function (shared secret `MESSAGE_GATE_SECRET` in `.env` and Supabase's secrets). It fails closed and logs nothing.
+At 10:00 UTC the server keeps seven nights of local backups on the same disk, so losing the disk loses the backups too.
+Each night also holds a copy of the account database, read with a login that can't write and sealed for a key only the owner's Mac holds (owner, 2026-12-26). Its login is in `/etc/totality-backup` on the server.
+Anything deleted in the app stays in these backups until its nights are replaced, up to seven days.
+Watch reports failed or late backups. See `server/backup/README.md` for verification and recovery.
 Never upgrade the Oracle account to paid: that's the owner's decision under the cost rule.
 
 ## Working discipline
@@ -199,7 +203,7 @@ Never upgrade the Oracle account to paid: that's the owner's decision under the 
 
 ## Decisions that are locked (do not relitigate)
 
-Name: Totality. Identity: username (the handle) + password, no email or phone (owner, 2026-10-30). v1 is a native iPhone app with a connected
+Name: Totality. Company name: **Vielheit**, the company that runs Totality (owner, 2026-12-17). It is Kant's category of plurality (Einheit, Vielheit, Allheit), which Hegel also uses: the many, made into a whole by Totality. In a self-search on 2026-12-17, the USPTO and TMview had no Vielheit marks. vielheit.com and vielheit.de are taken; vielheit.app showed no DNS records. Not yet legally cleared, incorporated or filed; the trademark filing and the domain cost money, so they wait for the owner. Identity: username (the handle) + password, no email or phone (owner, 2026-10-30). v1 is a native iPhone app with a connected
 website in place of a Mac app (owner, 2026-11-15: "i think I like that idea better than a mac app"). The website gets
 an architecture proposal, agreed before any code, covering keys in the browser, Matrix E2EE on the web, sign-in, and
 $0 hosting. Social follows the website and is iPhone-only at first; Articles follow Social. Groups are Discord-shaped; DMs are Snapchat-shaped minus the clutter. Social is ONE module

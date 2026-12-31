@@ -2,7 +2,7 @@ import Foundation
 
 extension ReaderModel {
     /// The mockup screens of one doc, for `-show reader -at NAME`.
-    static let writingRoutes: Set<String> = ["m-doc", "outline", "writing", "cite", "versions", "export"]
+    static let writingRoutes: Set<String> = ["doc", "m-doc", "outline", "writing", "cite", "versions", "export"]
     static let writingSampleID = UUID(uuidString: "00000000-0000-0000-0000-000000000110")!
 
     #if DEBUG

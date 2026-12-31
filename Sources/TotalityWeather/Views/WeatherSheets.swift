@@ -202,7 +202,7 @@ struct PlaceCard: View {
         .background {
             ZStack {
                 WeatherSky(forecast?.sky(at: Date()) ?? SkyScene(.cloudy), snowCap: false)
-                SkyTone.shade.color
+                SkyTone.shade.color.opacity(0.5)
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
@@ -269,6 +269,11 @@ struct WeatherSettingsSheet: View {
                                 .font(Typeface.body)
                         }
                         .tint(theme.accent.color)
+                    }
+                    if model.notificationsRefused {
+                        StateBanner("Notifications are off for Totality", systemImage: "bell.slash",
+                                    detail: "Forecasts and warnings still show here.")
+                        SystemSettingsPill()
                     }
                     Text("Severe warnings come from the National Weather Service, in the US only. Your iPhone checks for them itself, so Totality’s server never learns your places.")
                         .font(Typeface.caption)
