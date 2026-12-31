@@ -60,6 +60,11 @@ public final class ReaderModel {
     private(set) var recentlyDeletedBatch: [ReaderItem] = []
     #if DEBUG
     var debugRoute: String?
+    #if DEBUG
+    /// The invented PDF the marking routes open. It's only ever in memory.
+    var debugPDF: DebugPDF?
+    var debugPDFRoute: String?
+    #endif
     #endif
     /// Goes back to where an item was opened from, such as a chat, once the item closes.
     @ObservationIgnored public var goBack: (() -> Void)?
@@ -152,7 +157,10 @@ public final class ReaderModel {
     }
 
     func marks(of item: UUID) async -> [ReaderMarks.Version] {
-        (try? await places?.marks(of: item))?.shown ?? []
+        #if DEBUG
+        if let sample = debugPDF, sample.item.id == item { return sample.marks.shown }
+        #endif
+        return (try? await places?.marks(of: item))?.shown ?? []
     }
 
     /// A new PDF of a file with its marks, or nil after saying why not.
@@ -178,6 +186,13 @@ public final class ReaderModel {
 
     /// Returns the marks to show, or says it couldn't and leaves what's kept as it was.
     func changeMarks(of item: UUID, _ change: @Sendable (inout ReaderMarks) -> Void) async -> [ReaderMarks.Version]? {
+        #if DEBUG
+        if var sample = debugPDF, sample.item.id == item {
+            change(&sample.marks)
+            debugPDF = sample
+            return sample.marks.shown
+        }
+        #endif
         do {
             guard let places else { return nil }
             return try await places.changeMarks(of: item, change).shown
@@ -197,6 +212,9 @@ public final class ReaderModel {
     /// Keeps a password only once it has opened the file.
     func unlock(_ pdf: PDFSource, item: UUID, typed password: String) async -> Bool {
         guard pdf.unlock(password) else { return false }
+        #if DEBUG
+        if item == debugPDF?.item.id { return true }
+        #endif
         _ = try? await places?.changeMarks(of: item) { $0.keep(password: password) }
         await vault.keepOpen(password, for: item)
         return true
@@ -462,6 +480,8 @@ public final class ReaderModel {
     /// Invented content for the screens `-at` opens, in memory only.
     func applyDebugRoute(_ route: String) {
         debugRoute = route
+        debugPDFRoute = route
+        debugPDF = DebugPDF.routes.contains(route) ? DebugPDF(locked: route == "pdf-lock") : nil
         let now = Date()
         func item(_ id: UUID, _ kind: ReaderItem.Kind, _ title: String, folder: UUID? = nil) -> ReaderItem {
             ReaderItem(id: id, kind: kind, title: title, mime: kind == .file ? "application/pdf" : nil, byteCount: 1_000,
@@ -658,6 +678,9 @@ public final class ReaderModel {
 
     /// Failing here only costs a place in the list, so it doesn't interrupt the person.
     public func markOpened(_ id: UUID) async {
+        #if DEBUG
+        if id == debugPDF?.item.id { return }
+        #endif
         let date = Date()
         guard (try? await vault.markOpened(id, at: date)) != nil else { return }
         library = library.opening(id, at: date)
@@ -861,7 +884,10 @@ public final class ReaderModel {
 
     /// The file, read a piece at a time as a viewer asks for it. Never written anywhere unsealed.
     public func file(of id: UUID) async throws -> ReaderFile {
-        try await vault.file(of: id)
+        #if DEBUG
+        if let sample = debugPDF, sample.item.id == id { return sample.file }
+        #endif
+        return try await vault.file(of: id)
     }
 
     public static func askSearchQuery(_ question: String) -> String? {
@@ -1168,6 +1194,9 @@ extension ReaderModel {
 
     /// Keeps where the person is. `listen` is the same place in Listen's text, when it's known.
     public func remember(_ spot: ReadingPlace.Spot, listen: Int? = nil, for id: UUID) {
+        #if DEBUG
+        if id == debugPDF?.item.id { return }
+        #endif
         guard let places else { return }
         Task { try? await places.remember(spot, listen: listen, for: id) }
     }

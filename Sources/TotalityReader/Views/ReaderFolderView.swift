@@ -973,6 +973,8 @@ extension ReaderFolderView {
         case "read-trash": path = [.trash]
         case "folder": path = [.folder(ReaderModel.debugFolderID)]
         case "conflict": model.requestedConflict = ReaderModel.debugCopyID
+        case let route where DebugPDF.routes.contains(route):
+            if let sample = model.debugPDF { path = [.item(sample.item)] }
         default: break
         }
     }
