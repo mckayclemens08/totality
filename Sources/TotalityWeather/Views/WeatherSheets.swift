@@ -270,6 +270,11 @@ struct WeatherSettingsSheet: View {
                         }
                         .tint(theme.accent.color)
                     }
+                    if model.notificationsRefused {
+                        StateBanner("Notifications are off for Totality", systemImage: "bell.slash",
+                                    detail: "Forecasts and warnings still show here.")
+                        SystemSettingsPill()
+                    }
                     Text("Severe warnings come from the National Weather Service, in the US only. Your iPhone checks for them itself, so Totality’s server never learns your places.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)

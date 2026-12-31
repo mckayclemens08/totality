@@ -2083,9 +2083,14 @@ struct RootView: View {
             #endif
         }
         #if os(iOS)
-        // The first chat is when alerts start to matter. iOS asks only once.
-        .onChange(of: messages.chats.isEmpty, initial: true) { _, none in
-            guard !none, isSignedIn else { return }
+        // The first chat is when alerts start to matter, once the person has opened Messages; never at launch or
+        // in setup. Mail asks the same way for Gmail's instant alerts. iOS asks only once.
+        .onChange(of: open == .messages && !messages.chats.isEmpty) { _, matters in
+            guard matters, isSignedIn else { return }
+            Task { await NotificationHub.shared.askPermission() }
+        }
+        .onChange(of: open == .mail) { _, inMail in
+            guard inMail, isSignedIn, GmailPushSettings.shared.isOn, PushSetup.plan() != nil else { return }
             Task { await NotificationHub.shared.askPermission() }
         }
         #endif

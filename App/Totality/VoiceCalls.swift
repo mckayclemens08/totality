@@ -917,7 +917,7 @@ final class VoiceCalls {
     }
 
     private enum CallFailure: Error { case unavailable }
-    private static let needsMicrophone = "Allow the microphone in Settings to make calls."
+    fileprivate static let needsMicrophone = "Allow the microphone in Settings to make calls."
 
     /// What People's call history keeps of a call that just ended: nothing of the call's audio or signals.
     static func record(_ call: Call, declined: Bool, now: Date = Date()) -> CallRecord {
@@ -1275,6 +1275,9 @@ struct VoiceCallPresentation: ViewModifier {
                 get: { isTop && !showingCalls && calls.call == nil && calls.notice != nil },
                 set: { if !$0 { calls.notice = nil } }
             )) {
+                if calls.notice == VoiceCalls.needsMicrophone, let settings = URL(string: UIApplication.openSettingsURLString) {
+                    Button("Open Settings") { UIApplication.shared.open(settings) }
+                }
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(calls.notice ?? "")

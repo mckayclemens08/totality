@@ -220,6 +220,12 @@ struct MusicConnectionsSheet: View {
                 row(status.provider.displayName, detail: detail, icon: icon, color: color, trailing: "Connect")
             }
             .buttonStyle(SoftPress())
+            if status.provider == .appleMusic, model.appleMusicRefused {
+                Text("Apple Music is off for Totality. Your own files still play.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                SystemSettingsPill()
+            }
         }
     }
 

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 // The shared pieces of the 2026-11-17 redesign, which every module's screens use. Each is raised or
 // accent-filled, never pressed in (issue 132), and reads only the tokens.
@@ -726,5 +729,20 @@ extension View {
     /// overwrite theirs, so a page with its own comment bar kept the app's bar under it.
     public func hidesModuleBar(_ hides: Bool) -> some View {
         transformPreference(HidesModuleBar.self) { $0 = $0 || hides }
+    }
+}
+
+/// The way to iPhone Settings after a no to something iOS asked, the same everywhere.
+public struct SystemSettingsPill: View {
+    @Environment(\.openURL) private var openURL
+
+    public init() {}
+
+    public var body: some View {
+        #if os(iOS)
+        HeaderPill("Open Settings", systemImage: "gearshape") {
+            if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+        }
+        #endif
     }
 }

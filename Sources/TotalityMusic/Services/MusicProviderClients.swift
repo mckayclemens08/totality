@@ -592,17 +592,24 @@ public struct MusicProviderManager: Sendable {
 
     // MARK: Apple Music (MusicKit)
 
-    /// iOS keeps the permission, so Disconnect is remembered here, for this account on this iPhone.
-    var appleMusicDisconnected: Bool {
-        (try? spotifyStore?.load("apple.disconnected")) != nil
+    /// iOS keeps one permission for the whole iPhone, so connecting and disconnecting are remembered here,
+    /// for this account. Songs already brought in count as connected, from before this was written down.
+    func appleMusicConnected(authorized: Bool, hasSongs: Bool) -> Bool {
+        guard authorized, (try? spotifyStore?.load("apple.disconnected")) == nil else { return false }
+        return hasSongs || (try? spotifyStore?.load("apple.connected")) != nil
     }
 
     func setAppleMusicDisconnected(_ on: Bool) {
-        if on {
-            try? spotifyStore?.save(Data([1]), as: "apple.disconnected")
-        } else {
-            try? spotifyStore?.delete("apple.disconnected")
-        }
+        try? spotifyStore?.save(Data([1]), as: on ? "apple.disconnected" : "apple.connected")
+        try? spotifyStore?.delete(on ? "apple.connected" : "apple.disconnected")
+    }
+
+    public func isAppleMusicRefused() -> Bool {
+        #if canImport(MusicKit)
+        return [.denied, .restricted].contains(MusicAuthorization.currentStatus)
+        #else
+        return false
+        #endif
     }
 
     var isAppleMusicPlaying: Bool {

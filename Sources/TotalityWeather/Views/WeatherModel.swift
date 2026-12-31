@@ -76,6 +76,8 @@ public final class WeatherModel {
     }
 
     /// Whether rain starting within the hour makes a notification too.
+    /// iOS said no to notifications, so the alert switches can't stay on.
+    public private(set) var notificationsRefused = false
     public var rainAlertsOn: Bool {
         didSet { defaults.set(rainAlertsOn, forKey: Self.rainKey) }
     }
@@ -403,6 +405,7 @@ public final class WeatherModel {
     func setRainAlerts(_ on: Bool) async {
         guard on else { rainAlertsOn = false; return }
         rainAlertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !rainAlertsOn
     }
 
     /// At most one rain notice for a place every three hours, and none in quiet hours.
@@ -549,6 +552,7 @@ public final class WeatherModel {
             return
         }
         alertsOn = await notices?.requestPermission() ?? false
+        notificationsRefused = !alertsOn
     }
 
     /// Opens a place asked for from search.
